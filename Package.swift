@@ -78,6 +78,12 @@ let support: [Target] = [
     ]),
     // The seam to the native bridge (WinUI 3, Direct3D 11, system services).
     .target(name: "WSUPlatform", dependencies: ["ShimSupport"]),
+    // The seam implemented on WSUBridge.dll, which it loads at first use. An
+    // app's adapter links it, and linking it makes it the default platform;
+    // nothing in the general layer depends on it.
+    .target(name: "WSUBridgePlatform", dependencies: ["WSUPlatform", "CWSUBridge", "ShimSupport"]),
+    // The bridge header's types, and the generated table of its functions.
+    .target(name: "CWSUBridge"),
     // zlib 1.3.1, vendored unmodified. `WSUzlib` re-exports it, so that an
     // app's `import zlib` sees the C API.
     .target(
@@ -127,6 +133,7 @@ let package = Package(
     products: shims.map { .library(name: $0.name, targets: [$0.name]) } + [
         .library(name: "FoundationCompat", targets: ["FoundationCompat"]),
         .library(name: "WSUPlatform", targets: ["WSUPlatform"]),
+        .library(name: "WSUBridgePlatform", targets: ["WSUBridgePlatform"]),
         .executable(name: "objc-lower", targets: ["objc-lower"]),
     ],
     dependencies: [
@@ -157,6 +164,10 @@ let package = Package(
         .testTarget(name: "SceneKitTests", dependencies: [shim("SceneKit")]),
         .testTarget(name: "QuartzTests", dependencies: [shim("Quartz")]),
         .testTarget(name: "WSUPlatformTests", dependencies: ["WSUPlatform"]),
+        .testTarget(name: "WSUBridgePlatformTests", dependencies: ["WSUBridgePlatform", "WSUPlatform", "CWSUBridge"]),
+        // Scenarios for the bridge platform, run by Scripts/test-bridge-platform.ps1;
+        // `run` never returns, so they cannot live in an XCTest case.
+        .executableTarget(name: "WSUBridgePlatformCheck", dependencies: ["WSUBridgePlatform", "WSUPlatform", "CWSUBridge"]),
         .testTarget(name: "osTests", dependencies: [shim("os")]),
     ] + systemTests,
     swiftLanguageModes: [.v5]

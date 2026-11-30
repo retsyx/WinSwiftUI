@@ -45,6 +45,10 @@ open class SCNGeometrySource: NSObject {
     /// The number of bytes from one vector to the next.
     open private(set) var dataStride: Int = 0
 
+    /// The vectors decoded for queries. Geometries that share a source (LAD's
+    /// solids share one vertex source) share this too.
+    let _decoded = DecodedSourceCache()
+
     public override init() {
         super.init()
     }
@@ -237,8 +241,18 @@ open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume {
         set { assignedBoundingBox = newValue }
     }
 
-    /// The smallest sphere that SceneKit finds to hold the geometry's vertices.
-    open var boundingSphere: (center: SCNVector3, radius: Float) { unimplemented() }
+    /// A sphere that holds the geometry's vertices: centred on the middle of
+    /// the bounding box, with the radius that reaches the farthest vertex.
+    /// That is not always the smallest such sphere, which Apple does not
+    /// promise either. With an assigned bounding box, the sphere through the
+    /// box's corners. Without vertices, a zero sphere.
+    open var boundingSphere: (center: SCNVector3, radius: Float) {
+        let sphere = _measuredSphere()
+        return (SCNVector3(sphere.center), sphere.radius)
+    }
+
+    /// Values derived from the sources and elements for queries.
+    let _queryCache = GeometryQueryCache()
 
     /// The box around the geometry, or nil when it has no vertices. A node
     /// uses this to measure itself.
@@ -249,30 +263,64 @@ open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume {
         return _vertexBounds()
     }
 
-    /// The box around the vertices. A subclass that knows its shape without
-    /// building vertices overrides this.
+    /// The sphere `boundingSphere` reports.
+    func _measuredSphere() -> (center: SIMD3<Float>, radius: Float) {
+        if let assignedBoundingBox {
+            let box = (min: SIMD3<Float>(assignedBoundingBox.min), max: SIMD3<Float>(assignedBoundingBox.max))
+            return ((box.min + box.max) / 2, simd_distance(box.min, box.max) / 2)
+        }
+        return _vertexSphere()
+    }
+
+    /// The sphere around the vertices. A subclass that knows its shape
+    /// overrides this.
+    func _vertexSphere() -> (center: SIMD3<Float>, radius: Float) {
+        let vertexSources = sources(for: .vertex)
+        return _queryCache.sphere(of: vertexSources) {
+            guard let box = _vertexBounds() else { return (.zero, 0) }
+            let center = (box.min + box.max) / 2
+            var radius: Float = 0
+            for source in vertexSources {
+                let floats = source._floats(components: 3)
+                var index = 0
+                while index + 2 < floats.count {
+                    let dx = floats[index] - center.x, dy = floats[index + 1] - center.y, dz = floats[index + 2] - center.z
+                    radius = max(radius, (dx * dx + dy * dy + dz * dz).squareRoot())
+                    index += 3
+                }
+            }
+            return (center, radius)
+        }
+    }
+
+    /// The box around the vertices, measured once for each set of vertex
+    /// sources. A subclass that knows its shape without building vertices
+    /// overrides this.
     func _vertexBounds() -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
+        let vertexSources = sources(for: .vertex)
+        return _queryCache.bounds(of: vertexSources) { Self._bounds(of: vertexSources) }
+    }
+
+    private static func _bounds(of vertexSources: [SCNGeometrySource]) -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
         var result: (min: SIMD3<Float>, max: SIMD3<Float>)?
-        for source in sources(for: .vertex) {
+        for source in vertexSources {
             guard source.usesFloatComponents, source.componentsPerVector >= 2,
                   source.bytesPerComponent == 4 || source.bytesPerComponent == 8 else {
                 unimplemented("SCNGeometry.boundingBox for vertices that are not Float or Double")
             }
-            let components = min(source.componentsPerVector, 3)
-            source.data.withUnsafeBytes { bytes in
-                for index in 0..<source.vectorCount {
-                    let start = source.dataOffset + index * source.dataStride
-                    guard start + components * source.bytesPerComponent <= bytes.count else { break }
-                    var position = SIMD3<Float>()
-                    for component in 0..<components {
-                        let offset = start + component * source.bytesPerComponent
-                        position[component] = source.bytesPerComponent == 4
-                            ? bytes.loadUnaligned(fromByteOffset: offset, as: Float.self)
-                            : Float(bytes.loadUnaligned(fromByteOffset: offset, as: Double.self))
-                    }
-                    result = result.map { (simd_min($0.min, position), simd_max($0.max, position)) } ?? (position, position)
-                }
+            // Scalar arithmetic: this runs over every vertex of a large mesh.
+            let floats = source._floats(components: 3)
+            guard floats.count >= 3 else { continue }
+            var low = (floats[0], floats[1], floats[2]), high = low
+            var index = 3
+            while index + 2 < floats.count {
+                let x = floats[index], y = floats[index + 1], z = floats[index + 2]
+                low = (min(low.0, x), min(low.1, y), min(low.2, z))
+                high = (max(high.0, x), max(high.1, y), max(high.2, z))
+                index += 3
             }
+            let box = (min: SIMD3(low.0, low.1, low.2), max: SIMD3(high.0, high.1, high.2))
+            result = result.map { (simd_min($0.min, box.min), simd_max($0.max, box.max)) } ?? box
         }
         return result
     }

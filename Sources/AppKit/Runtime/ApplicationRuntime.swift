@@ -1,0 +1,241 @@
+import WSUCoreFoundation
+import WSUPlatform
+
+// How NSApplication follows the platform: launching, the loop's turns,
+// termination, activation, and which window is key and which is main.
+
+/// Receives the platform's application callbacks and hands them to the
+/// shared `NSApplication`.
+@MainActor
+final class _NSApplicationPlatformDelegate: PlatformApplicationDelegate {
+    func applicationDidLaunch() { NSApplication.shared._platformDidLaunch() }
+    func applicationShouldTerminate() -> Bool { NSApplication.shared._platformShouldTerminate() }
+    func applicationWillTerminate() { NSApplication.shared._platformWillTerminate() }
+    func application(open urls: [URL]) { NSApplication.shared._platformOpen(urls) }
+    func applicationAppearanceDidChange() { NSApplication.shared._effectiveAppearanceDidChange() }
+    func applicationWillWait() { NSApplication.shared._platformWillWait() }
+}
+
+extension NSApplication {
+    /// Tells the delegate, then posts the notification.
+    func _announce(_ name: NSNotification.Name, _ tellDelegate: (any NSApplicationDelegate, Notification) -> Void) {
+        let notification = Notification(name: name, object: self)
+        if let delegate { tellDelegate(delegate, notification) }
+        NotificationCenter.default.post(notification)
+    }
+
+    /// The theme the platform is asked for: the system's unless the
+    /// application has an appearance of its own.
+    var _platformTheme: PlatformTheme {
+        guard let appearance else { return .system }
+        return appearance._isDark ? .dark : .light
+    }
+
+    // MARK: Launching and the loop
+
+    func _platformDidLaunch() {
+        _didStartPlatform = true
+        finishLaunching()
+    }
+
+    func _platformOpen(_ urls: [URL]) {
+        delegate?.application(self, open: urls)
+    }
+
+    /// One turn of the loop is over and it is about to wait: run-loop
+    /// observers hear `beforeWaiting`, as Core Animation's and SwiftUI's do
+    /// on macOS, and then whatever they and the turn's events invalidated is
+    /// displayed.
+    func _platformWillWait() {
+        CFRunLoopGetMain()._notifyObservers(.beforeWaiting)
+        if _eventsSinceUpdate {
+            _eventsSinceUpdate = false
+            updateWindows()
+        }
+        for window in windows where window._platformWindow != nil {
+            window.displayIfNeeded()
+            window._commitLayers()
+        }
+    }
+
+    // MARK: Termination
+
+    /// The system or the user asked the application to quit through the
+    /// platform. The delegate is asked as `terminate(_:)` asks it. When it
+    /// answers `.terminateLater` the platform is refused for now, and
+    /// `reply(toApplicationShouldTerminate:)` terminates later.
+    func _platformShouldTerminate() -> Bool {
+        if _isAwaitingTerminationReply { return false }
+        switch delegate?.applicationShouldTerminate(self) ?? .terminateNow {
+        case .terminateNow: return true
+        case .terminateCancel: return false
+        case .terminateLater:
+            _isAwaitingTerminationReply = true
+            return false
+        }
+    }
+
+    func _platformWillTerminate() {
+        _announce(NSApplication.willTerminateNotification) { $0.applicationWillTerminate($1) }
+        _isRunning = false
+    }
+
+    /// The delegate agreed: the platform is told to quit without asking again.
+    func _terminateNow() {
+        Platform.current.terminate(force: true)
+    }
+
+    /// A window closed. When no ordinary window is left on screen the
+    /// delegate is asked whether that ends the application. AppKit asks on a
+    /// later turn of the loop, so that a window opened in response to the
+    /// close counts; so does this.
+    func _windowDidClose(_ window: NSWindow) {
+        guard !(window is NSPanel), !_lastWindowCheckScheduled else { return }
+        _lastWindowCheckScheduled = true
+        Platform.current.post {
+            let application = NSApplication.shared
+            application._lastWindowCheckScheduled = false
+            guard !application.windows.contains(where: { $0.isVisible && !($0 is NSPanel) }),
+                  let delegate = application.delegate,
+                  delegate.applicationShouldTerminateAfterLastWindowClosed(application) else { return }
+            application.terminate(application)
+        }
+    }
+
+    // MARK: Windows on screen
+
+    /// Keeps a window alive while it is ordered in, and lets go of it when
+    /// it is ordered out or closed.
+    func _setOrderedIn(_ window: NSWindow, _ orderedIn: Bool) {
+        let index = _orderedInWindows.firstIndex { $0 === window }
+        if orderedIn, index == nil {
+            _orderedInWindows.append(window)
+        } else if !orderedIn, let index {
+            _orderedInWindows.remove(at: index)
+        }
+    }
+
+    func _updateOcclusionState() {
+        let state: OcclusionState = windows.contains { $0.occlusionState.contains(.visible) } ? [.visible] : []
+        guard state != _occlusionState else { return }
+        _occlusionState = state
+        _announce(NSApplication.didChangeOcclusionStateNotification) { $0.applicationDidChangeOcclusionState($1) }
+    }
+
+    // MARK: Activation, key and main
+
+    /// The platform activated or deactivated one of the application's
+    /// windows. The platform has one active window; AppKit has a key window,
+    /// which takes key events, and a main window, the frontmost document
+    /// window. An activated window becomes key if it can and main if it can,
+    /// so a panel that becomes key leaves the main window as it is.
+    func _windowActivationChanged(_ window: NSWindow, isActive: Bool) {
+        if isActive {
+            _setActive(true)
+            // Key before main, and on the way out key before main too. The
+            // order is GNUstep's; Apple documents none.
+            if window.canBecomeKey { _setKeyWindow(window) }
+            if window.canBecomeMain { _setMainWindow(window) }
+        } else {
+            if _keyWindow === window { _setKeyWindow(nil) }
+            // Switching between two of the application's windows reports the
+            // old one's loss before the new one's gain. Whether the
+            // application itself lost activation is known only afterwards.
+            guard !_activeCheckScheduled else { return }
+            _activeCheckScheduled = true
+            Platform.current.post {
+                let application = NSApplication.shared
+                application._activeCheckScheduled = false
+                if !application.windows.contains(where: { $0._platformWindow?.isActive == true }) {
+                    application._setActive(false)
+                }
+            }
+        }
+    }
+
+    func _setActive(_ active: Bool) {
+        guard active != _isActive else { return }
+        if active {
+            _announce(NSApplication.willBecomeActiveNotification) { $0.applicationWillBecomeActive($1) }
+            _isActive = true
+            _announce(NSApplication.didBecomeActiveNotification) { $0.applicationDidBecomeActive($1) }
+        } else {
+            _announce(NSApplication.willResignActiveNotification) { $0.applicationWillResignActive($1) }
+            _isActive = false
+            _announce(NSApplication.didResignActiveNotification) { $0.applicationDidResignActive($1) }
+        }
+        for window in windows { window._activationDidChange() }
+    }
+
+    func _setKeyWindow(_ window: NSWindow?) {
+        let old = _keyWindow
+        guard old !== window else { return }
+        _keyWindow = window
+        if let old {
+            old._isKeyWindow = false
+            old.resignKey()
+        }
+        if let window {
+            window._isKeyWindow = true
+            window.becomeKey()
+        }
+    }
+
+    func _setMainWindow(_ window: NSWindow?) {
+        let old = _mainWindow
+        guard old !== window else { return }
+        _mainWindow = window
+        if let old {
+            old._isMainWindow = false
+            old.resignMain()
+        }
+        if let window {
+            window._isMainWindow = true
+            window.becomeMain()
+        }
+    }
+
+    // MARK: Appearance
+
+    /// The system's appearance or the application's own changed. Mac code
+    /// observes `effectiveAppearance` by key path, so the change is
+    /// announced, and every view in a window is told.
+    func _effectiveAppearanceDidChange() {
+        willChangeValue(for: \.effectiveAppearance)
+        didChangeValue(for: \.effectiveAppearance)
+        for window in windows { window._effectiveAppearanceDidChange() }
+    }
+
+    // MARK: Events
+
+    func _nextEventNumber() -> Int {
+        _eventNumber += 1
+        return _eventNumber
+    }
+
+    // MARK: Tests
+
+    /// Forgets every window and returns the application to its state before
+    /// launch. A test that installs a fresh platform calls this first:
+    /// windows of the platform it replaces are dropped without the delegate
+    /// calls and notifications of a close.
+    public func _resetRuntimeState() {
+        for window in windows { window._abandonPlatformWindow() }
+        _windows = []
+        _orderedInWindows = []
+        _keyWindow = nil
+        _mainWindow = nil
+        _isActive = false
+        _isRunning = false
+        _didStartPlatform = false
+        _didFinishLaunching = false
+        _isAwaitingTerminationReply = false
+        _activeCheckScheduled = false
+        _lastWindowCheckScheduled = false
+        _eventsSinceUpdate = false
+        _currentEvent = nil
+        _occlusionState = []
+        NSWindow._forgetPlatformMetrics()
+        NSCursor._reset()
+    }
+}

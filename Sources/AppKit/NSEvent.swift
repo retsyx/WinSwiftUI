@@ -1,4 +1,5 @@
 import ShimSupport
+import WSUPlatform
 
 /// An input action such as a mouse click or a key press.
 ///
@@ -279,13 +280,25 @@ open class NSEvent: NSObject {
     // MARK: Current input state
 
     /// The modifier keys that are down now, whatever event is being handled.
-    open class var modifierFlags: ModifierFlags { unimplemented() }
+    open class var modifierFlags: ModifierFlags {
+        _onMain { _NSKey.modifierFlags(Platform.current.currentModifiers) }
+    }
 
-    /// The mouse buttons that are down now, one bit per button.
-    open class var pressedMouseButtons: Int { unimplemented() }
+    /// The mouse buttons that are down now, one bit per button: the left
+    /// button is bit 0, the right bit 1, the middle bit 2.
+    open class var pressedMouseButtons: Int {
+        let buttons = _onMain { Platform.current.currentPointerButtons }
+        return (buttons.contains(.primary) ? 1 : 0) | (buttons.contains(.secondary) ? 2 : 0) | (buttons.contains(.middle) ? 4 : 0)
+    }
 
     /// The pointer's position in screen coordinates.
-    open class var mouseLocation: NSPoint { unimplemented() }
+    open class var mouseLocation: NSPoint {
+        _onMain {
+            let platform = Platform.current
+            return _NSGeometry.appKitScreenPoint(platform.pointerLocation,
+                                                 primary: _NSGeometry.primaryScreenFrame(platform.screens))
+        }
+    }
 
     open class var doubleClickInterval: TimeInterval { unimplemented() }
     open class var keyRepeatDelay: TimeInterval { unimplemented() }

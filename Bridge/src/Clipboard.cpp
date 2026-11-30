@@ -213,7 +213,12 @@ std::string type_of(UINT format)
     if (text == L"ExcludeClipboardContentFromMonitorProcessing" || text == L"CanIncludeInClipboardHistory" ||
         text == L"CanUploadToCloudClipboard")
         return {};
-    if (text.rfind(L"WSUBridge:", 0) == 0) return narrow(text.substr(10));
+    if (text.rfind(L"WSUBridge:", 0) == 0)
+    {
+        // The transient and concealed markers carry no data and are not types.
+        std::string type = narrow(text.substr(10));
+        return is_private_type(type) ? std::string() : type;
+    }
     return narrow(text);
 }
 

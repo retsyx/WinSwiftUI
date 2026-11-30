@@ -16,13 +16,7 @@ public protocol App {
     @MainActor @preconcurrency init()
 }
 
-extension App {
-    /// Starts the app: makes it, builds its scenes and runs the event loop.
-    @MainActor @preconcurrency
-    public static func main() {
-        unimplemented()
-    }
-}
+// `App.main()` is in SceneRuntime.swift.
 
 /// A part of an app's user interface with a life cycle the system manages,
 /// such as a group of windows.
@@ -53,10 +47,13 @@ extension _PrimitiveScene {
     }
 }
 
-/// What the runtime keeps for one primitive scene of the running app. This
-/// phase declares only the type.
+/// Where an app's scenes are gathered: each primitive scene adds the windows
+/// it describes, and each scene modifier changes the ones under it. See
+/// SceneRuntime.swift.
 @MainActor
 internal final class _SceneHost {
+    var scenes: [_WindowSceneDescription] = []
+
     init() {}
 }
 

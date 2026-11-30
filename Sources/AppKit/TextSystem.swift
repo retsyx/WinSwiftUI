@@ -1,4 +1,5 @@
 import ShimSupport
+import WSUPlatform
 
 // MARK: Attributes
 
@@ -317,20 +318,77 @@ open class NSStringDrawingContext: NSObject {
     open var totalBounds: NSRect = .zero
 }
 
+// String drawing measures with the platform's text measurement and records a
+// text command into the current graphics context. It uses the string's fonts,
+// colours, underlines, strikethroughs and kerning, and the alignment, line
+// spacing and line break mode of its first paragraph style; the other
+// attributes need the text system proper. With no current context, or one
+// that does not record, drawing does nothing, as on macOS.
+
 extension NSAttributedString {
-    /// The size the string takes when drawn on one line.
-    public func size() -> NSSize { unimplemented() }
+    /// The size the string takes when drawn without a width to wrap in.
+    public func size() -> NSSize {
+        _NSTextLayout(self).size(proposed: _NSTextLayout.unconstrained)
+    }
 
-    /// Draws the string with its origin at `point` in the current graphics context.
-    public func draw(at point: NSPoint) { unimplemented() }
+    /// Draws the string, unwrapped, with the corner of its box at `point`:
+    /// the bottom-left corner, or the top-left in a flipped context.
+    public func draw(at point: NSPoint) {
+        guard let (recorder, isFlipped) = NSGraphicsContext._recording else { return }
+        let layout = _NSTextLayout(self)
+        let rect = NSRect(origin: point, size: layout.size(proposed: _NSTextLayout.unconstrained))
+        recorder.appendUpright(in: rect, contextIsFlipped: isFlipped, .text(layout.runs, options: layout.options, in: rect))
+    }
 
-    /// Draws the string, wrapped, inside `rect`.
-    public func draw(in rect: NSRect) { unimplemented() }
+    /// Draws the string, wrapped, inside `rect`, starting at its top.
+    public func draw(in rect: NSRect) {
+        guard let (recorder, isFlipped) = NSGraphicsContext._recording else { return }
+        let layout = _NSTextLayout(self)
+        recorder.appendUpright(in: rect, contextIsFlipped: isFlipped, .text(layout.runs, options: layout.options, in: rect))
+    }
 
-    public func draw(with rect: NSRect, options: NSStringDrawingOptions = [], context: NSStringDrawingContext? = nil) { unimplemented() }
+    /// Draws the string in a rectangle. With `.usesLineFragmentOrigin` the
+    /// rectangle's origin is the corner of the text's box and the text wraps
+    /// to its width, when that is not zero. Without it the origin is the
+    /// start of the baseline of a single line.
+    public func draw(with rect: NSRect, options: NSStringDrawingOptions = [], context: NSStringDrawingContext? = nil) {
+        guard let (recorder, isFlipped) = NSGraphicsContext._recording else { return }
+        var layout = _NSTextLayout(self)
+        if options.contains(.truncatesLastVisibleLine) { layout.options.truncation = .tail }
+        let bounds = _boundingRect(layout, with: rect.size, options: options)
+        // The box sits on the origin: above it in an unflipped context,
+        // below it in a flipped one. Without the line fragment origin the
+        // origin is the baseline, which is `-bounds.minY` above the bottom.
+        let box: NSRect
+        if options.contains(.usesLineFragmentOrigin) {
+            box = NSRect(x: rect.minX, y: rect.minY, width: rect.width > 0 ? rect.width : bounds.width, height: bounds.height)
+        } else if isFlipped {
+            box = NSRect(x: rect.minX, y: rect.minY - (bounds.height + bounds.minY), width: bounds.width, height: bounds.height)
+        } else {
+            box = NSRect(x: rect.minX, y: rect.minY + bounds.minY, width: bounds.width, height: bounds.height)
+        }
+        context?.totalBounds = bounds
+        recorder.appendUpright(in: box, contextIsFlipped: isFlipped, .text(layout.runs, options: layout.options, in: box))
+    }
 
+    /// The rectangle the string takes. With `.usesLineFragmentOrigin` it
+    /// wraps to the size's width, when that is not zero, and the rectangle's
+    /// origin is zero. Without it the string is one line and the origin is
+    /// relative to the baseline, so `minY` is the descent, negated.
     public func boundingRect(with size: NSSize, options: NSStringDrawingOptions = [], context: NSStringDrawingContext? = nil) -> NSRect {
-        unimplemented()
+        let bounds = _boundingRect(_NSTextLayout(self), with: size, options: options)
+        context?.totalBounds = bounds
+        return bounds
+    }
+
+    private func _boundingRect(_ layout: _NSTextLayout, with size: NSSize, options: NSStringDrawingOptions) -> NSRect {
+        guard options.contains(.usesLineFragmentOrigin) else {
+            let measured = layout.size(proposed: _NSTextLayout.unconstrained)
+            let font = (length > 0 ? attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil) ?? NSFont.systemFont(ofSize: 12)
+            return NSRect(x: 0, y: -CGFloat(font._platformMetrics.descent), width: measured.width, height: measured.height)
+        }
+        let proposed = CGSize(width: size.width > 0 ? size.width : .infinity, height: size.height > 0 ? size.height : .infinity)
+        return NSRect(origin: .zero, size: layout.size(proposed: proposed))
     }
 }
 

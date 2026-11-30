@@ -1,4 +1,5 @@
 import Foundation
+import WSUPlatform
 
 // Nodes for modifiers that register something for others to find: handlers
 // the platform layer calls (hover, submit, standard commands, opened URLs),
@@ -26,10 +27,24 @@ extension _TagModifier {
     @MainActor func _makeNode() -> _ViewNode { _TagNode<Tag>() }
 }
 
-/// The node of `help(_:)`: the tooltip the platform shows over the content.
+/// The node of `help(_:)`: the tooltip the platform shows over the content,
+/// set on a container around the content's elements. Apple documents that
+/// help text also configures the view's accessibility hint, so the
+/// container carries it as its hint. Empty help text shows no tooltip.
 @MainActor
-internal final class _HelpNode: _ModifierNode<_HelpModifier> {
+internal final class _HelpNode: _ModifierNode<_HelpModifier>, _EffectElementNode {
     var helpText: Text { modifier.text }
+    private var pushed: String?
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        let text = helpText._plainString
+        guard pushed != text else { return }
+        element.tooltip = text.isEmpty ? nil : text
+        var accessibility = element.accessibility
+        accessibility.hint = text.isEmpty ? nil : text
+        element.accessibility = accessibility
+        pushed = text
+    }
 }
 
 extension _HelpModifier {
@@ -38,13 +53,29 @@ extension _HelpModifier {
 
 // MARK: - Input handlers
 
-/// The node of `onHover(perform:)`. The platform layer calls `hoverChanged`
-/// when the pointer enters (true) or leaves (false) the content.
+/// The node of `onHover(perform:)`: a container around the content's
+/// elements that tracks the pointer and calls the action with true when the
+/// pointer enters it and false when it leaves. It has handlers for entering
+/// and leaving only, so presses, releases and moves are not its to handle
+/// and go on to the elements inside it and to its ancestors. The handlers
+/// call the node's current action.
 @MainActor
-internal final class _HoverNode: _ModifierNode<_HoverModifier> {
+internal final class _HoverNode: _ModifierNode<_HoverModifier>, _EffectElementNode {
     func hoverChanged(_ isInside: Bool) {
         modifier.action(isInside)
     }
+
+    func makeElement(_ platform: any PlatformServices) -> any PlatformElement {
+        let element = platform.makeContainer()
+        var input = InputHandlers()
+        input.pointerEntered = { [weak self] _ in self?.hoverChanged(true) }
+        input.pointerExited = { [weak self] _ in self?.hoverChanged(false) }
+        element.input = input
+        element.tracksPointer = true
+        return element
+    }
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {}
 }
 
 extension _HoverModifier {

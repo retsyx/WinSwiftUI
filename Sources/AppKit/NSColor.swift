@@ -1,4 +1,5 @@
 import ShimSupport
+import WSUPlatform
 
 /// A colour space: the meaning of a colour's component values.
 open class NSColorSpace: NSObject, @unchecked Sendable {
@@ -57,7 +58,32 @@ open class NSColorSpace: NSObject, @unchecked Sendable {
     }
 
     open var localizedName: String? { _identity.rawValue }
-    open var cgColorSpace: CGColorSpace? { unimplemented() }
+
+    /// The Core Graphics colour space with the same meaning.
+    open var cgColorSpace: CGColorSpace? {
+        switch _identity {
+        case .sRGB: return CGColorSpace(name: CGColorSpace.sRGB)
+        case .extendedSRGB: return CGColorSpace(name: CGColorSpace.extendedSRGB)
+        case .displayP3: return CGColorSpace(name: CGColorSpace.displayP3)
+        case .genericRGB: return CGColorSpace(name: "kCGColorSpaceGenericRGB")
+        case .deviceRGB: return CGColorSpaceCreateDeviceRGB()
+        case .adobeRGB1998: return CGColorSpace(name: CGColorSpace.adobeRGB1998)
+        case .genericGray: return CGColorSpace(name: "kCGColorSpaceGenericGray")
+        case .genericGamma22Gray: return CGColorSpace(name: CGColorSpace.genericGrayGamma2_2)
+        case .extendedGenericGamma22Gray: return CGColorSpace(name: CGColorSpace.extendedGray)
+        case .deviceGray: return CGColorSpaceCreateDeviceGray()
+        case .genericCMYK: return CGColorSpace(name: CGColorSpace.genericCMYK)
+        case .deviceCMYK: return CGColorSpaceCreateDeviceCMYK()
+        }
+    }
+
+    /// The colour space with the meaning of a Core Graphics one, if AppKit
+    /// has it.
+    static func _matching(_ space: CGColorSpace) -> NSColorSpace? {
+        let all: [NSColorSpace] = [.sRGB, .extendedSRGB, .displayP3, .genericRGB, .deviceRGB, .adobeRGB1998, .genericGray,
+                                   .genericGamma22Gray, .extendedGenericGamma22Gray, .deviceGray, .genericCMYK, .deviceCMYK]
+        return all.first { $0.cgColorSpace == space }
+    }
 
     open override func isEqual(_ object: Any?) -> Bool {
         (object as? NSColorSpace)?._identity == _identity
@@ -185,7 +211,17 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
         self.init(.pattern(image))
     }
 
-    public convenience init?(cgColor: CGColor) { unimplemented() }
+    /// A colour with a Core Graphics colour's components, or nil when its
+    /// colour space is one AppKit has no name for.
+    public convenience init?(cgColor: CGColor) {
+        guard let cgSpace = cgColor.colorSpace, let space = NSColorSpace._matching(cgSpace),
+              let values = cgColor.components, values.count == space.numberOfColorComponents + 1 else { return nil }
+        switch space.colorSpaceModel {
+        case .rgb: self.init(.rgb(space, values[0], values[1], values[2], values[3]))
+        case .gray: self.init(.gray(space, values[0], values[1]))
+        default: self.init(.components(space, values))
+        }
+    }
 
     private static func _rgb(hue: CGFloat, saturation: CGFloat, brightness: CGFloat) -> (CGFloat, CGFloat, CGFloat) {
         guard saturation != 0 else { return (brightness, brightness, brightness) }
@@ -382,40 +418,112 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
 
     // MARK: Deriving colours
 
-    /// The system colour's values for the current appearance.
-    private func _resolved() -> NSColor { unimplemented("resolving a system colour against the appearance") }
+    /// The system colour's values for the current appearance. The accent
+    /// colour is the platform's. The rest of the catalogue has no table yet.
+    private func _resolved() -> NSColor {
+        if case .catalog("controlAccentColor") = _storage {
+            let accent = _onMain { Platform.current.appearance.accent }
+            return NSColor(srgbRed: CGFloat(accent.red), green: CGFloat(accent.green), blue: CGFloat(accent.blue),
+                           alpha: CGFloat(accent.alpha))
+        }
+        unimplemented("resolving a system colour against the appearance")
+    }
 
-    /// The same colour in another colour space, or nil if it cannot be
-    /// converted.
-    ///
-    /// Only conversions that leave the component values unchanged are done
-    /// here: to the colour's own space, and between sRGB, extended sRGB and
-    /// device RGB, which macOS treats as sRGB. The others need colour
-    /// management.
-    open func usingColorSpace(_ space: NSColorSpace) -> NSColor? {
+    // Colour space conversion.
+    //
+    // There is no colour management here. Conversions use the sRGB
+    // mathematics, on these approximations:
+    //
+    // - Generic ("calibrated") RGB and device RGB are taken to be sRGB.
+    //   Device RGB is sRGB on macOS too; generic RGB is a slightly different
+    //   space there, with a gamma of 1.8.
+    // - The grey spaces are taken to have sRGB's transfer curve, so a grey
+    //   is the RGB colour with three equal components. Their real curve is a
+    //   gamma of 2.2, which sRGB's follows closely.
+    // - Display P3 is converted exactly: it has sRGB's transfer curve and
+    //   its own primaries.
+    // - Adobe RGB and the CMYK spaces are not converted.
+
+    private static let _sRGBLike: Set<NSColorSpace._Identity> = [.sRGB, .extendedSRGB, .deviceRGB, .genericRGB]
+    private static let _extendedSpaces: Set<NSColorSpace._Identity> = [.extendedSRGB, .extendedGenericGamma22Gray]
+
+    /// The colour as extended sRGB components, or nil when it has none
+    /// (a pattern, `NSColor()`).
+    var _extendedSRGB: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)? {
         switch _storage {
         case .pattern, .abstract:
             return nil
         case .catalog, .named:
-            return _resolved().usingColorSpace(space)
-        case .rgb(let current, let r, let g, let b, let a):
-            if current == space { return self }
-            let sRGBFamily: Set<NSColorSpace._Identity> = [.sRGB, .extendedSRGB, .deviceRGB]
-            guard sRGBFamily.contains(current._identity), sRGBFamily.contains(space._identity) else {
-                unimplemented("colour space conversion")
+            return _resolved()._extendedSRGB
+        case .gray(_, let white, let alpha):
+            return (white, white, white, alpha)
+        case .rgb(let space, let r, let g, let b, let a):
+            if NSColor._sRGBLike.contains(space._identity) { return (r, g, b, a) }
+            if space._identity == .displayP3 {
+                let (lr, lg, lb) = (NSColor._linear(r), NSColor._linear(g), NSColor._linear(b))
+                return (NSColor._encoded(1.2249401 * lr - 0.2249404 * lg),
+                        NSColor._encoded(-0.0420569 * lr + 1.0420571 * lg),
+                        NSColor._encoded(-0.0196376 * lr - 0.0786361 * lg + 1.0982735 * lb), a)
             }
-            if space._identity == .extendedSRGB || current._identity != .extendedSRGB {
-                return NSColor(.rgb(space, r, g, b, a))
+            unimplemented("conversion from the Adobe RGB colour space")
+        case .components:
+            unimplemented("conversion from a CMYK colour space")
+        }
+    }
+
+    /// sRGB's transfer curve and its inverse, continued through zero so that
+    /// extended-range components keep their sign.
+    private static func _linear(_ value: CGFloat) -> CGFloat {
+        let magnitude = Double(abs(value))
+        let linear = magnitude <= 0.04045 ? magnitude / 12.92 : pow((magnitude + 0.055) / 1.055, 2.4)
+        return CGFloat(value < 0 ? -linear : linear)
+    }
+
+    private static func _encoded(_ value: CGFloat) -> CGFloat {
+        let magnitude = Double(abs(value))
+        let encoded = magnitude <= 0.0031308 ? magnitude * 12.92 : 1.055 * pow(magnitude, 1 / 2.4) - 0.055
+        return CGFloat(value < 0 ? -encoded : encoded)
+    }
+
+    /// The colour as the platform takes colours: straight sRGB.
+    var _platformColor: PlatformColor {
+        guard let (r, g, b, a) = _extendedSRGB else { unimplemented("drawing with a pattern colour") }
+        return PlatformColor(red: Float(r), green: Float(g), blue: Float(b), alpha: Float(a))
+    }
+
+    /// The same colour in another colour space, or nil if it cannot be
+    /// converted. See the note above for what "the same colour" means
+    /// without colour management.
+    open func usingColorSpace(_ space: NSColorSpace) -> NSColor? {
+        switch _storage {
+        case .pattern, .abstract: return nil
+        case .rgb(let current, _, _, _, _), .gray(let current, _, _), .components(let current, _):
+            if current == space { return self }
+        case .catalog, .named: break
+        }
+        guard let (r, g, b, a) = _extendedSRGB else { return nil }
+        // Leaving the extended range clips to the unit range.
+        let keepsRange = NSColor._extendedSpaces.contains(space._identity)
+        func fit(_ value: CGFloat) -> CGFloat { keepsRange ? value : min(1, max(0, value)) }
+        switch space.colorSpaceModel {
+        case .rgb:
+            if NSColor._sRGBLike.contains(space._identity) { return NSColor(.rgb(space, fit(r), fit(g), fit(b), a)) }
+            if space._identity == .displayP3 {
+                let (lr, lg, lb) = (NSColor._linear(r), NSColor._linear(g), NSColor._linear(b))
+                return NSColor(.rgb(space,
+                                    fit(NSColor._encoded(0.8224621 * lr + 0.1775380 * lg)),
+                                    fit(NSColor._encoded(0.0331941 * lr + 0.9668058 * lg)),
+                                    fit(NSColor._encoded(0.0170827 * lr + 0.0723974 * lg + 0.9105199 * lb)), a))
             }
-            // Leaving the extended space clips to the unit range.
-            func clip(_ value: CGFloat) -> CGFloat { min(1, max(0, value)) }
-            return NSColor(.rgb(space, clip(r), clip(g), clip(b), a))
-        case .gray(let current, _, _):
-            if current == space { return self }
-            unimplemented("colour space conversion")
-        case .components(let current, _):
-            if current == space { return self }
-            unimplemented("colour space conversion")
+            unimplemented("conversion to the Adobe RGB colour space")
+        case .gray:
+            // One grey space to another keeps the white value.
+            if case .gray(_, let white, _) = _storage { return NSColor(.gray(space, fit(white), a)) }
+            // Luminance, computed in linear light with sRGB's weights.
+            let luminance = 0.2126 * NSColor._linear(r) + 0.7152 * NSColor._linear(g) + 0.0722 * NSColor._linear(b)
+            return NSColor(.gray(space, fit(NSColor._encoded(luminance)), a))
+        default:
+            unimplemented("conversion to a CMYK colour space")
         }
     }
 
@@ -440,8 +548,15 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
 
     /// A colour between this one and `color`: `fraction` 0 gives this colour
     /// and 1 gives `color`. Nil if either cannot be converted to RGB.
+    ///
+    /// Both colours are converted to RGB and their components, alpha among
+    /// them, are mixed in proportion. The result is in the generic
+    /// ("calibrated") RGB space, as AppKit's is.
     open func blended(withFraction fraction: CGFloat, of color: NSColor) -> NSColor? {
-        unimplemented()
+        guard let (r1, g1, b1, a1) = _extendedSRGB, let (r2, g2, b2, a2) = color._extendedSRGB else { return nil }
+        let t = min(1, max(0, fraction))
+        func mix(_ from: CGFloat, _ to: CGFloat) -> CGFloat { from + (to - from) * t }
+        return NSColor(.rgb(.genericRGB, mix(r1, r2), mix(g1, g2), mix(b1, b2), mix(a1, a2)))
     }
 
     open func highlight(withLevel val: CGFloat) -> NSColor? { blended(withFraction: val, of: .white) }
@@ -456,14 +571,50 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
         case rollover = 4
     }
 
-    open var cgColor: CGColor { unimplemented() }
+    /// The colour as a Core Graphics colour in the same colour space. A
+    /// system colour is resolved against the current appearance first.
+    open var cgColor: CGColor {
+        switch _storage {
+        case .rgb(let space, let r, let g, let b, let a):
+            return NSColor._cgColor(space, [r, g, b, a])
+        case .gray(let space, let white, let alpha):
+            return NSColor._cgColor(space, [white, alpha])
+        case .components(let space, let values):
+            return NSColor._cgColor(space, values)
+        case .catalog, .named:
+            return _resolved().cgColor
+        case .pattern, .abstract:
+            unimplemented("the Core Graphics colour of a pattern colour")
+        }
+    }
+
+    private static func _cgColor(_ space: NSColorSpace, _ components: [CGFloat]) -> CGColor {
+        guard let cgSpace = space.cgColorSpace, let color = CGColor(colorSpace: cgSpace, components: components) else {
+            unimplemented("a Core Graphics colour in this colour space")
+        }
+        return color
+    }
 
     // MARK: Drawing
+    //
+    // These set the colours of the current graphics context. With no
+    // context, or one that does not record, they do nothing, as on macOS.
 
     /// Makes this the fill and stroke colour of the current graphics context.
-    open func set() { unimplemented() }
-    open func setFill() { unimplemented() }
-    open func setStroke() { unimplemented() }
+    open func set() {
+        setFill()
+        setStroke()
+    }
+
+    open func setFill() {
+        guard let (recorder, _) = NSGraphicsContext._recording else { return }
+        recorder.state.fill = _platformColor
+    }
+
+    open func setStroke() {
+        guard let (recorder, _) = NSGraphicsContext._recording else { return }
+        recorder.state.stroke = _platformColor
+    }
 
     // MARK: Comparing
 

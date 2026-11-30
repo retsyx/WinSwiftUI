@@ -114,9 +114,13 @@ Element *drop_hit(Element *element, WSUPoint point, WSUSize root_size)
         size = {element->frame.width, element->frame.height};
     }
     if (!clip_contains(element, local)) return nullptr;
-    for (auto it = element->children.rbegin(); it != element->children.rend(); ++it)
-        if (Element *hit = drop_hit(*it, local, size)) return hit;
     const bool in_bounds = local.x >= 0 && local.y >= 0 && local.x < size.width && local.y < size.height;
+    // A scroll element shows its content only inside it, scrolled.
+    if (element->kind == WSUElementScroll && !in_bounds) return nullptr;
+    const WSUPoint shift = element_child_shift(element);
+    const WSUPoint inside{local.x + shift.x, local.y + shift.y};
+    for (auto it = element->children.rbegin(); it != element->children.rend(); ++it)
+        if (Element *hit = drop_hit(*it, inside, size)) return hit;
     return in_bounds && element->has_drop ? element : nullptr;
 }
 

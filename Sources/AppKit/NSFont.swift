@@ -131,11 +131,14 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
     open var fontName: String { unimplemented() }
     open var familyName: String? { unimplemented() }
     open var displayName: String? { unimplemented() }
-    open var ascender: CGFloat { unimplemented() }
-    open var descender: CGFloat { unimplemented() }
-    open var leading: CGFloat { unimplemented() }
-    open var capHeight: CGFloat { unimplemented() }
-    open var xHeight: CGFloat { unimplemented() }
+    // Metrics are the platform's for the face it resolves this font to.
+
+    open var ascender: CGFloat { CGFloat(_platformMetrics.ascent) }
+    /// The distance the font reaches below the baseline, as a negative number.
+    open var descender: CGFloat { -CGFloat(_platformMetrics.descent) }
+    open var leading: CGFloat { CGFloat(_platformMetrics.leading) }
+    open var capHeight: CGFloat { CGFloat(_platformMetrics.capHeight) }
+    open var xHeight: CGFloat { CGFloat(_platformMetrics.xHeight) }
     open var underlinePosition: CGFloat { unimplemented() }
     open var underlineThickness: CGFloat { unimplemented() }
     open var boundingRectForFont: NSRect { unimplemented() }

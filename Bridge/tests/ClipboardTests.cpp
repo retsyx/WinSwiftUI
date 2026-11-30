@@ -131,8 +131,8 @@ Task scenario_clipboard()
     const int32_t types = wsu_clipboard_type_count();
     std::string first = types > 0 && wsu_clipboard_type(0) ? wsu_clipboard_type(0) : "";
     std::string second = types > 1 && wsu_clipboard_type(1) ? wsu_clipboard_type(1) : "";
-    check(types == 2 && first == "public.utf8-plain-text" && second == "org.nspasteboard.TransientType",
-          "the types, in order and without repeats: %d (%s, %s)", types, first.c_str(), second.c_str());
+    check(types == 1 && first == "public.utf8-plain-text",
+          "the types, without repeats and without the transient marker: %d (%s)", types, first.c_str());
     check(wsu_clipboard_type(types) == nullptr && wsu_clipboard_type(-1) == nullptr, "a type past the end is NULL");
     bool present = true;
     auto absent = read_type("com.example.absent", &present);

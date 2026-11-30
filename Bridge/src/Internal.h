@@ -399,6 +399,8 @@ struct HostPanel : muxc::CanvasT<HostPanel, IElementHost>
     void set_cursor(HCURSOR cursor);
 };
 
+struct ControlState;
+
 struct Element : Object
 {
     static constexpr ObjectType object_type = ObjectType::Element;
@@ -495,6 +497,9 @@ struct Element : Object
     bool has_shadow = false;
     WSUShadow shadow{};
 
+    // Controls, fields and scroll elements (Controls.h).
+    std::shared_ptr<ControlState> control;
+
 };
 
 /// Puts the shadow layer into the parent, just below the element.
@@ -555,6 +560,31 @@ bool element_takes_pointer_input(Element const *element) noexcept;
 bool element_can_take_focus(Element const *element) noexcept;
 /// Delivers a key event to a window's preview hook; true when consumed.
 bool window_preview_key(Window *window, const WSUKeyEvent *event, bool is_down);
+// MARK: Controls, fields and scroll elements (Controls.cpp, Fields.cpp, Scroll.cpp)
+
+/// Makes the XAML control of a control, field or scroll element as its
+/// content; false for other kinds.
+bool control_create(Element *element);
+void control_frame_changed(Element *element);
+void control_enabled_changed(Element *element);
+void control_focusable_changed(Element *element);
+/// The panel an element's children's hosts go in: its host, or a scroll
+/// element's document.
+muxc::Panel element_children_panel(Element const *element) noexcept;
+/// How far a scroll element's children are scrolled (its offset); zero for
+/// other elements.
+WSUPoint element_child_shift(Element const *element) noexcept;
+/// Where WinUI's keyboard focus goes for the element: its control, or
+/// nullptr for its host.
+mux::Controls::Control control_focus_target(Element const *element) noexcept;
+/// A press a control handled itself was cancelled.
+void control_press_canceled(Element *element);
+/// A scroll element scrolls itself by a wheel or touchpad delta the
+/// elements inside it left unhandled; true when it moved.
+bool scroll_element_scroll_by(Element *element, WSUScrollEvent const &event);
+/// The bridge's handling of a wheel event over `window` (Input.cpp), for
+/// scroll elements to run before their viewer would scroll by itself.
+bool input_wheel_event(Window *window, muxi::PointerRoutedEventArgs const &args);
 
 /// A brush for `paint` over a frame of size `bounds`. XAML maps a shape's
 /// absolute brush coordinates from its geometry's top-left corner, `origin`.
