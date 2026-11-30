@@ -48,6 +48,26 @@ internal enum _GridCellUnsizedAxesKey: LayoutValueKey {
     static var defaultValue: Axis.Set { [] }
 }
 
+/// The module does not declare the public grid cell modifiers yet. Their
+/// bodies are these.
+nonisolated extension View {
+    internal func _gridCellColumns(_ count: Int) -> some View {
+        layoutValue(key: _GridCellColumnsKey.self, value: count)
+    }
+
+    internal func _gridCellAnchor(_ anchor: UnitPoint) -> some View {
+        layoutValue(key: _GridCellAnchorKey.self, value: anchor)
+    }
+
+    internal func _gridColumnAlignment(_ guide: HorizontalAlignment) -> some View {
+        layoutValue(key: _GridColumnAlignmentKey.self, value: guide)
+    }
+
+    internal func _gridCellUnsizedAxes(_ axes: Axis.Set) -> some View {
+        layoutValue(key: _GridCellUnsizedAxesKey.self, value: axes)
+    }
+}
+
 // MARK: - The layout
 
 /// Sizes and places the cells of a grid.

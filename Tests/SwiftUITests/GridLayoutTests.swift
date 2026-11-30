@@ -56,7 +56,7 @@ final class GridLayoutTests: XCTestCase {
 
         let unsized = layoutViewsHost(Grid(horizontalSpacing: 0, verticalSpacing: 0) {
             GridRow { Text("a"); Text("b") }
-            Divider().layoutValue(key: _GridCellUnsizedAxesKey.self, value: .horizontal)
+            Divider()._gridCellUnsizedAxes(.horizontal)
         })
         // Now the divider takes the width the texts make: 20. The grid is
         // 20 by 21, at (190, 139.5).
@@ -68,8 +68,8 @@ final class GridLayoutTests: XCTestCase {
     func testCellSpanningColumnsAndColumnAlignment() {
         let host = layoutViewsHost(Grid(horizontalSpacing: 0, verticalSpacing: 0) {
             GridRow { Text("aaaa"); Text("b"); Text("c") }
-            GridRow { Text("dd").layoutValue(key: _GridCellColumnsKey.self, value: 2); Text("e") }
-            GridRow { Text("f").layoutValue(key: _GridColumnAlignmentKey.self, value: .trailing); Text("g") }
+            GridRow { Text("dd")._gridCellColumns(2); Text("e") }
+            GridRow { Text("f")._gridColumnAlignment(.trailing); Text("g") }
         })
         // Columns 40, 10, 10: the grid is 60 by 60, at (170, 120).
         XCTAssertEqual(host.layoutFrame(ofText: "aaaa"), layoutRect(170, 120, 40, 20))
@@ -86,7 +86,7 @@ final class GridLayoutTests: XCTestCase {
 
     func testCellAnchorAndRowAlignment() {
         let host = layoutViewsHost(Grid(horizontalSpacing: 0, verticalSpacing: 0) {
-            GridRow { Color.red.frame(width: 40, height: 40); Text("g").layoutValue(key: _GridCellAnchorKey.self, value: .bottomTrailing) }
+            GridRow { Color.red.frame(width: 40, height: 40); Text("g")._gridCellAnchor(.bottomTrailing) }
             GridRow(alignment: .bottom) { Color.blue.frame(width: 10, height: 30); Text("iiii") }
         })
         // Columns 40 and 40, rows 40 and 30: the grid is 80 by 70, at (160, 115).
