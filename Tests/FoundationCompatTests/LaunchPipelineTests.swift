@@ -247,6 +247,30 @@ final class LaunchPipelineTests: XCTestCase {
         XCTAssertEqual(ProcessLaunch.environmentBlock([:]), [0, 0])
     }
 
+    // MARK: Zeros
+
+    func testAStringEndsAtItsFirstZeroAsACStringDoes() {
+        XCTAssertEqual(ProcessLaunch.cString("plain"), "plain")
+        XCTAssertEqual(ProcessLaunch.cString("before\0after"), "before")
+        XCTAssertEqual(ProcessLaunch.cString("\0all of it"), "")
+        XCTAssertEqual(ProcessLaunch.cString("two\0zeros\0here"), "two")
+    }
+
+    func testAZeroInAnArgumentCannotChangeTheArgumentsAfterIt() {
+        let line = ProcessLaunch.commandLine(program: "C:\\p.exe", arguments: ["one\0--injected", "two words\0\" --more", "three"])
+        XCTAssertEqual(line, "C:\\p.exe one \"two words\" three")
+        XCTAssertFalse(line.utf16.contains(0))
+    }
+
+    func testAZeroInAnEnvironmentValueCannotAddAVariable() {
+        let block = ProcessLaunch.environmentBlock(["A": "1\0INJECTED=yes", "B\0=x": "2", "C": "\0", "\0D": "4", "B": "kept"])
+        // One zero ends each entry, one more ends the block, and there are no others.
+        XCTAssertEqual(String(decoding: block, as: UTF16.self), "A=1\0B=kept\0C=\0\0")
+        let entries = block.split(separator: 0, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF16.self) }
+        XCTAssertEqual(entries, ["A=1", "B=kept", "C="])
+        XCTAssertEqual(ProcessLaunch.cStrings(["NAME\0tail": "value\0tail"]), ["NAME": "value"])
+    }
+
     // MARK: What the app is shown
 
     func testThePresentedEnvironmentHasAPOSIXPath() throws {

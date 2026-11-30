@@ -50,6 +50,11 @@ internal final class SecurityIdentifier {
 
     /// Every packaged application: what most of Windows itself is readable to.
     static let allApplicationPackages = SecurityIdentifier(authority: 15, subAuthorities: [2, 1])
+
+    /// The packages that have opted out of the above: the one group a
+    /// less-privileged AppContainer belongs to. Windows grants it what a
+    /// process cannot run without, such as the system directory.
+    static let allRestrictedApplicationPackages = SecurityIdentifier(authority: 15, subAuthorities: [2, 2])
 }
 
 /// Access control lists, as far as the sandbox needs to read and change them.
@@ -294,9 +299,30 @@ internal enum Sandbox {
         nameLock.unlock()
     }
 
-    /// The AppContainer profile's name: one per app, after its bundle
-    /// identifier, so that grants do not pile up under a new name at every
-    /// launch. Tests set a name of their own and delete the profile after.
+    private static var plainForComparison = false
+
+    /// Whether launches use a plain AppContainer, which entries naming ALL
+    /// APPLICATION PACKAGES let in, instead of a less-privileged one.
+    ///
+    /// Nothing in the launcher sets this, and nothing falls back to it. It
+    /// exists for tests, which show what the less-privileged AppContainer
+    /// closes by comparing the two.
+    static var usesPlainAppContainerForComparison: Bool {
+        get {
+            nameLock.lock()
+            defer { nameLock.unlock() }
+            return plainForComparison
+        }
+        set {
+            nameLock.lock()
+            plainForComparison = newValue
+            nameLock.unlock()
+        }
+    }
+
+    /// The AppContainer's name: one per app, after its bundle identifier,
+    /// so that grants do not pile up under a new name at every launch.
+    /// Tests set a name of their own.
     static var identityName: String {
         get {
             nameLock.lock()
@@ -317,33 +343,55 @@ internal enum Sandbox {
         }
     }
 
-    /// Makes the AppContainer profile if it does not exist yet, and returns
-    /// its identity.
+    /// The identity of the AppContainer with a name. It is worked out from
+    /// the name, and no AppContainer profile is made for it.
+    ///
+    /// A profile would give the child folders of its own under
+    /// `%LOCALAPPDATA%\Packages` and a registry key, all writable to it and
+    /// all outliving it: somewhere to leave things for the next launch,
+    /// which the Mac's sandbox does not have. A profile of that name left by
+    /// an earlier version of this code is deleted, folders and all, and the
+    /// launch fails if it cannot be.
     static func identity(named name: String) throws -> SecurityIdentifier {
         guard let functions else {
             throw LaunchFailure(code: WSUDarwin.ENOTSUP, message: "The sandbox cannot be made: this Windows has no AppContainers (userenv.dll lacks the profile functions)")
         }
+        try removeProfile(named: name)
         var identifier: UnsafeMutableRawPointer?
-        var result = name.withCString(encodedAs: UTF16.self) { wide in
-            functions.create(wide, wide, wide, nil, 0, &identifier)
-        }
-        // 0x800700B7: the profile exists already, which is the usual case.
-        if UInt32(bitPattern: result) == 0x8007_00B7 {
-            result = name.withCString(encodedAs: UTF16.self) { functions.derive($0, &identifier) }
-        }
+        let result = name.withCString(encodedAs: UTF16.self) { functions.derive($0, &identifier) }
         guard result >= 0, let identifier, let copy = SecurityIdentifier(copying: identifier) else {
             throw LaunchFailure(
                 code: WSUDarwin.EPERM,
-                message: "The sandbox cannot be made: creating the AppContainer profile \(name) failed (HRESULT 0x\(String(UInt32(bitPattern: result), radix: 16)))")
+                message: "The sandbox cannot be made: the AppContainer \(name) has no identity (HRESULT 0x\(String(UInt32(bitPattern: result), radix: 16)))")
         }
         FreeSid(identifier)
         return copy
     }
 
-    /// Deletes an AppContainer profile. For tests, which make their own.
-    static func deleteIdentity(named name: String) {
-        guard let functions else { return }
+    /// Where an AppContainer profile of a name keeps its folders.
+    static func profileFolder(named name: String) -> URL? {
+        var path: UnsafeMutablePointer<UInt16>?
+        // FOLDERID_LocalAppData, asked of the system and not of the
+        // environment, which the app or a test runner may have changed.
+        var local = GUID(Data1: 0xF1B3_2785, Data2: 0x6FBA, Data3: 0x4FCF, Data4: (0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91))
+        guard SHGetKnownFolderPath(&local, 0, nil, &path) >= 0, let path else { return nil }
+        defer { CoTaskMemFree(path) }
+        return URL(fileURLWithPath: String(decodingCString: path, as: UTF16.self))
+            .appendingPathComponent("Packages").appendingPathComponent(name)
+    }
+
+    /// Deletes the AppContainer profile of a name, if there is one, and
+    /// makes sure its folders are gone.
+    static func removeProfile(named name: String) throws {
+        guard let functions, let folder = profileFolder(named: name) else { return }
         _ = name.withCString(encodedAs: UTF16.self) { functions.delete($0) }
+        if FileManager.default.fileExists(atPath: folder.path) { try? FileManager.default.removeItem(at: folder) }
+        guard !FileManager.default.fileExists(atPath: folder.path) else {
+            throw LaunchFailure(
+                code: WSUDarwin.EPERM,
+                message: "The sandbox cannot be made: \(folder.path) exists and could not be removed. A sandboxed process could keep files there from one launch to the next. Nothing was started.",
+                path: folder.path)
+        }
     }
 
     // MARK: One launch
@@ -435,6 +483,15 @@ internal enum Sandbox {
         let policy: SandboxPolicy
         /// The app's AppContainer.
         let container: SecurityIdentifier
+        /// Whether the child is a less-privileged AppContainer, as every
+        /// launch is outside the tests' comparison.
+        let lessPrivileged: Bool
+        /// The groups whose entries let the child in besides its own.
+        private var groups: [SecurityIdentifier] {
+            lessPrivileged
+                ? [SecurityIdentifier.allRestrictedApplicationPackages]
+                : [SecurityIdentifier.allApplicationPackages, SecurityIdentifier.allRestrictedApplicationPackages]
+        }
         /// A capability made for this launch and held by no other process,
         /// ever. What only this launch may reach is granted to it, so an
         /// entry that outlives the launch, because the app was killed
@@ -450,6 +507,7 @@ internal enum Sandbox {
         init(policy: SandboxPolicy, identityName: String = Sandbox.identityName) throws {
             self.policy = policy
             container = try Sandbox.identity(named: identityName)
+            lessPrivileged = !Sandbox.usesPlainAppContainerForComparison
             var generator = SystemRandomNumberGenerator()
             let random = (0..<6).map { _ in UInt32.random(in: 0...UInt32.max, using: &generator) }
             self.random = random
@@ -525,7 +583,7 @@ internal enum Sandbox {
                     throw failure(location, "its access control list cannot be read", code)
                 }
                 let reachable = AccessList.allows(
-                    handle, mask: AccessList.read, toAnyOf: [container, SecurityIdentifier.allApplicationPackages])
+                    handle, mask: AccessList.read, toAnyOf: [container] + groups)
                 CloseHandle(handle)
                 if reachable { continue }
                 guard let writer = AccessList.open(location.path) else {

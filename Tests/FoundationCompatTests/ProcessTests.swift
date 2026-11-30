@@ -45,6 +45,20 @@ final class ProcessTests: XCTestCase {
         XCTAssertEqual(process.terminationReason, .exit)
     }
 
+    func testZerosEndArgumentsAndEnvironmentEntriesAsOnAMac() throws {
+        let (report, process) = try Probe.run(probe, ["first\0--exit=9", "second", "\0", "last"]) {
+            $0.environment = ["SAFE": "value\0INJECTED=yes", "NAME\0X": "kept", "PATH": "/usr/bin:/bin"]
+        }
+        // An argument is cut at its zero; the arguments after it are all there.
+        XCTAssertEqual(Array(report.arguments.dropFirst()), ["first", "second", "", "last"])
+        XCTAssertEqual(process.terminationStatus, 0, "the text after a zero was taken for an argument")
+        // A value is cut at its zero, and what followed did not become a variable.
+        XCTAssertEqual(report.environment["SAFE"], "value")
+        XCTAssertNil(report.environment["INJECTED"])
+        XCTAssertEqual(report.environment["NAME"], "kept")
+        XCTAssertTrue(report.finished)
+    }
+
     func testWithoutAnEnvironmentTheChildHasTheParents() throws {
         let (report, _) = try Probe.run(probe, [])
         XCTAssertEqual(report.environment["USERNAME"], ProcessInfo.processInfo.environment["USERNAME"])

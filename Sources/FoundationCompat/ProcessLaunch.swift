@@ -312,6 +312,33 @@ internal enum ProcessLaunch {
 
     // MARK: Step 5, the command line
 
+    /// A string as the C string a Mac would pass it as: what comes before
+    /// its first zero.
+    ///
+    /// A Swift string can hold a zero. On a Mac, arguments and environment
+    /// entries reach the child as C strings and end there. Here the command
+    /// line and the environment block are each one buffer in which a zero
+    /// has a meaning of its own: in the command line it would cut off every
+    /// later argument, and in the block it would end one entry and begin
+    /// another, so that a value could add a variable. Every argument,
+    /// environment name and value, and path goes through this one function
+    /// before it is used for anything.
+    static func cString(_ text: String) -> String {
+        guard let zero = text.utf8.firstIndex(of: 0) else { return text }
+        return String(text[..<zero])
+    }
+
+    /// An environment with every name and value cut at its first zero. Of
+    /// two names that are then the same, the one that sorts first stays.
+    static func cStrings(_ environment: [String: String]) -> [String: String] {
+        var result: [String: String] = [:]
+        for (name, value) in environment.sorted(by: { $0.key < $1.key }) {
+            let name = cString(name)
+            if result[name] == nil { result[name] = cString(value) }
+        }
+        return result
+    }
+
     /// One argument, quoted so that the C runtime's parser gives it back unchanged.
     static func quoted(_ argument: String) -> String {
         guard argument.isEmpty || argument.contains(where: { $0 == " " || $0 == "\t" || $0 == "\"" || $0 == "\n" }) else {
@@ -334,7 +361,7 @@ internal enum ProcessLaunch {
     }
 
     static func commandLine(program: String, arguments: [String]) -> String {
-        ([program] + arguments).map(quoted).joined(separator: " ")
+        ([program] + arguments).map { quoted(cString($0)) }.joined(separator: " ")
     }
 
     /// An environment block for `CreateProcessW`: `NAME=value` entries, each
@@ -342,7 +369,7 @@ internal enum ProcessLaunch {
     static func environmentBlock(_ environment: [String: String]) -> [UInt16] {
         var seen = Set<String>()
         var block: [UInt16] = []
-        for (name, value) in environment.sorted(by: { $0.key.uppercased() < $1.key.uppercased() }) {
+        for (name, value) in cStrings(environment).sorted(by: { $0.key.uppercased() < $1.key.uppercased() }) {
             guard !name.isEmpty, !name.contains("="), seen.insert(name.uppercased()).inserted else { continue }
             block += Array("\(name)=\(value)".utf16) + [0]
         }

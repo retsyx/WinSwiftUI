@@ -21,6 +21,10 @@
 //
 //   --read=<path>      open a file or pipe and read up to 4096 bytes
 //   --read-next <path> the same, with the path as an argument of its own
+//   --reg-write=<key>  set a value under a key of the current user's registry
+//   --reg-read=<key>   read that value back
+//
+// %NAME% in an operation is replaced by the probe's own environment variable.
 //   --write=<path>     create a file and write to it
 //   --list=<path>      list a directory
 //   --connect=<port>   open a TCP connection to 127.0.0.1:<port>
@@ -269,6 +273,27 @@ static void do_spawn(const wchar_t *command) {
     free(line);
 }
 
+// Writes, or reads back, a value under a key of the current user's registry.
+static void do_registry(const wchar_t *subkey, BOOL write) {
+    HKEY key;
+    LSTATUS status;
+    if (write) {
+        status = RegCreateKeyExW(HKEY_CURRENT_USER, subkey, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL);
+        if (status == ERROR_SUCCESS) {
+            status = RegSetValueExW(key, L"left", 0, REG_SZ, (const BYTE *)L"by the probe", 26);
+            RegCloseKey(key);
+        }
+    } else {
+        status = RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_QUERY_VALUE, &key);
+        if (status == ERROR_SUCCESS) {
+            status = RegQueryValueExW(key, L"left", NULL, NULL, NULL, NULL);
+            RegCloseKey(key);
+        }
+    }
+    result(write ? "reg-write" : "reg-read", subkey, (DWORD)status);
+    put_text("\n");
+}
+
 static void do_stdin(void) {
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     char buffer[4096];
@@ -313,8 +338,17 @@ int main(void) {
 
     int code = 0;
     for (int index = 1; index < count; index++) {
+        // %NAME% in an operation stands for the child's own variable, so
+        // that a test can aim at what the child was given as TEMP, say.
+        static wchar_t expanded[4096];
         const wchar_t *argument = arguments[index];
-        if (wcsncmp(argument, L"--read=", 7) == 0) do_read(argument + 7);
+        if (wcschr(argument, L'%')) {
+            DWORD length = ExpandEnvironmentStringsW(argument, expanded, 4096);
+            if (length > 0 && length <= 4096) argument = expanded;
+        }
+        if (wcsncmp(argument, L"--reg-write=", 12) == 0) do_registry(argument + 12, TRUE);
+        else if (wcsncmp(argument, L"--reg-read=", 11) == 0) do_registry(argument + 11, FALSE);
+        else if (wcsncmp(argument, L"--read=", 7) == 0) do_read(argument + 7);
         else if (wcscmp(argument, L"--read-next") == 0 && index + 1 < count) do_read(arguments[++index]);
         else if (wcsncmp(argument, L"--write=", 8) == 0) do_write(argument + 8);
         else if (wcsncmp(argument, L"--list=", 7) == 0) do_list(argument + 7);

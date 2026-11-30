@@ -106,8 +106,11 @@ open class Process: NSObject, @unchecked Sendable {
         guard let executableURL else { throw LaunchFailure(code: WSUDarwin.ENOENT, message: "No executable was set") }
         let parent = ProcessInfo.processInfo.environment
         let system = ProcessLaunch.systemDirectory(parent)
-        var written = executableURL.path
-        var arguments = self.arguments ?? []
+        // Arguments, environment and paths mean what they would as C
+        // strings: each ends at its first zero. See `ProcessLaunch.cString`.
+        var written = ProcessLaunch.cString(executableURL.path)
+        var arguments = (self.arguments ?? []).map(ProcessLaunch.cString)
+        let explicitEnvironment = self.environment.map(ProcessLaunch.cStrings)
 
         // Step 1: `sandbox-exec` is not a program but the switch into
         // sandbox mode. The command is among its arguments.
@@ -124,7 +127,7 @@ open class Process: NSObject, @unchecked Sendable {
         // Step 4 comes before step 2 here only because a script's
         // `#!/usr/bin/env name` is looked up in the child's `PATH`.
         let environment = ProcessLaunch.childEnvironment(
-            explicit: self.environment, parent: parent, systemDirectory: system, sandboxed: policy != nil)
+            explicit: explicitEnvironment, parent: parent, systemDirectory: system, sandboxed: policy != nil)
         let configured = parent.first { $0.key.caseInsensitiveCompare(ProcessLaunch.configurationVariable) == .orderedSame }?.value
         let context = ProcessLaunch.Context(
             systemDirectory: system,
@@ -158,7 +161,7 @@ open class Process: NSObject, @unchecked Sendable {
         let replaced = ProcessLaunch.replacingFIFOs(in: arguments)
         let commandLine = ProcessLaunch.commandLine(
             program: resolution.program, arguments: resolution.leadingArguments + replaced.arguments)
-        let directory = currentDirectoryURL.map { _wsuWindowsPath($0.path).replacingOccurrences(of: "/", with: "\\") }
+        let directory = currentDirectoryURL.map { _wsuWindowsPath(ProcessLaunch.cString($0.path)).replacingOccurrences(of: "/", with: "\\") }
 
         // Step 5.
         let session = try policy.map { try Sandbox.Session(policy: $0) }
@@ -290,8 +293,20 @@ open class Process: NSObject, @unchecked Sendable {
         let childPolicy = UnsafeMutablePointer<DWORD>.allocate(capacity: 1)
         defer { childPolicy.deallocate() }
         childPolicy.initialize(to: 1)  // PROCESS_CREATION_CHILD_PROCESS_RESTRICTED
+        // A less-privileged AppContainer: entries that name ALL APPLICATION
+        // PACKAGES, which much of a machine grants, do not let it in.
+        let packagesPolicy = UnsafeMutablePointer<DWORD>.allocate(capacity: 1)
+        defer { packagesPolicy.deallocate() }
+        packagesPolicy.initialize(to: 1)  // PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT
+        // The job the process is born in. Putting it in the job after
+        // creating it suspended would leave, if the app were killed between
+        // the two calls, a suspended process outside any job for ever.
+        let jobList = UnsafeMutablePointer<HANDLE?>.allocate(capacity: 1)
+        defer { jobList.deallocate() }
+        jobList.initialize(to: session?.job)
 
-        let attributeCount: DWORD = session == nil ? 1 : 3
+        let lessPrivileged = session?.lessPrivileged ?? false
+        let attributeCount: DWORD = session == nil ? 1 : (lessPrivileged ? 5 : 4)
         var size: SIZE_T = 0
         InitializeProcThreadAttributeList(nil, attributeCount, 0, &size)
         let storage = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 16)
@@ -317,6 +332,19 @@ open class Process: NSObject, @unchecked Sendable {
             else {
                 throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the ban on child processes was refused (Windows error \(GetLastError())). Nothing was started.")
             }
+            // PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY: Windows 10 version 1607 and later.
+            if lessPrivileged {
+                guard UpdateProcThreadAttribute(attributes, 0, 0x0002_000F, packagesPolicy, SIZE_T(MemoryLayout<DWORD>.size), nil, nil)
+                else {
+                    throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: this Windows has no less-privileged AppContainer (Windows error \(GetLastError())); it needs Windows 10 version 1607 or later. Nothing was started.")
+                }
+            }
+            // PROC_THREAD_ATTRIBUTE_JOB_LIST: Windows 10 and later.
+            guard session?.job != nil,
+                  UpdateProcThreadAttribute(attributes, 0, 0x0002_000D, jobList, SIZE_T(MemoryLayout<HANDLE?>.size), nil, nil)
+            else {
+                throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the process cannot be created inside its job (Windows error \(GetLastError())); that needs Windows 10 or later. Nothing was started.")
+            }
         }
 
         var startup = STARTUPINFOEXW()
@@ -330,9 +358,11 @@ open class Process: NSObject, @unchecked Sendable {
         // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT.
         var flags: DWORD = 0x0008_0000 | 0x0000_0400
         if session != nil {
-            // Suspended until it is in its job. Detached: a console would be
-            // a second process in a job that allows one.
-            flags |= 0x0000_0004 | 0x0000_0008
+            // DETACHED_PROCESS: a console would be a second process in a job
+            // that allows one. It is not started suspended: it is in its job
+            // from the first instruction, and nothing else needs to be done
+            // to it before it runs.
+            flags |= 0x0000_0008
         } else if GetConsoleWindow() == nil {
             flags |= 0x0800_0000  // CREATE_NO_WINDOW: a windowed app's tools show no console.
         }
@@ -370,16 +400,18 @@ open class Process: NSObject, @unchecked Sendable {
         }
 
         if let session {
-            guard let job = session.job, AssignProcessToJobObject(job, information.hProcess) else {
+            // The process was asked to be born in the job. That it was is
+            // checked, not taken on trust; a process that is not is ended.
+            var isInJob: WindowsBool = false
+            guard let job = session.job, IsProcessInJob(information.hProcess, job, &isInJob), isInJob.boolValue else {
                 let code = GetLastError()
                 TerminateProcess(information.hProcess, 1)
                 CloseHandle(information.hThread)
                 CloseHandle(information.hProcess)
                 throw LaunchFailure(
                     code: WSUDarwin.EPERM,
-                    message: "The sandbox cannot be made: the process could not be put in its job (Windows error \(code)). Nothing was started.")
+                    message: "The sandbox cannot be made: the process was not created inside its job (Windows error \(code)). It was ended.")
             }
-            ResumeThread(information.hThread)
         }
         CloseHandle(information.hThread)
         return information

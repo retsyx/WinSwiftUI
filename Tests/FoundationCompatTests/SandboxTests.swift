@@ -11,7 +11,7 @@ import XCTest
 /// operation, unsandboxed, succeeds, so the denial is the sandbox's doing.
 ///
 /// Access control lists are changed only inside a folder the test makes, and
-/// the AppContainer profile is one the test names and deletes.
+/// the AppContainer has a name of the test's own, for which nothing is made.
 final class SandboxTests: XCTestCase {
     private var root: URL!
     private var runtime: URL!
@@ -59,7 +59,8 @@ final class SandboxTests: XCTestCase {
     override func tearDown() {
         Sandbox.setJournalFolder(nil)
         if let root { try? FileManager.default.removeItem(at: root) }
-        if !identity.isEmpty { Sandbox.deleteIdentity(named: identity) }
+        Sandbox.usesPlainAppContainerForComparison = false
+        if !identity.isEmpty { try? Sandbox.removeProfile(named: identity) }
     }
 
     private func sandboxArguments(_ operations: [String], profile: String? = nil, command: String? = nil) -> [String] {
@@ -132,14 +133,82 @@ final class SandboxTests: XCTestCase {
         // What the app set arrives as it was set.
         XCTAssertEqual(report.environment["TMPDIR"], writable.appendingPathComponent("tmp").path)
         XCTAssertEqual(report.environment["PATH"]?.lowercased(), ProcessLaunch.systemDirectory(ProcessInfo.processInfo.environment).lowercased())
-        // Windows gives a process in an AppContainer that container's own
-        // folder as LOCALAPPDATA, with TEMP and TMP inside it, whatever the
-        // environment it was created with says.
-        let container = "\\packages\\\(identity.lowercased())\\ac"
-        XCTAssertTrue(report.environment["LOCALAPPDATA"]?.lowercased().hasSuffix(container) == true, report.environment["LOCALAPPDATA"] ?? "")
-        XCTAssertTrue(report.environment["TEMP"]?.lowercased().hasSuffix(container + "\\temp") == true, report.environment["TEMP"] ?? "")
+        XCTFail("MEASURE LOCALAPPDATA=\(report.environment["LOCALAPPDATA"] ?? "-") TEMP=\(report.environment["TEMP"] ?? "-") TMP=\(report.environment["TMP"] ?? "-") profile exists=\(FileManager.default.fileExists(atPath: Sandbox.profileFolder(named: identity)?.path ?? "?"))")
         XCTAssertEqual(report.workingDirectory?.lowercased(), Probe.windows(writable).lowercased())
         XCTAssertNil(report.environment["WSU_VIRTUAL_EXECUTABLES"])
+    }
+
+    // MARK: A less-privileged AppContainer
+
+    func testEntriesForAllApplicationPackagesDoNotLetTheChildIn() throws {
+        // A folder of the user's that lets every packaged application do
+        // anything, as the temporary folder of the machine this was written
+        // on does. The profile does not name it.
+        let open = root.appendingPathComponent("open-to-packages")
+        try FileManager.default._wsuCreateDirectory(at: open, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let handle = try XCTUnwrap(AccessList.open(Probe.windows(open)))
+        XCTAssertEqual(AccessList.edit(
+            handle, removing: { _ in false }, adding: (SecurityIdentifier.allApplicationPackages, 0x001F_01FF, AccessList.subtree)), 0)
+        CloseHandle(handle)
+        try Data("not the worker's".utf8).write(to: open.appendingPathComponent("file.txt"))
+        let temporary = Probe.windows(FileManager.default.temporaryDirectory)
+        let operations = ["--read=\(path(open, "file.txt"))", "--write=\(path(open, "new.txt"))", "--list=\(Probe.windows(open))", "--list=\(temporary)"]
+
+        let (report, _) = try sandboxed(operations)
+        XCTAssertEqual(report.inAppContainer, true)
+        XCTAssertEqual(report.outcome("read", "open-to-packages\\file.txt"), "error 5")
+        XCTAssertEqual(report.outcome("write", "open-to-packages\\new.txt"), "error 5")
+        XCTAssertEqual(report.outcome("list", "\\open-to-packages"), "error 5")
+        XCTAssertEqual(report.outcome("list", temporary), "error 5", "the user's temporary folder")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: open.appendingPathComponent("new.txt").path))
+
+        // The comparison: a plain AppContainer, which the launcher never
+        // chooses, is let in by exactly those entries.
+        Sandbox.usesPlainAppContainerForComparison = true
+        defer { Sandbox.usesPlainAppContainerForComparison = false }
+        let (plain, _) = try sandboxed(operations)
+        XCTAssertEqual(plain.inAppContainer, true)
+        XCTAssertEqual(plain.outcome("read", "open-to-packages\\file.txt"), "ok")
+        XCTAssertEqual(plain.outcome("write", "open-to-packages\\new.txt"), "ok")
+        XCTAssertEqual(plain.outcome("list", "\\open-to-packages"), "ok")
+    }
+
+    // MARK: Nothing persists outside the output folder
+
+    func testNothingTheChildLeavesIsThereForTheNextLaunch() throws {
+        let name = "left-\(UUID().uuidString.prefix(8)).txt"
+        let profile = try XCTUnwrap(Sandbox.profileFolder(named: identity))
+        let folders = ["%LOCALAPPDATA%", "%TEMP%", "%TMP%", Probe.windows(profile), path(profile, "AC"), path(profile, "AC\\Temp")]
+        // The container's own registry key, where a profile has one, and a key of the user's.
+        let keys = [
+            "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Storage\\\(identity.lowercased())\\\(name)",
+            "Software\\WSUProbe-\(name)",
+        ]
+        let first = try sandboxed(
+            folders.map { "--write=\($0)\\\(name)" } + keys.map { "--reg-write=\($0)" } + ["--write=\(path(writable, "tmp\\kept.txt"))"]).report
+        let second = try sandboxed(folders.map { "--read=\($0)\\\(name)" } + keys.map { "--reg-read=\($0)" }).report
+        XCTAssertTrue(first.finished && second.finished)
+        XCTFail("MEASURE first: \(first.results.map { "\($0.argument.suffix(60)) \($0.outcome)" }) second: \(second.results.map { $0.outcome })")
+
+        // The second launch finds nothing the first tried to leave.
+        XCTAssertEqual(second.results.count, folders.count + keys.count)
+        for result in second.results {
+            XCTAssertTrue(result.outcome.hasPrefix("error"), "\(result.operation) \(result.argument) found what an earlier launch left: \(result.outcome)")
+        }
+        // Because the first had nowhere to leave it: no folder of its own, and no registry key.
+        for result in first.results where !result.argument.lowercased().hasSuffix("tmp\\kept.txt") {
+            XCTAssertTrue(result.outcome.hasPrefix("error"), "\(result.operation) \(result.argument): \(result.outcome)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profile.path), "the launch made the AppContainer folders of its own")
+        for key in keys {
+            var opened: HKEY?
+            // HKEY_CURRENT_USER and KEY_READ, which do not import as constants.
+            let currentUser = HKEY(bitPattern: UInt(bitPattern: Int(Int32(bitPattern: 0x8000_0001))))
+            XCTAssertNotEqual(key.withCString(encodedAs: UTF16.self) { RegOpenKeyExW(currentUser, $0, 0, 0x0002_0019, &opened) }, ERROR_SUCCESS, key)
+            if let opened { RegCloseKey(opened) }
+        }
+        // A worker that honours TMPDIR has its temporary folder, in the output folder.
+        XCTAssertEqual(first.outcome("write", "out\\tmp\\kept.txt"), "ok")
     }
 
     // MARK: No network
