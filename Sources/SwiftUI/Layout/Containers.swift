@@ -123,11 +123,12 @@ public struct GridLayout: Layout, Sendable {
     }
 
     public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        unimplemented()
+        let engine = _GridEngine(self)
+        return engine.solve(proposal, engine.structure(of: subviews)).size
     }
 
     public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        unimplemented()
+        _GridEngine(self).place(in: bounds, subviews)
     }
 }
 
