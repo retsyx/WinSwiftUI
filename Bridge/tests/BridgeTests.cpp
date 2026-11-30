@@ -1840,141 +1840,6 @@ void check_exports()
     check(declared > 150 && missing == 0, "all %d functions in the header are exported (%d missing)", declared, missing);
 }
 
-Task scenario_probe()
-{
-    // Not part of the suite: questions about WinUI, answered by running.
-    {
-        WSUWindow shown = wsu_window_create(WSUWindowStyleTitled, nullptr);
-        wsu_window_set_title(shown, "WSU shadow probe");
-        wsu_window_set_content_size(shown, {120, 80});
-        WSUElement root = wsu_window_root(shown);
-        wsu_element_set_background(root, white);
-        WSUElement disc = wsu_element_create(WSUElementShape);
-        wsu_element_set_frame(disc, {20, 20, 30, 30});
-        WSUPath circle = wsu_path_create();
-        wsu_path_add_ellipse(circle, {0, 0, 30, 30});
-        WSUPaint fill = solid(red);
-        wsu_shape_set(disc, circle, &fill, false, nullptr, nullptr);
-        WSUShadow shadow{{0, 0, 0, 0.8f}, 2, {10, 10}};
-        wsu_element_set_shadow(disc, &shadow);
-        wsu_element_insert_child(root, disc, -1);
-        wsu_window_show(shown, false);
-        co_await Delay{500};
-        Pixels p = co_await Render{root, 120};
-        log("  shape shadow in a shown window: %s\n", describe(p.at(45, 55)).c_str());
-        HWND hwnd = FindWindowW(nullptr, L"WSU shadow probe");
-        log("  style 0x%08llX ex 0x%08llX\n", static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_STYLE)),
-            static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)));
-        wsu_window_set_style(shown, WSUWindowStyleBorderless);
-        co_await Delay{200};
-        RECT w{}, c{};
-        GetWindowRect(hwnd, &w);
-        GetClientRect(hwnd, &c);
-        log("  borderless: style 0x%08llX window %ldx%ld client %ldx%ld\n",
-            static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_STYLE)), w.right - w.left, w.bottom - w.top, c.right,
-            c.bottom);
-        wsu_window_close(shown);
-        wsu_release(shown);
-        wsu_release(disc);
-        wsu_release(circle);
-    }
-    WSUElement detached = container({0, 0, 20, 20}, red);
-    Pixels p = co_await Render{detached, 20};
-    log("  detached element: ok=%d %dx%d %s\n", p.ok, p.width, p.height, describe(p.at(10, 10)).c_str());
-    wsu_release(detached);
-
-    WSUElement clear_board = container({0, 0, 40, 40}, {0, 0, 0, 0});
-    WSUElement child = container({10, 10, 10, 10}, green);
-    wsu_element_insert_child(clear_board, child, -1);
-    wsu_release(child);
-    stage_add(clear_board);
-    p = co_await Render{clear_board, 40};
-    log("  transparent board with a child: ok=%d %dx%d %s\n", p.ok, p.width, p.height, describe(p.at(15, 15)).c_str());
-    stage_clear(clear_board);
-
-    for (int round = 0; round < 7; ++round)
-    {
-        // A capture of a single image element.
-        std::vector<uint8_t> pixels(16 * 16 * 4, 255);
-        WSUImage image = wsu_image_create_pixels(pixels.data(), 16, 16, 64, WSUPixelFormatBGRA8Premultiplied, 1);
-        WSUElement view = wsu_element_create(WSUElementImage);
-        wsu_element_set_frame(view, {0, 0, 16, 16});
-        wsu_image_set(view, image, WSUImageInterpolationDefault, {0, 0, 0, 0});
-        stage_add(view);
-        const char *how = "at once";
-        if (round == 1) { co_await NextTurn{}; how = "after a turn"; }
-        if (round == 2) { co_await Delay{16}; how = "after 16 ms"; }
-        if (round == 3) { co_await Delay{50}; how = "after 50 ms"; }
-        if (round == 4) { co_await Delay{100}; how = "after 100 ms"; }
-        if (round == 5) { co_await Render{view, 16}; how = "after a first render"; }
-        if (round == 6) { co_await Render{view, 16}; co_await Render{view, 16}; how = "after two renders"; }
-        p = co_await Render{view, 16};
-        log("  image element %s: ok=%d %dx%d %s\n", how, p.ok, p.width, p.height, describe(p.at(8, 8)).c_str());
-        stage_clear(view);
-        wsu_release(image);
-    }
-
-    // Focus in a window shown without activation.
-    static int focus_events = 0;
-    WSUWindow window = wsu_window_create(WSUWindowStyleTitled, nullptr);
-    wsu_window_set_title(window, "WSU probe");
-    WSUElement target = container({10, 10, 50, 50}, red);
-    WSUInputCallbacks callbacks{};
-    callbacks.focus_changed = [](void *, bool has) { focus_events += has ? 1 : 100; };
-    wsu_element_set_input_callbacks(target, &callbacks);
-    wsu_element_set_focusable(target, true);
-    wsu_element_insert_child(wsu_window_root(window), target, -1);
-    log("  focus before showing: %d (%s)\n", wsu_element_focus(target), wsu_last_error_message());
-    wsu_window_show(window, false);
-    co_await Delay{300};
-    const bool focused = wsu_element_focus(target);
-    log("  focus after showing: returned %d, events %d, focused element %p\n", focused, focus_events,
-        static_cast<void *>(wsu_window_focused_element(window)));
-    co_await Delay{300};
-    log("  focus 300 ms later: events %d, focused element is target: %d\n", focus_events,
-        wsu_window_focused_element(window) == target);
-    HWND top = FindWindowW(nullptr, L"WSU probe");
-    static HWND input = nullptr;
-    EnumChildWindows(
-        top,
-        [](HWND child, LPARAM) -> BOOL {
-            wchar_t name[128];
-            GetClassNameW(child, name, 128);
-            log("  child window %p class %ls parent %p\n", static_cast<void *>(child), name, static_cast<void *>(GetParent(child)));
-            if (std::wcscmp(name, L"InputSiteWindowClass") == 0) input = child;
-            return TRUE;
-        },
-        0);
-
-    // Do window messages posted to the input site reach XAML's pointer and
-    // key events? (Messages to this process's own window, not system input.)
-    static int downs = 0, keys = 0;
-    callbacks.pointer_down = [](void *, const WSUPointerEvent *e) {
-        log("  pointer_down at (%.1f, %.1f) buttons %u\n", e->location.x, e->location.y, e->buttons);
-        downs++;
-        return true;
-    };
-    callbacks.key_down = [](void *, const WSUKeyEvent *e) {
-        log("  key_down vk %u chars \"%s\"\n", e->virtual_key, e->characters);
-        keys++;
-        return true;
-    };
-    wsu_element_set_input_callbacks(target, &callbacks);
-    const double scale = wsu_window_scale(window);
-    const LPARAM where = MAKELPARAM(static_cast<int>(30 * scale), static_cast<int>(30 * scale));
-    PostMessageW(input, WM_MOUSEMOVE, 0, where);
-    PostMessageW(input, WM_LBUTTONDOWN, MK_LBUTTON, where);
-    PostMessageW(input, WM_LBUTTONUP, 0, where);
-    PostMessageW(input, WM_KEYDOWN, 'A', 0x001E0001);
-    PostMessageW(input, WM_CHAR, 'a', 0x001E0001);
-    PostMessageW(input, WM_KEYUP, 'A', 0xC01E0001);
-    co_await Delay{400};
-    log("  posted messages: %d pointer downs, %d key downs\n", downs, keys);
-    wsu_window_close(window);
-    wsu_release(window);
-    wsu_release(target);
-}
-
 // MARK: Runner
 
 struct Scenario
@@ -1988,7 +1853,7 @@ const Scenario scenarios[] = {
     {"shapes", scenario_shapes},       {"text", scenario_text},         {"images", scenario_images},
     {"handles", scenario_handles},     {"windows", scenario_windows},   {"accessibility", scenario_accessibility},
     {"input", scenario_input},         {"appearance", scenario_appearance}, {"system", scenario_system},
-    {"errors", scenario_errors},       {"probe", scenario_probe},
+    {"errors", scenario_errors},
 };
 
 std::vector<std::string> g_selected;
@@ -1999,7 +1864,7 @@ double g_started = 0;
 
 bool selected(const char *name)
 {
-    if (g_selected.empty()) return std::strcmp(name, "probe") != 0;
+    if (g_selected.empty()) return true;
     for (auto const &s : g_selected)
         if (s == name) return true;
     return false;
