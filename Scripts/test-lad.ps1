@@ -42,7 +42,9 @@ $bin = (swift build --package-path $root --show-bin-path 2>$null | Select-Object
     --input $upstreamTests `
     --input (Join-Path $root 'Overlay\Standard') `
     --runtime 'ObjectiveC' `
-    --prelude 'FoundationCompat'
+    --prelude 'FoundationCompat' `
+    --xctest-entry-point (Join-Path $adapter 'Generated\XCTMain.swift') `
+    --module-name 'LADTests'
 if ($LASTEXITCODE -ne 0) { throw 'lowering the tests failed' }
 if ($LowerOnly) { return }
 

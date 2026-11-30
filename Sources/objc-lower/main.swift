@@ -7,17 +7,26 @@ import ObjCLowering
 //              [--exclude <relative path or file name>]...
 //              [--prelude <module>]... [--runtime <module>]
 //              [--copy <source dir>=<name under output>]...
+//              [--xctest-entry-point <file> --module-name <test module>]
 //
 // Every `.swift` file under each input directory is lowered into the output
 // directory at the same relative path. The originals are never written to.
 // Files in the output that this run did not produce are removed, and a file
 // is rewritten only when its contents change, so incremental builds stay quiet.
+//
+// With --xctest-entry-point the inputs are a test module: the tool lists its
+// XCTest cases beside the classes that declare them, and writes the test
+// product's entry point, which calls XCTMain with that list, to the given
+// file. SwiftPM uses an entry point named XCTMain.swift that it finds in the
+// folder above the test target's sources, in place of its own discovery.
 
 struct Arguments {
     var output: URL?
     var inputs: [URL] = []
     var excludes: Set<String> = []
     var copies: [(source: URL, name: String)] = []
+    var testEntryPoint: URL?
+    var moduleName: String?
     var options = LoweringOptions()
 }
 
@@ -40,6 +49,10 @@ func parseArguments() -> Arguments {
         case "--exclude": result.excludes.insert(value(for: flag).replacingOccurrences(of: "\\", with: "/"))
         case "--prelude": result.options.preludeImports.append(value(for: flag))
         case "--runtime": result.options.runtimeModule = value(for: flag)
+        case "--xctest-entry-point":
+            result.testEntryPoint = URL(fileURLWithPath: value(for: flag))
+            result.options.listsTests = true
+        case "--module-name": result.moduleName = value(for: flag)
         case "--copy":
             let pair = value(for: flag).split(separator: "=", maxSplits: 1).map(String.init)
             guard pair.count == 2 else { fail("--copy takes <source dir>=<name under output>") }
@@ -49,6 +62,7 @@ func parseArguments() -> Arguments {
     }
     if result.output == nil { fail("--output is required") }
     if result.inputs.isEmpty { fail("at least one --input is required") }
+    if result.testEntryPoint != nil, result.moduleName == nil { fail("--xctest-entry-point needs --module-name") }
     return result
 }
 
@@ -128,6 +142,11 @@ do {
     if try writeIfChanged(lowered.bootstrapSource, to: output.appendingPathComponent(LoweredModule.bootstrapFileName)) {
         written += 1
     }
+    if let registry = lowered.testRegistrySource, let entryPoint = arguments.testEntryPoint, let module = arguments.moduleName {
+        produced.insert(LoweredModule.testRegistryFileName)
+        if try writeIfChanged(registry, to: output.appendingPathComponent(LoweredModule.testRegistryFileName)) { written += 1 }
+        _ = try writeIfChanged(LoweredModule.testEntryPointSource(module: module), to: entryPoint.standardizedFileURL)
+    }
     // Remove lowered files whose originals are gone.
     if FileManager.default.fileExists(atPath: output.path) {
         for stale in swiftFiles(under: output) where !produced.contains(stale) {
@@ -139,6 +158,9 @@ do {
     }
     let registering = lowered.sources.filter { $0.registrationFunction != nil }.count
     print("objc-lower: \(lowered.sources.count) files, \(registering) with Objective-C members, \(written) written to \(output.path)")
+    if arguments.options.listsTests {
+        print("objc-lower: \(lowered.testCount) tests in \(lowered.testCaseCount) test cases listed for XCTest")
+    }
 } catch {
     fail("\(error)")
 }

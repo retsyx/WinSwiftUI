@@ -244,6 +244,16 @@ public enum NSDraggingFormation: Int, Sendable {
         using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void)
 }
 
+extension NSDraggingInfo {
+    /// On macOS a category on `NSObject` declares this method without
+    /// implementing it, so a class can adopt the protocol without writing it,
+    /// and calling it on such a class raises "unrecognized selector". This
+    /// default stands for that: it lets the class compile and traps if called.
+    public func namesOfPromisedFilesDropped(atDestination dropDestination: URL) -> [String]? {
+        fatalError("-[\(type(of: self)) namesOfPromisedFilesDroppedAtDestination:]: unrecognized selector sent to instance")
+    }
+}
+
 /// How `enumerateDraggingItems` visits the items of a drag.
 public struct NSDraggingItemEnumerationOptions: OptionSet, Sendable {
     public let rawValue: UInt

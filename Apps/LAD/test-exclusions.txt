@@ -1,0 +1,8 @@
+# Tests that Scripts\run-lad-tests.ps1 does not run, one per line:
+#
+#     LADTests.<Class>/<testName>   # why
+#
+# A test belongs here when running it on a developer's desktop would do
+# something outside its own sandbox folder: move the pointer, type, capture
+# the screen, or leave files elsewhere. A test that merely fails or traps does
+# not belong here; the run records those.
