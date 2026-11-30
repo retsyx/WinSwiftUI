@@ -191,16 +191,13 @@ internal struct _ScrollContent: View, _PrimitiveView {
 /// owns the container in the scroll element that the content's elements go
 /// in.
 ///
-/// The commit step positions an element by the frame its node reports, and
-/// places the elements inside it relative to that frame's origin. For the
-/// content that origin is where layout put the content: moved by the scroll
-/// offset, so that the content's elements keep the same frames however far
-/// it is scrolled. The container itself must sit at its unscrolled place,
-/// because the scroll element moves its child by the offset already. The
-/// commit step gives it the scrolled place first, and `updateElement`
-/// corrects that; both happen only when the offset or the content's size
-/// has changed. (The commit step has no way for a node to say that its
-/// children's origin is not its own: see the 3.10A report.)
+/// Layout places the content moved by the scroll offset, and everything in
+/// it with it. On the platform the scroll element moves its child by the
+/// offset itself, so the container sits at its unscrolled place
+/// (`elementFrame`), and the content's elements are placed in it relative to
+/// where layout put the content (`elementContentOrigin`): they keep the same
+/// frames however far the content is scrolled, and a scroll step re-places
+/// nothing.
 @MainActor
 internal final class _ScrollContentNode: _ViewNode, _ElementNode {
     private var stack: _ViewNode?
@@ -227,12 +224,21 @@ internal final class _ScrollContentNode: _ViewNode, _ElementNode {
         (parent as? _AnyScrollViewNode)?.contentElement ?? platform.makeContainer()
     }
 
+    /// The content at its unscrolled place in the viewport.
+    var elementFrame: CGRect? {
+        guard let scrollView = parent as? _AnyScrollViewNode else { return frame }
+        let viewport = scrollView.frame
+        let origin = scrollView.unscrolledContentOrigin(in: viewport.size)
+        return CGRect(origin: CGPoint(x: viewport.minX + origin.x, y: viewport.minY + origin.y), size: frame.size)
+    }
+
+    /// Where layout put the content: its unscrolled place moved by the offset.
+    var elementContentOrigin: CGPoint? { frame.origin }
+
     func updateElement(_ element: any PlatformElement, size: CGSize) {
-        guard let scrollView = parent as? _AnyScrollViewNode else { return }
-        let origin = scrollView.unscrolledContentOrigin(in: scrollView.frame.size)
-        let unscrolled = CGRect(origin: origin, size: size)
-        if element.frame != unscrolled { element.frame = unscrolled }
-        scrollView.pushOffset()
+        // The container has its size by now, so the platform can scroll as
+        // far as the content reaches.
+        (parent as? _AnyScrollViewNode)?.pushOffset()
     }
 
     override var debugName: String { "ScrollContent" }
