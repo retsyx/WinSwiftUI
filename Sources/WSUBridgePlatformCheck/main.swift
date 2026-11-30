@@ -94,9 +94,17 @@ final class Runner: PlatformApplicationDelegate {
 }
 
 // A trap (a failed precondition, or a bridge function that is not
-// implemented) has printed its message by the time it reaches here: end the
-// process with code 3 instead of a crash report on the user's desktop.
-SetUnhandledExceptionFilter { _ in
+// implemented) has printed its message by the time it raises its exception:
+// end the process with code 3 instead of a crash report on the user's
+// desktop. A vectored handler sees the exception first, wherever it happens,
+// including inside WinUI's dispatching, which an unhandled-exception filter
+// does not reach.
+_ = AddVectoredExceptionHandler(1) { pointers in
+    let code = pointers?.pointee.ExceptionRecord?.pointee.ExceptionCode
+    // Swift's traps: an illegal instruction (ud2), or a breakpoint.
+    guard code == DWORD(bitPattern: -1_073_741_795) || code == DWORD(0x8000_0003) else {
+        return EXCEPTION_CONTINUE_SEARCH
+    }
     fflush(stdout)
     fflush(stderr)
     ExitProcess(3)

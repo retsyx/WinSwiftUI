@@ -446,10 +446,15 @@ struct BridgeText {
 
     init(_ runs: [TextRun], arena: CallArena) {
         text = arena.string(runs.map(\.text).joined())
-        self.runs = arena.array(runs.map { run in
-            WSUTextRun(length: run.text.utf8.count, font: FontCache.font(run.font), color: WSUColor(run.color),
+        self.runs = arena.array(zip(runs, Self.lengths(runs)).map { run, length in
+            WSUTextRun(length: length, font: FontCache.font(run.font), color: WSUColor(run.color),
                        underline: run.isUnderlined, strikethrough: run.isStruckThrough, tracking: run.tracking)
         })
         count = Int32(runs.count)
+    }
+
+    /// Each run's length in UTF-8 bytes; together they are the joined text's.
+    nonisolated static func lengths(_ runs: [TextRun]) -> [Int] {
+        runs.map { $0.text.utf8.count }
     }
 }

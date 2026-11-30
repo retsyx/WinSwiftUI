@@ -130,6 +130,8 @@ func windowScenario(_ h: Harness, _ runner: Runner) async {
     h.check(window.style == [.titled, .closable, .resizable], "the style reads back")
 
     window.contentSize = CGSize(width: 240, height: 160)
+    let resizedAtOnce = recorder.resizes.last == CGSize(width: 240, height: 160)
+    Harness.log("  note the delegate hears a programmatic resize " + (resizedAtOnce ? "before the setter returns" : "later"))
     await h.waitUntil { recorder.resizes.last == CGSize(width: 240, height: 160) }
     h.check(recorder.resizes.last == CGSize(width: 240, height: 160),
             "the delegate hears the content resize (\(recorder.resizes))")
