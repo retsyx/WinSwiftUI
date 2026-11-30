@@ -7,6 +7,7 @@
 # The tests open a few small windows on the desktop, never activated or
 # always on top, and close them again. They do not capture the screen or
 # synthesize input. Exit code 0 means every check passed.
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
     [switch]$NoBuild,

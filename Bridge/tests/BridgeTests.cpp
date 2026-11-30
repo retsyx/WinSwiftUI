@@ -1167,6 +1167,33 @@ Task scenario_windows()
     wsu_release(owner);
     wsu_release(tool);
 
+    // A custom header's drag region: Windows asks the window what is under a
+    // point with WM_NCHITTEST, which can be sent without moving the pointer.
+    WSUWindow header = wsu_window_create(WSUWindowStyleTitled | WSUWindowStyleClosable | WSUWindowStyleFullSizeContent, nullptr);
+    wsu_window_set_title(header, "WSU drag region test");
+    wsu_window_set_content_size(header, {240, 120});
+    wsu_window_set_frame(header, {80, 80, wsu_window_frame(header).width, wsu_window_frame(header).height});
+    wsu_window_show(header, false);
+    co_await Delay{300};
+    WSURect drag{0, 0, 120, 32};
+    wsu_window_set_drag_region(header, &drag, 1);
+    co_await Delay{100};
+    HWND header_hwnd = find_window(L"WSU drag region test");
+    POINT client_origin{0, 0};
+    ClientToScreen(header_hwnd, &client_origin);
+    const double header_scale = wsu_window_scale(header);
+    auto hit = [&](double x, double y) {
+        const LONG sx = client_origin.x + static_cast<LONG>(x * header_scale);
+        const LONG sy = client_origin.y + static_cast<LONG>(y * header_scale);
+        return static_cast<int>(SendMessageW(header_hwnd, WM_NCHITTEST, 0, MAKELPARAM(sx, sy)));
+    };
+    const int in_region = hit(60, 16), outside_region = hit(200, 16), below = hit(60, 80);
+    check(in_region == HTCAPTION, "a point in the drag region is caption (%d)", in_region);
+    check(outside_region != HTCAPTION && below != HTCAPTION,
+          "points outside it stay interactive (%d beside, %d below)", outside_region, below);
+    wsu_window_close(header);
+    wsu_release(header);
+
     // Minimise and restore a small window shown without activation.
     WSUWindow mini = wsu_window_create(WSUWindowStyleTitled | WSUWindowStyleMinimizable, nullptr);
     wsu_window_set_title(mini, "WSU minimise test");
