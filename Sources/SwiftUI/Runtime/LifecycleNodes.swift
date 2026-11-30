@@ -7,27 +7,42 @@ import Foundation
 
 // MARK: - onAppear and onDisappear
 
-/// The node of `onAppear` and `onDisappear`: the appear action runs when the
-/// node is mounted, the disappear action when it is unmounted.
+/// The node of `onAppear` and `onDisappear`: the appear action runs once the
+/// update that mounted the node is over, the disappear action when the node
+/// is unmounted.
+///
+/// The appear action does not run from `didMount` itself. A node is mounted
+/// while its ancestors are still in their first update and not yet mounted,
+/// and `invalidate()` ignores a node that is not mounted, so state of an
+/// ancestor changed from `onAppear` would be lost. After the update the whole
+/// tree is mounted; the change is then brought up to date in the same pass,
+/// before layout, so the first layout already shows it, as in SwiftUI.
 ///
 /// Assumptions, where Apple's documentation is silent:
-/// - Order. A node is mounted after the nodes under it and unmounted after
-///   them, so a child's actions run before its parent's, both on appearing
-///   and on disappearing. SwiftUI allows either order between a parent and
-///   its children; this runtime always runs children first.
-/// - Timing. The appear action runs during the update in which the view is
-///   added, before layout. State it changes is brought up to date in the same
-///   pass, so the first layout already shows it, which is what SwiftUI does
-///   for a change made in `onAppear`.
+/// - Order. Nodes are mounted children first, and unmounted children first,
+///   so a child's actions run before its parent's in both directions.
+///   SwiftUI allows either order between a parent and its children; this
+///   runtime always runs children first.
+/// - A view removed in the same update that added it never appeared, so it
+///   does not disappear either.
 /// - Count. The actions run once for the node, even when the content is a
 ///   group of several views, where SwiftUI would run them once per view.
 @MainActor
 internal final class _AppearanceActionNode: _ModifierNode<_AppearanceActionModifier> {
+    private var hasAppeared = false
+
     override func didMount() {
+        host?.observeUpdates(self)
+    }
+
+    override func treeDidUpdate() {
+        guard !hasAppeared else { return }
+        hasAppeared = true
         modifier.appear?()
     }
 
     override func willUnmount() {
+        guard hasAppeared else { return }
         // The latest value of the modifier, so the closure sees current state.
         modifier.disappear?()
     }
