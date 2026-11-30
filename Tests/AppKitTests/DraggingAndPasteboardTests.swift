@@ -156,7 +156,8 @@ final class DraggingAndPasteboardTests: XCTestCase {
             // Writing after that starts afresh.
             pasteboard.clearContents()
             XCTAssertTrue(pasteboard.writeObjects([URL(fileURLWithPath: "C:/a.txt") as NSURL, URL(fileURLWithPath: "C:/b.txt") as NSURL]))
-            XCTAssertEqual(platform.headlessClipboard.types, ["public.file-url"])
+            // A file URL is written as a file URL first, then as a URL and as its text.
+            XCTAssertEqual(platform.headlessClipboard.types, ["public.file-url", "public.url", "public.utf8-plain-text"])
             XCTAssertEqual((pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL])?.count, 2)
         }
     }
