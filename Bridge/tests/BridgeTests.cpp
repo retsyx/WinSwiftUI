@@ -1114,6 +1114,74 @@ Task scenario_windows()
     check(std::strlen(wsu_last_error_message()) == 0 || std::strstr(wsu_last_error_message(), "not a live") == nullptr,
           "a released open window's root is still usable");
     wsu_window_close(kept);
+
+    // Styles, checked on the Win32 window underneath. These windows stay hidden.
+    static WindowProbe owned_probe;
+    WSUWindowCallbacks owned_callbacks{};
+    owned_callbacks.context = &owned_probe;
+    owned_callbacks.closed = [](void *c) { static_cast<WindowProbe *>(c)->closed++; };
+    WSUWindow owner = wsu_window_create(WSUWindowStyleTitled | WSUWindowStyleClosable | WSUWindowStyleResizable, nullptr);
+    wsu_window_set_title(owner, "WSU owner window");
+    WSUWindow tool = wsu_window_create(WSUWindowStyleTitled | WSUWindowStyleUtility, &owned_callbacks);
+    wsu_window_set_title(tool, "WSU tool window");
+    co_await NextTurn{};
+    HWND owner_hwnd = find_window(L"WSU owner window"), tool_hwnd = find_window(L"WSU tool window");
+    check(owner_hwnd && tool_hwnd, "style test windows found");
+    const LONG_PTR owner_style = GetWindowLongPtrW(owner_hwnd, GWL_STYLE);
+    check((owner_style & WS_CAPTION) == WS_CAPTION && (owner_style & WS_THICKFRAME) && !(owner_style & WS_MINIMIZEBOX),
+          "titled, resizable, not minimizable: style 0x%08llX", static_cast<unsigned long long>(owner_style));
+    HMENU menu = GetSystemMenu(owner_hwnd, FALSE);
+    check(menu && !(GetMenuState(menu, SC_CLOSE, MF_BYCOMMAND) & MF_GRAYED), "closable: Close is enabled in the system menu");
+    wsu_window_set_style(owner, WSUWindowStyleTitled);
+    menu = GetSystemMenu(owner_hwnd, FALSE);
+    check(menu && (GetMenuState(menu, SC_CLOSE, MF_BYCOMMAND) & MF_GRAYED), "not closable: Close is greyed out");
+    check(!(GetWindowLongPtrW(owner_hwnd, GWL_STYLE) & WS_THICKFRAME), "not resizable: no sizing frame");
+    wsu_window_set_style(owner, WSUWindowStyleBorderless);
+    check(!(GetWindowLongPtrW(owner_hwnd, GWL_STYLE) & WS_CAPTION), "borderless: no caption");
+    wsu_window_set_style(owner, WSUWindowStyleTitled | WSUWindowStyleClosable | WSUWindowStyleFullSizeContent);
+    check((GetWindowLongPtrW(owner_hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION, "full-size content keeps the frame");
+    check(GetWindowLongPtrW(tool_hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW, "utility: a tool window");
+
+    wsu_window_set_always_on_top(tool, true);
+    check(GetWindowLongPtrW(tool_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST, "always on top sets WS_EX_TOPMOST");
+    wsu_window_set_always_on_top(tool, false);
+    check(!(GetWindowLongPtrW(tool_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST), "and clears it");
+    wsu_window_set_opacity(tool, 0.5);
+    BYTE alpha = 0;
+    DWORD flags = 0;
+    GetLayeredWindowAttributes(tool_hwnd, nullptr, &alpha, &flags);
+    check((flags & LWA_ALPHA) && alpha == 128, "opacity 0.5 makes the window layered at alpha %u", alpha);
+    wsu_window_set_opacity(tool, 1);
+    check(!(GetWindowLongPtrW(tool_hwnd, GWL_EXSTYLE) & WS_EX_LAYERED), "opacity 1 makes it opaque again");
+
+    wsu_window_set_owner(tool, owner);
+    check(GetWindow(tool_hwnd, GW_OWNER) == owner_hwnd, "set_owner makes the owner the Win32 owner");
+    check(wsu_window_root(tool) && wsu_element_window(wsu_window_root(tool)) == tool, "the root's window is the window");
+    wsu_window_close(owner);
+    check(owned_probe.closed == 1, "an owned window closes with its owner (%d)", owned_probe.closed);
+    wsu_release(owner);
+    wsu_release(tool);
+
+    // Minimise and restore a small window shown without activation.
+    WSUWindow small = wsu_window_create(WSUWindowStyleTitled | WSUWindowStyleMinimizable, nullptr);
+    wsu_window_set_title(small, "WSU minimise test");
+    wsu_window_set_content_size(small, {160, 80});
+    wsu_window_show(small, false);
+    co_await Delay{200};
+    wsu_window_minimize(small);
+    co_await Delay{200};
+    check(wsu_window_is_minimized(small), "minimize minimises");
+    wsu_window_restore(small);
+    co_await Delay{200};
+    check(!wsu_window_is_minimized(small), "restore restores");
+    wsu_window_close(small);
+
+    // Operations on a closed window fail cleanly.
+    wsu_window_set_title(small, "x");
+    check(std::strstr(wsu_last_error_message(), "closed") != nullptr, "a closed window is rejected: %s",
+          wsu_last_error_message());
+    check(!wsu_window_is_visible(small), "a closed window is not visible");
+    wsu_release(small);
 }
 
 struct AccessibilityProbe
@@ -1121,77 +1189,104 @@ struct AccessibilityProbe
     int activated = 0;
     std::string name;
     std::string control_type;
+    std::string value;
     bool found = false;
     bool invoked = false;
+    bool secret_found = false;
     std::string error;
     std::coroutine_handle<> resume;
 };
 
-void uia_query(HWND hwnd, AccessibilityProbe *probe)
+std::string utf8(BSTR text)
 {
-    // UI Automation clients must not run on the provider's UI thread.
-    std::thread([hwnd, probe] {
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        IUIAutomation *automation = nullptr;
-        HRESULT hr = CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation));
-        IUIAutomationElement *window = nullptr, *found = nullptr;
-        IUIAutomationCondition *condition = nullptr;
-        if (SUCCEEDED(hr)) hr = automation->ElementFromHandle(hwnd, &window);
-        VARIANT id;
-        VariantInit(&id);
-        id.vt = VT_BSTR;
-        id.bstrVal = SysAllocString(L"acceptButton");
-        if (SUCCEEDED(hr)) hr = automation->CreatePropertyCondition(UIA_AutomationIdPropertyId, id, &condition);
-        if (SUCCEEDED(hr)) hr = window->FindFirst(TreeScope_Descendants, condition, &found);
-        if (SUCCEEDED(hr) && found)
-        {
-            probe->found = true;
-            BSTR name = nullptr;
-            if (SUCCEEDED(found->get_CurrentName(&name)) && name)
-            {
-                char buffer[256] = {};
-                WideCharToMultiByte(CP_UTF8, 0, name, -1, buffer, sizeof buffer, nullptr, nullptr);
-                probe->name = buffer;
-                SysFreeString(name);
-            }
-            CONTROLTYPEID type = 0;
-            found->get_CurrentControlType(&type);
-            probe->control_type = type == UIA_ButtonControlTypeId ? "button" : std::to_string(type);
-            IUIAutomationInvokePattern *invoke = nullptr;
-            if (SUCCEEDED(found->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&invoke))) && invoke)
-            {
-                probe->invoked = SUCCEEDED(invoke->Invoke());
-                invoke->Release();
-            }
-            found->Release();
-        }
-        else
-        {
-            char text[64];
-            std::snprintf(text, sizeof text, "0x%08lX, found=%p", static_cast<unsigned long>(hr), static_cast<void *>(found));
-            probe->error = text;
-        }
-        VariantClear(&id);
-        if (condition) condition->Release();
-        if (window) window->Release();
-        if (automation) automation->Release();
-        CoUninitialize();
-        wsu_post(resume_from_post, probe->resume.address());
-    }).detach();
+    if (!text) return {};
+    char buffer[512] = {};
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, buffer, sizeof buffer, nullptr, nullptr);
+    return buffer;
 }
 
-struct AwaitUia
+/// Runs `body` with a UI Automation client on a thread of its own (a client
+/// must not run on the provider's UI thread), then resumes on the UI thread.
+struct AwaitAutomation
 {
-    HWND hwnd;
-    AccessibilityProbe *probe;
+    std::function<void(IUIAutomation *)> body;
     bool await_ready() { return false; }
     void await_suspend(std::coroutine_handle<> handle)
     {
-        probe->resume = handle;
-        uia_query(hwnd, probe);
+        std::thread([body = body, handle] {
+            CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            IUIAutomation *automation = nullptr;
+            if (SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation))))
+            {
+                body(automation);
+                automation->Release();
+            }
+            CoUninitialize();
+            wsu_post(resume_from_post, handle.address());
+        }).detach();
     }
     void await_resume() {}
 };
+
+IUIAutomationElement *find_by_id(IUIAutomation *automation, HWND hwnd, const wchar_t *identifier)
+{
+    IUIAutomationElement *window = nullptr, *found = nullptr;
+    IUIAutomationCondition *condition = nullptr;
+    VARIANT id;
+    VariantInit(&id);
+    id.vt = VT_BSTR;
+    id.bstrVal = SysAllocString(identifier);
+    if (SUCCEEDED(automation->ElementFromHandle(hwnd, &window)) &&
+        SUCCEEDED(automation->CreatePropertyCondition(UIA_AutomationIdPropertyId, id, &condition)))
+        window->FindFirst(TreeScope_Descendants, condition, &found);
+    VariantClear(&id);
+    if (condition) condition->Release();
+    if (window) window->Release();
+    return found;
+}
+
+void uia_query(IUIAutomation *automation, HWND hwnd, AccessibilityProbe *probe)
+{
+    IUIAutomationElement *found = find_by_id(automation, hwnd, L"acceptButton");
+    if (!found)
+    {
+        probe->error = "(not found)";
+        return;
+    }
+    probe->found = true;
+    BSTR name = nullptr;
+    if (SUCCEEDED(found->get_CurrentName(&name)))
+    {
+        probe->name = utf8(name);
+        SysFreeString(name);
+    }
+    CONTROLTYPEID type = 0;
+    found->get_CurrentControlType(&type);
+    probe->control_type = type == UIA_ButtonControlTypeId ? "button" : std::to_string(type);
+    IUIAutomationValuePattern *value = nullptr;
+    if (SUCCEEDED(found->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&value))) && value)
+    {
+        BSTR text = nullptr;
+        if (SUCCEEDED(value->get_CurrentValue(&text)))
+        {
+            probe->value = utf8(text);
+            SysFreeString(text);
+        }
+        value->Release();
+    }
+    IUIAutomationInvokePattern *invoke = nullptr;
+    if (SUCCEEDED(found->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&invoke))) && invoke)
+    {
+        probe->invoked = SUCCEEDED(invoke->Invoke());
+        invoke->Release();
+    }
+    found->Release();
+    if (IUIAutomationElement *secret = find_by_id(automation, hwnd, L"secret"))
+    {
+        probe->secret_found = true;
+        secret->Release();
+    }
+}
 
 Task scenario_accessibility()
 {
@@ -1201,10 +1296,12 @@ Task scenario_accessibility()
     wsu_window_set_content_size(window, {200, 100});
     wsu_window_set_frame(window, {60, 60, wsu_window_frame(window).width, wsu_window_frame(window).height});
     WSUElement root = wsu_window_root(window);
-    WSUElement button = container({20, 20, 120, 40}, {0.9f, 0.9f, 0.9f, 1});
+    wsu_element_set_background(root, white);
+    WSUElement button = container({20, 20, 120, 30}, {0.9f, 0.9f, 0.9f, 1});
     WSUAccessibility info{};
     info.role = WSUAccessibilityRoleButton;
     info.label = "Accept the terms";
+    info.value = "unchecked";
     info.identifier = "acceptButton";
     info.has_action = true;
     wsu_element_set_accessibility(button, &info);
@@ -1228,13 +1325,67 @@ Task scenario_accessibility()
     co_await Delay{500};
     HWND hwnd = find_window(L"WSU bridge accessibility test");
     check(hwnd != nullptr, "the accessibility window is up");
-    co_await AwaitUia{hwnd, &probe};
+    co_await AwaitAutomation{[hwnd](IUIAutomation *automation) { uia_query(automation, hwnd, &probe); }};
     co_await Delay{200};
     check(probe.found, "UI Automation finds the element by its identifier %s", probe.error.c_str());
     check(probe.name == "Accept the terms", "UI Automation reports the label as its name: \"%s\"", probe.name.c_str());
     check(probe.control_type == "button", "UI Automation reports the role as a button: %s", probe.control_type.c_str());
+    check(probe.value == "unchecked", "UI Automation reports the value: \"%s\"", probe.value.c_str());
     check(probe.invoked && probe.activated == 1, "invoking it through UI Automation calls accessibility_activated (%d)",
           probe.activated);
+    check(!probe.secret_found, "an element hidden from accessibility is not reported");
+
+    // Hit testing: an empty container with input callbacks takes pointer
+    // input over its whole frame. UI Automation's ElementFromPoint asks
+    // XAML's own hit test, so it shows what the pointer would reach, with no
+    // input synthesized.
+    WSUElement empty = container({20, 60, 120, 30}, {0, 0, 0, 0});
+    WSUAccessibility empty_info{};
+    empty_info.role = WSUAccessibilityRoleGroup;
+    empty_info.label = "Empty target";
+    empty_info.identifier = "emptyTarget";
+    wsu_element_set_accessibility(empty, &empty_info);
+    WSUInputCallbacks empty_callbacks{};
+    empty_callbacks.pointer_down = [](void *, const WSUPointerEvent *) { return true; };
+    wsu_element_insert_child(root, empty, -1);
+    POINT origin{0, 0};
+    ClientToScreen(hwnd, &origin);
+    const double scale = wsu_window_scale(window);
+    const POINT target{origin.x + static_cast<LONG>(80 * scale), origin.y + static_cast<LONG>(75 * scale)};
+    static std::string hit_without, hit_with;
+    auto hit_test = [target](std::string *out) {
+        return AwaitAutomation{[target, out](IUIAutomation *automation) {
+            IUIAutomationElement *element = nullptr;
+            *out = "(nothing)";
+            if (SUCCEEDED(automation->ElementFromPoint(target, &element)) && element)
+            {
+                BSTR id = nullptr;
+                element->get_CurrentAutomationId(&id);
+                *out = utf8(id);
+                SysFreeString(id);
+                element->Release();
+            }
+        }};
+    };
+    wsu_window_set_content_size(window, {200, 100});
+    co_await Delay{200};
+    if (WindowFromPoint(target) != hwnd && GetAncestor(WindowFromPoint(target), GA_ROOT) != hwnd)
+    {
+        log("  note: another window covers the test window; hit-test checks skipped\n");
+    }
+    else
+    {
+        co_await hit_test(&hit_without);
+        wsu_element_set_input_callbacks(empty, &empty_callbacks);
+        co_await Delay{100};
+        co_await hit_test(&hit_with);
+        check(hit_without != "emptyTarget", "without input callbacks an empty container is not hit (\"%s\" is)",
+              hit_without.c_str());
+        check(hit_with == "emptyTarget", "with input callbacks it is hit over its frame (\"%s\")", hit_with.c_str());
+        Pixels p = co_await Render{root, 200};
+        check(close_to(p.at(80, 75), 255, 255, 255), "and it still draws nothing: %s", describe(p.at(80, 75)).c_str());
+    }
+    wsu_release(empty);
 
     wsu_window_close(window);
     wsu_release(window);
@@ -1383,22 +1534,75 @@ Task scenario_input()
     wsu_release(field);
 }
 
-Task scenario_hit_testing()
+Task scenario_appearance()
 {
-    // An empty container with input callbacks takes pointer input over its
-    // whole frame but draws nothing. Checked through the rendered output (it
-    // must stay transparent) and through UI Automation's hit test.
-    WSUElement board = container({0, 0, 100, 100}, white);
+    // A drop shadow follows what the element draws, offset and blurred.
+    WSUElement board = container({0, 0, 120, 80}, white);
     stage_add(board);
-    WSUElement empty = container({10, 10, 50, 50}, {0, 0, 0, 0});
-    WSUInputCallbacks callbacks{};
-    callbacks.pointer_down = [](void *, const WSUPointerEvent *) { return true; };
-    wsu_element_set_input_callbacks(empty, &callbacks);
-    wsu_element_insert_child(board, empty, -1);
-    Pixels p = co_await Render{board, 100};
-    check(close_to(p.at(30, 30), 255, 255, 255), "an empty container with input callbacks draws nothing: %s",
-          describe(p.at(30, 30)).c_str());
-    wsu_release(empty);
+    WSUElement card = container({20, 20, 40, 30}, blue);
+    WSUShadow shadow{{0, 0, 0, 0.8f}, 2, {10, 10}};
+    wsu_element_set_shadow(card, &shadow);
+    wsu_element_insert_child(board, card, -1);
+    WSUElement disc = wsu_element_create(WSUElementShape);
+    wsu_element_set_frame(disc, {75, 20, 30, 30});
+    WSUPath circle = wsu_path_create();
+    wsu_path_add_ellipse(circle, {0, 0, 30, 30});
+    WSUPaint fill = solid(red);
+    wsu_shape_set(disc, circle, &fill, false, nullptr, nullptr);
+    wsu_element_set_shadow(disc, &shadow);
+    wsu_element_insert_child(board, disc, -1);
+    Pixels p = co_await Render{board, 120};
+    auto under = p.at(65, 55), beside = p.at(5, 5), body = p.at(40, 35), disc_shadow = p.at(100, 55);
+    check(under.r < 200 && under.r == under.g, "a container's shadow darkens below and to the right: %s",
+          describe(under).c_str());
+    check(close_to(beside, 255, 255, 255) && close_to(body, 0, 0, 255), "and does not cover the element or the far side: %s %s",
+          describe(beside).c_str(), describe(body).c_str());
+    check(disc_shadow.r < 200 && disc_shadow.r == disc_shadow.g, "a shape's shadow follows the shape: %s",
+          describe(disc_shadow).c_str());
+    auto corner_shadow = p.at(106, 22);
+    check(close_to(corner_shadow, 255, 255, 255, 255, 12), "but not its bounding box: %s", describe(corner_shadow).c_str());
+    wsu_element_set_shadow(card, nullptr);
+    p = co_await Render{board, 120};
+    check(close_to(p.at(65, 55), 255, 255, 255), "removing the shadow removes it: %s", describe(p.at(65, 55)).c_str());
+    wsu_release(card);
+    wsu_release(disc);
+    wsu_release(circle);
+
+    // The theme reaches what the bridge draws for the shim: the material
+    // fallback and default text colour follow it.
+    WSUElement material = wsu_element_create(WSUElementShape);
+    wsu_element_set_frame(material, {0, 0, 20, 20});
+    WSUPath square = rect_path({0, 0, 20, 20});
+    WSUPaint thick{};
+    thick.kind = WSUPaintMaterial;
+    thick.material_thickness = 4;
+    wsu_shape_set(material, square, &thick, false, nullptr, nullptr);
+    wsu_element_insert_child(board, material, -1);
+    p = co_await Render{board, 120};
+    auto light = p.at(10, 10);
+    wsu_application_set_theme(WSUThemeDark);
+    wsu_shape_set(material, square, &thick, false, nullptr, nullptr);
+    p = co_await Render{board, 120};
+    auto dark = p.at(10, 10);
+    check(light.r > 200 && dark.r < 100, "the material fallback is light in the light theme and dark in the dark: %s, %s",
+          describe(light).c_str(), describe(dark).c_str());
+    WSUElement label = wsu_element_create(WSUElementText);
+    wsu_text_set(label, "Hi", nullptr, 0, nullptr);
+    wsu_element_set_frame(label, {0, 50, 60, 30});
+    WSUElement dark_board = container({0, 0, 60, 80}, black);
+    wsu_element_insert_child(dark_board, label, -1);
+    stage_add(dark_board);
+    p = co_await Render{dark_board, 60};
+    int bright = 0;
+    for (int y = 0; y < p.height; ++y)
+        for (int x = 0; x < p.width; ++x)
+            if (p.at_pixel(x, y).r > 200) ++bright;
+    check(bright > 10, "text with no runs is drawn in the dark theme's light colour (%d bright pixels)", bright);
+    wsu_application_set_theme(WSUThemeLight);
+    wsu_release(label);
+    wsu_release(material);
+    wsu_release(square);
+    stage_clear(dark_board);
     stage_clear(board);
 }
 
@@ -1728,11 +1932,15 @@ const Scenario scenarios[] = {
     {"frames", scenario_frames},       {"stacking", scenario_stacking}, {"clip", scenario_clip},
     {"shapes", scenario_shapes},       {"text", scenario_text},         {"images", scenario_images},
     {"handles", scenario_handles},     {"windows", scenario_windows},   {"accessibility", scenario_accessibility},
-    {"input", scenario_input},         {"hit_testing", scenario_hit_testing}, {"system", scenario_system},
+    {"input", scenario_input},         {"appearance", scenario_appearance}, {"system", scenario_system},
     {"errors", scenario_errors},       {"probe", scenario_probe},
 };
 
 std::vector<std::string> g_selected;
+bool g_refuse_termination = false;
+int g_should_terminate_calls = 0;
+int g_will_terminate_calls = 0;
+double g_started = 0;
 
 bool selected(const char *name)
 {
@@ -1757,7 +1965,30 @@ Task run_all()
         log("%s\n", scenario.name);
         co_await scenario.run();
     }
-    log("\n%d checks, %d failed, %.1f s\n", g_checks, g_failures, GetTickCount64() / 1000.0 - started);
+    g_started = started;
+
+    // The run ends as a macOS app does: asked to quit, the app consults
+    // should_terminate, and after will_terminate the process exits. The
+    // summary is printed from will_terminate, which exits with the result.
+    g_scenario = "termination";
+    log("termination\n");
+    g_refuse_termination = true;
+    wsu_application_terminate(false);
+    check(g_should_terminate_calls == 1 && g_will_terminate_calls == 0, "should_terminate can refuse to quit (asked %d)",
+          g_should_terminate_calls);
+    co_await NextTurn{};
+    g_refuse_termination = false;
+    wsu_application_terminate(false);
+    log("  FAIL wsu_application_terminate returned instead of ending the process\n");
+    ExitProcess(1);
+}
+
+void finish(void *)
+{
+    ++g_will_terminate_calls;
+    check(g_should_terminate_calls == 2 && g_will_terminate_calls == 1,
+          "will_terminate is the last call before the process exits (asked %d)", g_should_terminate_calls);
+    log("\n%d checks, %d failed, %.1f s\n", g_checks, g_failures, GetTickCount64() / 1000.0 - g_started);
     std::fflush(stdout);
     ExitProcess(g_failures == 0 ? 0 : 1);
 }
@@ -1797,6 +2028,11 @@ int main(int argc, char **argv)
             g_main_task->start();
         };
         callbacks.appearance_changed = [](void *) { g_appearance_changes++; };
+        callbacks.should_terminate = [](void *) {
+            ++g_should_terminate_calls;
+            return !g_refuse_termination;
+        };
+        callbacks.will_terminate = finish;
     }
     const WSUStatus status = wsu_application_run(&options, &callbacks);
     log("wsu_application_run returned 0x%08X: %s\n", static_cast<unsigned>(status), wsu_last_error_message());

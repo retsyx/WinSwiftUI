@@ -393,7 +393,9 @@ TextSpec make_text_spec(const char *text, const WSUTextRun *runs, int32_t run_co
         TextRunSpec run;
         run.text = widen(text, length);
         run.font = Ref<Font>(default_font());
-        run.color = system_is_dark() ? WSUColor{1, 1, 1, 1} : WSUColor{0, 0, 0, 1};
+        // Text with no runs takes the theme's text colour.
+        const bool dark = app().theme == WSUThemeDark || (app().theme == WSUThemeSystem && system_is_dark());
+        run.color = dark ? WSUColor{1, 1, 1, 1} : WSUColor{0, 0, 0, 1};
         spec.runs.push_back(std::move(run));
         return spec;
     }
