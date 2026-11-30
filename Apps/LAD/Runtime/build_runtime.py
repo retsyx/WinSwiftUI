@@ -252,13 +252,23 @@ def prepare(lad, build, archive, keep_expanded=False):
     if staging.exists():
         shutil.rmtree(staging)
     expanded = staging / "expanded"
-    (expanded / "python").mkdir(parents=True)
-    with tarfile.open(archive) as bundle:
-        bundle.extractall(staging / "unpacked", filter="data")
-    # The archive's top directory is the interpreter's home. LAD looks for
-    # python/bin/python3, so the home becomes python/bin (requirement 3).
+    # The archive's top directory, python, is the interpreter's home. LAD looks
+    # for python/bin/python3, so the home becomes python/bin (requirement 3).
+    # Each member is unpacked where it belongs: renaming a directory of fresh
+    # executables afterwards fails whenever a virus scanner is looking at one.
     home = expanded / "python/bin"
-    (staging / "unpacked/python").rename(home)
+    home.mkdir(parents=True)
+
+    def members(bundle):
+        for member in bundle:
+            if not (member.isfile() or member.isdir()) or not (member.name + "/").startswith("python/"):
+                raise RuntimeError(f"Unexpected member of the standalone Python archive: {member.name}")
+            if member.name != "python":
+                member.name = member.name[len("python/"):]
+                yield member
+
+    with tarfile.open(archive) as bundle:
+        bundle.extractall(home, members=members(bundle), filter="data")
     python = home / "python.exe"
     child = environment(staging / "scratch")
 
