@@ -29,7 +29,11 @@ public struct AppStorage<Value>: DynamicProperty {
 
     public var wrappedValue: Value {
         get { _readValue(_defaults) }
-        nonmutating set { _writeValue(_defaults, newValue) }
+        nonmutating set {
+            _writeValue(_defaults, newValue)
+            // Windows Foundation announces no change; tell the views showing the key.
+            _AppStorageWatch.didWrite(key: _key)
+        }
     }
 
     public var projectedValue: Binding<Value> {

@@ -68,39 +68,115 @@ private enum _StoredValue: Equatable {
     }
 }
 
-/// What a node keeps for one `@AppStorage` property: a watch on the store
-/// that refreshes the node when the value under its key changes.
-///
-/// `UserDefaults` announces every change with `didChangeNotification`, from
-/// whichever thread made it and through whichever instance, without saying
-/// which key changed. The watcher compares the value under its key with the
-/// one it saw last, on the main actor, so that a change to another key or a
-/// write of the same value does not refresh the view.
+/// What a node keeps for one `@AppStorage` property: the value under its key
+/// as last seen, compared again whenever the key may have changed. The node
+/// refreshes only when the value really changed.
 @MainActor
 internal final class _AppStorageObserver {
     let defaults: UserDefaults
     let key: String
     private weak var node: _ViewNode?
     private var stored: _StoredValue
-    private var registration: _NotificationRegistration?
 
     init(defaults: UserDefaults, key: String, node: _ViewNode) {
         self.defaults = defaults
         self.key = key
         self.node = node
         stored = _StoredValue(defaults.object(forKey: key))
-        let check: @MainActor () -> Void = { [weak self] in self?.storeDidChange() }
-        let token = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: nil, queue: nil
-        ) { _ in _onMainActor(check) }
-        registration = _NotificationRegistration(token)
+        _AppStorageWatch.shared.add(self)
     }
 
-    private func storeDidChange() {
+    /// Whether the node still exists, so the observer is worth keeping. A
+    /// node is linked before it is mounted, so being mounted is not the test.
+    var isLive: Bool { node != nil }
+
+    /// Compares the value under the key with the one seen last, and
+    /// refreshes the node if it changed.
+    func check() {
         let current = _StoredValue(defaults.object(forKey: key))
         guard current != stored else { return }
         stored = current
         node?.invalidate()
+    }
+}
+
+/// Watches the keys that `@AppStorage` properties of views show, for the
+/// whole process.
+///
+/// On macOS, `UserDefaults` posts `didChangeNotification` after every change.
+/// The Foundation of Windows posts nothing. So a change is found three ways:
+/// - a write through any `@AppStorage` checks the observers of its key at
+///   once (on the main actor; at once if the write was made there);
+/// - `didChangeNotification`, should Foundation ever post it, checks all;
+/// - while any observer is live, every key watched is compared twice a
+///   second, which finds a change made with `UserDefaults` directly, from any
+///   thread, a short while after it is made.
+@MainActor
+internal final class _AppStorageWatch {
+    static let shared = _AppStorageWatch()
+
+    /// How often watched values are compared when nothing announced a change.
+    static let pollInterval = DispatchTimeInterval.milliseconds(500)
+
+    private struct Entry {
+        weak var observer: _AppStorageObserver?
+    }
+
+    private var entries: [Entry] = []
+    private var timer: DispatchSourceTimer?
+    private var registration: _NotificationRegistration?
+
+    private init() {}
+
+    func add(_ observer: _AppStorageObserver) {
+        entries.append(Entry(observer: observer))
+        if registration == nil {
+            let token = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification, object: nil, queue: nil
+            ) { _ in
+                _onMainActor { _AppStorageWatch.shared.checkAll() }
+            }
+            registration = _NotificationRegistration(token)
+        }
+        startPolling()
+    }
+
+    /// Checks the observers of `key`, in any store: two `UserDefaults`
+    /// instances of one suite share their values.
+    func check(key: String) {
+        for observer in liveObservers() where observer.key == key { observer.check() }
+    }
+
+    /// Checks every observer.
+    func checkAll() {
+        for observer in liveObservers() { observer.check() }
+    }
+
+    /// Called after `@AppStorage` writes `key`, on whatever thread.
+    nonisolated static func didWrite(key: String) {
+        _onMainActor { _AppStorageWatch.shared.check(key: key) }
+    }
+
+    private func liveObservers() -> [_AppStorageObserver] {
+        entries.removeAll { !($0.observer?.isLive ?? false) }
+        if entries.isEmpty { stopPolling() }
+        return entries.compactMap(\.observer)
+    }
+
+    private func startPolling() {
+        guard timer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + Self.pollInterval, repeating: Self.pollInterval)
+        timer.setEventHandler {
+            MainActor.assumeIsolated { _AppStorageWatch.shared.checkAll() }
+        }
+        timer.resume()
+        self.timer = timer
+    }
+
+    private func stopPolling() {
+        timer?.cancel()
+        timer = nil
     }
 }
 
