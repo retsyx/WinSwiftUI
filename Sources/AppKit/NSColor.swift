@@ -741,7 +741,7 @@ enum _NSSystemColors {
             return NSColor(srgbRed: CGFloat(accent.red), green: CGFloat(accent.green), blue: CGFloat(accent.blue),
                            alpha: CGFloat(Double(accent.alpha) * alpha))
         }
-        guard let values = table[name] else { unimplemented("the system colour \(name)") }
+        guard let values = table[name] else { unimplemented("a system colour that has no values in the table") }
         let value = appearance._isDark ? values.dark : values.light
         return NSColor(srgbRed: CGFloat(value.red / 255), green: CGFloat(value.green / 255), blue: CGFloat(value.blue / 255),
                        alpha: CGFloat(value.alpha))

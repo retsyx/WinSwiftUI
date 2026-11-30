@@ -29,6 +29,7 @@ extension NSView {
         _syncElementIdentifier()
         element.tooltip = toolTip
         _syncDropTarget()
+        _syncContextMenu()
         if layer != nil { _attachLayer() }
         _syncHostedElement()
         parent._insertElement(ofSubview: self)

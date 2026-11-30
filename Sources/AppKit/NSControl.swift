@@ -563,20 +563,17 @@ extension NSControlTextEditingDelegate {
     open weak var pulldownTarget: AnyObject?
     open var pulldownAction: Selector?
 
-    public private(set) var _isActive = false
+    public internal(set) var _isActive = false
 
     /// Whether the well is the one the colour panel edits.
     open var isActive: Bool { _isActive }
 
     /// Connects the well to the colour panel and shows the panel. An exclusive
     /// activation deactivates every other well.
-    open func activate(_ exclusive: Bool) { unimplemented() }
+    open func activate(_ exclusive: Bool) { _activateForColorPanel(exclusive) }
 
     /// Disconnects the well from the colour panel.
-    open func deactivate() {
-        guard _isActive else { return }
-        unimplemented()
-    }
+    open func deactivate() { _deactivateForColorPanel() }
 
     open func takeColorFrom(_ sender: Any?) {
         if let well = sender as? NSColorWell {

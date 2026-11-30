@@ -543,6 +543,11 @@ import WSUPlatform
         return false
     }
 
+    /// The view's context menu, which is its element's (Menus/ContextMenus.swift).
+    open override var menu: NSMenu? {
+        didSet { if menu !== oldValue { _syncContextMenu() } }
+    }
+
     /// The menu to show for a context click. The default is the view's menu.
     open func menu(for event: NSEvent) -> NSMenu? { menu }
 
