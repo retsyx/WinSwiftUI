@@ -317,15 +317,19 @@ struct Parser {
     private func startsDeclaration() -> Bool {
         guard case .identifier(let name) = token.kind else { return false }
         if name == "const" || name == "constant" || name == "static" { return true }
-        guard case .identifier(let next) = peek().kind else {
-            // `texture2d<...> name` cannot be a local, so only `Type name` matters.
+        if Parser.reservedWords.contains(name) { return false }
+        switch peek().kind {
+        case .identifier:
+            // `Type name`: a declaration whether or not the type is known. An
+            // unknown one is reported as such by `typeSyntax()`.
+            return true
+        case .punctuator("&"), .punctuator("*"):
+            // `float &r`: a declaration this subset refuses. `a * b` with `a`
+            // not a type stays an expression.
+            return isTypeName(name)
+        default:
             return false
         }
-        if Parser.reservedWords.contains(name) { return false }
-        _ = next
-        // `Type name`: a declaration whether or not the type is known. An
-        // unknown one is reported as such by `typeSyntax()`.
-        return true
     }
 
     private mutating func statement() throws -> Stmt {
