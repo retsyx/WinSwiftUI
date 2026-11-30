@@ -961,6 +961,15 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     var _input = _NSWindowInputState()
     /// Views with a backing layer, whose layers are read at each commit.
     var _layerBackedViews: [_WeakView] = []
+
+    /// A platform menu bar of the window's own, for the SwiftUI layer, which
+    /// builds one per window from the scenes' commands. Package 3.13B
+    /// declares this with the main menu taken into account; this stand-in
+    /// only gives it to the platform window, and is to give way to that one
+    /// when the two branches meet.
+    public var _menuBar: (any PlatformMenu)? {
+        didSet { _platformWindow?.menuBar = _menuBar }
+    }
 }
 
 /// The root view of a window. Its coordinates are the window's, and its

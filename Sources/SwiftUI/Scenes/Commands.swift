@@ -12,14 +12,17 @@ public protocol Commands {
 
 extension Never: Commands {}
 
-/// Commands the runtime realises directly as menus, without evaluating `body`.
+/// Commands the runtime realises directly, without evaluating `body`. Each
+/// window's commands are built into nodes in a host of their own; see
+/// CommandsRuntime.swift.
 internal protocol _PrimitiveCommands {
-    /// Adds these commands to the menu bar being built.
-    @MainActor func _update(_ host: _SceneHost)
+    /// Makes the node that realises this kind of commands. The node is then
+    /// given each value of the type, wrapped as a `_CommandsView`.
+    @MainActor static func _makeCommandsNode() -> _ViewNode
 }
 
 extension _PrimitiveCommands {
-    @MainActor func _update(_ host: _SceneHost) {
+    @MainActor static func _makeCommandsNode() -> _ViewNode {
         _unimplementedPrimitive(Self.self)
     }
 
