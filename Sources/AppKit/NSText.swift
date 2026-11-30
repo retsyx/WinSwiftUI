@@ -1,4 +1,5 @@
 import ShimSupport
+import WSUPlatform
 
 /// Gives `NSText` a `delegate` that `NSTextView` can redeclare with its own
 /// delegate type. See `_NSWindowDelegateSlot` for why this is a protocol.
@@ -368,12 +369,44 @@ extension NSTextDelegate {
         return readSelection(from: pboard, type: type)
     }
 
+    /// Replaces the selection, as typing would, with the pasteboard's text
+    /// of a type: plain text, or the paths of file URLs, one per line. The
+    /// text system holds plain text only, so rich text traps.
     @discardableResult
-    open func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool { unimplemented() }
+    open func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        let text: String?
+        switch type {
+        case .string:
+            text = pboard.string(forType: .string)
+        case .fileURL:
+            let urls = pboard.readObjects(forClasses: [NSURL.self], options: nil)?.compactMap { $0 as? URL } ?? []
+            text = urls.isEmpty ? nil : urls.map { $0.isFileURL ? $0.path : $0.absoluteString }.joined(separator: "\n")
+        case .rtf, .rtfd, .html:
+            unimplemented("reading rich text into a text view")
+        default:
+            text = nil
+        }
+        guard let text, isEditable else { return false }
+        insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        return true
+    }
+
+    /// Writes the selected text. The text system holds plain text, so that
+    /// is the one type written; asked for another, nothing is written.
     @discardableResult
-    open func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool { unimplemented() }
+    open func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard type == .string else { return false }
+        let range = selectedRange()
+        guard range.length > 0 else { return false }
+        return pboard.setString((_storage.string as NSString).substring(with: range), forType: .string)
+    }
+
     @discardableResult
-    open func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool { unimplemented() }
+    open func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        guard types.contains(.string), selectedRange().length > 0 else { return false }
+        pboard.declareTypes([.string], owner: nil)
+        return writeSelection(to: pboard, type: .string)
+    }
 
     open override func paste(_ sender: Any?) {
         _ = readSelection(from: .general)
@@ -387,11 +420,591 @@ extension NSTextDelegate {
         _ = readSelection(from: .general, type: .rtf)
     }
 
+    /// Copies the selected text to the general pasteboard. A secure
+    /// field's editor copies nothing.
+    open override func copy(_ sender: Any?) {
+        guard selectedRange().length > 0, !_isSecure else { return }
+        writeSelection(to: .general, types: [.string])
+    }
+
+    open override func cut(_ sender: Any?) {
+        guard selectedRange().length > 0, isEditable else { return }
+        copy(sender)
+        delete(sender)
+    }
+
+    /// Deletes the selected text, as typing would.
+    open override func delete(_ sender: Any?) {
+        guard selectedRange().length > 0 else { return }
+        insertText("", replacementRange: selectedRange())
+    }
+
+    /// Whether the editor works on a secure field's text.
+    var _isSecure: Bool { false }
+
     // MARK: Validation
 
-    /// Whether a menu item or toolbar item for one of the view's actions
-    /// should be enabled.
-    open func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool { unimplemented() }
+    /// Whether a menu item for one of the view's actions should be enabled:
+    /// copying needs a selection, cutting and deleting an editable one,
+    /// pasting an editable view and something on the pasteboard it can
+    /// read. Every other action the view responds to is enabled.
+    open func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        guard let action = item.action else { return false }
+        let hasSelection = selectedRange().length > 0
+        switch action {
+        case Selector("copy:"): return hasSelection && !_isSecure
+        case Selector("cut:"), Selector("delete:"): return hasSelection && isEditable && !_isSecure
+        case Selector("paste:"), Selector("pasteAsPlainText:"), Selector("pasteAsRichText:"):
+            guard isEditable else { return false }
+            let available = NSPasteboard.general.types ?? []
+            return preferredPasteboardType(from: available, restrictedToTypesFrom: nil) != nil
+        case Selector("selectAll:"): return isSelectable
+        default: return _objcResponds(self, to: action)
+        }
+    }
+
+    // MARK: The platform's editor
+    //
+    // A text view in a window shows the platform's multi-line editor, which
+    // holds the text, the selection, the insertion point and the scrolling.
+    // The text storage keeps a copy of the text, brought up to date as the
+    // user types. A field editor drives the field of the text field it
+    // edits instead of an editor of its own.
+
+    /// The text view's own editor, while it is in a window.
+    var _ownEditor: (any PlatformField)?
+
+    /// The editor the view drives.
+    var _editorField: (any PlatformField)? { _ownEditor }
+
+    /// The window that delivers keys to the view.
+    var _keyWindow: NSWindow? { window }
+
+    /// The font text is shown in: the view's, or AppKit's default, which
+    /// the system font at 12 points stands in for.
+    var _shownFont: NSFont { font ?? .systemFont(ofSize: 12) }
+
+    /// An editing session is open: the delegate was told it began.
+    var _editingBegan = false
+    /// The delegate refused to let editing begin: the user's changes are
+    /// undone until the session would end.
+    var _refusesEdits = false
+    /// A key from the platform's editor is being delivered.
+    var _isHandlingPlatformKey = false
+    /// The key being delivered is left to the platform's editor.
+    var _passKeyToPlatform = false
+    /// How the editing that is ending ended, when a command said.
+    var _pendingMovement: Int?
+
+    override func _elementDidAttach() {
+        super._elementDidAttach()
+        let editor = Platform.current.makeField(.textEditor)
+        _ownEditor = editor
+        _pushEditorState()
+        editor.handlers.editingChanged = { [weak self] began in self?._userEditingChanged(began) }
+        editor.handlers.textChanged = { [weak self] text in self?._userChangedText(text) }
+        editor.handlers.selectionChanged = { [weak self] range in self?._userSelected(range) }
+        editor.handlers.command = { [weak self] key in self?._platformCommand(key) ?? false }
+        _installFocusFeedback(on: editor)
+        _hostedElement = editor
+    }
+
+    override func _elementWillDetach() {
+        if let editor = _ownEditor {
+            editor.handlers = ControlHandlers()
+            editor.input = InputHandlers()
+            if _hostedElement === editor { _hostedElement = nil }
+        }
+        _ownEditor = nil
+        super._elementWillDetach()
+    }
+
+    override var _focusElement: (any PlatformElement)? { _editorField ?? _element }
+
+    /// Shows everything about the view in its own editor: the text and
+    /// selection; whether it can be edited and selected; the font and
+    /// colour when either was set (otherwise the platform's); the
+    /// alignment. The editor is plain: AppKit's text view has no border,
+    /// and draws its background itself.
+    func _pushEditorState() {
+        guard let editor = _ownEditor else { return }
+        if editor.text != _storage.string { editor.text = _storage.string }
+        let selection = selectedRange()
+        if editor.selection != selection { editor.selection = selection }
+        if editor.isEditable != isEditable { editor.isEditable = isEditable }
+        if !editor.isPlain { editor.isPlain = true }
+        let reachable = isSelectable || isEditable
+        if editor.isHitTestable != reachable { editor.isHitTestable = reachable }
+        if editor.isFocusable != reachable { editor.isFocusable = reachable }
+        let alignment = _NSControlMapping.alignment(self.alignment)
+        if editor.alignment != alignment { editor.alignment = alignment }
+        if font != nil || textColor !== NSColor.textColor {
+            editor.setFont(_shownFont._platformFont, color: (textColor ?? .textColor)._platformColor)
+        }
+    }
+
+    open override var isEditable: Bool {
+        didSet { if isEditable != oldValue { _pushEditorState() } }
+    }
+
+    open override var isSelectable: Bool {
+        didSet { if isSelectable != oldValue { _pushEditorState() } }
+    }
+
+    open override var font: NSFont? {
+        didSet { if font !== oldValue { _pushEditorState() } }
+    }
+
+    open override var textColor: NSColor? {
+        didSet { if textColor !== oldValue { _pushEditorState() } }
+    }
+
+    open override var alignment: NSTextAlignment {
+        didSet { if alignment != oldValue { _pushEditorState() } }
+    }
+
+    open override var drawsBackground: Bool {
+        didSet { if drawsBackground != oldValue { needsDisplay = true } }
+    }
+
+    open override var backgroundColor: NSColor? {
+        didSet { if backgroundColor !== oldValue { needsDisplay = true } }
+    }
+
+    /// The background, behind the editor, which draws none.
+    open override func draw(_ dirtyRect: NSRect) {
+        guard drawsBackground, let backgroundColor else { return }
+        backgroundColor.setFill()
+        NSBezierPath.fill(bounds)
+    }
+
+    /// The text changed other than by the user: the editor shows it, the
+    /// selection stays within it, and nobody is told.
+    func _textDidChangeByProgram() {
+        if let field = _editorField, field.text != _storage.string { field.text = _storage.string }
+        setSelectedRange(selectedRange())
+    }
+
+    // MARK: The user's edits
+
+    func _userEditingChanged(_ began: Bool) {
+        if began {
+            _beginEditingIfNeeded()
+        } else {
+            _endEditingFromPlatform()
+        }
+    }
+
+    /// At the first change of a session the delegate may refuse to let
+    /// editing begin; if it lets it, it is told that it began.
+    @discardableResult
+    func _beginEditingIfNeeded() -> Bool {
+        if _editingBegan { return true }
+        if _refusesEdits { return false }
+        guard _askShouldBeginEditing() else {
+            _refusesEdits = true
+            return false
+        }
+        _editingBegan = true
+        _announceBeginEditing()
+        return true
+    }
+
+    /// The platform ended the user's editing: the editor lost focus.
+    func _endEditingFromPlatform() {
+        _refusesEdits = false
+        _endEditingSession()
+    }
+
+    /// Tells the delegate that editing ended, if it began.
+    func _endEditingSession() {
+        _refusesEdits = false
+        guard _editingBegan else { return }
+        _editingBegan = false
+        let movement = _pendingMovement ?? _NSTextMovement.other
+        _pendingMovement = nil
+        _announceEndEditing(movement: movement)
+    }
+
+    func _askShouldBeginEditing() -> Bool { delegate?.textShouldBeginEditing(self) ?? true }
+    func _askShouldEndEditing() -> Bool { delegate?.textShouldEndEditing(self) ?? true }
+
+    func _announceBeginEditing() {
+        let notification = Notification(name: NSText.didBeginEditingNotification, object: self)
+        delegate?.textDidBeginEditing(notification)
+        NotificationCenter.default.post(notification)
+    }
+
+    func _announceEndEditing(movement: Int) {
+        let notification = Notification(name: NSText.didEndEditingNotification, object: self,
+                                        userInfo: [_NSTextMovement.key: movement])
+        delegate?.textDidEndEditing(notification)
+        NotificationCenter.default.post(notification)
+    }
+
+    /// The user changed the text in the editor. The platform tells after
+    /// the fact, so the change is found by comparing, offered to the
+    /// delegate, and undone in the editor if the delegate refuses it.
+    func _userChangedText(_ text: String) {
+        let old = _storage.string
+        guard text != old else { return }
+        let change = _NSTextChange(from: old, to: text)
+        guard _beginEditingIfNeeded(), shouldChangeText(in: change.range, replacementString: change.replacement) else {
+            _restoreEditor()
+            return
+        }
+        _storage.replaceCharacters(in: change.range, with: change.replacement)
+        didChangeText()
+        if let field = _editorField { _userSelected(field.selection) }
+    }
+
+    /// Shows the storage's text and selection in the editor again.
+    func _restoreEditor() {
+        guard let field = _editorField else { return }
+        field.text = _storage.string
+        field.selection = selectedRange()
+    }
+
+    /// The user moved the selection. The delegate may change where it goes.
+    func _userSelected(_ range: NSRange) {
+        let old = selectedRange()
+        guard range != old else { return }
+        let new = delegate?.textView(self, willChangeSelectionFromCharacterRange: old, toCharacterRange: range) ?? range
+        setSelectedRange(new)
+    }
+
+    /// A text view that resigns ends the editing session, if the delegate
+    /// lets it.
+    open override func resignFirstResponder() -> Bool {
+        if _editingBegan, !_askShouldEndEditing() { return false }
+        _endEditingSession()
+        return super.resignFirstResponder()
+    }
+
+    // MARK: Keys and commands
+    //
+    // The platform's editor offers its view the keys that edit or move
+    // before it acts on them (Return, Escape, Tab and the arrows). They go
+    // to `keyDown(with:)`, which interprets them into commands, which go to
+    // `doCommand(by:)`: the delegate first, then the view's method for the
+    // command. A command the editor itself carries out (moving the
+    // insertion point, or ending a field's editing) hands the key back to
+    // the editor; every other is done here, and the editor does not see
+    // the key. Keys that type text are typed by the editor and do not come
+    // through `keyDown(with:)`.
+
+    /// Delivers a key from the editor. True when AppKit took it.
+    func _platformCommand(_ key: KeyEvent) -> Bool {
+        guard let window = _keyWindow else { return false }
+        let outerHandling = _isHandlingPlatformKey, outerPass = _passKeyToPlatform
+        _isHandlingPlatformKey = true
+        _passKeyToPlatform = false
+        window._deliverKeyFromControl(key, to: self)
+        let taken = !_passKeyToPlatform
+        _isHandlingPlatformKey = outerHandling
+        _passKeyToPlatform = outerPass
+        return taken
+    }
+
+    open override func keyDown(with event: NSEvent) {
+        interpretKeyEvents([event])
+    }
+
+    /// The delegate may perform the command; if it does not, the view's
+    /// method for it does. A command the view has no method for is the
+    /// editor's to carry out when it came from the editor, and otherwise
+    /// goes up the responder chain.
+    open override func doCommand(by selector: Selector) {
+        if _delegatePerforms(selector) { return }
+        if _objcResponds(self, to: selector) {
+            _objcSend(self, selector, [nil])
+        } else if _isHandlingPlatformKey {
+            _passKeyToPlatform = true
+        } else {
+            super.doCommand(by: selector)
+        }
+    }
+
+    func _delegatePerforms(_ selector: Selector) -> Bool {
+        delegate?.textView(self, doCommandBy: selector) ?? false
+    }
+
+    /// A key that the editor handles itself goes back to it; called for
+    /// itself, the command does `fallback`.
+    func _performNatively(or fallback: () -> Void) {
+        if _isHandlingPlatformKey {
+            _passKeyToPlatform = true
+        } else {
+            fallback()
+        }
+    }
+
+    open override func insertNewline(_ sender: Any?) {
+        insertText("\n", replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    open override func insertNewlineIgnoringFieldEditor(_ sender: Any?) {
+        insertText("\n", replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    open override func insertParagraphSeparator(_ sender: Any?) {
+        insertText("\n", replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    /// AppKit inserts the Unicode line separator.
+    open override func insertLineBreak(_ sender: Any?) {
+        insertText("\u{2028}", replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    open override func insertTab(_ sender: Any?) {
+        insertText("\t", replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    open override func insertTabIgnoringFieldEditor(_ sender: Any?) {
+        insertText("\t", replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    open override func moveLeft(_ sender: Any?) {
+        _performNatively { _moveInsertionPoint(forward: false, extending: false) }
+    }
+
+    open override func moveRight(_ sender: Any?) {
+        _performNatively { _moveInsertionPoint(forward: true, extending: false) }
+    }
+
+    open override func moveLeftAndModifySelection(_ sender: Any?) {
+        _performNatively { _moveInsertionPoint(forward: false, extending: true) }
+    }
+
+    open override func moveRightAndModifySelection(_ sender: Any?) {
+        _performNatively { _moveInsertionPoint(forward: true, extending: true) }
+    }
+
+    open override func moveBackward(_ sender: Any?) { moveLeft(sender) }
+    open override func moveForward(_ sender: Any?) { moveRight(sender) }
+
+    open override func moveUp(_ sender: Any?) {
+        _performNatively { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+    }
+
+    open override func moveDown(_ sender: Any?) {
+        _performNatively { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+    }
+
+    open override func moveUpAndModifySelection(_ sender: Any?) {
+        _performNatively { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+    }
+
+    open override func moveDownAndModifySelection(_ sender: Any?) {
+        _performNatively { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+    }
+
+    open override func moveWordLeft(_ sender: Any?) {
+        _performNatively { unimplemented("moving by a word outside a key press") }
+    }
+
+    open override func moveWordRight(_ sender: Any?) {
+        _performNatively { unimplemented("moving by a word outside a key press") }
+    }
+
+    open override func moveToBeginningOfDocument(_ sender: Any?) {
+        _performNatively { setSelectedRange(NSRange(location: 0, length: 0)) }
+    }
+
+    open override func moveToEndOfDocument(_ sender: Any?) {
+        _performNatively { setSelectedRange(NSRange(location: _storage.length, length: 0)) }
+    }
+
+    open override func moveToBeginningOfParagraph(_ sender: Any?) {
+        _performNatively {
+            let paragraph = (_storage.string as NSString).paragraphRange(for: NSRange(location: selectedRange().location, length: 0))
+            setSelectedRange(NSRange(location: paragraph.location, length: 0))
+        }
+    }
+
+    open override func moveToEndOfParagraph(_ sender: Any?) {
+        _performNatively {
+            let text = _storage.string as NSString
+            let paragraph = text.paragraphRange(for: NSRange(location: NSMaxRange(selectedRange()), length: 0))
+            var end = NSMaxRange(paragraph)
+            // Before the paragraph's terminator, not after it.
+            while end > paragraph.location, let scalar = Unicode.Scalar(text.character(at: end - 1)),
+                  CharacterSet.newlines.contains(scalar) {
+                end -= 1
+            }
+            setSelectedRange(NSRange(location: end, length: 0))
+        }
+    }
+
+    open override func pageUp(_ sender: Any?) {
+        _performNatively { unimplemented("moving by a page outside a key press") }
+    }
+
+    open override func pageDown(_ sender: Any?) {
+        _performNatively { unimplemented("moving by a page outside a key press") }
+    }
+
+    open override func scrollPageUp(_ sender: Any?) {
+        _performNatively { unimplemented("scrolling the editor outside a key press") }
+    }
+
+    open override func scrollPageDown(_ sender: Any?) {
+        _performNatively { unimplemented("scrolling the editor outside a key press") }
+    }
+
+    open override func scrollToBeginningOfDocument(_ sender: Any?) {
+        _performNatively { unimplemented("scrolling the editor outside a key press") }
+    }
+
+    open override func scrollToEndOfDocument(_ sender: Any?) {
+        _performNatively { unimplemented("scrolling the editor outside a key press") }
+    }
+
+    /// Deletes the selection, or the character before the insertion point.
+    open override func deleteBackward(_ sender: Any?) {
+        _performNatively {
+            var range = selectedRange()
+            if range.length == 0 {
+                guard range.location > 0 else { return }
+                range = (_storage.string as NSString).rangeOfComposedCharacterSequence(at: range.location - 1)
+            }
+            insertText("", replacementRange: range)
+        }
+    }
+
+    /// Deletes the selection, or the character after the insertion point.
+    open override func deleteForward(_ sender: Any?) {
+        _performNatively {
+            var range = selectedRange()
+            if range.length == 0 {
+                guard range.location < _storage.length else { return }
+                range = (_storage.string as NSString).rangeOfComposedCharacterSequence(at: range.location)
+            }
+            insertText("", replacementRange: range)
+        }
+    }
+
+    /// Moves the insertion point by one character, or collapses the
+    /// selection to its edge; extending moves the selection's far end.
+    private func _moveInsertionPoint(forward: Bool, extending: Bool) {
+        let text = _storage.string as NSString
+        let range = selectedRange()
+        if !extending, range.length > 0 {
+            setSelectedRange(NSRange(location: forward ? NSMaxRange(range) : range.location, length: 0))
+            return
+        }
+        if forward {
+            let end = NSMaxRange(range)
+            guard end < text.length else { return }
+            let next = NSMaxRange(text.rangeOfComposedCharacterSequence(at: end))
+            setSelectedRange(extending ? NSRange(location: range.location, length: next - range.location)
+                                       : NSRange(location: next, length: 0))
+        } else {
+            guard range.location > 0 else { return }
+            let previous = text.rangeOfComposedCharacterSequence(at: range.location - 1).location
+            setSelectedRange(extending ? NSRange(location: previous, length: NSMaxRange(range) - previous)
+                                       : NSRange(location: previous, length: 0))
+        }
+    }
+
+    // MARK: Changing text by program
+
+    /// Replaces characters without asking or telling the delegate.
+    open override func replaceCharacters(in range: NSRange, with string: String) {
+        _storage.replaceCharacters(in: range, with: string)
+        _textDidChangeByProgram()
+    }
+
+    /// The text holds one font, so a font for part of it is one for all of
+    /// it in a plain-text view, as in AppKit; in a rich-text view, a font
+    /// for part of the text needs rich text, which traps.
+    open override func setFont(_ font: NSFont, range: NSRange) {
+        guard !isRichText || (range.location == 0 && range.length >= _storage.length) else {
+            unimplemented("a font for part of a text view's text")
+        }
+        self.font = font
+    }
+
+    open override func setTextColor(_ color: NSColor?, range: NSRange) {
+        guard !isRichText || (range.location == 0 && range.length >= _storage.length) else {
+            unimplemented("a colour for part of a text view's text")
+        }
+        textColor = color
+    }
+
+    /// Scrolls the editor to show a range, by selecting it for the moment
+    /// the platform scrolls to its selection.
+    open override func scrollRangeToVisible(_ range: NSRange) {
+        guard let field = _editorField else { return }
+        let selection = field.selection
+        field.selection = range
+        field.scrollSelectionToVisible()
+        if field.selection != selection { field.selection = selection }
+    }
+
+    // MARK: Size
+
+    /// Whether the view is a scroll view's document view, whose scrolling
+    /// is the platform's editor's own: such a view is always the size of
+    /// the clip view.
+    var _isScrollViewDocument: Bool {
+        guard let clip = superview as? NSClipView else { return false }
+        return clip.documentView === self
+    }
+
+    /// The height the text takes at a width, from the platform: its
+    /// editor's measure when it has one, else the text measured in the
+    /// view's font. Empty text is one line.
+    func _contentHeight(forWidth width: CGFloat) -> CGFloat {
+        if let field = _editorField { return CGFloat(field.contentHeight(forWidth: Double(width))) }
+        let run = TextRun(_storage.length > 0 ? _storage.string : " ", font: _shownFont._platformFont, color: .black)
+        return Platform.current.measureText([run], options: TextLayoutOptions(), proposed: CGSize(width: width, height: .infinity)).height
+    }
+
+    /// The width the text takes on unwrapped lines.
+    func _contentWidth() -> CGFloat {
+        let run = TextRun(_storage.string, font: _shownFont._platformFont, color: .black)
+        return Platform.current.measureText([run], options: TextLayoutOptions(), proposed: CGSize(width: CGFloat.infinity, height: .infinity)).width
+    }
+
+    /// Makes the view as large as its text, plus the inset on both sides,
+    /// along the axes it may resize on, within `minSize` and `maxSize`. A
+    /// scroll view's document view stays the size of its clip view, since
+    /// the editor scrolls its text itself.
+    open override func sizeToFit() {
+        if _isScrollViewDocument, let clip = superview as? NSClipView {
+            clip._fitTextDocument()
+            return
+        }
+        var size = frame.size
+        if isHorizontallyResizable {
+            size.width = min(max(_contentWidth() + 2 * textContainerInset.width, minSize.width), maxSize.width)
+        }
+        if isVerticallyResizable {
+            let height = _contentHeight(forWidth: max(0, size.width - 2 * textContainerInset.width))
+            size.height = min(max(height + 2 * textContainerInset.height, minSize.height), maxSize.height)
+        }
+        setFrameSize(size)
+    }
+}
+
+/// The smallest replacement that turns one text into another: what the user
+/// changed, found from the text before and after, in UTF-16 units.
+struct _NSTextChange {
+    var range: NSRange
+    var replacement: String
+
+    init(from old: String, to new: String) {
+        let a = Array(old.utf16), b = Array(new.utf16)
+        var prefix = 0
+        while prefix < a.count, prefix < b.count, a[prefix] == b[prefix] { prefix += 1 }
+        var suffix = 0
+        while suffix < a.count - prefix, suffix < b.count - prefix, a[a.count - 1 - suffix] == b[b.count - 1 - suffix] {
+            suffix += 1
+        }
+        range = NSRange(location: prefix, length: a.count - prefix - suffix)
+        replacement = String(decoding: b[prefix..<(b.count - suffix)], as: UTF16.self)
+    }
 }
 
 /// Receives a text view's notifications and can change how it edits.

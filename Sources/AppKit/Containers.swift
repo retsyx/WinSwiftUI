@@ -1,18 +1,31 @@
 import ShimSupport
+import WSUPlatform
 
 /// The view inside a scroll view that shows part of the document view. Its
 /// bounds origin is the scroll position.
+///
+/// In a window it shows the platform's scroll element, whose content is the
+/// document view's element, and its bounds follow the element's offset as
+/// the user scrolls. A text view's editor scrolls itself, so a clip view
+/// whose document view is a text view has no scroll element: the text view
+/// is kept the clip view's size instead.
 @preconcurrency @MainActor open class NSClipView: NSView {
     open var documentView: NSView? {
         didSet {
             guard documentView !== oldValue else { return }
-            oldValue?.removeFromSuperview()
-            if let documentView { addSubview(documentView) }
+            if let oldValue { _releaseDocumentView(oldValue) }
+            if let documentView { _adoptDocumentView(documentView) }
         }
     }
 
-    open var drawsBackground: Bool = true
-    open var backgroundColor: NSColor = .controlBackgroundColor
+    open var drawsBackground: Bool = true {
+        didSet { if drawsBackground != oldValue { needsDisplay = true } }
+    }
+
+    open var backgroundColor: NSColor = .controlBackgroundColor {
+        didSet { if backgroundColor !== oldValue { needsDisplay = true } }
+    }
+
     open var contentInsets: NSEdgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
     open var automaticallyAdjustsContentInsets: Bool = true
 
@@ -28,14 +41,58 @@ import ShimSupport
     /// A clip view takes its orientation from its document view.
     open override var isFlipped: Bool { documentView?.isFlipped ?? false }
 
-    /// Scrolls so that `newOrigin` is the origin of the bounds.
+    /// Scrolls so that `newOrigin`, kept within the document, is the origin
+    /// of the bounds.
     open func scroll(to newOrigin: NSPoint) {
-        setBoundsOrigin(newOrigin)
+        setBoundsOrigin(constrainBoundsRect(NSRect(origin: newOrigin, size: bounds.size)).origin)
     }
 
     /// The nearest bounds to `proposedBounds` that do not show past the
-    /// document view's edges.
-    open func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect { unimplemented() }
+    /// document view's edges. Along an axis where the document is smaller
+    /// than the bounds, the bounds start where the document does.
+    open func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        guard let documentView else { return proposedBounds }
+        let document = documentView.frame
+        var rect = proposedBounds
+        rect.origin.x = max(document.minX, min(rect.origin.x, document.maxX - rect.width))
+        rect.origin.y = max(document.minY, min(rect.origin.y, document.maxY - rect.height))
+        return rect
+    }
+
+    /// The background, when the clip view draws one.
+    open override func draw(_ dirtyRect: NSRect) {
+        guard drawsBackground else { return }
+        backgroundColor.setFill()
+        NSBezierPath.fill(bounds)
+    }
+
+    open override var bounds: NSRect {
+        didSet { if bounds != oldValue { _boundsDidChange() } }
+    }
+
+    open override var frame: NSRect {
+        didSet { if frame.size != oldValue.size { _fitTextDocument() } }
+    }
+
+    // MARK: The scroll element
+
+    /// The platform scroll element, while the clip view is in a window and
+    /// its document view is not a text view.
+    var _scrollElement: (any PlatformScrollElement)?
+    /// Set while the clip view moves the element's offset, or follows it.
+    var _syncingOffset = false
+    /// The user is scrolling.
+    var _isLiveScrolling = false
+
+    override func _elementDidAttach() {
+        super._elementDidAttach()
+        _syncScrollElement()
+    }
+
+    override func _elementWillDetach() {
+        _releaseScrollElement()
+        super._elementWillDetach()
+    }
 }
 
 /// The control that shows and changes a scroll position.
@@ -81,12 +138,13 @@ import ShimSupport
 
     public required init?(coder: NSCoder) { unimplemented() }
 
-    /// The clip view. It fills the scroll view; scrollers overlay it.
+    /// The clip view. It fills the scroll view, inside its border; the
+    /// platform's scroll bars overlay it.
     open var contentView: NSClipView {
         didSet {
             guard contentView !== oldValue else { return }
             oldValue.removeFromSuperview()
-            contentView.frame = bounds
+            contentView.frame = _contentRect
             contentView.autoresizingMask = [.width, .height]
             addSubview(contentView, positioned: .below, relativeTo: nil)
         }
@@ -102,15 +160,44 @@ import ShimSupport
     /// The size of the area that shows the document.
     open var contentSize: NSSize { contentView.frame.size }
 
-    open var hasVerticalScroller: Bool = false
-    open var hasHorizontalScroller: Bool = false
+    /// Whether the scroll view shows scroll bars. The platform shows one
+    /// set of scroll bars for both axes, so either of these shows them;
+    /// scrolling itself follows the document's size on both axes. A text
+    /// view's editor shows its own.
+    open var hasVerticalScroller: Bool = false {
+        didSet { contentView._syncScrollElement() }
+    }
+
+    open var hasHorizontalScroller: Bool = false {
+        didSet { contentView._syncScrollElement() }
+    }
+
     open var autohidesScrollers: Bool = false
     open var verticalScroller: NSScroller?
     open var horizontalScroller: NSScroller?
     open var scrollerStyle: NSScroller.Style = .overlay
-    open var borderType: NSBorderType = .noBorder
-    open var drawsBackground: Bool = true
-    open var backgroundColor: NSColor = .controlBackgroundColor
+
+    /// A border is a one-point line around the content, in the separator
+    /// colour: the platform has no scroll view border to show.
+    open var borderType: NSBorderType = .noBorder {
+        didSet {
+            guard borderType != oldValue else { return }
+            tile()
+            needsDisplay = true
+        }
+    }
+
+    /// The clip view draws the background.
+    open var drawsBackground: Bool {
+        get { contentView.drawsBackground }
+        set { contentView.drawsBackground = newValue }
+    }
+
+    open var backgroundColor: NSColor {
+        get { contentView.backgroundColor }
+        set { contentView.backgroundColor = newValue }
+    }
+
     open var scrollsDynamically: Bool = true
     open var lineScroll: CGFloat = 10
     open var verticalLineScroll: CGFloat = 10
@@ -128,13 +215,32 @@ import ShimSupport
     open var automaticallyAdjustsContentInsets: Bool = true
     open var findBarPosition: FindBarPosition = .aboveContent
 
-    /// Lays out the clip view and the scrollers.
-    open func tile() { unimplemented() }
+    /// Lays out the clip view: it fills the scroll view inside the border.
+    /// The scroll bars are the platform's and need no place.
+    open func tile() {
+        contentView.frame = _contentRect
+    }
 
-    /// Updates the scrollers after the clip view scrolled or changed size.
-    open func reflectScrolledClipView(_ cView: NSClipView) { unimplemented() }
+    /// The scroll view's bounds less its border.
+    var _contentRect: NSRect {
+        borderType == .noBorder ? bounds : bounds.insetBy(dx: 1, dy: 1)
+    }
+
+    /// Shows the clip view's scroll position in the platform's scroll
+    /// element, and with it the scroll bars.
+    open func reflectScrolledClipView(_ cView: NSClipView) {
+        cView._pushOffset()
+    }
 
     open func flashScrollers() { unimplemented() }
+
+    open override func draw(_ dirtyRect: NSRect) {
+        guard borderType != .noBorder else { return }
+        NSColor.separatorColor.setStroke()
+        let path = NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5))
+        path.lineWidth = 1
+        path.stroke()
+    }
 }
 
 /// A view that arranges its subviews in a row or column separated by
@@ -431,8 +537,13 @@ extension NSSplitViewDelegate {
     public func splitViewDidResizeSubviews(_ notification: Notification) {}
 }
 
-/// A view that lays its arranged subviews out in a row or a column with
-/// Auto Layout.
+/// A view that lays its arranged subviews out in a row or a column.
+///
+/// AppKit's stack view does this with constraints; here it does its own
+/// arithmetic (Controls/StackLayout.swift), from each arranged view's
+/// intrinsic size, or its frame's where it has none, and reports the size of
+/// its content as its intrinsic size, which is what its constraints amount
+/// to under Auto Layout.
 @preconcurrency @MainActor open class NSStackView: NSView {
     public enum Gravity: Int, Sendable {
         case top = 1
@@ -459,29 +570,36 @@ extension NSSplitViewDelegate {
     }
 
     open var orientation: NSUserInterfaceLayoutOrientation = .horizontal {
-        didSet { needsLayout = true }
+        didSet { _arrangementDidChange() }
     }
 
     open var alignment: NSLayoutConstraint.Attribute = .centerY {
-        didSet { needsLayout = true }
+        didSet { _arrangementDidChange() }
     }
 
     open var distribution: Distribution = .gravityAreas {
-        didSet { needsLayout = true }
+        didSet { _arrangementDidChange() }
     }
 
     open var spacing: CGFloat = 8 {
-        didSet { needsLayout = true }
+        didSet { _arrangementDidChange() }
     }
 
     open var edgeInsets: NSEdgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0) {
-        didSet { needsLayout = true }
+        didSet { _arrangementDidChange() }
     }
 
-    open var detachesHiddenViews: Bool = true
+    open var detachesHiddenViews: Bool = true {
+        didSet { _arrangementDidChange() }
+    }
 
     private var _arranged: [NSView] = []
     private var _customSpacing: [ObjectIdentifier: CGFloat] = [:]
+    /// The gravity area of each arranged view that was added to one; the
+    /// others are in the leading (top) area.
+    var _gravities: [ObjectIdentifier: Gravity] = [:]
+    /// The content size last reported, so that only a change is passed on.
+    var _reportedContentSize: NSSize?
 
     open var arrangedSubviews: [NSView] { _arranged }
     open var views: [NSView] { _arranged }
@@ -494,17 +612,28 @@ extension NSSplitViewDelegate {
         _arranged.removeAll { $0 === view }
         _arranged.insert(view, at: min(index, _arranged.count))
         if view.superview !== self { addSubview(view) }
-        needsLayout = true
+        _arrangementDidChange()
     }
 
     /// Stops arranging `view`. It stays a subview.
     open func removeArrangedSubview(_ view: NSView) {
         _arranged.removeAll { $0 === view }
         _customSpacing[ObjectIdentifier(view)] = nil
-        needsLayout = true
+        _gravities[ObjectIdentifier(view)] = nil
+        _arrangementDidChange()
     }
 
-    open func addView(_ view: NSView, in gravity: Gravity) { addArrangedSubview(view) }
+    /// Adds a view to the end of a gravity area, which places it when the
+    /// distribution is by gravity areas.
+    open func addView(_ view: NSView, in gravity: Gravity) {
+        let last = _arranged.lastIndex { (_gravities[ObjectIdentifier($0)] ?? .leading) == gravity }
+        let order: [Gravity] = [.leading, .center, .trailing]
+        let index = last.map { $0 + 1 }
+            ?? _arranged.firstIndex { order.firstIndex(of: _gravities[ObjectIdentifier($0)] ?? .leading)! > order.firstIndex(of: gravity)! }
+            ?? _arranged.count
+        _gravities[ObjectIdentifier(view)] = gravity
+        insertArrangedSubview(view, at: index)
+    }
 
     open func removeView(_ view: NSView) {
         removeArrangedSubview(view)
@@ -515,6 +644,13 @@ extension NSSplitViewDelegate {
         super.willRemoveSubview(subview)
         _arranged.removeAll { $0 === subview }
         _customSpacing[ObjectIdentifier(subview)] = nil
+        _gravities[ObjectIdentifier(subview)] = nil
+        _arrangementDidChange()
+    }
+
+    func _arrangementDidChange() {
+        needsLayout = true
+        invalidateIntrinsicContentSize()
     }
 
     open func customSpacing(after view: NSView) -> CGFloat {
@@ -523,7 +659,7 @@ extension NSSplitViewDelegate {
 
     open func setCustomSpacing(_ spacing: CGFloat, after view: NSView) {
         _customSpacing[ObjectIdentifier(view)] = spacing
-        needsLayout = true
+        _arrangementDidChange()
     }
 
     /// The custom spacing value that means "use the stack's `spacing`".
@@ -548,10 +684,19 @@ extension NSSplitViewDelegate {
         _clippingResistance[orientation] = priority
     }
 
-    /// A stack view positions its arranged subviews with constraints, which
-    /// need the Auto Layout solver.
+    /// Places the arranged subviews. Subviews that are not arranged are
+    /// left where they are.
     open override func layout() {
-        if !_arranged.isEmpty { unimplemented("Auto Layout") }
-        super.layout()
+        needsLayout = false
+        _layoutArrangedSubviews()
+        let content = _contentSize
+        if _reportedContentSize != content {
+            _reportedContentSize = content
+            invalidateIntrinsicContentSize()
+        }
     }
+
+    /// The size of the content: the arranged views and the spacing between
+    /// them along the orientation, the largest across it, and the insets.
+    open override var intrinsicContentSize: NSSize { _contentSize }
 }

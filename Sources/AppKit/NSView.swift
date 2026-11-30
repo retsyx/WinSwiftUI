@@ -849,7 +849,7 @@ import WSUPlatform
 
     // MARK: Scrolling
 
-    open func scroll(_ point: NSPoint) { unimplemented() }
+    open func scroll(_ point: NSPoint) { _scrollEnclosingClipView(to: point) }
     @discardableResult
     open func scrollToVisible(_ rect: NSRect) -> Bool { unimplemented() }
     @discardableResult

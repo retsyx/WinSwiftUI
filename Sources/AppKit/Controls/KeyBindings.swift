@@ -21,8 +21,11 @@ enum _NSKeyBindings {
 
     private static let table: [Binding: Selector] = {
         var table: [Binding: Selector] = [:]
-        func bind(_ character: UInt32, _ modifiers: NSEvent.ModifierFlags = [], _ selector: String) {
+        func bind(_ character: UInt32, _ modifiers: NSEvent.ModifierFlags, _ selector: String) {
             table[Binding(character: character, modifiers: modifiers.rawValue)] = Selector(selector)
+        }
+        func bind(_ character: UInt32, _ selector: String) {
+            bind(character, [], selector)
         }
         let (up, down, left, right): (UInt32, UInt32, UInt32, UInt32) = (0xF700, 0xF701, 0xF702, 0xF703)
         let (home, end, pageUp, pageDown, forwardDelete): (UInt32, UInt32, UInt32, UInt32, UInt32) =
