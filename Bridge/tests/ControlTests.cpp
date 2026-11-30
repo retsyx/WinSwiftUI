@@ -448,9 +448,11 @@ Task scenario_fields()
 
     // An editor: Enter is a line break.
     post_key(input_window, 'A');
+    co_await Delay{200};
     post_key(input_window, VK_RETURN);
+    co_await Delay{200};
     post_key(input_window, 'B');
-    co_await Delay{400};
+    co_await Delay{300};
     check(read_text(editor) == "a\nb", "an editor's line break reads as \\n: \"%s\"", read_text(editor).c_str());
     typed = take();
     check(typed.rfind("editor:editing,editor:text=a,editor:selection=1+0,editor:command=13,", 0) == 0,
@@ -530,10 +532,10 @@ Task scenario_scroll()
     check(wsu_scroll_offset(scroll).x == 0, "losing an axis limits the offset again");
     wsu_scroll_set_indicators_visible(scroll, false);
     wsu_scroll_set_offset(scroll, {0, 120}, false);
-    wsu_scroll_set_offset(scroll, {0, 150}, false);
+    wsu_scroll_set_offset(scroll, {0, 160}, false);
     co_await Delay{150};
     std::string reported = take();
-    check(reported == "offset=0,150", "only the latest offset is reported once the calls return (%s)", reported.c_str());
+    check(reported == "offset=0,160", "only the latest offset is reported once the calls return (%s)", reported.c_str());
 
     // Drawing follows the offset; the content is clipped to the viewport.
     auto pixels = co_await Render{root, 300};
@@ -550,7 +552,7 @@ Task scenario_scroll()
     wsu_element_insert_child(content, target, -1);
     wsu_release(target);
     WSUPoint at = wsu_element_convert_to_window(target, {0, 0});
-    check(at.x == 20 && at.y == 30, "a point in the content converts with the offset (%.0f, %.0f)", at.x, at.y);
+    check(at.x == 20 && at.y == 20, "a point in the content converts with the offset (%.0f, %.0f)", at.x, at.y);
     pointer(window, 0, {40, 40});
     pointer(window, 2, {40, 40});
     check(hits == 1, "a press at the scrolled content reaches it");

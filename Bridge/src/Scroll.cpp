@@ -61,6 +61,8 @@ void report_later(std::shared_ptr<ControlState> const &state)
 
 void begin_user(ControlState &s)
 {
+    // The user moves the viewer from wherever it is now.
+    s.programmatic_scroll = false;
     if (s.user_scrolling) return;
     s.user_scrolling = true;
     if (s.scroll_callbacks.interaction_changed) s.scroll_callbacks.interaction_changed(s.scroll_callbacks.context, true);
@@ -124,13 +126,16 @@ mux::FrameworkElement scroll_create(Element *element, std::shared_ptr<ControlSta
     (void)element;
 
     s.viewer.ViewChanged(user_handler(state, [](ControlState &s, auto &&, muxc::ScrollViewerViewChangedEventArgs const &args) {
+        const WSUPoint now{s.viewer.HorizontalOffset(), s.viewer.VerticalOffset()};
         if (s.programmatic_scroll)
         {
-            // The bridge's own jump: the model already has it.
-            if (args.IsIntermediate()) return;
-            s.programmatic_scroll = false;
+            // The bridge's own jumps, which the model already has: the viewer
+            // passes through them until it is where the model is.
+            (void)args;
+            if (same(now, s.offset)) s.programmatic_scroll = false;
+            return;
         }
-        s.offset = {s.viewer.HorizontalOffset(), s.viewer.VerticalOffset()};
+        s.offset = now;
         report(s);
     }));
     // Panning by touch or touchpad.
