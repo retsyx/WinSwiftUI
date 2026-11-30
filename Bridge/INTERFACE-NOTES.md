@@ -86,3 +86,51 @@ Work package 3.3 implemented the header's first slice without changing it. These
 53. **`wsu_last_error_message` is not cleared by success.** It describes the most recent failure on the thread, however long ago; a caller must check the return value first. *Proposal:* say so. (Clearing it on every successful call would cost a thread-local write per call.)
 54. **The returned pointer is invalidated by the next failing call**, not merely the next call. A C caller that formats the message in the same expression as another bridge call can read freed memory; the tests hit this. The header's wording ("valid until the next bridge call") is the safe rule; worth keeping.
 55. **Text run lengths.** If the runs' lengths do not add up to the text's length, the bridge stretches the last run over the rest and sets an error message. A run boundary inside a UTF-8 sequence produces U+FFFD.
+
+## Notes from version 1
+
+Work package 3.9 brought the bridge to version 1 of the header. These are the questions it raised, numbered on from the first set. Each says what the bridge does now and, where it matters, proposes a change.
+
+### Input
+
+56. **Hit testing runs over the bridge's own model.** WinUI's hit test (`FindElementsInHostCoordinates`) fails for a window that has never been shown, and its answer waits on WinUI's layout. The bridge applies the headless platform's algorithm to its own frames, transforms and clips instead, so the stated rules hold by construction. WinUI's hit test now only decides where WinUI shows cursors and tooltips, and what UI Automation finds at a point.
+57. **Clips are part of hit testing.** As in the headless platform, a point outside an element's clip skips the element and its subtree. The header's hit-testing paragraph does not mention clips. *Proposal:* add "and points outside an element's clip".
+58. **Cursors and tooltips show without callbacks.** An element with a cursor or a tooltip, but no input callbacks, is transparent to routing as the rules say, but WinUI is still told to hit it so that it shows its cursor and tooltip over its frame, as AppKit's cursor rects do. *Proposal:* state that cursors and tooltips do not depend on input callbacks.
+59. **Testing pointer input without moving the pointer.** The bridge exports `wsu_testing_pointer`, which is not in the header. It enters the bridge's pointer handling where WinUI's events do, with the bridge's hit test, so routing, hover, capture and cancelling are tested without real input. Only WinUI's own delivery to the root is left to `ManualInput.exe`. *Proposal:* allow test-only exports named `wsu_testing_*`; the export check counts the header's functions only.
+60. **A drag starting is the one cancel cause this slice cannot raise.** The internal `input_drag_started(source)` cancels the press and tells the source too, as `HeadlessWindow.pointerTakenByDrag` does, ready for the drag-and-drop slice.
+61. **WinUI's own focus changes are ignored.** The interface's focus changes only through `wsu_element_focus`, through the user's click or Tab, or when the focused element can no longer hold focus. WinUI also moves focus by itself (for example when a window is activated); the bridge ignores that, as "nothing else is focused" requires.
+62. **With nothing focused, the root holds WinUI's focus,** so that keys still arrive. To WinUI's own Tab navigation the root is then one more tab stop; when the user tabs onto it, the interface has nothing focused. An unhandled Tab moves WinUI's focus to the next focusable element, which becomes the interface's focus. The headless platform does the same in tree order; WinUI's order is its own. *Proposal:* state that an unhandled Tab moves focus, without promising an order.
+63. **Where later slices hook into key order.** The menu bar's shortcuts must run after the key preview and before the focused control, so they belong in the root's tunnelling `PreviewKeyDown` (`on_preview_key` in Input.cpp). A WinUI control handles its own keys before the root's `KeyDown` sees them, which gives "the focused control's own handling, then `key_down`" without further work.
+64. **Controls mark pointer events handled.** A WinUI button handles and captures its own presses, so the root never sees them and the bridge's press state does not either. The controls slice must watch handled events too (`AddHandler(..., handledEventsToo: true)`), or route a control's presses through the bridge, so that `pointer_canceled` and hover stay right.
+65. **`WSUMagnifyEvent.modifiers`** is read when the event is delivered, not taken from the gesture.
+
+### Application
+
+66. **`will_wait` follows the shim's activity, not WinUI's.** It is armed by messages for the bridge's windows (input, sizing, activation), by work posted with `wsu_post` and by drained events, and runs once nothing more urgent is pending. Work WinUI does by itself (animations, its own layout and rendering) does not call it. An idle loop stays idle (the tests count one call in 600 ms). *Proposal:* state that it follows "work that reached the app".
+67. **A further launch with nothing to open tells the first instance nothing.** The single instance is a named mutex in the user's session, with `WM_COPYDATA` to the first instance's hidden notification window. A launch with files or URLs hands them over and exits; a bare relaunch just exits. macOS asks `applicationShouldHandleReopen` instead, and apps show a window. *Proposal:* add a `reopen` callback.
+
+### Windows
+
+68. **A hidden window's invisible border is inferred.** Windows reports the border only for a shown window. Until a window of the same style and DPI has been shown, the bridge infers it from the style; the tests show the result is exact at 150% for titled windows. After that, the reported value is remembered.
+
+### Text
+
+69. **The last baseline assumes uniform lines.** `wsu_text_baselines` puts the last baseline as far below the first as the text's height less one line. That is exact for text in one font, and approximate when the last line holds only smaller runs. Being exact would need DirectWrite's line metrics from a second layout that must agree with XAML's.
+70. **With line spacing, every line has the same height**: the text's tallest line plus the spacing. XAML's block line height gives no per-line heights, so a line of small text below a line of large text is as tall as the large one.
+
+### Paint and images
+
+71. **An angular gradient outside its angles.** Between `end_angle` and a full turn the end colours hold, meeting halfway round. *Proposal:* state it.
+72. **A cursor image wins while it is set.** `wsu_element_set_cursor` stores its cursor, which shows again once the image cursor is set to NULL; this matches the header.
+73. **Making a shown image a template** redraws the elements showing it on the UI thread soon after the call, so a little later when the call comes from another thread.
+74. **Toggling through UI Automation** calls `accessibility_activated`; the shim reports the new state with `wsu_element_set_accessibility`.
+
+### Clipboard
+
+75. **Type mapping.** `public.utf8-plain-text` is Unicode text. `public.file-url` is a file drop list and takes only file URLs; anything else is refused. `public.png` is the "PNG" format plus a 32-bit bitmap for apps that read only bitmaps. Read back from a bitmap with no PNG beside it, the alpha channel is ignored. "HTML Format" and "Rich Text Format" read as `public.html` and `public.rtf`. Other types are "WSUBridge:<type>" formats holding the exact bytes. Other apps' registered formats are listed under their own names (for example "Shell IDList Array" when Explorer copies files).
+76. **Keeping things out of clipboard history.** The nspasteboard.org types `org.nspasteboard.TransientType` and `org.nspasteboard.ConcealedType` add Windows' markers that keep content out of clipboard history and the cloud clipboard. The markers themselves are not listed as types. *Proposal:* state it, since password-style fields need it.
+77. **`wsu_clipboard_set` with no items empties the clipboard.**
+
+### Threads
+
+78. **The Debug thread check now covers the system services and `wsu_watch_event`**, which are not marked "any thread". `wsu_retain` and `wsu_release` check only windows and elements, since paths, fonts and images may be released anywhere.

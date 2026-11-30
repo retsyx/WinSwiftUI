@@ -480,6 +480,10 @@ void input_tree_changed();
 /// The window was minimized, hidden or closed: its press is cancelled; when
 /// it closed, its focus is dropped too.
 void input_window_lost(Window *window, bool closed);
+/// A drag started from `source` (for the drag-and-drop slice): the press is
+/// cancelled, and the source hears `pointer_canceled` even if it neither
+/// handled the press nor captured the pointer.
+void input_drag_started(Element *source);
 /// The window was shown: WinUI's focus catches up with the interface's.
 void input_window_shown(Window *window);
 /// Drops the window's references to elements.

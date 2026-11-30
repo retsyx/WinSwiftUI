@@ -51,6 +51,8 @@ struct Press
     muxi::Pointer pointer{nullptr};
 };
 Press g_press;
+/// The element a drag started from, which hears the cancel too.
+Element *g_drag_source = nullptr;
 int g_dispatch_depth = 0;
 bool g_cancel_pending = false;
 
@@ -115,7 +117,7 @@ void cancel_press()
     }
     g_cancel_pending = false;
     std::vector<Element *> recipients;
-    for (Element *element : {g_press.handler, g_press.capturer})
+    for (Element *element : {g_press.handler, g_press.capturer, g_drag_source})
     {
         if (element && std::find(recipients.begin(), recipients.end(), element) == recipients.end())
         {
@@ -125,6 +127,7 @@ void cancel_press()
     }
     hold(g_press.handler, nullptr);
     hold(g_press.capturer, nullptr);
+    hold(g_drag_source, nullptr);
     if (g_press.buttons) g_press.swallowed = true;
     Window *window = g_press.window;
     for (Element *element : recipients)
@@ -834,6 +837,13 @@ void input_window_lost(Window *window, bool closed)
         window->hovered.clear();
         window->has_pointer = false;
     }
+}
+
+void input_drag_started(Element *source)
+{
+    // The drag owns the pointer from now on (see HeadlessWindow.pointerTakenByDrag).
+    hold(g_drag_source, source);
+    cancel_press();
 }
 
 void input_window_shown(Window *window)
