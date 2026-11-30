@@ -36,7 +36,7 @@ import WSUPlatform
 final class CallbackBox<Owner: AnyObject>: @unchecked Sendable {
     weak var owner: Owner?
 
-    init(_ owner: Owner) {
+    init(_ owner: Owner? = nil) {
         self.owner = owner
     }
 

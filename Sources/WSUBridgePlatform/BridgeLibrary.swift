@@ -35,10 +35,21 @@ public final class BridgeLibrary: @unchecked Sendable {
     public static let pathVariable = "WSU_BRIDGE_PATH"
     public static let fileName = "WSUBridge.dll"
 
-    private init(path: String, functions: WSUBridgeFunctions, missingFunctions: [String]) {
+    private let module: HMODULE
+
+    private init(path: String, module: HMODULE, functions: WSUBridgeFunctions, missingFunctions: [String]) {
         self.path = path
+        self.module = module
         self.functions = functions
         self.missingFunctions = missingFunctions
+    }
+
+    /// A test-only export of the bridge, which the header leaves out and the
+    /// table does not hold: one of the `wsu_testing_*` functions the rulings
+    /// allow (note 59). The caller casts it to the function's type.
+    public func testingFunction(named name: String) -> UnsafeRawPointer? {
+        precondition(name.hasPrefix("wsu_testing_"), "BridgeLibrary.testingFunction: \(name) is not a testing export")
+        return GetProcAddress(module, name).map { unsafeBitCast($0, to: UnsafeRawPointer.self) }
     }
 
     /// Where the DLL is looked for, in order: the path in WSU_BRIDGE_PATH (a
@@ -113,7 +124,7 @@ public final class BridgeLibrary: @unchecked Sendable {
                 + "the functions of WSUBridge.h (the first is \(WSUBridgeFunctionName(0).map { String(cString: $0) } ?? "?")).")
         }
         let functions = storage.load(as: WSUBridgeFunctions.self)
-        return BridgeLibrary(path: fullPath, functions: functions, missingFunctions: missing)
+        return BridgeLibrary(path: fullPath, module: module, functions: functions, missingFunctions: missing)
     }
 
     /// The folder of the running executable.
