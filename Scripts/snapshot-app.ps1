@@ -19,6 +19,8 @@ param(
     [hashtable]$Environment = @{}
 )
 $ErrorActionPreference = 'Stop'
+# The app needs the Swift runtime's DLLs, which are found through PATH.
+. (Join-Path $PSScriptRoot 'env.ps1')
 if (-not (Test-Path $Exe)) { throw "$Exe is not built" }
 New-Item -ItemType Directory -Force $Out | Out-Null
 $box = if ($Profile) { $Profile } else { Join-Path $Out 'profile' }
