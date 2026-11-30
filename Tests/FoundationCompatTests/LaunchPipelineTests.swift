@@ -203,7 +203,69 @@ final class LaunchPipelineTests: XCTestCase {
         XCTAssertEqual(child["LANG"], "en_US.UTF-8")
         // Nothing else of the parent's leaks into an explicit environment.
         XCTAssertNil(child["SECRET"])
-        XCTAssertEqual(child.count, 8)
+        // The locale it asks for is a UTF-8 one, so a Python child is told to use UTF-8.
+        XCTAssertEqual(child["PYTHONUTF8"], "1")
+        XCTAssertEqual(child.count, 9)
+    }
+
+    func testAPythonChildIsToldToUseUTF8WhenTheLocaleWouldOnAMac() {
+        func mode(_ explicit: [String: String]?) -> String? {
+            ProcessLaunch.childEnvironment(explicit: explicit, parent: ["LC_ALL": "C"], systemDirectory: system, sandboxed: false)?["PYTHONUTF8"]
+        }
+        // The C and POSIX locales, which Python coerces on a Mac, and UTF-8 locales.
+        XCTAssertEqual(mode(["LC_ALL": "C"]), "1")
+        XCTAssertEqual(mode(["LC_CTYPE": "POSIX"]), "1")
+        XCTAssertEqual(mode(["LANG": "en_US.UTF-8"]), "1")
+        XCTAssertEqual(mode(["LANG": "de_DE.utf8@euro"]), "1")
+        // POSIX order: LC_ALL, else LC_CTYPE, else LANG; an empty one is not set.
+        XCTAssertEqual(mode(["LC_ALL": "C", "LANG": "ja_JP.eucJP"]), "1")
+        XCTAssertEqual(mode(["LC_ALL": "", "LC_CTYPE": "C", "LANG": "ja_JP.eucJP"]), "1")
+        XCTAssertNil(mode(["LC_ALL": "ja_JP.eucJP", "LANG": "en_US.UTF-8"]))
+        XCTAssertNil(mode(["LC_CTYPE": "en_US.ISO8859-1", "LANG": "C"]))
+        // Any other locale, or none, leaves Python as Windows has it.
+        XCTAssertNil(mode(["LANG": "en_US"]))
+        XCTAssertNil(mode(["LANG": "en_US.ISO8859-1"]))
+        XCTAssertNil(mode(["PATH": "/usr/bin"]))
+        // What the app says about it itself stands.
+        XCTAssertEqual(mode(["LC_ALL": "C", "PYTHONUTF8": "0"]), "0")
+        XCTAssertEqual(mode(["LC_ALL": "C", "pythonutf8": "0"]), nil)
+        // Explicit environments only: the parent's locale adds nothing.
+        XCTAssertNil(ProcessLaunch.childEnvironment(explicit: nil, parent: ["LC_ALL": "C"], systemDirectory: system, sandboxed: false))
+    }
+
+    func testAVirtualEnvironmentsPythonIsRecognisedByItsConfiguration() {
+        let files: Set<String> = [
+            "c:\\rt\\venv\\pyvenv.cfg", "c:\\rt\\venv\\bin\\python.exe", "c:\\rt\\python\\bin\\python.exe", "c:\\rt\\python\\bin\\pythonw.exe",
+            "c:\\rt\\venv\\bin\\pythonw.exe", "c:\\plain\\bin\\python.exe", "c:\\loop\\pyvenv.cfg", "c:\\loop\\bin\\python.exe",
+            "c:\\rt\\venv\\bin\\tool.exe",
+        ]
+        let texts = [
+            "c:\\rt\\venv\\pyvenv.cfg": "home = C:/rt/python/bin\r\ninclude-system-site-packages = true\r\nversion = 3.12.6\r\n",
+            "c:\\loop\\pyvenv.cfg": "home = C:\\loop\\bin\n",
+        ]
+        func environment(_ program: String) -> ProcessLaunch.VirtualEnvironment? {
+            ProcessLaunch.virtualEnvironment(ofProgram: program, isFile: { files.contains($0.lowercased()) }, contents: { texts[$0.lowercased()] })
+        }
+        XCTAssertEqual(
+            environment("C:\\rt\\venv\\bin\\python.exe"),
+            ProcessLaunch.VirtualEnvironment(interpreter: "C:\\rt\\python\\bin\\python.exe", home: "C:\\rt\\python\\bin"))
+        XCTAssertEqual(environment("C:\\rt\\venv\\bin\\pythonw.exe")?.interpreter, "C:\\rt\\python\\bin\\pythonw.exe")
+        // The real interpreter is not a redirector, and neither is another program in the environment.
+        XCTAssertNil(environment("C:\\rt\\python\\bin\\python.exe"))
+        XCTAssertNil(environment("C:\\rt\\venv\\bin\\tool.exe"))
+        // No configuration above it, or one that names the program's own folder.
+        XCTAssertNil(environment("C:\\plain\\bin\\python.exe"))
+        XCTAssertNil(environment("C:\\loop\\bin\\python.exe"))
+    }
+
+    func testTheProfilesReadRulesCoverAFileOrNot() {
+        var policy = SandboxPolicy()
+        policy.readable = [.init(path: "C:\\rt\\python", coversSubtree: true), .init(path: "C:\\one\\file.exe", coversSubtree: false)]
+        XCTAssertTrue(ProcessLaunch.policy(policy, letsRead: "c:\\RT\\python\\bin\\python.exe"))
+        XCTAssertTrue(ProcessLaunch.policy(policy, letsRead: "C:\\one\\file.exe"))
+        XCTAssertFalse(ProcessLaunch.policy(policy, letsRead: "C:\\rt\\python-other\\python.exe"))
+        XCTAssertFalse(ProcessLaunch.policy(policy, letsRead: "C:\\one\\file.exe\\below"))
+        XCTAssertFalse(ProcessLaunch.policy(policy, letsRead: "C:\\elsewhere\\python.exe"))
     }
 
     func testAPathFromTheAppGoesBackToWindowsForm() throws {

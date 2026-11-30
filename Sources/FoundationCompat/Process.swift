@@ -126,7 +126,7 @@ open class Process: NSObject, @unchecked Sendable {
 
         // Step 4 comes before step 2 here only because a script's
         // `#!/usr/bin/env name` is looked up in the child's `PATH`.
-        let environment = ProcessLaunch.childEnvironment(
+        var environment = ProcessLaunch.childEnvironment(
             explicit: explicitEnvironment, parent: parent, systemDirectory: system, sandboxed: policy != nil)
         let configured = parent.first { $0.key.caseInsensitiveCompare(ProcessLaunch.configurationVariable) == .orderedSame }?.value
         let context = ProcessLaunch.Context(
@@ -136,6 +136,7 @@ open class Process: NSObject, @unchecked Sendable {
 
         // Steps 1 and 2.
         let resolution = try ProcessLaunch.resolve(written, context: context)
+        var program = resolution.program
         if let policy {
             guard !resolution.isSandbox else {
                 throw LaunchFailure(code: WSUDarwin.EPERM, message: "sandbox-exec cannot run sandbox-exec. Nothing was started.")
@@ -155,12 +156,37 @@ open class Process: NSObject, @unchecked Sendable {
                     code: WSUDarwin.EPERM,
                     message: "The sandbox profile does not allow starting \(written) (process-exec). Nothing was started.", path: written)
             }
+
+            // A virtual environment's `python.exe` is CPython's redirector:
+            // it would start the real interpreter as a second process, which
+            // the sandbox forbids. The real interpreter is started in its
+            // place and told which environment it is for. It must be a file
+            // the profile lets the child read; where the profile does not
+            // name it under process-exec itself, it runs on the strength of
+            // the environment's own `python.exe` being named there.
+            if let environmentOfProgram = ProcessLaunch.virtualEnvironment(ofProgram: resolution.program) {
+                let interpreter = environmentOfProgram.interpreter
+                guard ProcessLaunch.policy(policy, letsRead: interpreter) else {
+                    throw LaunchFailure(
+                        code: WSUDarwin.EPERM,
+                        message: "\(written) belongs to a Python virtual environment whose interpreter is \(interpreter) (the home in its pyvenv.cfg). The sandbox profile does not let the child read that file, and the environment's own python.exe would have to start it as a second process, which the sandbox forbids. Nothing was started.",
+                        path: interpreter)
+                }
+                var changed = environment ?? parent.filter { $0.key.caseInsensitiveCompare(ProcessLaunch.configurationVariable) != .orderedSame }
+                for name in changed.keys where name.caseInsensitiveCompare("__PYVENV_LAUNCHER__") == .orderedSame {
+                    changed.removeValue(forKey: name)
+                }
+                // With backslashes: given `C:/...`, Python starts outside the environment.
+                changed["__PYVENV_LAUNCHER__"] = resolution.program
+                environment = changed
+                program = interpreter
+            }
         }
 
         // Step 3.
         let replaced = ProcessLaunch.replacingFIFOs(in: arguments)
         let commandLine = ProcessLaunch.commandLine(
-            program: resolution.program, arguments: resolution.leadingArguments + replaced.arguments)
+            program: program, arguments: resolution.leadingArguments + replaced.arguments)
         let directory = currentDirectoryURL.map { _wsuWindowsPath(ProcessLaunch.cString($0.path)).replacingOccurrences(of: "/", with: "\\") }
 
         // Step 5.
@@ -193,7 +219,7 @@ open class Process: NSObject, @unchecked Sendable {
         do {
             created = try _wsuWithLockHandles(heldThrough: descriptors) { markers in
                 try Process.create(
-                    program: resolution.program, commandLine: commandLine, environment: environment, directory: directory,
+                    program: program, commandLine: commandLine, environment: environment, directory: directory,
                     sources: sources, markers: markers, session: session, written: written)
             }
         } catch {

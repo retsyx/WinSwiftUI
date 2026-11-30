@@ -133,7 +133,17 @@ final class SandboxTests: XCTestCase {
         // What the app set arrives as it was set.
         XCTAssertEqual(report.environment["TMPDIR"], writable.appendingPathComponent("tmp").path)
         XCTAssertEqual(report.environment["PATH"]?.lowercased(), ProcessLaunch.systemDirectory(ProcessInfo.processInfo.environment).lowercased())
-        XCTFail("MEASURE LOCALAPPDATA=\(report.environment["LOCALAPPDATA"] ?? "-") TEMP=\(report.environment["TEMP"] ?? "-") TMP=\(report.environment["TMP"] ?? "-") profile exists=\(FileManager.default.fileExists(atPath: Sandbox.profileFolder(named: identity)?.path ?? "?"))")
+        // Windows gives a process in an AppContainer that container's folder
+        // as LOCALAPPDATA, with TEMP and TMP inside it, whatever environment
+        // it was created with. The launcher has deleted that folder: the
+        // names point at nothing, and the child cannot make them.
+        let container = "\\packages\\\(identity.lowercased())\\ac"
+        for (name, suffix) in [("LOCALAPPDATA", container), ("TEMP", container + "\\temp"), ("TMP", container + "\\temp")] {
+            let value = try XCTUnwrap(report.environment[name], name)
+            XCTAssertTrue(value.lowercased().hasSuffix(suffix), "\(name)=\(value)")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: value), "\(value) exists")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(Sandbox.profileFolder(named: identity)).path))
         XCTAssertEqual(report.workingDirectory?.lowercased(), Probe.windows(writable).lowercased())
         XCTAssertNil(report.environment["WSU_VIRTUAL_EXECUTABLES"])
     }
@@ -562,6 +572,103 @@ final class SandboxTests: XCTestCase {
         // What had been granted before the failure was taken back.
         XCTAssertEqual(Probe.accessList(Probe.windows(locked)), before)
         XCTAssertEqual(Probe.accessList(Probe.windows(writable)), outBefore)
+    }
+
+    // MARK: A virtual environment's python.exe
+
+    private func systemPython() throws -> URL {
+        let directories = ProcessLaunch.searchDirectories(childEnvironment: nil, parent: ProcessInfo.processInfo.environment)
+            .filter { !$0.lowercased().contains("windowsapps") }
+        guard let python = ProcessLaunch.search("python", in: directories, isFile: ProcessLaunch.isFile) else {
+            throw XCTSkip("no Python is installed on this machine")
+        }
+        return URL(fileURLWithPath: python)
+    }
+
+    func testAVirtualEnvironmentsPythonStartsTheRealInterpreterAsTheOneProcess() throws {
+        let python = try systemPython()
+        // A virtual environment of the system's Python, made without the sandbox.
+        let environment = runtime.appendingPathComponent("venv")
+        let made = FoundationCompat.Process()
+        made.executableURL = python
+        made.arguments = ["-m", "venv", "--without-pip", environment.path]
+        made.standardInput = FileHandle.nullDevice
+        made.standardOutput = FileHandle.nullDevice
+        made.standardError = FileHandle.nullDevice
+        try made.run()
+        made.waitUntilExit()
+        XCTAssertEqual(made.terminationStatus, 0)
+        let redirector = environment.appendingPathComponent("Scripts/python")
+        XCTAssertNotNil(ProcessLaunch.virtualEnvironment(ofProgram: Probe.windows(redirector) + ".exe"), "the environment's python.exe was not recognised")
+
+        let base = python.deletingLastPathComponent()
+        let script = "import json, os, sys, time; json.dump([sys.prefix, sys.base_prefix, sys.executable, os.getpid()], open(sys.argv[1], 'w')); time.sleep(120)"
+        let result = writable.appendingPathComponent("prefix.json")
+        let profile = """
+            (version 1)
+            (deny default)
+            (allow file-read* (subpath (param "RUNTIME")) (subpath (param "PYTHON_BASE")) (subpath (param "OUT")))
+            (allow file-write* (subpath (param "OUT")))
+            (allow process-exec (literal (param "ENTRY_PYTHON")))
+            """
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = [
+            "-D", "RUNTIME=\(runtime.path)", "-D", "PYTHON_BASE=\(base.path)", "-D", "OUT=\(writable.path)", "-D", "ENTRY_PYTHON=\(redirector.path)",
+            "-p", profile, redirector.path, "-c", script, result.path,
+        ]
+        // What LAD passes, forward slashes and all; the launcher must put it right.
+        process.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": writable.path, "__PYVENV_LAUNCHER__": redirector.path]
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        let errors = writable.appendingPathComponent("venv-errors.log")
+        XCTAssertTrue(FileManager.default.createFile(atPath: errors.path, contents: nil))
+        process.standardError = try FileHandle(forWritingTo: errors)
+        try process.run()
+        defer { process.terminate() }
+        for _ in 0..<1500 where process.isRunning && !FileManager.default.fileExists(atPath: result.path) {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        let log = (try? String(contentsOf: errors, encoding: .utf8)) ?? ""
+        let values = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: result)) as? [Any], "Python did not start: \(log)")
+
+        // It runs as the environment's Python.
+        XCTAssertEqual((values[0] as? String)?.lowercased(), Probe.windows(environment).lowercased(), "sys.prefix")
+        XCTAssertEqual((values[1] as? String)?.lowercased(), Probe.windows(base).lowercased(), "sys.base_prefix")
+        // The process the launcher started is the interpreter itself, and it
+        // is the only process the job has ever had.
+        XCTAssertEqual(values[3] as? Int, Int(process.processIdentifier))
+        let job = try XCTUnwrap(process.session?.job)
+        var accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+        XCTAssertTrue(QueryInformationJobObject(
+            job, JobObjectBasicAccountingInformation, &accounting, DWORD(MemoryLayout<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>.size), nil))
+        XCTAssertEqual(accounting.TotalProcesses, 1)
+        XCTAssertEqual(accounting.ActiveProcesses, 1)
+        process.terminate()
+        process.waitUntilExit()
+    }
+
+    func testAVirtualEnvironmentWhoseHomeIsOutsideTheProfileFailsTheLaunch() throws {
+        // Something shaped like a virtual environment, whose configuration
+        // names a folder the profile does not let the child read.
+        let environment = runtime.appendingPathComponent("venv")
+        let original = runtime.appendingPathComponent("probe.exe")
+        try FileManager.default.createDirectory(at: environment.appendingPathComponent("Scripts"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: original, to: environment.appendingPathComponent("Scripts/python.exe"))
+        try FileManager.default.copyItem(at: original, to: outside.appendingPathComponent("python.exe"))
+        try Data("home = \(Probe.windows(outside))\r\n".utf8).write(to: environment.appendingPathComponent("pyvenv.cfg"))
+        let redirector = environment.appendingPathComponent("Scripts/python")
+        let marker = path(writable, "ran.txt")
+
+        let message = refusal([
+            "-D", "RUNTIME=\(runtime.path)", "-D", "IN=\(readable.path)", "-D", "OUT=\(writable.path)", "-D", "PROBE=\(redirector.path)",
+            "-p", profile, redirector.path, "--write=\(marker)",
+        ])
+        XCTAssertTrue(message.contains(path(outside, "python.exe")), message)
+        XCTAssertTrue(message.contains("does not let the child read") && message.contains("Nothing was started"), message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "something ran")
     }
 
     // MARK: The worker's shape, with the system's Python

@@ -291,6 +291,20 @@ internal enum ProcessLaunch {
         if let name = key("HOME"), let home = environment[name], !home.isEmpty, key("USERPROFILE") == nil {
             environment["USERPROFILE"] = _wsuWindowsPath(home).replacingOccurrences(of: "/", with: "\\")
         }
+        // A Python child. On a Mac, Python started in the C or POSIX locale
+        // switches itself to UTF-8 (PEP 540's locale coercion), and in a
+        // UTF-8 locale it uses UTF-8 anyway. Windows has no locale variables
+        // and no such coercion: Python there reads and writes text in the
+        // system's code page unless told otherwise. So an environment that
+        // asks for one of those locales, as POSIX resolves them (LC_ALL,
+        // else LC_CTYPE, else LANG), and says nothing about PYTHONUTF8
+        // itself, gets PYTHONUTF8=1. The variable means nothing to a child
+        // that is not Python.
+        if key("PYTHONUTF8") == nil {
+            let locale = ["LC_ALL", "LC_CTYPE", "LANG"].lazy.compactMap { name in key(name).flatMap { environment[$0] } }
+                .first { !$0.isEmpty }
+            if let locale, asksForUTF8(locale: locale) { environment["PYTHONUTF8"] = "1" }
+        }
         if sandboxed {
             if let name = key(configurationVariable) { environment.removeValue(forKey: name) }
             // Windows refuses to create a process in an AppContainer whose
@@ -301,6 +315,78 @@ internal enum ProcessLaunch {
             environment[configurationVariable] = configured
         }
         return environment
+    }
+
+    /// Whether a locale name makes Python on a Mac use UTF-8: the C and
+    /// POSIX locales, which it coerces, and any locale whose codeset is UTF-8.
+    static func asksForUTF8(locale: String) -> Bool {
+        let name = locale.split(separator: "@").first.map(String.init) ?? locale
+        if name == "C" || name == "POSIX" { return true }
+        guard let dot = name.firstIndex(of: ".") else { return false }
+        let codeset = name[name.index(after: dot)...].lowercased()
+        return codeset == "utf-8" || codeset == "utf8"
+    }
+
+    // MARK: A virtual environment's interpreter, in a sandbox
+
+    /// What a Python virtual environment's `python.exe` stands for.
+    struct VirtualEnvironment: Equatable {
+        /// The real interpreter: `python.exe` in the `home` of `pyvenv.cfg`.
+        var interpreter: String
+        /// The folder the configuration names as `home`.
+        var home: String
+    }
+
+    /// The virtual environment a program is the `python.exe` of, if it is one.
+    ///
+    /// On Windows a virtual environment's `python.exe` is not Python. It is
+    /// CPython's redirector, which starts the real interpreter as a second
+    /// process and waits for it. A sandbox that allows one process cannot
+    /// run it, so a sandboxed launch starts the real interpreter itself and
+    /// tells it, as the redirector would, which environment it is for
+    /// (`__PYVENV_LAUNCHER__`).
+    ///
+    /// A program is taken for a redirector when all of this holds:
+    /// - it is called `python.exe` or `pythonw.exe`;
+    /// - the folder above the one it is in has a `pyvenv.cfg`, which is what
+    ///   makes a folder a virtual environment;
+    /// - that file has a `home = <folder>` line naming an absolute folder;
+    /// - `<home>` has a file of the program's own name, which is not the
+    ///   program itself.
+    ///
+    /// Nothing is run on the strength of this alone: the caller checks the
+    /// interpreter against the sandbox profile before starting it.
+    static func virtualEnvironment(
+        ofProgram program: String, isFile: (String) -> Bool = ProcessLaunch.isFile,
+        contents: (String) -> String? = { try? String(contentsOfFile: $0, encoding: .utf8) }
+    ) -> VirtualEnvironment? {
+        var components = program.split(separator: "\\", omittingEmptySubsequences: false).map(String.init)
+        guard components.count >= 3, let name = components.popLast(), ["python.exe", "pythonw.exe"].contains(name.lowercased())
+        else { return nil }
+        components.removeLast()
+        let configuration = (components + ["pyvenv.cfg"]).joined(separator: "\\")
+        guard isFile(configuration), let text = contents(configuration) else { return nil }
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let equals = line.firstIndex(of: "="), line[..<equals].trimmingCharacters(in: .whitespaces).lowercased() == "home"
+            else { continue }
+            let value = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+            guard var home = SandboxProfile.windowsLocation(cString(value)) else { return nil }
+            while home.count > 3, home.hasSuffix("\\") { home.removeLast() }
+            let interpreter = home + "\\" + name
+            guard isFile(interpreter), interpreter.lowercased() != program.lowercased() else { return nil }
+            return VirtualEnvironment(interpreter: interpreter, home: home)
+        }
+        return nil
+    }
+
+    /// Whether a sandbox policy lets the child read a file: a `literal`
+    /// rule for it, or a `subpath` rule for a folder above it.
+    static func policy(_ policy: SandboxPolicy, letsRead path: String) -> Bool {
+        let path = path.lowercased()
+        return policy.readable.contains { location in
+            let allowed = location.path.lowercased()
+            return path == allowed || (location.coversSubtree && path.hasPrefix(allowed.hasSuffix("\\") ? allowed : allowed + "\\"))
+        }
     }
 
     /// The directories of the `PATH` a child will have, for `#!/usr/bin/env`.
