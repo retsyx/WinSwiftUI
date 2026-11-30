@@ -25,3 +25,6 @@ build.log
 # Agent worktrees
 .worktrees/
 .claude/worktrees/
+/Bridge/packages/
+/Bridge/generated/
+/Spikes/*/bridge/build/
