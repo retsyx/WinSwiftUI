@@ -7,19 +7,32 @@ final class DescriptorTableTests: DarwinTestCase {
     /// Every number below `descriptor` is in use, so `descriptor` was the lowest free one.
     private func assertWasLowestFree(_ descriptor: Int32, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertGreaterThanOrEqual(descriptor, 3, file: file, line: line)
-        for lower in 0..<max(descriptor, 0) {
+        // (0, 1 and 2 are taken even in a process that has no standard handles.)
+        for lower in 0..<max(descriptor, 0) where lower > 2 || hasStandardHandle(lower) {
             XCTAssertNotEqual(fcntl(lower, F_GETFD), -1, "descriptor \(lower), below \(descriptor), is free", file: file, line: line)
         }
     }
 
     func testStandardDescriptorsExist() {
         for descriptor in Int32(0)...2 {
+            guard hasStandardHandle(descriptor) else {
+                // No such standard handle: the number is taken, and calls on it fail.
+                print("note: this process has no standard handle \(descriptor)")
+                assertFails(fcntl(descriptor, F_GETFD), EBADF)
+                continue
+            }
             XCTAssertNotEqual(fcntl(descriptor, F_GETFD), -1, "descriptor \(descriptor) should exist")
-            XCTAssertNotEqual(fcntl(descriptor, F_GETFL), -1)
+            XCTAssertEqual(fcntl(descriptor, F_GETFL) & O_ACCMODE, descriptor == 0 ? O_RDONLY : O_WRONLY)
+            var info = stat()
+            XCTAssertEqual(fstat(descriptor, &info), 0)
+            var entry = pollfd(fd: descriptor, events: 0, revents: 0)
+            _ = poll(&entry, 1, 0)
+            XCTAssertEqual(Int32(entry.revents) & POLLNVAL, 0, "a standard descriptor is not reported as invalid")
         }
-        XCTAssertEqual(fcntl(0, F_GETFL) & O_ACCMODE, O_RDONLY)
-        XCTAssertEqual(fcntl(1, F_GETFL) & O_ACCMODE, O_WRONLY)
-        XCTAssertEqual(fcntl(2, F_GETFL) & O_ACCMODE, O_WRONLY)
+        // Whatever the process was given, nothing that is opened lands below 3.
+        let opened = open(path("a"), O_RDWR | O_CREAT, 0o600)
+        XCTAssertGreaterThanOrEqual(opened, 3)
+        XCTAssertEqual(close(opened), 0)
     }
 
     func testNewDescriptorIsTheLowestFreeAndIsReusedAfterClose() {

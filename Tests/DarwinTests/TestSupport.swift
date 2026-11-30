@@ -148,6 +148,13 @@ class DarwinTestCase: XCTestCase {
     }
 }
 
+/// Whether the process has the standard handle that descriptor 0, 1 or 2
+/// stands for. A process started without a console has none.
+func hasStandardHandle(_ descriptor: Int32) -> Bool {
+    guard let handle = GetStdHandle(DWORD(bitPattern: -10 - descriptor)) else { return false }
+    return handle != INVALID_HANDLE_VALUE
+}
+
 /// Programs outside this package that tests start: real, unshimmed processes.
 enum Tools {
     /// Python 3, if it is on PATH and runs.

@@ -217,7 +217,6 @@ internal final class FIFO: @unchecked Sendable {
         FIFO.lock.withLock { descriptors += 1 }
     }
 
-
     /// A descriptor that wrote to this FIFO has been closed. When it was the
     /// last, the server end closes with it, and the reader sees end-of-file
     /// once it has read what was written.

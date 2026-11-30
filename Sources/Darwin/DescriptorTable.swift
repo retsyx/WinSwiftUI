@@ -222,9 +222,9 @@ internal final class DescriptorTable: @unchecked Sendable {
     private var descriptors: [UInt: Int32] = [:]
 
     /// Descriptors 0, 1 and 2 start as entries over the standard handles.
-    /// They exist even in a process that has no console, where their handles
-    /// are not valid and every call on them fails with `EBADF`: what matters
-    /// is that the first descriptor opened is 3, as Mac code expects.
+    /// In a process that has no console the handles are not valid. The three
+    /// numbers are taken all the same, so that the first descriptor opened is
+    /// 3, as Mac code expects, and every call on them fails with `EBADF`.
     private init() {
         for (index, name) in [-10, -11, -12].enumerated() {
             let handle: HANDLE = GetStdHandle(DWORD(bitPattern: Int32(name))) ?? INVALID_HANDLE_VALUE
@@ -297,6 +297,10 @@ internal final class DescriptorTable: @unchecked Sendable {
             guard descriptor >= 0, descriptor < entries.count, let file = entries[Int(descriptor)] else { return (nil, nil) }
             let (alive, lender) = liveness(of: file)
             guard alive else { return (nil, vacate(Int(descriptor))) }
+            // A standard descriptor of a process without that standard handle.
+            // (The value also happens to be how Windows spells "this process",
+            // so it must never reach a call that takes a handle.)
+            guard file.handle != INVALID_HANDLE_VALUE else { return (nil, nil) }
             return (Reference(file: file, lender: lender), nil)
         }
         // A dead entry is let go of here, outside the lock.
