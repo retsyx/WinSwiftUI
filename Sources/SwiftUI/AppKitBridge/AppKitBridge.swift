@@ -38,17 +38,35 @@ extension NSColor {
 @MainActor @preconcurrency @propertyWrapper
 public struct NSApplicationDelegateAdaptor<DelegateType: NSObject>: DynamicProperty {
     internal let _box: _StateObjectStorage<DelegateType>
+    /// Makes the delegate. Apple's SwiftUI instantiates the delegate class
+    /// through the Objective-C runtime. Swift on Windows cannot construct a
+    /// generic `DelegateType`, because `NSObject.init()` is not `required`,
+    /// so the lowering tool adds a `_make:` argument naming the concrete type.
+    internal let _make: (@MainActor () -> DelegateType)?
 
-    /// The delegate. The runtime makes it when the app starts and installs
-    /// it as `NSApplication.shared.delegate`.
+    /// The delegate, made on first use. The runtime installs it as
+    /// `NSApplication.shared.delegate` when the app starts.
     public var wrappedValue: DelegateType {
-        guard let delegate = _box.object else { unimplemented() }
+        if let delegate = _box.object { return delegate }
+        guard let make = _make else {
+            fatalError("WinSwiftUI: @NSApplicationDelegateAdaptor needs the app's sources to go through objc-lower, which supplies the delegate's constructor")
+        }
+        let delegate = make()
+        _box.object = delegate
         return delegate
     }
 
     /// Declares the app's delegate type.
     public init(_ delegateType: DelegateType.Type = DelegateType.self) {
         _box = _StateObjectStorage()
+        _make = nil
+    }
+
+    /// Declares the app's delegate type and how to make it. `objc-lower`
+    /// rewrites the form above into this one.
+    public init(_ delegateType: DelegateType.Type = DelegateType.self, _make: @escaping @MainActor () -> DelegateType) {
+        _box = _StateObjectStorage()
+        self._make = _make
     }
 }
 
@@ -57,6 +75,13 @@ extension NSApplicationDelegateAdaptor where DelegateType: ObservableObject {
     /// environment as an environment object.
     public init(_ delegateType: DelegateType.Type = DelegateType.self) {
         _box = _StateObjectStorage()
+        _make = nil
+    }
+
+    /// As above, with how to make the delegate. Added by `objc-lower`.
+    public init(_ delegateType: DelegateType.Type = DelegateType.self, _make: @escaping @MainActor () -> DelegateType) {
+        _box = _StateObjectStorage()
+        self._make = _make
     }
 
     /// Makes bindings to the delegate's properties.
@@ -70,5 +95,12 @@ extension NSApplicationDelegateAdaptor where DelegateType: Observable {
     /// environment.
     public init(_ delegateType: DelegateType.Type = DelegateType.self) {
         _box = _StateObjectStorage()
+        _make = nil
+    }
+
+    /// As above, with how to make the delegate. Added by `objc-lower`.
+    public init(_ delegateType: DelegateType.Type = DelegateType.self, _make: @escaping @MainActor () -> DelegateType) {
+        _box = _StateObjectStorage()
+        self._make = _make
     }
 }

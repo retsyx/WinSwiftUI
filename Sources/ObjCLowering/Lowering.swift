@@ -323,8 +323,44 @@ private final class LoweringPass: SyntaxVisitor {
             replace(node, with: String(repeating: " ", count: node.trimmedDescription.utf8.count))
         } else if Exposure.unsupported.contains(name) {
             report("@\(name) needs a runtime that the shim does not provide", at: node)
+        } else if name.hasPrefix("NSApplicationDelegateAdaptor") {
+            lower(delegateAdaptor: node)
         }
         return .skipChildren
+    }
+
+    /// `@NSApplicationDelegateAdaptor(AppDelegate.self)` asks SwiftUI to make
+    /// the delegate. Apple's SwiftUI does that through the Objective-C
+    /// runtime, which can instantiate any `NSObject` subclass from its class
+    /// object. Swift on Windows cannot: a generic `DelegateType()` needs a
+    /// `required` initializer that `NSObject` does not declare. So the tool
+    /// passes the wrapper a closure that names the concrete type.
+    private func lower(delegateAdaptor node: AttributeSyntax) {
+        var typeName: String?
+        var hasFactory = false
+        if case .argumentList(let arguments)? = node.arguments {
+            hasFactory = arguments.contains { $0.label?.text == "_make" }
+            if let first = arguments.first, first.label == nil {
+                let text = first.expression.trimmedDescription
+                if text.hasSuffix(".self") { typeName = String(text.dropLast(5)) }
+            }
+        }
+        if hasFactory { return }
+        if typeName == nil,
+           let generic = node.attributeName.as(IdentifierTypeSyntax.self)?.genericArgumentClause,
+           let argument = generic.arguments.first {
+            typeName = argument.trimmedDescription
+        }
+        if typeName == nil,
+           let variable = node.parent?.parent?.as(VariableDeclSyntax.self),
+           let annotation = variable.bindings.first?.typeAnnotation {
+            typeName = annotation.type.trimmedDescription
+        }
+        guard let typeName else {
+            report("cannot tell which delegate type this @NSApplicationDelegateAdaptor names", at: node)
+            return
+        }
+        replace(node, with: "@NSApplicationDelegateAdaptor(\(typeName).self, _make: { \(typeName)() })")
     }
 
     // MARK: Members

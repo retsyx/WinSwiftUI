@@ -217,6 +217,20 @@ final class LoweringTests: XCTestCase {
         }
     }
 
+    func testDelegateAdaptorGetsAFactory() {
+        let (text, module) = lowerOne("""
+            struct A: App {
+                @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+                @NSApplicationDelegateAdaptor var other: Other.Delegate
+                @NSApplicationDelegateAdaptor(Kept.self, _make: { Kept() }) var kept
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertTrue(text.contains("@NSApplicationDelegateAdaptor(AppDelegate.self, _make: { AppDelegate() }) private var delegate"), text)
+        XCTAssertTrue(text.contains("@NSApplicationDelegateAdaptor(Other.Delegate.self, _make: { Other.Delegate() }) var other: Other.Delegate"), text)
+        XCTAssertTrue(text.contains("@NSApplicationDelegateAdaptor(Kept.self, _make: { Kept() }) var kept"), text)
+    }
+
     func testFileWithNothingToLowerIsOtherwiseUnchanged() {
         let source = "struct Plain {\n    var x = 1\n}\n"
         let (text, module) = lowerOne(source)
