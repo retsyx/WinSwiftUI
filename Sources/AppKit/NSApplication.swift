@@ -319,7 +319,8 @@ import WSUPlatform
     }
 
     open func arrangeInFront(_ sender: Any?) { unimplemented() }
-    open func orderFrontStandardAboutPanel(_ sender: Any?) { unimplemented() }
+    /// Shows the standard About panel. See `Panels/AboutPanel.swift`.
+    open func orderFrontStandardAboutPanel(_ sender: Any?) { orderFrontStandardAboutPanel(options: [:]) }
     open func orderFrontColorPanel(_ sender: Any?) { NSColorPanel.shared.orderFront(sender) }
     open func showHelp(_ sender: Any?) { unimplemented() }
     @discardableResult

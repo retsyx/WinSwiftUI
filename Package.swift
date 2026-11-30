@@ -154,6 +154,10 @@ let package = Package(
             ]
         ),
         .executableTarget(name: "objc-lower", dependencies: ["ObjCLowering"]),
+        // What the launcher's tests start: it reports its arguments, environment,
+        // open handles and what it can reach. In C, so that it runs in a sandbox
+        // that cannot load the Swift runtime. See Docs/process-and-sandbox.md.
+        .executableTarget(name: "wsu-launch-probe"),
 
         .testTarget(name: "ObjectiveCTests", dependencies: [shim("ObjectiveC")]),
         .testTarget(name: "ObjCLoweringTests", dependencies: ["ObjCLowering", shim("ObjectiveC")]),

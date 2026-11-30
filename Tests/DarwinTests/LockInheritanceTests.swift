@@ -67,6 +67,11 @@ private final class Child {
 
     var isRunning: Bool { WaitForSingleObject(process, 0) == DWORD(WAIT_TIMEOUT) }
 
+    /// Whether the child is seen to have exited within `seconds`.
+    func hasExited(within seconds: Double) -> Bool {
+        WaitForSingleObject(process, DWORD(seconds * 1000)) == WAIT_OBJECT_0
+    }
+
     /// Ends the child and waits until it has gone, handles and all.
     func end() {
         TerminateProcess(process, 0)
@@ -154,7 +159,9 @@ final class LockInheritanceTests: DarwinTestCase {
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { child.end() }
         XCTAssertEqual(flock(probe, LOCK_SH), 0)
         XCTAssertGreaterThan(Date().timeIntervalSince(started), 0.3, "the lock should have waited for the child")
-        XCTAssertFalse(child.isRunning)
+        // A dying process's handles close, which is what frees the lock, an
+        // instant before the process is seen to have exited.
+        XCTAssertTrue(child.hasExited(within: 10))
         XCTAssertEqual(flock(probe, LOCK_EX | LOCK_NB), 0)
         XCTAssertEqual(close(probe), 0)
     }

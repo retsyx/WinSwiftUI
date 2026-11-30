@@ -40,7 +40,7 @@ Present in Foundation, contrary to first guesses: `NSCache`, `NSCondition`, `Hos
 - With the shim built as `WSUDarwin` and the app compiled with `-module-alias Darwin=WSUDarwin`: the app's `import Darwin`, `canImport(Darwin)` and qualified `Darwin.kill(...)` all resolve to the shim, and a third-party target in the same build sees `canImport(Darwin)` as false. Verified by running a probe.
 - Under an alias, source must use the alias: `WSUDarwin.close` in app code is an error ("cannot refer to module as 'WSUDarwin' because it has been aliased").
 - `Foundation` cannot be aliased to a shim that imports the real Foundation: "circular dependency between modules 'Foundation' and 'Foundation'".
-- A Swift module that re-exports Foundation and declares a type of the same name (`Process`) shadows Foundation's for its importers. The same does not hold for members with identical signatures, nor against the C runtime's names; those need in-module pins.
+- A Swift module that re-exports Foundation and declares a type of the same name (`Process`) shadows Foundation's for its importers where the name is called (`Process()`), but not where it is written as a type (`let p: Process`) in a file that also imports Foundation: there it is ambiguous. Found by package 2.5; the standard overlay therefore has `typealias Process = FoundationCompat.Process`, which an app module's own name always wins. Shadowing does not hold at all for members with identical signatures, nor against the C runtime's names; those need in-module pins.
 - A module that re-exports the C runtime makes even qualified references ambiguous, so `WSUDarwin` must not re-export it.
 
 ## Lowering design check

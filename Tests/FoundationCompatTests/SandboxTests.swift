@@ -1,0 +1,628 @@
+@testable import FoundationCompat
+import WinSDK
+import WSUDarwin
+import XCTest
+
+/// The sandbox, with the probe as the sandboxed program:
+/// Docs/process-and-sandbox.md, "Enforcing it".
+///
+/// Every assertion about what the sandbox allows is on what the probe
+/// reports it could do. Each denial has a control beside it: the same
+/// operation, unsandboxed, succeeds, so the denial is the sandbox's doing.
+///
+/// Access control lists are changed only inside a folder the test makes, and
+/// the AppContainer profile is one the test names and deletes.
+final class SandboxTests: XCTestCase {
+    private var root: URL!
+    private var runtime: URL!
+    private var readable: URL!
+    private var writable: URL!
+    private var outside: URL!
+    /// The probe, copied to where the sandbox may read it, named as a Mac
+    /// app names a program: without `.exe`.
+    private var probe: URL!
+    private var identity = ""
+
+    private let profile = """
+        (version 1)
+        (deny default)
+        (allow file-read-metadata)
+        (allow file-read* (literal "/") (subpath (param "RUNTIME")) (subpath (param "IN")) (subpath (param "OUT")) (subpath "/usr/lib"))
+        (allow file-write* (subpath (param "OUT")) (literal "/dev/null"))
+        (allow process-exec (literal (param "PROBE")))
+        (allow sysctl-read)
+        """
+
+    override func setUpWithError() throws {
+        guard Sandbox.isAvailable else { throw XCTSkip("this Windows has no AppContainers") }
+        let original = try Probe.location()
+        identity = "WSU.Tests.\(UUID().uuidString.prefix(8))"
+        Sandbox.identityName = identity
+        root = try Probe.makeFolder("Sandbox")
+        Sandbox.setJournalFolder(root.appendingPathComponent("grants"))
+        runtime = root.appendingPathComponent("runtime")
+        readable = root.appendingPathComponent("in")
+        writable = root.appendingPathComponent("out")
+        outside = root.appendingPathComponent("outside")
+        for folder in [runtime!, readable!, writable!, outside!, writable.appendingPathComponent("tmp")] {
+            try FileManager.default._wsuCreateDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
+        try FileManager.default.copyItem(at: original, to: runtime.appendingPathComponent("probe.exe"))
+        probe = runtime.appendingPathComponent("probe")
+        try Data("readable".utf8).write(to: readable.appendingPathComponent("in.txt"))
+        try Data("secret".utf8).write(to: outside.appendingPathComponent("secret.txt"))
+        // A file the app made privately inside the folder the worker may use.
+        XCTAssertTrue(FileManager.default._wsuCreateFile(
+            atPath: writable.appendingPathComponent("private.txt").path, contents: Data("private".utf8), attributes: [.posixPermissions: 0o600]))
+    }
+
+    override func tearDown() {
+        Sandbox.setJournalFolder(nil)
+        if let root { try? FileManager.default.removeItem(at: root) }
+        if !identity.isEmpty { Sandbox.deleteIdentity(named: identity) }
+    }
+
+    private func sandboxArguments(_ operations: [String], profile: String? = nil, command: String? = nil) -> [String] {
+        ["-D", "RUNTIME=\(runtime.path)", "-D", "IN=\(readable.path)", "-D", "OUT=\(writable.path)", "-D", "PROBE=\(probe.path)",
+         "-p", profile ?? self.profile, command ?? probe.path] + operations
+    }
+
+    /// Runs the probe in the sandbox.
+    private func sandboxed(_ operations: [String], profile: String? = nil) throws -> (report: ProbeReport, process: FoundationCompat.Process) {
+        try Probe.run(URL(fileURLWithPath: "/usr/bin/sandbox-exec"), sandboxArguments(operations, profile: profile)) {
+            $0.currentDirectoryURL = self.writable
+            $0.environment = ["PATH": "/usr/bin:/bin", "HOME": self.writable.path, "TMPDIR": self.writable.appendingPathComponent("tmp").path]
+        }
+    }
+
+    /// Runs the probe with the user's own rights: the control.
+    private func unsandboxed(_ operations: [String]) throws -> ProbeReport {
+        try Probe.run(probe, operations) { $0.currentDirectoryURL = self.writable }.report
+    }
+
+    private func path(_ folder: URL, _ name: String) -> String { Probe.windows(folder.appendingPathComponent(name)) }
+
+    // MARK: Read and write only the listed directories
+
+    func testFilesAreReachableOnlyWhereTheProfileSays() throws {
+        let home = try XCTUnwrap(ProcessInfo.processInfo.environment["USERPROFILE"])
+        let source = Probe.windows(URL(fileURLWithPath: #filePath))
+        let operations = [
+            "--read=\(path(readable, "in.txt"))", "--read=\(path(writable, "private.txt"))", "--read=\(path(outside, "secret.txt"))",
+            "--list=\(Probe.windows(outside))", "--list=\(home)", "--read=\(source)",
+            "--write=\(path(writable, "new.txt"))", "--write=\(path(writable, "tmp\\scratch.txt"))", "--write=\(path(readable, "new.txt"))",
+            "--write=\(path(outside, "new.txt"))", "--write=\(path(runtime, "new.txt"))",
+        ]
+        let (report, process) = try sandboxed(operations)
+        XCTAssertTrue(report.finished, report.text)
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(report.inAppContainer, true, "the child was not in an AppContainer")
+
+        // Inside what the profile lists.
+        XCTAssertEqual(report.outcome("read", "in\\in.txt"), "ok")
+        XCTAssertEqual(report.data("read", "in\\in.txt"), "readable")
+        XCTAssertEqual(report.outcome("read", "out\\private.txt"), "ok", "a private file inside the output folder")
+        XCTAssertEqual(report.outcome("write", "out\\new.txt"), "ok")
+        XCTAssertEqual(report.outcome("write", "out\\tmp\\scratch.txt"), "ok")
+        XCTAssertEqual(try String(contentsOf: writable.appendingPathComponent("new.txt"), encoding: .utf8), "written by the probe")
+
+        // Outside it.
+        XCTAssertEqual(report.outcome("read", "outside\\secret.txt"), "error 5")
+        XCTAssertEqual(report.outcome("list", "\\outside"), "error 5")
+        XCTAssertEqual(report.outcome("list", home), "error 5", "the user's profile")
+        XCTAssertEqual(report.outcome("read", source), "error 5", "a file in the user's documents")
+        XCTAssertEqual(report.outcome("write", "in\\new.txt"), "error 5", "a directory it may only read")
+        XCTAssertEqual(report.outcome("write", "outside\\new.txt"), "error 5")
+        XCTAssertEqual(report.outcome("write", "runtime\\new.txt"), "error 5")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: readable.appendingPathComponent("new.txt").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outside.appendingPathComponent("new.txt").path))
+
+        // The control: the same operations are possible without the sandbox.
+        let control = try unsandboxed(operations)
+        XCTAssertEqual(control.inAppContainer, false)
+        for (operation, argument) in [("read", "outside\\secret.txt"), ("list", "\\outside"), ("list", home), ("read", source), ("write", "in\\new.txt"), ("write", "outside\\new.txt")] {
+            XCTAssertEqual(control.outcome(operation, argument), "ok", "\(operation) \(argument) without the sandbox")
+        }
+    }
+
+    func testTheEnvironmentAndArgumentsReachTheSandboxedChild() throws {
+        let (report, _) = try sandboxed(["one", "two words"])
+        XCTAssertEqual(Array(report.arguments.dropFirst()), ["one", "two words"])
+        XCTAssertEqual(report.arguments.first?.lowercased(), Probe.windows(runtime.appendingPathComponent("probe.exe")).lowercased())
+        // What the app set arrives as it was set.
+        XCTAssertEqual(report.environment["TMPDIR"], writable.appendingPathComponent("tmp").path)
+        XCTAssertEqual(report.environment["PATH"]?.lowercased(), ProcessLaunch.systemDirectory(ProcessInfo.processInfo.environment).lowercased())
+        // Windows gives a process in an AppContainer that container's own
+        // folder as LOCALAPPDATA, with TEMP and TMP inside it, whatever the
+        // environment it was created with says.
+        let container = "\\packages\\\(identity.lowercased())\\ac"
+        XCTAssertTrue(report.environment["LOCALAPPDATA"]?.lowercased().hasSuffix(container) == true, report.environment["LOCALAPPDATA"] ?? "")
+        XCTAssertTrue(report.environment["TEMP"]?.lowercased().hasSuffix(container + "\\temp") == true, report.environment["TEMP"] ?? "")
+        XCTAssertEqual(report.workingDirectory?.lowercased(), Probe.windows(writable).lowercased())
+        XCTAssertNil(report.environment["WSU_VIRTUAL_EXECUTABLES"])
+    }
+
+    // MARK: No network
+
+    /// A listener of the test's own, on the loopback address and nowhere else.
+    private func makeLoopbackListener() throws -> (socket: SOCKET, port: String) {
+        var data = WSADATA()
+        XCTAssertEqual(WSAStartup(0x0202, &data), 0)
+        let listener = WinSDK.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP.rawValue)
+        XCTAssertNotEqual(listener, INVALID_SOCKET)
+        var address = sockaddr_in()
+        address.sin_family = ADDRESS_FAMILY(AF_INET)
+        address.sin_addr.S_un.S_addr = UInt32(0x7F00_0001).bigEndian
+        var length = Int32(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { pointer -> Bool in
+                WinSDK.bind(listener, pointer, length) == 0 && WinSDK.listen(listener, 8) == 0 && getsockname(listener, pointer, &length) == 0
+            }
+        }
+        guard bound else {
+            closesocket(listener)
+            throw ProbeMissing(description: "no listener on the loopback address: \(WSAGetLastError())")
+        }
+        return (listener, String(UInt16(bigEndian: address.sin_port)))
+    }
+
+    func testTheSandboxedChildHasNoNetwork() throws {
+        let (listener, port) = try makeLoopbackListener()
+        defer { closesocket(listener) }
+
+        XCTAssertEqual(try unsandboxed(["--connect=\(port)"]).outcome("connect", port), "ok", "the control could not connect")
+        let (report, _) = try sandboxed(["--connect=\(port)"])
+        XCTAssertEqual(report.inAppContainer, true)
+        let outcome = try XCTUnwrap(report.outcome("connect", port))
+        XCTAssertTrue(outcome.hasPrefix("error"), "the sandboxed child connected: \(outcome)")
+
+        // And why: its token has no network capability. The one capability
+        // it has is the one made for this launch.
+        XCTAssertEqual(report.capabilities.count, 1, "\(report.capabilities)")
+        XCTAssertTrue(report.capabilities.allSatisfy { $0.hasPrefix("S-1-15-3-1024-") }, "\(report.capabilities)")
+    }
+
+    func testAProfileThatAllowsTheNetworkGetsItsCapabilities() throws {
+        let (report, _) = try sandboxed([], profile: profile + "\n(allow network-outbound)")
+        XCTAssertEqual(report.inAppContainer, true)
+        for capability in ["S-1-15-3-1", "S-1-15-3-2", "S-1-15-3-3"] {
+            XCTAssertTrue(report.capabilities.contains(capability), "\(capability) is missing from \(report.capabilities)")
+        }
+    }
+
+    // MARK: No child processes
+
+    func testTheSandboxedChildCannotStartAProcess() throws {
+        let command = "\"\(Probe.windows(runtime.appendingPathComponent("probe.exe")))\" --exit=4"
+        let control = try unsandboxed(["--spawn=\(command)"])
+        XCTAssertEqual(control.outcome("spawn", "--exit=4"), "ok", "the control could not start a process")
+        XCTAssertEqual(control.data("spawn", "--exit=4"), "4")
+
+        let (report, _) = try sandboxed(["--spawn=\(command)"])
+        XCTAssertEqual(report.inAppContainer, true)
+        let outcome = try XCTUnwrap(report.outcome("spawn", "--exit=4"))
+        XCTAssertTrue(outcome.hasPrefix("error"), "the sandboxed child started a process: \(outcome)")
+    }
+
+    // MARK: The job: dies with the app, no desktop or clipboard
+
+    func testTheChildIsInAJobThatDiesWithTheAppAndRestrictsTheInterface() throws {
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = sandboxArguments(["--sleep=60000"])
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { process.terminate() }
+        let job = try XCTUnwrap(process.session?.job)
+
+        var limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        XCTAssertTrue(QueryInformationJobObject(
+            job, JobObjectExtendedLimitInformation, &limits, DWORD(MemoryLayout<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>.size), nil))
+        XCTAssertNotEqual(limits.BasicLimitInformation.LimitFlags & 0x2000, 0, "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE")
+        XCTAssertNotEqual(limits.BasicLimitInformation.LimitFlags & 0x0008, 0, "JOB_OBJECT_LIMIT_ACTIVE_PROCESS")
+        XCTAssertEqual(limits.BasicLimitInformation.ActiveProcessLimit, 1)
+        var interface = JOBOBJECT_BASIC_UI_RESTRICTIONS()
+        XCTAssertTrue(QueryInformationJobObject(
+            job, JobObjectBasicUIRestrictions, &interface, DWORD(MemoryLayout<JOBOBJECT_BASIC_UI_RESTRICTIONS>.size), nil))
+        XCTAssertEqual(interface.UIRestrictionsClass, 0xFF, "every user-interface restriction, the clipboard and the desktop among them")
+
+        // The child itself is in that job.
+        let child = try XCTUnwrap(OpenProcess(0x1000, false, DWORD(process.processIdentifier)))  // PROCESS_QUERY_LIMITED_INFORMATION
+        defer { CloseHandle(child) }
+        var inJob: WindowsBool = false
+        XCTAssertTrue(IsProcessInJob(child, job, &inJob))
+        XCTAssertTrue(inJob.boolValue)
+
+        // Ending it ends the job.
+        XCTAssertTrue(process.isRunning)
+        process.terminate()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationReason, .uncaughtSignal)
+        XCTAssertEqual(process.terminationStatus, 15)
+    }
+
+    // MARK: Grants
+
+    func testGrantsOnTheOutputFolderLastOnlyAsLongAsTheLaunch() throws {
+        let items = [Probe.windows(writable), path(writable, "private.txt"), path(writable, "tmp")]
+        let before = items.map(Probe.accessList)
+        XCTAssertFalse(before.contains(nil))
+
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = sandboxArguments(["--write=\(path(writable, "made-by-the-child.txt"))", "--sleep=60000"])
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+
+        // While it runs, each item names this launch's capability, and only for the launch.
+        let launch = try XCTUnwrap(process.session?.launch.text)
+        for item in items {
+            XCTAssertTrue(Probe.accessList(item)?.contains(launch) == true, "\(item) does not name the launch while it runs")
+        }
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: path(writable, "made-by-the-child.txt")) {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        process.terminate()
+        process.waitUntilExit()
+
+        // When it has ended, the lists are as they were.
+        XCTAssertEqual(items.map(Probe.accessList), before)
+        // What the child made keeps nothing of the grant either.
+        let made = try XCTUnwrap(Probe.accessList(path(writable, "made-by-the-child.txt")))
+        XCTAssertFalse(made.contains("S-1-15-3-"), made)
+        XCTAssertFalse(made.contains("S-1-15-2-"), made)
+        // The folder it could only read was granted to the app's identity,
+        // for reading, and that grant stays: it is the runtime.
+        let container = try Sandbox.identity(named: identity).text
+        XCTAssertTrue(Probe.accessList(Probe.windows(runtime))?.contains("(A;OICI;0x1200a9;;;\(container))") == true, Probe.accessList(Probe.windows(runtime)) ?? "")
+        XCTAssertFalse(Probe.accessList(Probe.windows(outside))?.contains("S-1-15-") == true)
+    }
+
+    func testAGrantLeftByAKilledLaunchAllowsNothingAndIsSweptByTheNext() throws {
+        let before = try XCTUnwrap(Probe.accessList(Probe.windows(writable)))
+        // What a launch leaves when the app is killed before it can clean
+        // up: an entry for a capability made for that launch, whose marker
+        // nobody holds any more.
+        let dead = SecurityIdentifier(authority: 15, subAuthorities: [3, 1024, 0x5753_5553, 0x414E_4442, 1, 2, 3, 4, 5, 6])
+        let handle = try XCTUnwrap(AccessList.open(Probe.windows(writable)))
+        XCTAssertEqual(AccessList.edit(handle, removing: { _ in false }, adding: (dead, AccessList.modify, AccessList.subtree)), 0)
+        CloseHandle(handle)
+        XCTAssertTrue(Probe.accessList(Probe.windows(writable))?.contains(dead.text) == true)
+
+        // The same entry on a folder the profile does not name, with everything in it.
+        let outsideBefore = Probe.accessList(Probe.windows(outside))
+        for (item, flags) in [(Probe.windows(outside), AccessList.subtree), (path(outside, "secret.txt"), UInt8(0))] {
+            let handle = try XCTUnwrap(AccessList.open(item))
+            XCTAssertEqual(AccessList.edit(handle, removing: { _ in false }, adding: (dead, AccessList.modify, flags)), 0)
+            CloseHandle(handle)
+        }
+
+        // A later launch does not hold that capability, so the entry lets it
+        // into nothing.
+        let (report, _) = try sandboxed([
+            "--write=\(path(writable, "new.txt"))", "--read=\(path(outside, "secret.txt"))", "--write=\(path(outside, "new.txt"))",
+        ])
+        XCTAssertFalse(report.capabilities.contains(dead.text))
+        XCTAssertEqual(report.outcome("read", "outside\\secret.txt"), "error 5")
+        XCTAssertEqual(report.outcome("write", "outside\\new.txt"), "error 5")
+        // The folder the launch was given it could use, and the dead entry
+        // went from it when the launch's own did.
+        XCTAssertEqual(report.outcome("write", "out\\new.txt"), "ok")
+        XCTAssertEqual(Probe.accessList(Probe.windows(writable)), before)
+
+        Sandbox.removeStaleEntries(at: Probe.windows(outside))
+        XCTAssertEqual(Probe.accessList(Probe.windows(outside)), outsideBefore)
+    }
+
+    func testWhenTheAppIsKilledTheChildDiesAndTheNextLaunchCleansUp() throws {
+        let items = [Probe.windows(writable), path(writable, "private.txt")]
+        let before = items.map(Probe.accessList)
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = sandboxArguments(["--sleep=120000"])
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let session = try XCTUnwrap(process.session)
+        let launch = session.launch.text
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertTrue(process.isRunning)
+
+        // What the system does when the app is killed: it closes the app's
+        // handles, the job's among them, and runs nothing of the app's.
+        let abandoned = Date()
+        session.abandon()
+
+        // The job was told to kill its processes when its last handle closes.
+        process.waitUntilExit()
+        XCTAssertLessThan(Date().timeIntervalSince(abandoned), 30, "the child outlived the job's last handle")
+
+        // Nothing took the launch's entries away, and its note is there.
+        for item in items {
+            XCTAssertTrue(Probe.accessList(item)?.contains(launch) == true, "\(item) lost the entry though nothing ran to take it away")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path).count, 1)
+
+        // The app's next sandboxed launch, of anything, takes them away.
+        let (report, _) = try sandboxed([])
+        XCTAssertFalse(report.capabilities.contains(launch))
+        XCTAssertEqual(items.map(Probe.accessList), before)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path), [])
+    }
+
+    func testTheNextLaunchTakesAwayWhatAKilledLaunchLeftAnywhere() throws {
+        // A folder a killed launch had been given, which no later launch is
+        // given again, with the note that launch left of it.
+        let abandoned = root.appendingPathComponent("abandoned")
+        try FileManager.default._wsuCreateDirectory(at: abandoned, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        XCTAssertTrue(FileManager.default._wsuCreateFile(
+            atPath: abandoned.appendingPathComponent("private.txt").path, contents: Data(), attributes: [.posixPermissions: 0o600]))
+        let items = [Probe.windows(abandoned), path(abandoned, "private.txt")]
+        let before = items.map(Probe.accessList)
+        let dead = SecurityIdentifier(authority: 15, subAuthorities: [3, 1024, 0x5753_5553, 0x414E_4442, 10, 11, 12, 13, 14, 15])
+        for (item, flags) in zip(items, [AccessList.subtree, 0]) {
+            let handle = try XCTUnwrap(AccessList.open(item))
+            XCTAssertEqual(AccessList.edit(handle, removing: { _ in false }, adding: (dead, AccessList.modify, flags)), 0)
+            CloseHandle(handle)
+        }
+        XCTAssertNotEqual(items.map(Probe.accessList), before)
+        var info = WSUDarwin.stat()
+        XCTAssertEqual(WSUDarwin.lstat(abandoned.path, &info), 0)
+        XCTAssertNotEqual(info.st_mode & 0o777, 0o700, "the entry shows in the folder's mode, which is why it must not stay")
+        let note = Sandbox.journalFolder.appendingPathComponent("a-b-c-d-e-f.txt")
+        try FileManager.default.createDirectory(at: note.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(Probe.windows(abandoned).utf8).write(to: note)
+
+        _ = try sandboxed([])
+        XCTAssertEqual(items.map(Probe.accessList), before)
+        XCTAssertEqual(WSUDarwin.lstat(abandoned.path, &info), 0)
+        XCTAssertEqual(info.st_mode & 0o777, 0o700)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: note.path), "the note stayed")
+        // And a launch that ended properly leaves no note.
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path), [])
+    }
+
+    // MARK: The FIFO
+
+    func testAFIFOAmongTheArgumentsReachesTheSandboxedReader() throws {
+        let fifo = writable.appendingPathComponent("start").path
+        XCTAssertEqual(WSUDarwin.mkfifo(fifo, 0o600), 0)
+        let written = expectation(description: "the options were written")
+        DispatchQueue.global().async {
+            // As LAD does: a non-blocking open, tried again until the reader is there.
+            var descriptor: Int32 = -1
+            for _ in 0..<1000 {
+                descriptor = WSUDarwin.open(fifo, WSUDarwin.O_WRONLY | O_NONBLOCK)
+                if descriptor >= 0 || WSUDarwin.errno != WSUDarwin.ENXIO { break }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            XCTAssertGreaterThanOrEqual(descriptor, 0, "errno \(WSUDarwin.errno)")
+            let text = Array("{\"options\": 1}".utf8)
+            XCTAssertEqual(WSUDarwin.write(descriptor, text, text.count), text.count)
+            XCTAssertEqual(WSUDarwin.close(descriptor), 0)
+            written.fulfill()
+        }
+        let (report, _) = try sandboxed(["--read-next", fifo])
+        wait(for: [written], timeout: 30)
+        XCTAssertEqual(report.inAppContainer, true)
+        let read = try XCTUnwrap(report.results.first { $0.operation == "read" })
+        XCTAssertTrue(read.argument.hasPrefix("\\\\.\\pipe\\"), "the FIFO's path was not replaced by its pipe: \(read.argument)")
+        XCTAssertEqual(read.outcome, "ok")
+        XCTAssertEqual(read.data, "{\"options\": 1}")
+    }
+
+    // MARK: No weaker mode
+
+    private func refusal(_ arguments: [String], file: StaticString = #filePath, line: UInt = #line) -> String {
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = arguments
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.terminate()
+            XCTFail("the launch went ahead", file: file, line: line)
+            return ""
+        } catch {
+            XCTAssertFalse(process.isRunning, file: file, line: line)
+            return error.localizedDescription
+        }
+    }
+
+    func testAProfileThatCannotBeHonouredStartsNothing() {
+        let marker = path(writable, "ran.txt")
+        let operations = ["--write=\(marker)"]
+        var message = refusal(sandboxArguments(operations, profile: "(version 1)\n(allow default)"))
+        XCTAssertTrue(message.contains("(allow default)") && message.contains("Nothing was started"), message)
+        message = refusal(sandboxArguments(operations, profile: profile + "\n(allow process-fork)"))
+        XCTAssertTrue(message.contains("process-fork"), message)
+        message = refusal(sandboxArguments(operations, profile: profile + "\n(allow file-read* (subpath"))
+        XCTAssertTrue(message.contains("not closed"), message)
+        message = refusal(["-f", path(outside, "missing.sb"), probe.path] + operations)
+        XCTAssertTrue(message.contains("missing.sb"), message)
+        // A program the profile does not name.
+        message = refusal(sandboxArguments(operations, command: "/usr/bin/tar"))
+        XCTAssertTrue(message.contains("process-exec"), message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "something ran")
+    }
+
+    func testADirectoryWhoseListCannotBeChangedFailsTheLaunch() throws {
+        // A folder of the test's own on which even its owner may not change
+        // the list: the owner's rights are spelled out, and are read only.
+        let locked = root.appendingPathComponent("locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: false)
+        let user = try XCTUnwrap(Probe.accessList(Probe.windows(root))?.range(of: #"S-1-5-21-[0-9-]+"#, options: .regularExpression))
+        let userText = String(Probe.accessList(Probe.windows(root))![user])
+        var descriptor: PSECURITY_DESCRIPTOR?
+        let text = "D:P(A;OICI;0x1200a9;;;OW)(A;OICI;0x1200a9;;;\(userText))"
+        XCTAssertTrue(text.withCString(encodedAs: UTF16.self) { ConvertStringSecurityDescriptorToSecurityDescriptorW($0, 1, &descriptor, nil) })
+        defer { LocalFree(descriptor) }
+        XCTAssertTrue(Probe.windows(locked).withCString(encodedAs: UTF16.self) { SetFileSecurityW($0, 0x4, descriptor) })
+        let before = Probe.accessList(Probe.windows(locked))
+        let outBefore = Probe.accessList(Probe.windows(writable))
+
+        let lockedProfile = profile + "\n(allow file-write* (subpath \"\(locked.path)\"))"
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = sandboxArguments(["--write=\(path(writable, "ran.txt"))"], profile: lockedProfile)
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            throw XCTSkip("this account can change a list its owner's rights withhold, so the refusal cannot be shown")
+        } catch let skip as XCTSkip {
+            throw skip
+        } catch {
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains(Probe.windows(locked)), message)
+            XCTAssertTrue(message.contains("cannot be changed") && message.contains("Nothing was started"), message)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path(writable, "ran.txt")), "something ran")
+        // What had been granted before the failure was taken back.
+        XCTAssertEqual(Probe.accessList(Probe.windows(locked)), before)
+        XCTAssertEqual(Probe.accessList(Probe.windows(writable)), outBefore)
+    }
+
+    // MARK: The worker's shape, with the system's Python
+
+    func testAPythonWorkerUnderLADsProfile() throws {
+        let environment = ProcessInfo.processInfo.environment
+        let directories = ProcessLaunch.searchDirectories(childEnvironment: nil, parent: environment)
+            .filter { !$0.lowercased().contains("windowsapps") }
+        guard let python = ProcessLaunch.search("python", in: directories, isFile: ProcessLaunch.isFile) else {
+            throw XCTSkip("no Python is installed on this machine; LAD's own runtime is work package 2.7")
+        }
+        let base = URL(fileURLWithPath: python).deletingLastPathComponent()
+        let engine = root.appendingPathComponent("engine")
+        try FileManager.default._wsuCreateDirectory(at: engine, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let worker = engine.appendingPathComponent("worker.py")
+        try Data(Self.worker.utf8).write(to: worker)
+
+        // What LAD's EngineService builds: the parameters, the environment,
+        // the FIFO among the arguments, the locked lease as standard input.
+        let fifo = writable.appendingPathComponent("start").path
+        XCTAssertEqual(WSUDarwin.mkfifo(fifo, 0o600), 0)
+        let lease = writable.appendingPathComponent("lease").path
+        let descriptor = WSUDarwin.open(lease, WSUDarwin.O_RDWR | WSUDarwin.O_CREAT, 0o600)
+        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        XCTAssertEqual(WSUDarwin.flock(descriptor, LOCK_EX | LOCK_NB), 0)
+        defer { XCTAssertEqual(WSUDarwin.close(descriptor), 0) }
+        let errors = writable.appendingPathComponent("stderr.log")
+        XCTAssertTrue(FileManager.default._wsuCreateFile(atPath: errors.path, contents: nil, attributes: [.posixPermissions: 0o600]))
+
+        let (listener, port) = try makeLoopbackListener()
+        defer { closesocket(listener) }
+        let interpreter = base.appendingPathComponent("python")
+        let parameters = [
+            ("RUNTIME", base.path), ("PYTHON_BASE", base.path), ("WORKER", engine.path), ("OUTPUT", writable.path),
+            ("PYTHON", interpreter.path), ("ENTRY_PYTHON", interpreter.path),
+        ]
+        let profile = root.appendingPathComponent("script.sb")
+        try Data(SandboxProfileTests.workerProfile.utf8).write(to: profile)
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = parameters.flatMap { ["-D", "\($0.0)=\($0.1)"] } + ["-f", profile.path, interpreter.path, worker.path]
+            + ["--await-build", fifo, "--output", writable.path, "--outside", outside.appendingPathComponent("secret.txt").path, "--port", port]
+        process.environment = [
+            "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "LC_ALL": "C", "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
+            "PYTHONUNBUFFERED": "1", "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
+            "TMPDIR": writable.appendingPathComponent("tmp").path, "LAD_MODEL_OUTPUT": writable.path,
+        ]
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle(_wsuFileDescriptor: WSUDarwin.fcntl(descriptor, F_DUPFD_CLOEXEC, 3), closeOnDealloc: true)
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = try FileHandle(forWritingTo: errors)
+        do {
+            try process.run()
+        } catch {
+            // A Python whose folder the sandbox cannot read and this account
+            // cannot open to it: the launch is refused, as it must be.
+            throw XCTSkip("the system's Python cannot be opened to the sandbox: \(error.localizedDescription)")
+        }
+
+        var writer: Int32 = -1
+        for _ in 0..<3000 where process.isRunning {
+            writer = WSUDarwin.open(fifo, WSUDarwin.O_WRONLY | O_NONBLOCK)
+            if writer >= 0 || WSUDarwin.errno != WSUDarwin.ENXIO { break }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        let log = { (try? String(contentsOf: errors, encoding: .utf8)) ?? "" }
+        XCTAssertGreaterThanOrEqual(writer, 0, "the worker never opened the FIFO; its errors: \(log())")
+        if writer >= 0 {
+            let options = Array("{\"shape\": \"box\"}".utf8)
+            XCTAssertEqual(WSUDarwin.write(writer, options, options.count), options.count)
+            XCTAssertEqual(WSUDarwin.close(writer), 0)
+        } else {
+            process.terminate()
+        }
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, log())
+
+        let result = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: writable.appendingPathComponent("result.json"))) as? [String: Any], log())
+        XCTAssertEqual((result["options"] as? [String: Any])?["shape"] as? String, "box", "the options written to the FIFO")
+        XCTAssertEqual(result["temporary"] as? String, "ok", "a temporary file, which lands in the output folder")
+        XCTAssertNotEqual(result["outside"] as? String, "ok", "a file outside the profile was read")
+        XCTAssertNotEqual(result["home"] as? String, "ok", "the user's profile was listed")
+        XCTAssertNotEqual(result["network"] as? String, "ok", "a connection was made to a listener outside the sandbox")
+        XCTAssertNotEqual(result["child"] as? String, "ok", "a child process was started")
+        XCTAssertNotEqual(result["engine"] as? String, "ok", "the engine folder, which is read only, was written to")
+    }
+
+    /// A worker of LAD's shape: it waits for its options on the FIFO, writes
+    /// its result to the output folder, and notes what else it could do.
+    private static let worker = """
+        import json, os, socket, subprocess, sys, tempfile
+
+        def attempt(action):
+            try:
+                action()
+                return "ok"
+            except BaseException as error:
+                return type(error).__name__ + ": " + str(error)
+
+        arguments = sys.argv[1:]
+        start = arguments[arguments.index("--await-build") + 1]
+        output = arguments[arguments.index("--output") + 1]
+        outside = arguments[arguments.index("--outside") + 1]
+        with open(start, "rb") as stream:
+            options = json.loads(stream.read(4096))
+
+        port = int(arguments[arguments.index("--port") + 1])
+
+        def connect():
+            socket.create_connection(("127.0.0.1", port), timeout=3).close()
+
+        def temporary():
+            with tempfile.NamedTemporaryFile(dir=None) as file:
+                file.write(b"x")
+                inside = os.path.normcase(os.path.abspath(output))
+                assert os.path.normcase(os.path.abspath(file.name)).startswith(inside), file.name
+
+        result = {
+            "options": options,
+            "temporary": attempt(temporary),
+            "outside": attempt(lambda: open(outside, "rb").read()),
+            "home": attempt(lambda: os.listdir(os.environ["USERPROFILE"])),
+            "network": attempt(connect),
+            "child": attempt(lambda: subprocess.run([sys.executable, "-c", "pass"], check=True)),
+            "engine": attempt(lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "written.txt"), "w").close()),
+        }
+        with open(os.path.join(output, "result.json"), "w") as file:
+            json.dump(result, file)
+        """
+}

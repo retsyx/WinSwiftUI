@@ -12,14 +12,17 @@ public protocol Commands {
 
 extension Never: Commands {}
 
-/// Commands the runtime realises directly as menus, without evaluating `body`.
+/// Commands the runtime realises directly, without evaluating `body`. Each
+/// window's commands are built into nodes in a host of their own; see
+/// CommandsRuntime.swift.
 internal protocol _PrimitiveCommands {
-    /// Adds these commands to the menu bar being built.
-    @MainActor func _update(_ host: _SceneHost)
+    /// Makes the node that realises this kind of commands. The node is then
+    /// given each value of the type, wrapped as a `_CommandsView`.
+    @MainActor static func _makeCommandsNode() -> _ViewNode
 }
 
 extension _PrimitiveCommands {
-    @MainActor func _update(_ host: _SceneHost) {
+    @MainActor static func _makeCommandsNode() -> _ViewNode {
         _unimplementedPrimitive(Self.self)
     }
 
@@ -88,10 +91,19 @@ nonisolated internal struct _TupleCommands<T>: Commands, _PrimitiveCommands {
     typealias Body = Never
     var value: T
 
-    /// The commands of the tuple, in order.
+    /// The commands of the tuple, in order. An optional element stays the
+    /// optional, nil or not, so that every element keeps its position.
     var _children: [any Commands] {
-        Mirror(reflecting: value).children.compactMap { $0.value as? any Commands }
+        Mirror(reflecting: value).children.compactMap { _commandsValue($0.value) }
     }
+}
+
+/// `value` as commands, taken by its dynamic type: a cast would unwrap an
+/// optional, and lose a nil one.
+private func _commandsValue(_ value: Any) -> (any Commands)? {
+    guard let type = Swift.type(of: value) as? any Commands.Type else { return nil }
+    func open<C: Commands>(_: C.Type) -> any Commands { value as! C }
+    return open(type)
 }
 
 /// Commands that add nothing.

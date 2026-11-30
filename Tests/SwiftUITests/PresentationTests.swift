@@ -583,9 +583,13 @@ final class PresentationTests: XCTestCase {
         probe.count?.wrappedValue = 12
         XCTAssertTrue(hosting.needsLayout)
         hosting.layoutSubtreeIfNeeded()
-        XCTAssertEqual((sheet.content.children.first as? HeadlessTextElement)?.string, "n12")
+        // In an AppKit window the sheet is an AppKit sheet: its content view's
+        // element holds the content's.
+        XCTAssertEqual(sheet.content.subtree.compactMap { $0 as? HeadlessTextElement }.first?.string, "n12")
+        XCTAssertNotNil(window.attachedSheet)
 
         probe.dismiss?()
+        XCTAssertNil(window.attachedSheet)
         XCTAssertNil(headless.currentSheet)
         XCTAssertEqual(log.take(), ["onDismiss"])
         hosting.layoutSubtreeIfNeeded()

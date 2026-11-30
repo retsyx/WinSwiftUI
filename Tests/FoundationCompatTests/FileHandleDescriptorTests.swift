@@ -307,7 +307,7 @@ final class FileHandleDescriptorTests: XCTestCase {
     /// returns what the child printed: the number of bytes it read before it
     /// saw the end of its input.
     private func roundTrip(_ payload: Data) throws -> String {
-        let process = Process()
+        let process = Foundation.Process()
         process.executableURL = try python()
         process.arguments = ["-I", "-c", "import sys; data = sys.stdin.buffer.read(); sys.stdout.write(str(len(data))); sys.stdout.flush()"]
         let input = Pipe(), output = Pipe()
@@ -375,7 +375,7 @@ final class FileHandleDescriptorTests: XCTestCase {
         let copy = fcntl(_wsuFileDescriptor(of: lease), F_DUPFD_CLOEXEC, 3)
         let workerInput = FileHandle(_wsuFileDescriptor: copy, closeOnDealloc: true)
 
-        let process = Process()
+        let process = Foundation.Process()
         process.executableURL = try python()
         process.arguments = ["-I", "-c", "import sys; sys.stdout.write(sys.stdin.read())"]
         let output = Pipe()
@@ -399,7 +399,7 @@ final class FileHandleDescriptorTests: XCTestCase {
     /// Starts a child that does nothing for two minutes, with a duplicate of
     /// a locked descriptor as its standard input, as Mac code gives a worker
     /// its lease. `launch` is how Foundation's `Process` gets run.
-    private func leaseToAChild(_ launch: (Int32, Process) throws -> Void) throws -> (child: Process, lease: FileHandle, input: FileHandle) {
+    private func leaseToAChild(_ launch: (Int32, Foundation.Process) throws -> Void) throws -> (child: Foundation.Process, lease: FileHandle, input: FileHandle) {
         try Data("lease".utf8).write(to: folder.appendingPathComponent("lease"))
         let descriptor = WSUDarwin.open(path("lease"), WSUDarwin.O_RDWR | O_NOFOLLOW | O_CLOEXEC)
         let lease = FileHandle(_wsuFileDescriptor: descriptor, closeOnDealloc: true)
@@ -407,7 +407,7 @@ final class FileHandleDescriptorTests: XCTestCase {
         let copy = fcntl(descriptor, F_DUPFD_CLOEXEC, 3)
         let workerInput = FileHandle(_wsuFileDescriptor: copy, closeOnDealloc: true)
 
-        let process = Process()
+        let process = Foundation.Process()
         process.executableURL = URL(fileURLWithPath: "C:/Windows/System32/ping.exe")
         process.arguments = ["-n", "120", "127.0.0.1"]
         process.standardInput = workerInput

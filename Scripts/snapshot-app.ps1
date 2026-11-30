@@ -45,6 +45,7 @@ public static class WSUSnapshot {
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out RECT value, int size);
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
 
     public static List<IntPtr> Windows(uint pid) {
@@ -79,6 +80,20 @@ public static class WSUSnapshot {
                 // 2 is PW_RENDERFULLCONTENT: composition content is included.
                 PrintWindow(hwnd, hdc, 2);
                 graphics.ReleaseHdc(hdc);
+            }
+            // A window's rectangle includes an invisible border for resizing
+            // at its sides and bottom, which comes out black. 9 is
+            // DWMWA_EXTENDED_FRAME_BOUNDS: the part of the window one sees.
+            RECT visible;
+            if (DwmGetWindowAttribute(hwnd, 9, out visible, Marshal.SizeOf(typeof(RECT))) == 0
+                && visible.Right > visible.Left && visible.Bottom > visible.Top) {
+                var crop = Rectangle.Intersect(new Rectangle(0, 0, width, height),
+                    new Rectangle(visible.Left - r.Left, visible.Top - r.Top,
+                                  visible.Right - visible.Left, visible.Bottom - visible.Top));
+                using (var cropped = bitmap.Clone(crop, bitmap.PixelFormat)) {
+                    cropped.Save(path, ImageFormat.Png);
+                    return crop.Width + " x " + crop.Height;
+                }
             }
             bitmap.Save(path, ImageFormat.Png);
         }

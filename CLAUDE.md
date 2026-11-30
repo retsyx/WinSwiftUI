@@ -13,6 +13,7 @@ A general shim layer that lets unmodified macOS Swift apps compile and run on Wi
 - An unimplemented member calls `unimplemented()` so it traps with its name. No silent no-ops.
 - Write declarations from Apple's public documentation. Do not copy SDK interface files.
 - Commit locally at least every 10 minutes. Never push.
+- **Tests and tools stay inside what they made.** A test may act only on windows, dialogs and processes it created itself, found by handle or by its own process identifier, never by "whatever has focus" or "whatever is in front": no focused element, no foreground window, no real pointer or keyboard input, no clipboard change that is not put back, and nothing written outside its own temporary folder. This is the user's working machine. A window found by title is checked to belong to the test's own process before anything is sent to it.
 
 ## Building
 
@@ -26,3 +27,10 @@ swift test                       # its tests
 ```
 
 Parallel builds must each pass their own `--scratch-path`.
+
+`swift test --filter` turns the filter into a list of every matching test on the command line, and Windows refuses a command line that long (the run ends with "The file name is invalid", error 206, and no test output). Filter by one test class (`--filter SwiftUITests.HostingTests`), not by a whole large suite, or run `swift test` unfiltered.
+
+```powershell
+.\Scripts\build-app.ps1 -App Hello     # lower and build an app under Apps\, with the native bridge beside it
+.\Scripts\snapshot-app.ps1 -Exe <exe> -Out <folder>   # run it briefly and save a picture of its own window
+```

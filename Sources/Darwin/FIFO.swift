@@ -212,6 +212,15 @@ internal final class FIFO: @unchecked Sendable {
         }
     }
 
+    /// Runs `body` with a handle on the pipe that may read and change its
+    /// access control list, while the FIFO still has one.
+    func withPipe<Result>(_ body: (HANDLE) -> Result) -> Result? {
+        FIFO.lock.withLock {
+            guard let handle = listening ?? spare else { return nil }
+            return body(handle)
+        }
+    }
+
     /// A descriptor duplicated from one that writes to this FIFO now exists.
     func descriptorAdded() {
         FIFO.lock.withLock { descriptors += 1 }
@@ -241,4 +250,17 @@ internal final class FIFO: @unchecked Sendable {
 /// that reads the FIFO must pass it this name in place of the path.
 public func _wsuPipeName(forFIFO path: String) -> String? {
     path.withCString { FIFO.find(path: windowsPath($0))?.pipeName }
+}
+
+/// Runs `body` with a handle on the pipe behind a FIFO made with `mkfifo`,
+/// or returns nil if `path` is not one or its pipe has gone. Not Apple API.
+///
+/// The handle may read and change the pipe's access control list
+/// (`READ_CONTROL` and `WRITE_DAC`), and is valid only while `body` runs. It
+/// is for whoever starts the FIFO's reader under an identity the list does
+/// not name yet: a sandboxed child (Docs/process-and-sandbox.md). Opening
+/// the pipe by name to change its list would take the one place a reader has.
+public func _wsuWithPipe<Result>(forFIFO path: String, _ body: (UnsafeMutableRawPointer) -> Result) -> Result? {
+    guard let fifo = path.withCString({ FIFO.find(path: windowsPath($0)) }) else { return nil }
+    return fifo.withPipe(body)
 }

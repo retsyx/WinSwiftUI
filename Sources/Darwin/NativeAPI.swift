@@ -156,8 +156,11 @@ internal enum Native {
                 var timeout = LARGE_INTEGER()
                 timeout.QuadPart = -500_000
                 let byteStream: ULONG = 0, rejectRemoteClients: ULONG = 0x2, noWait: ULONG = 1
+                // `WRITE_DAC` is for `_wsuWithPipe(forFIFO:)`: a launcher adds a
+                // sandboxed reader's identity to the pipe's list through it.
                 let status = createNamedPipeFile(
-                    &handle, DWORD(GENERIC_WRITE) | DWORD(FILE_READ_ATTRIBUTES) | DWORD(SYNCHRONIZE), &object, &block,
+                    &handle, DWORD(GENERIC_WRITE) | DWORD(FILE_READ_ATTRIBUTES) | DWORD(SYNCHRONIZE) | DWORD(WRITE_DAC),
+                    &object, &block,
                     ULONG(FILE_SHARE_READ), ULONG(FILE_CREATE), ULONG(FILE_SYNCHRONOUS_IO_NONALERT),
                     byteStream | rejectRemoteClients, byteStream, noWait, 1, 0, capacity, &timeout)
                 guard status >= 0, let handle else { return .failure(NativeFailure(errorNumber: errorNumber(status))) }

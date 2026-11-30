@@ -1,0 +1,156 @@
+import WSUPlatform
+
+// How a clip view shows its document view through the platform's scroll
+// element, and follows the user's scrolling.
+//
+// The scroll element is the clip view's hosted element: AppKit keeps it in
+// the clip view's element, as large as the clip view. Its content is the
+// document view's element, which the clip view places in it at the
+// document's size (`_elementIsPlacedByHost`). The element's offset is the
+// distance from the document's top-left corner to the visible area's, and
+// the clip view's bounds origin is kept to match it either way: the user
+// scrolls and the bounds follow, with the notifications AppKit posts; the
+// application moves the bounds and the element follows.
+
+extension NSClipView {
+    /// A text view's editor scrolls its text itself.
+    var _documentScrollsItself: Bool { documentView is NSTextView }
+
+    func _adoptDocumentView(_ view: NSView) {
+        addSubview(view)
+        if !(view is NSTextView) {
+            view._elementIsPlacedByHost = true
+            view._platformElementDidChange = { [weak self] in
+                MainActor.assumeIsolated { self?._placeDocumentElement() }
+            }
+        }
+        _syncScrollElement()
+        _fitTextDocument()
+        _pushOffset()
+    }
+
+    func _releaseDocumentView(_ view: NSView) {
+        if view._elementIsPlacedByHost { view._platformElementDidChange = nil }
+        view.removeFromSuperview()
+        _syncScrollElement()
+    }
+
+    /// Makes or releases the scroll element as the clip view's element and
+    /// document view call for one, and shows the scroll bars the scroll
+    /// view asks for.
+    func _syncScrollElement() {
+        let wanted = _element != nil && documentView != nil && !_documentScrollsItself
+        if wanted, _scrollElement == nil {
+            let scroll = Platform.current.makeScroll()
+            scroll.setAxes(horizontal: true, vertical: true)
+            scroll.offsetChanged = { [weak self] offset in self?._platformOffsetChanged(offset) }
+            scroll.interactionChanged = { [weak self] active in self?._platformInteractionChanged(active) }
+            _scrollElement = scroll
+            _hostedElement = scroll
+        } else if !wanted {
+            _releaseScrollElement()
+        }
+        guard let scroll = _scrollElement else { return }
+        let showsScrollers = enclosingScrollView.map { $0.hasVerticalScroller || $0.hasHorizontalScroller } ?? false
+        if scroll.showsIndicators != showsScrollers { scroll.showsIndicators = showsScrollers }
+        _placeDocumentElement()
+    }
+
+    func _releaseScrollElement() {
+        guard let scroll = _scrollElement else { return }
+        scroll.offsetChanged = nil
+        scroll.interactionChanged = nil
+        _scrollElement = nil
+        if _hostedElement === scroll { _hostedElement = nil }
+    }
+
+    /// Puts the document view's element in the scroll element, at the
+    /// document's size.
+    func _placeDocumentElement() {
+        guard let scroll = _scrollElement, let document = documentView, document._elementIsPlacedByHost,
+              let element = document._element else { return }
+        scroll.insertChild(element, at: 0)
+        let frame = CGRect(origin: .zero, size: document.frame.size)
+        if element.frame != frame { element.frame = frame }
+        _pushOffset()
+    }
+
+    // MARK: Offset and bounds
+
+    /// The element's offset for bounds of the clip view: from the
+    /// document's top-left corner to the bounds'.
+    func _offset(forBounds bounds: NSRect) -> CGPoint {
+        guard let document = documentView?.frame else { return .zero }
+        let y = isFlipped ? bounds.minY - document.minY : document.maxY - bounds.maxY
+        return CGPoint(x: bounds.minX - document.minX, y: y)
+    }
+
+    /// The bounds origin that shows the document at an offset.
+    func _boundsOrigin(forOffset offset: CGPoint) -> NSPoint {
+        guard let document = documentView?.frame else { return bounds.origin }
+        let y = isFlipped ? document.minY + offset.y : document.maxY - offset.y - bounds.height
+        return NSPoint(x: document.minX + offset.x, y: y)
+    }
+
+    /// Moves the element's offset to the bounds.
+    func _pushOffset() {
+        guard let scroll = _scrollElement, !_syncingOffset else { return }
+        let offset = _offset(forBounds: bounds)
+        guard scroll.offset != offset else { return }
+        _syncingOffset = true
+        scroll.setOffset(offset, animated: false)
+        _syncingOffset = false
+    }
+
+    func _boundsDidChange() {
+        _pushOffset()
+    }
+
+    /// The user scrolled: the bounds follow, which posts the bounds-change
+    /// notification, and while the user is scrolling the scroll view says
+    /// it scrolled live.
+    func _platformOffsetChanged(_ offset: CGPoint) {
+        guard !_syncingOffset else { return }
+        _syncingOffset = true
+        setBoundsOrigin(_boundsOrigin(forOffset: offset))
+        _syncingOffset = false
+        if _isLiveScrolling, let scrollView = enclosingScrollView {
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scrollView)
+        }
+    }
+
+    func _platformInteractionChanged(_ active: Bool) {
+        guard active != _isLiveScrolling else { return }
+        _isLiveScrolling = active
+        guard let scrollView = enclosingScrollView else { return }
+        let name = active ? NSScrollView.willStartLiveScrollNotification : NSScrollView.didEndLiveScrollNotification
+        NotificationCenter.default.post(name: name, object: scrollView)
+    }
+
+    // MARK: A text document
+
+    /// A text view document is kept exactly as large as the clip view, at
+    /// the visible area: its editor scrolls the text inside it.
+    func _fitTextDocument() {
+        guard let text = documentView as? NSTextView else { return }
+        let frame = NSRect(origin: bounds.origin, size: bounds.size)
+        if text.frame != frame { text.frame = frame }
+    }
+}
+
+extension NSView {
+    /// What `scroll(_:)` does: scrolls the nearest enclosing clip view so
+    /// that a point of this view is at its bounds origin, within the
+    /// document.
+    func _scrollEnclosingClipView(to point: NSPoint) {
+        var ancestor = superview
+        while let view = ancestor {
+            if let clip = view as? NSClipView {
+                clip.scroll(to: clip.convert(point, from: self))
+                clip.enclosingScrollView?.reflectScrolledClipView(clip)
+                return
+            }
+            ancestor = view.superview
+        }
+    }
+}

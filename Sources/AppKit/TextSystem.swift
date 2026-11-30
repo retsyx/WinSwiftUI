@@ -234,7 +234,11 @@ open class NSTextContainer: NSObject {
 /// Lays out the glyphs of a text storage in text containers.
 ///
 /// The connections between the three text system objects are kept here.
-/// Layout itself needs a text shaping engine.
+/// Layout is the platform's: what is asked of it is measured when it is
+/// asked, with the platform's text measurement (or, for the container of a
+/// text view in a window, its editor's), so there is nothing to ensure in
+/// advance. A glyph is a UTF-16 unit of the text, so glyph and character
+/// ranges are the same. Only the first container is laid out.
 open class NSLayoutManager: NSObject {
     public override init() { super.init() }
 
@@ -264,26 +268,97 @@ open class NSLayoutManager: NSObject {
     open var showsInvisibleCharacters: Bool = false
     open var showsControlCharacters: Bool = false
 
-    open var numberOfGlyphs: Int { unimplemented() }
-    open func ensureLayout(for container: NSTextContainer) { unimplemented() }
-    open func ensureLayout(forCharacterRange charRange: NSRange) { unimplemented() }
-    open func usedRect(for container: NSTextContainer) -> NSRect { unimplemented() }
-    open func glyphRange(for container: NSTextContainer) -> NSRange { unimplemented() }
+    open var numberOfGlyphs: Int { _textStorage?.length ?? 0 }
+
+    /// Layout is measured when it is asked for; see the class comment.
+    open func ensureLayout(for container: NSTextContainer) {}
+    /// Layout is measured when it is asked for; see the class comment.
+    open func ensureLayout(forCharacterRange charRange: NSRange) {}
+
+    /// The rectangle the text takes in the container: as wide as its
+    /// longest line plus the line fragment padding on both sides, as high
+    /// as its lines.
+    open func usedRect(for container: NSTextContainer) -> NSRect {
+        guard container === _textContainers.first, let storage = _textStorage else { return .zero }
+        let padding = container.lineFragmentPadding
+        let width = _lineWidth(in: container)
+        let measured = _measure(storage, width: width)
+        let editorHeight: CGFloat? = _onMain {
+            guard let textView = container.textView, textView.textContainer === container,
+                  let editor = textView._editorField else { return nil }
+            return CGFloat(editor.contentHeight(forWidth: Double(width.isFinite ? width : .greatestFiniteMagnitude)))
+        }
+        return NSRect(x: 0, y: 0, width: measured.width + 2 * padding, height: editorHeight ?? measured.height)
+    }
+
+    open func glyphRange(for container: NSTextContainer) -> NSRange {
+        container === _textContainers.first ? NSRange(location: 0, length: numberOfGlyphs) : NSRange(location: 0, length: 0)
+    }
 
     open func glyphRange(forCharacterRange charRange: NSRange, actualCharacterRange actualCharRange: NSRangePointer?) -> NSRange {
-        unimplemented()
+        let range = _clamped(charRange)
+        actualCharRange?.pointee = range
+        return range
     }
 
     open func characterRange(forGlyphRange glyphRange: NSRange, actualGlyphRange: NSRangePointer?) -> NSRange {
-        unimplemented()
+        let range = _clamped(glyphRange)
+        actualGlyphRange?.pointee = range
+        return range
     }
 
+    /// The line a glyph is on, across the container's width. The line is
+    /// found by measuring the text up to the end of the glyph's word: its
+    /// bottom is that text's height, and it is one line of the glyph's font
+    /// high. The effective range is the glyph alone.
     open func lineFragmentRect(forGlyphAt glyphIndex: Int, effectiveRange effectiveGlyphRange: NSRangePointer?) -> NSRect {
-        unimplemented()
+        guard let container = _textContainers.first else { return .zero }
+        let used = lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: effectiveGlyphRange)
+        let width = container.size.width < CGFloat.greatestFiniteMagnitude / 2 ? container.size.width : used.width
+        return NSRect(x: 0, y: used.minY, width: width, height: used.height)
     }
 
+    /// The part of a glyph's line its text takes; see `lineFragmentRect`.
     open func lineFragmentUsedRect(forGlyphAt glyphIndex: Int, effectiveRange effectiveGlyphRange: NSRangePointer?) -> NSRect {
-        unimplemented()
+        guard let container = _textContainers.first, let storage = _textStorage, storage.length > 0 else { return .zero }
+        let index = min(max(0, glyphIndex), storage.length - 1)
+        effectiveGlyphRange?.pointee = NSRange(location: index, length: 1)
+        let text = storage.string as NSString
+        var end = index + 1
+        let separators = CharacterSet.whitespacesAndNewlines
+        while end < text.length, let scalar = Unicode.Scalar(text.character(at: end)), !separators.contains(scalar) { end += 1 }
+        let width = _lineWidth(in: container)
+        let prefix = _measure(storage.attributedSubstring(from: NSRange(location: 0, length: end)), width: width)
+        let line = _measure(storage.attributedSubstring(from: NSRange(location: index, length: 1)), width: .infinity)
+        let top = max(0, prefix.height - line.height)
+        return NSRect(x: container.lineFragmentPadding, y: top, width: min(prefix.width, width), height: line.height)
+    }
+
+    /// The width lines wrap at: the container's, or its text view's when it
+    /// tracks it, less the padding; unlimited for a container that is.
+    func _lineWidth(in container: NSTextContainer) -> CGFloat {
+        var width = container.size.width
+        if container.widthTracksTextView, let tracked: CGFloat = _onMain({
+            container.textView.map { $0.bounds.width - 2 * $0.textContainerInset.width }
+        }) {
+            width = tracked
+        }
+        guard width < CGFloat.greatestFiniteMagnitude / 2 else { return .infinity }
+        return max(0, width - 2 * container.lineFragmentPadding)
+    }
+
+    /// The size of text laid out at a width. Colour does not change the
+    /// size, so it is left out rather than resolved.
+    private func _measure(_ text: NSAttributedString, width: CGFloat) -> CGSize {
+        let uncoloured = NSMutableAttributedString(attributedString: text)
+        uncoloured.removeAttribute(.foregroundColor, range: NSRange(location: 0, length: uncoloured.length))
+        return _NSTextLayout(uncoloured).size(proposed: CGSize(width: width, height: .infinity))
+    }
+
+    private func _clamped(_ range: NSRange) -> NSRange {
+        let length = numberOfGlyphs
+        let location = min(max(0, range.location), length)
+        return NSRange(location: location, length: min(max(0, range.length), length - location))
     }
 
     open func boundingRect(forGlyphRange glyphRange: NSRange, in container: NSTextContainer) -> NSRect { unimplemented() }

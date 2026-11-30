@@ -32,6 +32,8 @@ extension FileManager {
     public func _wsuCreateDirectory(
         atPath path: String, withIntermediateDirectories createIntermediates: Bool, attributes: [FileAttributeKey: Any]?
     ) throws {
+        // A path in POSIX drive form, `/c/Users/...`, is accepted: see ProcessPaths.swift.
+        let path = _wsuWindowsPath(path)
         guard let mode = Self.mode(in: attributes) else {
             return try createDirectory(atPath: path, withIntermediateDirectories: createIntermediates, attributes: attributes)
         }
@@ -78,7 +80,7 @@ extension FileManager {
     public func _wsuCreateDirectory(
         at url: URL, withIntermediateDirectories createIntermediates: Bool, attributes: [FileAttributeKey: Any]?
     ) throws {
-        guard url.isFileURL, Self.mode(in: attributes) != nil else {
+        guard url.isFileURL, Self.mode(in: attributes) != nil || _wsuWindowsPath(url.path) != url.path else {
             return try createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
         }
         try _wsuCreateDirectory(atPath: url.path, withIntermediateDirectories: createIntermediates, attributes: attributes)
@@ -92,6 +94,8 @@ extension FileManager {
     /// file more open than was asked for, and the destination changes in one
     /// step, as it does when Foundation writes atomically.
     public func _wsuCreateFile(atPath path: String, contents data: Data?, attributes: [FileAttributeKey: Any]?) -> Bool {
+        // A path in POSIX drive form, `/c/Users/...`, is accepted: see ProcessPaths.swift.
+        let path = _wsuWindowsPath(path)
         guard let mode = Self.mode(in: attributes) else {
             return createFile(atPath: path, contents: data, attributes: attributes)
         }
@@ -130,6 +134,8 @@ extension FileManager {
     /// `setAttributes(_:ofItemAtPath:)`. A mode among the attributes changes
     /// the item's access control list, as `chmod` changes its bits on a Mac.
     public func _wsuSetAttributes(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
+        // A path in POSIX drive form, `/c/Users/...`, is accepted: see ProcessPaths.swift.
+        let path = _wsuWindowsPath(path)
         guard let mode = Self.mode(in: attributes) else { return try setAttributes(attributes, ofItemAtPath: path) }
         // The rest first: a mode that takes the owner's right to write away
         // would take away the right to set a date as well.
@@ -149,6 +155,8 @@ extension FileManager {
     /// number keeps only the low half of the system's. Everything else is
     /// Foundation's. As on a Mac, a final symbolic link is not followed.
     public func _wsuAttributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {
+        // A path in POSIX drive form, `/c/Users/...`, is accepted: see ProcessPaths.swift.
+        let path = _wsuWindowsPath(path)
         var result = try attributesOfItem(atPath: path)
         var info = WSUDarwin.stat()
         if lstat(path, &info) == 0 {

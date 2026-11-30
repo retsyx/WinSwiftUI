@@ -19,76 +19,137 @@ It also checks `isExecutableFile(atPath:)` on each before launching, sets an exp
 
 ## A `Process` of the shim's own
 
-`FoundationCompat` declares `Process`, with Foundation's API. The toolchain probe showed that a type declared in a module that re-exports Foundation takes precedence over Foundation's for code that imports it, and every app file imports `FoundationCompat`. The shim's `Process` wraps Foundation's and adds a launch pipeline. Nothing about an app's source changes.
+`FoundationCompat` declares `Process`, with Foundation's API (`Sources/FoundationCompat/Process.swift`). This belongs to the general layer. Any macOS app that launches processes meets the same differences.
 
-This belongs to the general layer. Any macOS app that launches processes meets the same differences.
+**It replaces Foundation's `Process` and wraps none of it.** Three things have to be decided in the one call that creates a process, and Foundation's `Process` makes that call itself with none of them:
+
+- *Which handles the child inherits.* Foundation creates the child with handle inheritance on and no handle list, so the child gets every inheritable handle in the app. The shim passes an explicit list (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`): the three standard streams, and the markers of `flock` locks held through them. Nothing else reaches a child, sandboxed or not.
+- *The lock markers.* A `flock` lock outlives the parent only if its marker handle reaches the child (`Docs/darwin-descriptors.md`, "flock"). When a standard stream is a `FileHandle`, the launch goes through the descriptor layer's `_wsuWithLockHandles` and adds what it yields to the list.
+- *The sandbox.* An AppContainer identity and a ban on child processes are attributes of process creation.
+
+What is kept of Foundation is what the app hands in: `Pipe` and `FileHandle` for the standard streams. As on a Mac, the parent's copies of the child's pipe ends are closed once the child has them.
+
+**How it takes Foundation's place.** A type declared in a module that re-exports Foundation wins over Foundation's where the name is called (`Process()`). It does not win where the name is written as a type (`let process: Process`) in a file that also imports Foundation directly, which every app file does: the compiler reports the name as ambiguous. So the standard overlay also declares `typealias Process = FoundationCompat.Process` inside the app's module, where a name wins over every import. (`Docs/toolchain-probe.md` says the first half; the second was found while building this.)
+
+Differences from a Mac that an app can see:
+
+- Windows has no signals. `terminate()` ends the process at once; the process cannot catch it. `interrupt()` does the same: Windows can interrupt only a process that shares the caller's console, which a child started here does not. Both are reported as a Mac reports a signal: `terminationReason` is `.uncaughtSignal` and `terminationStatus` is 15 or 2. The same holds for the Darwin shim's `kill`, and for a process that ends on a fault.
+- `waitUntilExit()` blocks the calling thread; it does not run the thread's run loop while it waits.
+- `suspend()` and `resume()` are not implemented and trap.
+- `.cmd` and `.bat` files are not run: their arguments cannot be passed safely through `cmd.exe`.
 
 ### The launch pipeline
 
-When `run()` is called, in this order:
+When `run()` is called, in this order. Each step is a function in `Sources/FoundationCompat/ProcessLaunch.swift` that can be tested alone.
 
 1. **Virtual executables.** If the executable is one of a small table of macOS system paths, it is replaced.
    - `/usr/bin/tar` becomes the system's `tar.exe`, which accepts the same options LAD uses.
    - `/usr/bin/sandbox-exec` is not replaced by a program: it switches the launch into sandbox mode (next section) and the real command is taken from its arguments.
-   - `/usr/bin/env`, `/bin/sh` and the rest are not provided. A launch of an unknown system path fails with `ENOENT`, as on a Mac without that tool.
-2. **Executable resolution.** A path with no extension that does not exist, where the same path with `.exe` does, means the latter. This is what makes `venv/bin/python` work.
+   - `/usr/bin/env`, `/bin/sh` and the rest are not provided. A launch of any other path that starts at a Mac's root fails with "no such file", as on a Mac without that tool.
+   - The environment variable `WSU_VIRTUAL_EXECUTABLES` adds entries for one process tree: `/bin/sh=C:\path\to\sh.exe;/usr/bin/python3=…`. It lets a test environment that has a POSIX shell offer it to tests that launch shell scripts, without the general layer pretending Windows has one. It is passed down to children (an explicit environment included), and it never applies inside a sandboxed launch, where it is also removed from the child's environment.
+2. **Executable resolution.**
+   - A path with no extension that does not exist, where the same path with `.exe` does, means the latter. This is what makes `venv/bin/python` work.
+   - A file that begins with `#!` is run by the interpreter it names, as the kernel does on a Mac, provided the file has an execute permission bit by the descriptor layer's rules. The interpreter is resolved like any executable: through the table, then as a path. For `#!/usr/bin/env name`, unless something stands for `/usr/bin/env`, the name is looked up in the child's `PATH`. Whatever follows the interpreter on the line is passed as one argument, then the script's path.
+   - A program must also have an execute bit, and must be a program: a file that is neither is refused as on a Mac.
 3. **FIFO arguments.** An argument that is the path of a FIFO made with `mkfifo` is replaced by the pipe's Windows name, since the child cannot open a FIFO by its path (`Docs/darwin-descriptors.md`, last section).
-4. **Environment.** If the app set an explicit environment, the child gets it, plus what a Windows process cannot run without: `SystemRoot`, and `TEMP` and `TMP` taken from `TMPDIR` when that is set, and `USERPROFILE` from `HOME`. A `PATH` made only of macOS system directories becomes the Windows system directory.
-5. **Launch,** sandboxed or not.
+4. **Environment.** If the app set an explicit environment, the child gets it, plus what a Windows process cannot run without: `SystemRoot`, and `TEMP` and `TMP` taken from `TMPDIR` when that is set, and `USERPROFILE` from `HOME`. `PATH` is turned back from the form the app was shown (below): entries with a drive become Windows directories, the Mac system directories (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) become the Windows system directory, and other Mac directories (`/opt/homebrew/bin`) are dropped. A `PATH` with nothing left is the Windows system directory.
+5. **Launch,** sandboxed or not, with the explicit handle list.
 
-The same table and the same resolution rule answer `FileManager.isExecutableFile(atPath:)`, which is pinned in the standard overlay, so that LAD's checks before launching agree with what launching will do.
+The same table and the same rules answer `FileManager.isExecutableFile(atPath:)`, which is pinned in the standard overlay, so that an app's check before launching agrees with what launching will do. `/usr/bin/sandbox-exec` is "executable" when this Windows has AppContainers.
 
-`ProcessInfo.environment["PATH"]` is presented to the app in POSIX form: entries separated by `:`, each written `/c/Users/…`. The pins and `Process` accept that form anywhere they accept a path. LAD splits `PATH` on `:` to find the agents, and a Windows path contains one.
+### Paths and `PATH` as the app sees them
+
+`ProcessInfo.environment["PATH"]` is presented to the app in POSIX form: entries separated by `:`, each written `/c/Users/…`. LAD splits `PATH` on `:` to find the agents, and a Windows path contains one. The variable is also presented under the name `PATH`; Windows spells it `Path`, and a Swift dictionary tells the two apart.
+
+The pins and `Process` accept that form anywhere they accept a path: the `FileManager` pins for permissions (`createDirectory`, `createFile`, `setAttributes`, `attributesOfItem`), `isExecutableFile(atPath:)`, and `fileExists(atPath:)`, which is pinned for this. A path is in that form when its first component is one letter. `URL` needs nothing: it keeps such a path as it is.
+
+`fileExists(atPath:)` also applies the `.exe` rule of step 2. Mac code that looks for a tool asks whether `…/bin/claude` exists before it asks whether it is executable, and on Windows the file is `claude.exe`. The cost is that a path with no extension "exists" when only its `.exe` does.
+
+An app that joins a `PATH` of its own puts Windows paths taken from URLs (`C:/Users/me/bin`) between the colons. Step 4 puts such an entry, which the split cuts in two, together again.
 
 ## The sandbox
 
 ### From a profile to a policy
 
-`sandbox-exec` takes a profile written in a small Lisp. A general interpreter for that language is out of scope. The shim reads the subset that says what LAD's profile says, and rejects anything else:
+`sandbox-exec` takes a profile written in a small Lisp. A general interpreter for that language is out of scope. The shim reads the subset that says what LAD's profile says, and rejects anything else (`Sources/FoundationCompat/SandboxProfile.swift`):
 
 - `(version 1)` and `(deny default)` are required. A profile that allows by default is refused.
-- `(allow file-read* …)` and `(allow file-write* …)` with `subpath` and `literal` filters, whose arguments are strings or `(param "NAME")` with the value given by `-D NAME=VALUE`.
-- `(allow process-exec (literal …))`: the programs that may be started. In practice, the interpreter itself.
+- `(allow file-read* …)` and `(allow file-write* …)` with `subpath` and `literal` filters, whose arguments are strings or `(param "NAME")` with the value given by `-D NAME=VALUE`. A rule with no filter, which would allow every file, is refused.
+- `(allow process-exec (literal …))`: the programs that may be started. The command given to `sandbox-exec` must be one of them, or the launch fails.
 - `(allow network* …)` in any form: network access is requested.
 - Rules that allow operations with no Windows counterpart (`mach-lookup`, `sysctl-read`, `signal`, `file-map-executable`, `file-read-metadata`) are accepted and ignored. Allowing something that does not exist grants nothing.
-- Apple system locations in the file rules (`/System`, `/usr/lib`, `/Library/Fonts`, `/dev/null`) are dropped. Their Windows counterparts are readable by a sandboxed process already.
-- Any other operation, filter or form is an error that names it. The launch fails; it does not proceed with a weaker sandbox.
+- A file rule about a Mac location, that is a path that starts at a Mac's root and names no drive (`/System`, `/usr/lib`, `/Library/Fonts`, `/dev/null`, `/` itself), is dropped. What a sandboxed process needs of Windows itself it can read already.
+- Any other operation, filter or form is an error that names it, and so is any `deny` rule other than `(deny default)`: a rule that narrows cannot be skipped. The launch fails; it does not proceed with a weaker sandbox.
 
-The result is a policy: directories the child may read, directories it may write, whether it may use the network, and whether it may start other processes.
+Of `sandbox-exec`'s own options, `-f`, `-p` and `-D` are read. `-n`, a profile by name, is refused: the named profiles are Apple's.
+
+The result is a policy: places the child may read, places it may write, the programs it may be, and whether it may use the network. It may never start other processes: the subset has no rule that would allow it.
+
+A script is not started in a sandbox. It would be two programs, the interpreter and the script, and only what the profile names may start; the app names the interpreter as the command, as LAD does.
 
 ### Enforcing it
 
-The child runs in an AppContainer with a job object:
+The child runs in an AppContainer with a job object (`Sources/FoundationCompat/Sandbox.swift`):
 
 | Requirement | Mechanism |
 | --- | --- |
-| Read and write only the listed directories | The AppContainer's identity has no access to the user's files. The launcher grants that identity read access to the read directories and modify access to the write directories, by adding entries to their access control lists. |
-| No network | The AppContainer is created with no network capabilities. |
+| Read and write only the listed directories | The AppContainer's identity has no access to the user's files. The launcher grants read access to the read locations and modify access to the write locations, by adding entries to their access control lists. |
+| No network | The child's token has no network capability. A profile that allows the network gets the three network capabilities. |
 | No child processes | The child-process policy attribute at creation, and a job object limited to one process. |
-| Dies with the app | The job object is set to kill its processes when the last handle to it closes. |
-| No access to the desktop, clipboard or other windows | The job object's user-interface restrictions. |
+| Dies with the app | The job object is set to kill its processes when the last handle to it closes. The app holds the only handle. |
+| No access to the desktop, clipboard or other windows | The job object's user-interface restrictions, all of them. |
 
 Details that matter:
 
-- **One identity per app.** The AppContainer profile is named after the app's bundle identifier, so its grants do not accumulate under a new name on every launch.
-- **Grants are scoped and removed.** The runtime directories are granted once, when first used. An output directory is granted for one launch and the grant is removed when the process exits. The app deletes that folder soon after in any case.
-- **Granting needs the right to change the list.** If a directory's list cannot be changed, as with a Python the user installed under Program Files, the launch fails with a message saying which directory and why. It does not fall back.
+- **One identity per app.** The AppContainer profile is named after the app's bundle identifier (`WSU.<identifier>`; the executable's name where there is no bundle identifier), so its grants do not accumulate under a new name on every launch.
+- **Two kinds of grant.**
+  - A location the child may only read is the runtime. It is granted to the app's identity, once: the launcher adds the entry only if the location does not already allow reading to that identity or to all application packages, and never removes it. Granting and removing on every launch would rewrite the list of every file of a Python runtime twice per launch.
+  - A location the child may write is granted for one launch and the grant is removed when the process exits, before anyone waiting on the process is told. It is not granted to the app's identity but to a capability made for that launch: a random identifier that only that child's token holds. Items below the location that have a protected list of their own, such as the private files the app made there, get the entry themselves, and lose it again at the end.
+- **When the app is killed first.** Nothing of the app's runs then, so nothing removes the launch's entries at that moment. The job object kills the child. What is left is harmless and then removed: the entries name a capability that no process will hold again, so they allow nobody anything; and every launch writes a note of where it granted (`%LOCALAPPDATA%\WSU\sandbox-grants`) before it grants, which the app's next sandboxed launch reads, removing the dead launch's entries and then the note. A launch is known to be dead when the named event it holds is gone. The entries have to go even though they allow nothing, because they show in the folder's mode, and LAD cleans up only build folders whose mode is exactly `0700`.
+- **Granting needs the right to change the list.** If a location's list cannot be changed, the launch fails with a message saying which and why, and what had been granted is taken back. It does not fall back. A Python the user installed under Program Files needs no grant, because Program Files is readable to all application packages already.
+- **The launcher adds nothing.** Only locations the profile names are granted. The program itself is not granted separately: it must be inside a location the profile lets the child read.
 - **Inherited handles still work.** The child's standard input, output and error are handles the parent opened, which an AppContainer process may use.
-- **The FIFO.** A named pipe is reachable from an AppContainer only if its access control list says so. When a sandboxed launch has a FIFO among its arguments, the launcher adds the sandbox's identity to that pipe before starting the child.
-- **Temporary files.** LAD points `TMPDIR` inside the output folder, and the pipeline maps `TEMP` and `TMP` to it, so Python's temporary files land where the child may write.
+- **The FIFO.** A named pipe is reachable from an AppContainer only if its access control list says so. When a sandboxed launch has a FIFO among its arguments, the launcher adds the launch's capability to that pipe, for reading, before starting the child. It does so through the descriptor layer (`_wsuWithPipe(forFIFO:)`), on the pipe's own handle: opening the pipe by name to change its list would take the one place a reader has.
+- **Temporary files, and the environment.** Windows will not create a process in an AppContainer unless its environment has `LOCALAPPDATA`, so the launcher adds the app's own value when an explicit environment lacks it. Windows then replaces it in the child: `LOCALAPPDATA` becomes the AppContainer's folder (`%LOCALAPPDATA%\Packages\<profile name>\AC`), and `TEMP` and `TMP` its `Temp` folder, whatever the launcher passed. The mapping of step 4 therefore does not reach a sandboxed child. LAD points `TMPDIR` inside the output folder, and Python looks at `TMPDIR` first, so Python's temporary files still land in the output folder; this is tested with the system's Python. Code that asks Windows for the temporary folder gets the AppContainer's.
+- **No console.** The child is created detached. A console would be a second process in a job that allows one.
 
 ### What it does not match
 
-- macOS denies by default per operation; an AppContainer denies by identity. A file that grants access to all application packages, as most of the Windows system directory does, is readable. For a worker that needs the system's libraries this is the same in effect.
+- macOS denies by default per operation; an AppContainer denies by identity. A file that grants access to all application packages, as most of the Windows system directory and Program Files do, is readable, and writable if it says so. For a worker that needs the system's libraries this is the same in effect, but it depends on the machine: where a folder of the user's has been opened to all application packages, the worker can reach it. A less-privileged AppContainer, which ignores those entries, would close this; it has not been tried against LAD's runtime.
 - There is no equivalent of `file-read-metadata` everywhere: the child cannot stat arbitrary paths. LAD's worker does not rely on it.
+- A rule covers what exists when the launch starts and what the child creates. A file the app creates with a private mode inside the output folder while the child runs is not reachable by the child.
+- A read grant on the runtime stays, for the app's identity. Any later sandboxed launch of the same app can read every location that any earlier profile of that app let it read.
+- The AppContainer has folders of its own, which the profile does not name: `%LOCALAPPDATA%\Packages\<profile name>\AC` and what is below it. The child can write there, what it writes stays after it exits, and a later sandboxed launch of the same app can read it. On a Mac the worker can write to the output folder and nowhere else. Windows creates the folders with the AppContainer profile; launching under the identity alone, without creating a profile, would leave the child nowhere of its own to write, and `TEMP` pointing at a folder that does not exist. That has not been tried.
+- A sandboxed child can open sockets, listen on the loopback address and connect to itself. It cannot connect to anything outside the sandbox: not to another process on the same machine, and, having no network capability, not to the network. On a Mac the profile denies it sockets altogether.
+- The loopback address is closed between an AppContainer and other processes whatever its capabilities. A profile that allows the network gets the outside network, not connections to services on the same machine.
+- Nothing bounds the size of the files the child writes. LAD's worker bounds them with `setrlimit(RLIMIT_FSIZE)`, which Windows does not have, and a job object has no limit on file size or disk use. A watch on the output folder could end the job after a file has passed a ceiling; it could not stop the file from being written, since a file's size can be set in one call. It is not built. The worker can fill the volume the output folder is on.
 - If AppContainer creation is unavailable (it needs Windows 8 or later and is disabled in some locked-down configurations), sandboxed launches fail. There is no weaker mode. An adapter may not opt out of this for a profile that denies by default.
+
+## Finding the agents
+
+LAD's searches for Codex and Claude Code, and what a Windows installation looks like to them:
+
+| Agent | Where LAD looks | On Windows |
+| --- | --- | --- |
+| Claude Code | `~/.local/bin/claude` | Found: the native installer puts `claude.exe` there. |
+| | `~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude` (also Insiders and Cursor) | Found: the extension has `claude.exe` there. |
+| | `claude` in each directory of `PATH`, then `~/.npm-global/bin` and the nvm folders | Found when a `claude.exe` is there. An npm installation is not: it puts a `claude.cmd` and a shell script in `%APPDATA%\npm`, neither of which is run. |
+| | `/opt/homebrew/bin`, `/usr/local/bin`, `~/.claude/local` | Mac locations; nothing there. |
+| Codex | `codex` in each directory of `PATH`, then `~/.local/bin`, `~/.npm-global/bin`, the nvm folders | Found when a `codex.exe` is there. An npm installation is not, as for Claude Code. |
+| | `/Applications/Codex.app`, `ChatGPT.app` | Mac bundles; nothing there. The Windows desktop app is a Store package and is not searched. |
+| | `~/.vscode/extensions/openai.chatgpt-*/bin/macos-aarch64/codex` | The Windows extension has `bin\windows-x86_64\codex.exe`. Found through the adapter's pin, below. |
+
+The one search that could never find a real Windows installation is the last. The adapter (`Apps/LAD/Overlay/AgentSearch.swift`) fixes it. LAD's own function cannot be pinned, since a module cannot hold two functions of one name; what is pinned is the Foundation call the search makes with that path, for that path only.
+
+A path the user sets in LAD's settings is used as given. Written with forward slashes and its `.exe`, or as the path of a script with a `#!` line whose interpreter is installed, it works.
 
 ## Tests
 
-- Each pipeline step in isolation, with a small helper executable built by the test target that reports its arguments, environment and what it can reach.
-- The sandbox, with that helper: reading inside and outside the read directories; writing inside and outside the write directory; opening a TCP connection to a listener the test starts on the loopback address; starting a child process; reading the user's profile. Each must fail or succeed as the policy says, and the test asserts on what the helper reports, not on the launcher's own belief.
-- Profile parsing: LAD's `script.sb` produces the expected policy; a profile with `(allow default)`, an unknown operation, or a malformed form is refused with a message naming the problem.
-- Grants: after a sandboxed launch exits, the output directory's access control list is as it was.
-- End to end: LAD's worker launched under LAD's own profile starts, reads its options from the FIFO, and writes its output. This one waits for the Python runtime (work package 2.7).
+- Each pipeline step in isolation (`LaunchPipelineTests`), and through a real launch (`ProcessTests`), with a small helper executable, `wsu-launch-probe`, that reports its arguments, environment, open handles and what it can reach. The helper is written in C, because a process in an AppContainer cannot load the Swift runtime from the user's folders.
+- The sandbox, with that helper (`SandboxTests`): reading inside and outside the read directories; writing inside and outside the write directory; opening a TCP connection to a listener the test starts on the loopback address; starting a child process; reading the user's profile. Each must fail or succeed as the policy says, and the test asserts on what the helper reports, not on the launcher's own belief. Each denial has a control: the same operation without the sandbox succeeds.
+- Profile parsing (`SandboxProfileTests`): LAD's `script.sb` produces the expected policy; a profile with `(allow default)`, an unknown operation, or a malformed form is refused with a message naming the problem.
+- Grants: after a sandboxed launch exits, the output directory's access control list is as it was; what a killed launch left is removed by the next.
+- Handles and locks: only the handles on the list reach a child; a locked lease given as standard input keeps its lock while the child lives.
+- End to end: a Python worker of LAD's shape, launched under LAD's own profile with the system's Python, reads its options from the FIFO and writes its output, and cannot reach the network, a child process or the user's files. LAD's own worker waits for the Python runtime (work package 2.7).
 
-These tests do not need administrator rights. Creating an AppContainer profile and changing the lists of directories the user owns do not.
+These tests do not need administrator rights. Creating an AppContainer profile and changing the lists of directories the user owns do not. They change access control lists only inside folders they create, and use an AppContainer profile of their own, which they delete.
