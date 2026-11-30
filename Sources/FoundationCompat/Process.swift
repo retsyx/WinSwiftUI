@@ -4,8 +4,11 @@ import WinSDK
 // `Process`: Docs/process-and-sandbox.md, "A `Process` of the shim's own".
 //
 // This type has Foundation's API and takes the place of Foundation's
-// `Process` in every app module, because a type declared in a module that
-// re-exports Foundation wins over Foundation's.
+// `Process` in every app module. A type declared in a module that re-exports
+// Foundation wins over Foundation's where it is called (`Process()`); where
+// the name is written as a type, a file that also imports Foundation finds
+// both, so the standard overlay names this one inside the app's module
+// (`typealias Process`, in Overlay/Standard/FoundationPins.swift).
 //
 // It uses nothing of Foundation's `Process`. That one starts a child with
 // handle inheritance on and no handle list, so the child gets every
