@@ -1,0 +1,433 @@
+import Foundation
+import ShimSupport
+
+// MARK: - Stacks
+
+/// A view that arranges its children in a horizontal line.
+nonisolated public struct HStack<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    internal var _alignment: VerticalAlignment
+    internal var _spacing: CGFloat?
+    internal var _content: Content
+
+    public init(alignment: VerticalAlignment = .center, spacing: CGFloat? = nil, @ViewBuilder content: () -> Content) {
+        _alignment = alignment
+        _spacing = spacing
+        _content = content()
+    }
+}
+
+/// A view that arranges its children in a vertical line.
+nonisolated public struct VStack<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    internal var _alignment: HorizontalAlignment
+    internal var _spacing: CGFloat?
+    internal var _content: Content
+
+    public init(alignment: HorizontalAlignment = .center, spacing: CGFloat? = nil, @ViewBuilder content: () -> Content) {
+        _alignment = alignment
+        _spacing = spacing
+        _content = content()
+    }
+}
+
+/// A view that overlays its children, aligning them in both axes.
+nonisolated public struct ZStack<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    internal var _alignment: Alignment
+    internal var _content: Content
+
+    public init(alignment: Alignment = .center, @ViewBuilder content: () -> Content) {
+        _alignment = alignment
+        _content = content()
+    }
+}
+
+/// The layout of an `HStack`, usable as a `Layout` value.
+public struct HStackLayout: Layout, Sendable {
+    public var alignment: VerticalAlignment
+    public var spacing: CGFloat?
+
+    public init(alignment: VerticalAlignment = .center, spacing: CGFloat? = nil) {
+        self.alignment = alignment
+        self.spacing = spacing
+    }
+
+    public static var layoutProperties: LayoutProperties {
+        var properties = LayoutProperties()
+        properties.stackOrientation = .horizontal
+        return properties
+    }
+
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        unimplemented()
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        unimplemented()
+    }
+}
+
+/// The layout of a `VStack`, usable as a `Layout` value.
+public struct VStackLayout: Layout, Sendable {
+    public var alignment: HorizontalAlignment
+    public var spacing: CGFloat?
+
+    public init(alignment: HorizontalAlignment = .center, spacing: CGFloat? = nil) {
+        self.alignment = alignment
+        self.spacing = spacing
+    }
+
+    public static var layoutProperties: LayoutProperties {
+        var properties = LayoutProperties()
+        properties.stackOrientation = .vertical
+        return properties
+    }
+
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        unimplemented()
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        unimplemented()
+    }
+}
+
+/// The layout of a `ZStack`, usable as a `Layout` value.
+public struct ZStackLayout: Layout, Sendable {
+    public var alignment: Alignment
+
+    public init(alignment: Alignment = .center) {
+        self.alignment = alignment
+    }
+
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        unimplemented()
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        unimplemented()
+    }
+}
+
+/// The layout of a `Grid`, usable as a `Layout` value.
+public struct GridLayout: Layout, Sendable {
+    public var alignment: Alignment
+    public var horizontalSpacing: CGFloat?
+    public var verticalSpacing: CGFloat?
+
+    public init(alignment: Alignment = .center, horizontalSpacing: CGFloat? = nil, verticalSpacing: CGFloat? = nil) {
+        self.alignment = alignment
+        self.horizontalSpacing = horizontalSpacing
+        self.verticalSpacing = verticalSpacing
+    }
+
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        unimplemented()
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        unimplemented()
+    }
+}
+
+// MARK: - Lazy stacks and grids
+
+/// The kinds of section header and footer that stay visible while their
+/// section scrolls.
+public struct PinnedScrollableViews: OptionSet, Sendable {
+    public let rawValue: UInt32
+    public init(rawValue: UInt32) { self.rawValue = rawValue }
+
+    public static let sectionHeaders = PinnedScrollableViews(rawValue: 1 << 0)
+    public static let sectionFooters = PinnedScrollableViews(rawValue: 1 << 1)
+}
+
+/// A vertical stack that creates its children only as they are needed.
+nonisolated public struct LazyVStack<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    internal var _alignment: HorizontalAlignment
+    internal var _spacing: CGFloat?
+    internal var _pinnedViews: PinnedScrollableViews
+    internal var _content: Content
+
+    public init(
+        alignment: HorizontalAlignment = .center, spacing: CGFloat? = nil,
+        pinnedViews: PinnedScrollableViews = .init(), @ViewBuilder content: () -> Content
+    ) {
+        _alignment = alignment
+        _spacing = spacing
+        _pinnedViews = pinnedViews
+        _content = content()
+    }
+}
+
+/// A horizontal stack that creates its children only as they are needed.
+nonisolated public struct LazyHStack<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    internal var _alignment: VerticalAlignment
+    internal var _spacing: CGFloat?
+    internal var _pinnedViews: PinnedScrollableViews
+    internal var _content: Content
+
+    public init(
+        alignment: VerticalAlignment = .center, spacing: CGFloat? = nil,
+        pinnedViews: PinnedScrollableViews = .init(), @ViewBuilder content: () -> Content
+    ) {
+        _alignment = alignment
+        _spacing = spacing
+        _pinnedViews = pinnedViews
+        _content = content()
+    }
+}
+
+/// The size, spacing and alignment of one column or row of a lazy grid.
+public struct GridItem: Sendable {
+    /// How a column or row is sized.
+    public enum Size: Sendable {
+        /// Exactly this size.
+        case fixed(CGFloat)
+        /// Any size between a minimum and a maximum.
+        case flexible(minimum: CGFloat = 10, maximum: CGFloat = .infinity)
+        /// As many items of at least the minimum size as fit.
+        case adaptive(minimum: CGFloat, maximum: CGFloat = .infinity)
+    }
+
+    public var size: Size
+    /// The space after this item, or nil for the default.
+    public var spacing: CGFloat?
+    public var alignment: Alignment?
+
+    public init(_ size: Size = .flexible(), spacing: CGFloat? = nil, alignment: Alignment? = nil) {
+        self.size = size
+        self.spacing = spacing
+        self.alignment = alignment
+    }
+}
+
+/// A grid that grows vertically, with columns described by grid items.
+nonisolated public struct LazyVGrid<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    internal var _columns: [GridItem]
+    internal var _alignment: HorizontalAlignment
+    internal var _spacing: CGFloat?
+    internal var _pinnedViews: PinnedScrollableViews
+    internal var _content: Content
+
+    public init(
+        columns: [GridItem], alignment: HorizontalAlignment = .center, spacing: CGFloat? = nil,
+        pinnedViews: PinnedScrollableViews = .init(), @ViewBuilder content: () -> Content
+    ) {
+        _columns = columns
+        _alignment = alignment
+        _spacing = spacing
+        _pinnedViews = pinnedViews
+        _content = content()
+    }
+}
+
+/// A grid that grows horizontally, with rows described by grid items.
+nonisolated public struct LazyHGrid<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    internal var _rows: [GridItem]
+    internal var _alignment: VerticalAlignment
+    internal var _spacing: CGFloat?
+    internal var _pinnedViews: PinnedScrollableViews
+    internal var _content: Content
+
+    public init(
+        rows: [GridItem], alignment: VerticalAlignment = .center, spacing: CGFloat? = nil,
+        pinnedViews: PinnedScrollableViews = .init(), @ViewBuilder content: () -> Content
+    ) {
+        _rows = rows
+        _alignment = alignment
+        _spacing = spacing
+        _pinnedViews = pinnedViews
+        _content = content()
+    }
+}
+
+/// A grid of rows whose columns are sized to their widest cell.
+nonisolated public struct Grid<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    internal var _alignment: Alignment
+    internal var _horizontalSpacing: CGFloat?
+    internal var _verticalSpacing: CGFloat?
+    internal var _content: Content
+
+    public init(
+        alignment: Alignment = .center, horizontalSpacing: CGFloat? = nil, verticalSpacing: CGFloat? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        _alignment = alignment
+        _horizontalSpacing = horizontalSpacing
+        _verticalSpacing = verticalSpacing
+        _content = content()
+    }
+}
+
+/// One row of a `Grid`.
+nonisolated public struct GridRow<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    internal var _alignment: VerticalAlignment?
+    internal var _content: Content
+
+    public init(alignment: VerticalAlignment? = nil, @ViewBuilder content: () -> Content) {
+        _alignment = alignment
+        _content = content()
+    }
+}
+
+// MARK: - Spacing and separation
+
+/// A flexible space that grows along the axis of its stack.
+public struct Spacer: Sendable {
+    public typealias Body = Never
+
+    /// The smallest length the spacer shrinks to, or nil for the default spacing.
+    public var minLength: CGFloat?
+
+    public init(minLength: CGFloat? = nil) {
+        self.minLength = minLength
+    }
+}
+extension Spacer: View, _PrimitiveView {}
+
+/// A thin line that separates content, across the axis of its stack.
+public struct Divider: Sendable {
+    public typealias Body = Never
+    public init() {}
+}
+extension Divider: View, _PrimitiveView {}
+
+// MARK: - Geometry
+
+/// A view's size and position, as seen by a `GeometryReader`'s content.
+public struct GeometryProxy {
+    /// What the runtime knows about the reader's node. Nil for a proxy made
+    /// only with a size, which cannot answer questions about position.
+    internal let _node: _ViewNode?
+    internal let _size: CGSize
+    internal let _safeAreaInsets: EdgeInsets
+
+    internal init(size: CGSize, safeAreaInsets: EdgeInsets = EdgeInsets(), node: _ViewNode? = nil) {
+        _size = size
+        _safeAreaInsets = safeAreaInsets
+        _node = node
+    }
+
+    /// The size of the container view.
+    public var size: CGSize { _size }
+
+    /// The safe area insets of the container view.
+    public var safeAreaInsets: EdgeInsets { _safeAreaInsets }
+
+    /// The container's frame in a coordinate space.
+    public func frame(in coordinateSpace: CoordinateSpace) -> CGRect {
+        if coordinateSpace == .local { return CGRect(origin: .zero, size: _size) }
+        unimplemented()
+    }
+
+    /// The container's frame in a coordinate space.
+    public func frame(in coordinateSpace: some CoordinateSpaceProtocol) -> CGRect {
+        frame(in: coordinateSpace.coordinateSpace)
+    }
+
+    /// Resolves an anchor to a value in the container's coordinate space.
+    public subscript<T>(anchor: Anchor<T>) -> T {
+        anchor._resolve(self)
+    }
+}
+
+/// A container that gives its content the size and coordinate space it has
+/// been offered.
+nonisolated public struct GeometryReader<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    public var content: (GeometryProxy) -> Content
+
+    public init(@ViewBuilder content: @escaping (GeometryProxy) -> Content) {
+        self.content = content
+    }
+}
+
+// MARK: - Scrolling
+
+/// A view that scrolls its content along one or both axes.
+nonisolated public struct ScrollView<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+
+    public var content: Content
+
+    /// The axes the view scrolls along.
+    public var axes: Axis.Set
+
+    /// Whether the view shows scroll indicators.
+    public var showsIndicators: Bool
+
+    public init(_ axes: Axis.Set = .vertical, showsIndicators: Bool = true, @ViewBuilder content: () -> Content) {
+        self.axes = axes
+        self.showsIndicators = showsIndicators
+        self.content = content()
+    }
+}
+
+/// What the runtime knows about the scroll views inside a `ScrollViewReader`.
+/// The runtime subclasses this for the reader's node.
+internal class _ScrollProxyTarget {
+    init() {}
+    func scrollTo(_ id: AnyHashable, anchor: UnitPoint?) { unimplemented() }
+}
+
+/// Scrolls the scroll views inside a `ScrollViewReader` to a view with an ID.
+public struct ScrollViewProxy {
+    internal let _target: _ScrollProxyTarget
+
+    /// Scrolls until the view with `id` is visible, aligned at `anchor` if given.
+    public func scrollTo<ID: Hashable>(_ id: ID, anchor: UnitPoint? = nil) {
+        _target.scrollTo(AnyHashable(id), anchor: anchor)
+    }
+}
+
+/// A view whose content can scroll the scroll views inside it by ID.
+nonisolated public struct ScrollViewReader<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    public var content: (ScrollViewProxy) -> Content
+
+    public init(@ViewBuilder content: @escaping (ScrollViewProxy) -> Content) {
+        self.content = content
+    }
+}
+
+// MARK: - Split views and fitting
+
+/// A container that arranges its children side by side with draggable dividers.
+nonisolated public struct HSplitView<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    internal var _content: Content
+
+    public init(@ViewBuilder content: () -> Content) {
+        _content = content()
+    }
+}
+
+/// A container that arranges its children one above the other with draggable dividers.
+nonisolated public struct VSplitView<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    internal var _content: Content
+
+    public init(@ViewBuilder content: () -> Content) {
+        _content = content()
+    }
+}
+
+/// A view that shows the first of its children that fits the space offered.
+nonisolated public struct ViewThatFits<Content: View>: View, _PrimitiveView {
+    public typealias Body = Never
+    internal var _axes: Axis.Set
+    internal var _content: Content
+
+    public init(in axes: Axis.Set = [.horizontal, .vertical], @ViewBuilder content: () -> Content) {
+        _axes = axes
+        _content = content()
+    }
+}
