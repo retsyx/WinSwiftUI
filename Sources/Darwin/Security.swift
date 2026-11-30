@@ -327,11 +327,13 @@ internal final class CreationSecurity {
     }
 
     /// The rights the owner's three bits stand for. The owner always keeps
-    /// the rights to read the object's attributes, to remove it and to change
-    /// its access control list, as the owner of a file does on POSIX.
+    /// the rights to read and set the object's attributes, to remove it and
+    /// to change its access control list: the owner of a file on POSIX may
+    /// stat it, set its times, unlink it and chmod it whatever its mode.
     private static func rights(forOwnerBits bits: mode_t) -> DWORD {
         if bits & 0o7 == 0o7 { return Rights.all }
-        var rights = DWORD(READ_CONTROL | WRITE_DAC | WRITE_OWNER | DELETE) | DWORD(SYNCHRONIZE) | DWORD(FILE_READ_ATTRIBUTES)
+        var rights = DWORD(READ_CONTROL | WRITE_DAC | WRITE_OWNER | DELETE) | DWORD(SYNCHRONIZE)
+            | DWORD(FILE_READ_ATTRIBUTES) | DWORD(FILE_WRITE_ATTRIBUTES)
         if bits & 0o4 != 0 { rights |= Rights.read }
         if bits & 0o2 != 0 { rights |= Rights.write | DWORD(FILE_DELETE_CHILD) }
         if bits & 0o1 != 0 { rights |= Rights.execute }

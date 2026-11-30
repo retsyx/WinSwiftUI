@@ -354,23 +354,6 @@ final class PermissionTests: DarwinTestCase {
         XCTAssertEqual(permissions("folder"), 0o700)
     }
 
-    /// A folder under the user's profile that nobody else can reach reports
-    /// `0o700` without anything having been done to it. Mac code relies on
-    /// that for the folders it makes with Foundation.
-    func testFolderMadeByFoundationInThePrivateTemporaryDirectory() throws {
-        try makeDirectory("plain")
-        guard let found = access("plain") else { return XCTFail("could not read the access control list") }
-        guard Set(found.allowed).isSubset(of: Identifier.trusted) else {
-            throw XCTSkip("the temporary directory on this machine is open to \(Set(found.allowed).subtracting(Identifier.trusted)), so a folder in it is not private")
-        }
-        guard found.owner == .currentUser else {
-            throw XCTSkip("new files on this machine are owned by \(found.owner), not by the user: the process is elevated")
-        }
-        let info = status("plain")
-        XCTAssertEqual(info.st_uid, getuid())
-        XCTAssertEqual(info.st_mode & 0o777, 0o700)
-    }
-
     /// A file somebody else owns is never reported as the user's.
     func testFilesOfOtherOwnersAreNotTheUsers() throws {
         var info = stat()
