@@ -64,6 +64,16 @@ final class ALSelfSizingView: NSView {
     override var fittingSize: NSSize { NSSize(width: 60, height: 30) }
 }
 
+/// Places its subviews itself and never asks Auto Layout, as SwiftUI's
+/// hosting view does.
+final class ALManualLayoutView: NSView {
+    var layouts = 0
+    override func layout() {
+        layouts += 1
+        needsLayout = false
+    }
+}
+
 final class ALRecordingController: NSViewController {
     var events: [String] = []
     override func loadView() { view = NSView(frame: rect(0, 0, 100, 100)) }
@@ -592,7 +602,54 @@ final class AutoLayoutTests: XCTestCase {
         }
     }
 
+    /// A SwiftUI representable's view is placed by SwiftUI; constraints
+    /// inside it still place its subviews.
+    func testAViewPlacedByItsHostIsAGivenFrame() {
+        onMainActor {
+            let host = NSView(frame: rect(0, 0, 300, 200))
+            let representable = NSView(frame: rect(50, 50, 100, 80))
+            representable.translatesAutoresizingMaskIntoConstraints = false
+            host.addSubview(representable)
+            representable._elementIsPlacedByHost = true
+            let inner = placed(ALSizedView(), in: representable)
+            NSLayoutConstraint.activate([
+                inner.leadingAnchor.constraint(equalTo: representable.leadingAnchor, constant: 5),
+                inner.trailingAnchor.constraint(equalTo: representable.trailingAnchor, constant: -5),
+                inner.topAnchor.constraint(equalTo: representable.topAnchor, constant: 5),
+                inner.bottomAnchor.constraint(equalTo: representable.bottomAnchor, constant: -5),
+            ])
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(representable.frame, rect(50, 50, 100, 80))
+            XCTAssertEqual(inner.frame, rect(5, 5, 90, 70))
+        }
+    }
+
     // MARK: In a window
+
+    /// A superview that never takes the solution is asked once, not at every
+    /// pass: the window's passes come to an end.
+    func testASuperviewThatIgnoresTheSolutionIsAskedOnce() {
+        onMainActor {
+            let platform = installHeadlessPlatform()
+            let window = makeShownWindow()
+            let manual = ALManualLayoutView(frame: rect(0, 0, 200, 100))
+            window.contentView!.addSubview(manual)
+            let child = placed(ALSizedView(intrinsic: NSSize(width: 40, height: 20)), in: manual)
+            child.frame = rect(1, 2, 3, 4)
+            NSLayoutConstraint.activate([
+                child.leadingAnchor.constraint(equalTo: manual.leadingAnchor, constant: 10),
+                child.topAnchor.constraint(equalTo: manual.topAnchor),
+            ])
+            XCTAssertLessThanOrEqual(platform.runPostedWork(), 3)
+            XCTAssertEqual(manual.layouts, 1)
+            XCTAssertEqual(child.frame, rect(1, 2, 3, 4))
+
+            window.contentView!.needsLayout = true
+            platform.runPostedWork()
+            XCTAssertEqual(manual.layouts, 1)
+            window.close()
+        }
+    }
 
     func testTheWindowsDisplayPassLaysOut() {
         onMainActor {

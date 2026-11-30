@@ -37,7 +37,9 @@ import ShimSupport
 //   autoresizing constraints, with a log line, when it does not hold.
 // - The arranged subviews of a stack view or a split view are placed by
 //   their container's own arithmetic in this layer (work package 3.13A), not
-//   by constraints, so the engine treats them as inputs.
+//   by constraints, and a SwiftUI representable's view by SwiftUI's layout
+//   (`_elementIsPlacedByHost`), so the engine treats them as inputs.
+//   Constraints inside them still place their subviews.
 // - A superview's own edges, as its subviews' constraints see them, are its
 //   frame's size from the origin: `0...width` and `0...height`. Its bounds
 //   origin is not added (a document view pinned to its clip view's top stays
@@ -96,6 +98,9 @@ final class _NSLayoutEngine {
         /// Content hugging and compression resistance.
         var content: [_LayoutConstraint] = []
         var contentKey: [Double] = []
+        /// The frame and the solution last reported to the superview as
+        /// different.
+        var reportedStale: (current: NSRect, target: NSRect)?
 
         init(name: String, role: Role) {
             minX = _LayoutVariable(name + ".minX")
@@ -375,9 +380,11 @@ final class _NSLayoutEngine {
         return (item as? NSLayoutGuide)?.owningView
     }
 
-    /// Whether `view` is one of the panes or arranged views that a stack
-    /// view or split view places by its own arithmetic.
+    /// Whether something other than constraints places `view`: its host (a
+    /// SwiftUI representable's view, which SwiftUI's layout places), or a
+    /// stack view or split view whose arranged view or pane it is.
     private static func isArrangedByItsSuperview(_ view: NSView) -> Bool {
+        if view._elementIsPlacedByHost { return true }
         if let stack = view._superview as? NSStackView { return stack.arrangedSubviews.contains { $0 === view } }
         if let split = view._superview as? NSSplitView { return split.arrangedSubviews.contains { $0 === view } }
         return false
@@ -743,18 +750,35 @@ final class _NSLayoutEngine {
 
     /// Asks for layout of the superviews of placed views whose frames are
     /// not what the solution says, and of the owners of moved guides.
+    ///
+    /// Each difference is reported once: a superview whose `layout()` does
+    /// not call `super` (SwiftUI's hosting view, say) never takes the
+    /// solution, and asking again at every pass would keep the window
+    /// laying out for ever.
     private func markStaleFrames() {
         for item in items.values {
+            let current: NSRect
+            let owner: NSView?
             switch item.role {
             case .placed:
-                guard let view = item.view, view._frame != frame(of: item) else { continue }
-                view._superview?.needsLayout = true
+                guard let view = item.view else { continue }
+                current = view._frame
+                owner = view._superview
             case .guide:
-                guard let guide = item.guide, guide._frame != frame(of: item) else { continue }
-                guide.owningView?.needsLayout = true
+                guard let guide = item.guide else { continue }
+                current = guide._frame
+                owner = guide.owningView
             case .root, .fittingRoot, .input:
                 continue
             }
+            let target = frame(of: item)
+            if current == target {
+                item.reportedStale = nil
+                continue
+            }
+            if let reported = item.reportedStale, reported.current == current, reported.target == target { continue }
+            item.reportedStale = (current, target)
+            owner?.needsLayout = true
         }
     }
 
