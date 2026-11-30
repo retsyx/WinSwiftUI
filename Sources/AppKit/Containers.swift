@@ -153,24 +153,35 @@ import ShimSupport
 
     /// True when the dividers are vertical and the panes sit side by side.
     open var isVertical: Bool = false {
-        didSet { if isVertical != oldValue { needsLayout = true } }
+        didSet { if isVertical != oldValue { _dividersMoved() } }
     }
 
     open var dividerStyle: DividerStyle = .thick {
-        didSet { if dividerStyle != oldValue { needsLayout = true } }
+        didSet { if dividerStyle != oldValue { _dividersMoved() } }
     }
 
     open var dividerColor: NSColor { .separatorColor }
     open var autosaveName: AutosaveName?
     open weak var delegate: (any NSSplitViewDelegate)?
-    open var arrangesAllSubviews: Bool = true
-
-    /// The thickness of a divider. A thin divider is one point; the other
-    /// styles are measured by the platform.
-    open var dividerThickness: CGFloat {
-        guard dividerStyle == .thin else { unimplemented("divider thickness of a thick or pane-splitter divider") }
-        return 1
+    open var arrangesAllSubviews: Bool = true {
+        didSet { if arrangesAllSubviews != oldValue { needsLayout = true } }
     }
+
+    /// The thickness of a divider. A thin divider is one point. Apple does
+    /// not give the other styles' thickness, and the platform has no split
+    /// view to measure; 9 points is the thick divider AppKit draws, and the
+    /// pane splitter is given the same.
+    open var dividerThickness: CGFloat {
+        switch dividerStyle {
+        case .thin: return 1
+        case .thick, .paneSplitter: return 9
+        }
+    }
+
+    /// A split view is flipped, as AppKit's is: the first pane of a
+    /// horizontal split view is at the top, and divider positions are
+    /// measured from the top.
+    open override var isFlipped: Bool { true }
 
     private var _arranged: [NSView] = []
 
@@ -178,45 +189,190 @@ import ShimSupport
     open var arrangedSubviews: [NSView] { arrangesAllSubviews ? subviews : _arranged }
 
     open func addArrangedSubview(_ view: NSView) {
-        insertArrangedSubview(view, at: _arranged.count)
+        insertArrangedSubview(view, at: arrangesAllSubviews ? subviews.count : _arranged.count)
     }
 
     open func insertArrangedSubview(_ view: NSView, at index: Int) {
-        _arranged.removeAll { $0 === view }
-        _arranged.insert(view, at: min(index, _arranged.count))
-        if view.superview !== self { addSubview(view) }
+        if arrangesAllSubviews {
+            // Every subview is a pane, so the pane's place is its place
+            // among the subviews.
+            let others = subviews.filter { $0 !== view }
+            if index < others.count {
+                addSubview(view, positioned: .below, relativeTo: others[index])
+            } else {
+                addSubview(view, positioned: .above, relativeTo: others.last)
+            }
+        } else {
+            _arranged.removeAll { $0 === view }
+            _arranged.insert(view, at: min(index, _arranged.count))
+            if view.superview !== self { addSubview(view) }
+        }
         needsLayout = true
     }
 
     open func removeArrangedSubview(_ view: NSView) {
-        _arranged.removeAll { $0 === view }
+        if arrangesAllSubviews {
+            // Apple: with `arrangesAllSubviews` on, removing an arranged
+            // subview removes it from the subviews.
+            if view.superview === self { view.removeFromSuperview() }
+        } else {
+            _arranged.removeAll { $0 === view }
+        }
         needsLayout = true
     }
 
     open override func willRemoveSubview(_ subview: NSView) {
         super.willRemoveSubview(subview)
         _arranged.removeAll { $0 === subview }
+        needsLayout = true
     }
 
-    /// Resizes the panes to fill the split view, keeping their proportions.
-    open func adjustSubviews() { unimplemented() }
+    /// Resizes the panes so that they and the dividers fill the split view.
+    ///
+    /// The difference is shared among the panes the delegate lets change
+    /// (`shouldAdjustSizeOfSubview`) of the lowest holding priority, in
+    /// proportion to their sizes. With every priority equal, as by default,
+    /// that keeps the panes' proportions, which is what Apple documents.
+    /// Collapsed panes keep no length.
+    open func adjustSubviews() {
+        _announceResize(divider: nil) { _fillAlongAxis() }
+    }
 
     /// A split view that changes size asks its delegate to place the panes,
-    /// and places them itself when there is no delegate.
+    /// and places them with `adjustSubviews()` when there is no delegate.
     open override func resizeSubviews(withOldSize oldSize: NSSize) {
-        guard !arrangedSubviews.isEmpty else { return }
-        if let delegate {
-            delegate.splitView(self, resizeSubviewsWithOldSize: oldSize)
-        } else {
-            adjustSubviews()
+        let panes = arrangedSubviews
+        // Subviews that are not panes autoresize as in any view.
+        for view in subviews where !panes.contains(where: { $0 === view }) {
+            view.resize(withOldSuperviewSize: oldSize)
+        }
+        guard !panes.isEmpty else { return }
+        _announceResize(divider: nil) {
+            if let delegate {
+                delegate.splitView(self, resizeSubviewsWithOldSize: oldSize)
+            } else {
+                _fillAlongAxis()
+            }
         }
     }
 
+    /// A split view whose panes do not tile it, as after panes were added
+    /// or removed, adjusts them when it is laid out.
+    open override func layout() {
+        super.layout()
+        if !_panesTile { adjustSubviews() }
+    }
+
     open func isSubviewCollapsed(_ subview: NSView) -> Bool { subview.isHidden }
-    open func setPosition(_ position: CGFloat, ofDividerAt dividerIndex: Int) { unimplemented() }
-    open func minPossiblePositionOfDivider(at dividerIndex: Int) -> CGFloat { unimplemented() }
-    open func maxPossiblePositionOfDivider(at dividerIndex: Int) -> CGFloat { unimplemented() }
-    open func drawDivider(in rect: NSRect) { unimplemented() }
+
+    /// Moves a divider: the pane before it ends at `position` and the pane
+    /// after it starts past the divider, keeping its far edge. The position
+    /// is kept between `minPossiblePositionOfDivider(at:)` and
+    /// `maxPossiblePositionOfDivider(at:)`; the delegate's constraints are
+    /// for the user's drags and are not consulted.
+    open func setPosition(_ position: CGFloat, ofDividerAt dividerIndex: Int) {
+        guard dividerIndex >= 0, dividerIndex < arrangedSubviews.count - 1 else { return }
+        _announceResize(divider: dividerIndex) {
+            let lower = minPossiblePositionOfDivider(at: dividerIndex)
+            let upper = maxPossiblePositionOfDivider(at: dividerIndex)
+            _moveDivider(at: dividerIndex, toOffset: _offset(ofPosition: min(max(position, lower), upper)))
+        }
+    }
+
+    /// The position the divider has when the pane before it is collapsed:
+    /// that pane's leading edge.
+    open func minPossiblePositionOfDivider(at dividerIndex: Int) -> CGFloat {
+        let panes = arrangedSubviews
+        guard dividerIndex >= 0, dividerIndex < panes.count - 1 else { return 0 }
+        return _position(ofOffset: _span(of: panes[dividerIndex]).start)
+    }
+
+    /// The position the divider has when the pane after it is collapsed:
+    /// that pane's trailing edge, less the divider.
+    open func maxPossiblePositionOfDivider(at dividerIndex: Int) -> CGFloat {
+        let panes = arrangedSubviews
+        guard dividerIndex >= 0, dividerIndex < panes.count - 1 else { return 0 }
+        let next = _span(of: panes[dividerIndex + 1])
+        return _position(ofOffset: next.start + next.length - dividerThickness)
+    }
+
+    /// Draws a divider. A thin divider is filled with `dividerColor`; a
+    /// thick one or a pane splitter shows a one-point line of that colour
+    /// along its middle. The platform has no split view whose divider
+    /// could be shown instead, and AppKit's dimple is not imitated.
+    open func drawDivider(in rect: NSRect) {
+        dividerColor.setFill()
+        switch dividerStyle {
+        case .thin:
+            NSBezierPath.fill(rect)
+        case .thick, .paneSplitter:
+            let line = isVertical
+                ? NSRect(x: rect.midX - 0.5, y: rect.minY, width: 1, height: rect.height)
+                : NSRect(x: rect.minX, y: rect.midY - 0.5, width: rect.width, height: 1)
+            NSBezierPath.fill(line)
+        }
+    }
+
+    open override func draw(_ dirtyRect: NSRect) {
+        for index in 0..<max(0, arrangedSubviews.count - 1) where !_isDividerHidden(at: index) {
+            if let rect = _dividerRect(at: index) { drawDivider(in: rect) }
+        }
+    }
+
+    // MARK: The user's drags
+
+    /// The divider being dragged, and where in it the pointer took hold.
+    private var _drag: (index: Int, grab: CGFloat)?
+
+    /// A press on a divider starts dragging it; a double click on it
+    /// collapses a pane the delegate allows to be collapsed that way.
+    /// Anywhere else the press goes on up the responder chain.
+    open override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let index = _dividerIndex(at: point) else {
+            super.mouseDown(with: event)
+            return
+        }
+        if event.clickCount == 2 {
+            _collapseOnDoubleClick(dividerAt: index)
+            return
+        }
+        _drag = (index, _axisCoordinate(of: point) - _position(ofDividerAt: index))
+    }
+
+    open override func mouseDragged(with event: NSEvent) {
+        guard let drag = _drag else {
+            super.mouseDragged(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        _userMovesDivider(at: drag.index, to: _axisCoordinate(of: point) - drag.grab)
+    }
+
+    open override func mouseUp(with event: NSEvent) {
+        guard _drag != nil else {
+            super.mouseUp(with: event)
+            return
+        }
+        _drag = nil
+    }
+
+    /// The dividers' effective rectangles belong to the split view, even
+    /// where they reach over a pane.
+    open override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden else { return nil }
+        let local = superview.map { convert(point, from: $0) } ?? convert(point, from: nil)
+        if isMousePoint(local, in: bounds), _dividerIndex(at: local) != nil { return self }
+        return super.hitTest(point)
+    }
+
+    /// A resize cursor over each divider that shows.
+    open override func resetCursorRects() {
+        let cursor: NSCursor = isVertical ? .resizeLeftRight : .resizeUpDown
+        for index in 0..<max(0, arrangedSubviews.count - 1) {
+            for rect in _effectiveRects(ofDividerAt: index) { addCursorRect(rect, cursor: cursor) }
+        }
+    }
 
     private var _holdingPriorities: [Int: NSLayoutConstraint.Priority] = [:]
 
@@ -227,6 +383,9 @@ import ShimSupport
     open func setHoldingPriority(_ priority: NSLayoutConstraint.Priority, forSubviewAt subviewIndex: Int) {
         _holdingPriorities[subviewIndex] = priority
     }
+
+    /// How deep `_announceResize` calls are nested: only the outermost posts.
+    var _resizeAnnouncementDepth = 0
 }
 
 /// Decides how a split view's panes resize and collapse.
