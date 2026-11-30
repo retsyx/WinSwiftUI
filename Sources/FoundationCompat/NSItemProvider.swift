@@ -117,6 +117,27 @@ open class NSItemProvider: NSObject, @unchecked Sendable {
         return progress
     }
 
+    /// Asks the representation of `typeIdentifier`, or the first that
+    /// conforms to it, for its data by calling its load handler at once, on
+    /// the calling thread. The completion runs wherever the load handler
+    /// calls it: at once, for a handler that has its data at hand.
+    ///
+    /// Not Apple's API. The SwiftUI shim uses it to start a drag, which must
+    /// hand the platform its data before the pointer handler returns, where
+    /// `loadDataRepresentation` always answers later, on another queue.
+    public func _wsuLoadDataInPlace(
+        forTypeIdentifier typeIdentifier: String,
+        completionHandler: @escaping @Sendable (Data?, (any Error)?) -> Void
+    ) {
+        guard let representation = representation(conformingTo: typeIdentifier) else {
+            completionHandler(nil, NSError(
+                domain: NSItemProvider.errorDomain, code: ErrorCode.itemUnavailableError.rawValue,
+                userInfo: [NSLocalizedDescriptionKey: "Cannot load representation of type \(typeIdentifier)"]))
+            return
+        }
+        _ = representation.load(completionHandler)
+    }
+
     private func representation(conformingTo typeIdentifier: String) -> Representation? {
         let all = lock.withLock { representations }
         if let exact = all.first(where: { $0.typeIdentifier.caseInsensitiveCompare(typeIdentifier) == .orderedSame }) {
