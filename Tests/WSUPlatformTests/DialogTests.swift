@@ -329,6 +329,17 @@ final class ServicesTests: XCTestCase {
         XCTAssertNil(platform.graphicsDevice)
     }
 
+    func testASwapChainElementRemembersTheSwapChainItIsGiven() {
+        let platform = HeadlessPlatform()
+        let element = platform.makeSwapChain() as! HeadlessSwapChainElement
+        XCTAssertNil(element.swapChain)
+        let pointer = UnsafeMutableRawPointer(bitPattern: 0x1000)
+        element.setSwapChain(pointer)
+        XCTAssertEqual(element.swapChain, pointer)
+        element.setSwapChain(nil)
+        XCTAssertNil(element.swapChain)
+    }
+
     func testPostedWorkRunsInOrder() {
         let platform = HeadlessPlatform()
         var order: [Int] = []

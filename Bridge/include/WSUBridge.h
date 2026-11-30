@@ -872,16 +872,22 @@ WSU_API WSUImage wsu_canvas_snapshot(WSUElement element, double scale);
 
 // MARK: Swap chain: the surface the Metal shim renders into
 
-/// The Direct3D 11 device the bridge created, as an `ID3D11Device *` with a
-/// reference added for the caller. The Metal shim builds on this device.
+// The Metal shim owns the Direct3D device and makes the swap chain itself,
+// so that it works in a process with no window (Docs/renderer-architecture.md).
+// The bridge only shows a swap chain it is given.
+
+/// Shows a swap chain in a swap-chain element, stretched to the element's
+/// frame. `swap_chain` is an `IDXGISwapChain1 *` made for composition; the
+/// element takes a reference of its own. NULL shows nothing and releases the
+/// last one. The owner renders and presents from any thread it likes.
+WSU_API WSUStatus wsu_swap_chain_set(WSUElement element, void *swap_chain);
+
+// Superseded by `wsu_swap_chain_set` and to be removed: they belong to an
+// earlier design in which the bridge made the device and the swap chain.
+// They stay "not implemented".
 WSU_API void *wsu_graphics_device(void);
-/// Sets the size of the swap chain's buffers in pixels and its format
-/// (a `DXGI_FORMAT`). Any thread; serialised against presentation.
 WSU_API WSUStatus wsu_swap_chain_configure(WSUElement element, int32_t pixel_width, int32_t pixel_height,
                                            uint32_t dxgi_format);
-/// The swap chain as an `IDXGISwapChain1 *` with a reference added, or NULL
-/// before it is configured. Any thread. The Metal shim acquires back buffers
-/// and presents on its own render thread.
 WSU_API void *wsu_swap_chain_native(WSUElement element);
 
 // MARK: Scrolling

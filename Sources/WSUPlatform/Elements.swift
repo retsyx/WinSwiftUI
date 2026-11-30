@@ -235,8 +235,18 @@ public protocol PlatformCanvasElement: PlatformElement {
 }
 
 /// A surface the Metal shim renders into from its own thread.
+///
+/// The Metal shim owns the Direct3D device and makes the swap chain itself
+/// (see Docs/renderer-architecture.md); the element only shows it, through
+/// `setSwapChain`. `configure` and `nativeSwapChain` belong to an earlier
+/// design, in which the platform made the swap chain, and go when their
+/// last caller does.
 @MainActor
 public protocol PlatformSwapChainElement: PlatformElement {
+    /// Shows a swap chain in the element, stretched to its frame: an
+    /// `IDXGISwapChain1 *` made for composition, which the element retains.
+    /// Nil shows nothing and lets go of the last one.
+    func setSwapChain(_ swapChain: UnsafeMutableRawPointer?)
     /// Sets the size of the swap chain's buffers in pixels and their format
     /// (a `DXGI_FORMAT` value). Serialised against presentation.
     nonisolated func configure(pixelWidth: Int, pixelHeight: Int, dxgiFormat: UInt32) -> Bool

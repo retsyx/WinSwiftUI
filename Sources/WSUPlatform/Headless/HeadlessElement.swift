@@ -547,6 +547,14 @@ public final class HeadlessSwapChainElement: HeadlessElement, PlatformSwapChainE
     /// Always nil: there is no Direct3D behind the headless platform.
     public nonisolated var nativeSwapChain: UnsafeMutableRawPointer? { nil }
 
+    /// The swap chain last given to the element. It is only remembered:
+    /// the headless platform shows nothing and does not retain it.
+    public private(set) var swapChain: UnsafeMutableRawPointer?
+
+    public func setSwapChain(_ swapChain: UnsafeMutableRawPointer?) {
+        self.swapChain = swapChain
+    }
+
     override var descriptionDetails: [String] {
         guard let configuration else { return ["unconfigured"] }
         return ["\(configuration.pixelWidth)x\(configuration.pixelHeight)"]
