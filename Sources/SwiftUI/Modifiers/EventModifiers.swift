@@ -32,7 +32,7 @@ internal struct _SubmitModifier: _PrimitiveModifier {
 
 /// Handles one of the standard commands sent up the responder chain.
 internal struct _CommandModifier: _PrimitiveModifier {
-    enum Command { case exit, delete, copy, cut }
+    enum Command { case exit, delete }
     var command: Command
     var action: (() -> Void)?
 }

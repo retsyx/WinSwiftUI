@@ -163,6 +163,7 @@ nonisolated extension View {
 /// A style for pickers. Only the built-in styles exist.
 public protocol PickerStyle {}
 
+/// The default picker style for the picker's context.
 public struct DefaultPickerStyle: PickerStyle { public init() {} }
 /// A picker shown as a pop-up menu.
 public struct MenuPickerStyle: PickerStyle { public init() {} }
@@ -206,6 +207,7 @@ nonisolated extension View {
 /// A style for text fields. Only the built-in styles exist.
 public protocol TextFieldStyle {}
 
+/// The default text field style for the field's context.
 public struct DefaultTextFieldStyle: TextFieldStyle { public init() {} }
 /// A text field with no decoration.
 public struct PlainTextFieldStyle: TextFieldStyle { public init() {} }
@@ -238,11 +240,13 @@ nonisolated extension View {
 
 /// The label and content of a menu being styled.
 public struct MenuStyleConfiguration {
+    /// The menu's label, as a style sees it.
     public struct Label {
         public typealias Body = Never
         internal let _content: any View
     }
 
+    /// The menu's items, as a style sees them.
     public struct Content {
         public typealias Body = Never
         internal let _content: any View
@@ -259,6 +263,7 @@ public protocol MenuStyle {
     typealias Configuration = MenuStyleConfiguration
 }
 
+/// The default menu style for the menu's context.
 nonisolated public struct DefaultMenuStyle: MenuStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View {
@@ -308,6 +313,7 @@ nonisolated extension View {
 
 /// The content of a form being styled.
 public struct FormStyleConfiguration {
+    /// The form's content, as a style sees it.
     public struct Content {
         public typealias Body = Never
         internal let _content: any View
@@ -325,6 +331,7 @@ public protocol FormStyle {
     typealias Configuration = FormStyleConfiguration
 }
 
+/// The default form style for the form's context.
 nonisolated public struct AutomaticFormStyle: FormStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View {
@@ -369,6 +376,7 @@ nonisolated extension View {
 
 /// The label and state of a toggle being styled.
 public struct ToggleStyleConfiguration {
+    /// The toggle's label, as a style sees it.
     public struct Label {
         public typealias Body = Never
         internal let _content: any View
@@ -389,6 +397,7 @@ public protocol ToggleStyle {
     typealias Configuration = ToggleStyleConfiguration
 }
 
+/// The default toggle style for the toggle's context.
 nonisolated public struct DefaultToggleStyle: ToggleStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View {

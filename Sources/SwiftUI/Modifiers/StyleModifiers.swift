@@ -170,19 +170,9 @@ nonisolated extension View {
         environment(\._tint, tint.map { AnyShapeStyle($0) })
     }
 
-    /// Sets the accent colour of the view. Prefer `tint(_:)`.
-    public func accentColor(_ accentColor: Color?) -> some View {
-        tint(accentColor)
-    }
-
     /// Asks that the enclosing window or presentation use a colour scheme.
     public func preferredColorScheme(_ colorScheme: ColorScheme?) -> some View {
         modifier(_PreferredColorSchemeModifier(colorScheme: colorScheme))
-    }
-
-    /// Sets the colour scheme of the view.
-    public func colorScheme(_ colorScheme: ColorScheme) -> some View {
-        environment(\.colorScheme, colorScheme)
     }
 
     /// Sets how symbol images in the view are coloured.

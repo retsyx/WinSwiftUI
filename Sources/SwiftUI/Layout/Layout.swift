@@ -248,21 +248,6 @@ nonisolated internal struct _LayoutContainer<L: Layout, Content: View>: View, _P
     var content: Content
 }
 
-/// A layout whose concrete type has been erased.
-public struct AnyLayout: Layout {
-    internal let _base: any Layout
-
-    public init<L: Layout>(_ layout: L) { _base = layout }
-
-    public struct Cache {
-        internal var _value: Any
-    }
-
-    public func makeCache(subviews: Subviews) -> Cache { unimplemented() }
-    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize { unimplemented() }
-    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) { unimplemented() }
-}
-
 nonisolated extension View {
     /// Passes a value to the layout of the view's container.
     public func layoutValue<K: LayoutValueKey>(key: K.Type, value: K.Value) -> some View {

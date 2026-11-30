@@ -78,15 +78,6 @@ nonisolated extension View {
     ) -> some View {
         modifier(_SheetModifier(item: item, onDismiss: onDismiss, content: content))
     }
-
-    /// Prevents the user from dismissing the presentation the view is in.
-    public func interactiveDismissDisabled(_ isDisabled: Bool = true) -> some View {
-        modifier(_InteractiveDismissModifier(isDisabled: isDisabled))
-    }
-}
-
-internal struct _InteractiveDismissModifier: _PrimitiveModifier {
-    var isDisabled: Bool
 }
 
 // MARK: - Alert

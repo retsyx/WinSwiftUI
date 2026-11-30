@@ -1,5 +1,4 @@
 import Foundation
-import ShimSupport
 import WSUCoreGraphics
 
 /// Whether colours are blended in linear or gamma-encoded space.
@@ -127,22 +126,6 @@ public struct GraphicsContext {
     /// Strokes a path with a line width.
     public func stroke(_ path: Path, with shading: Shading, lineWidth: CGFloat = 1) {
         stroke(path, with: shading, style: StrokeStyle(lineWidth: lineWidth))
-    }
-
-    /// Draws text centred on, or anchored at, a point.
-    public func draw(_ text: Text, at point: CGPoint, anchor: UnitPoint = .center) {
-        unimplemented()
-    }
-
-    /// Draws an image centred on, or anchored at, a point.
-    public func draw(_ image: Image, at point: CGPoint, anchor: UnitPoint = .center) {
-        unimplemented()
-    }
-
-    /// Draws a copy of the context's state into a new layer, composited when the closure returns.
-    public func drawLayer(content: (inout GraphicsContext) throws -> Void) rethrows {
-        var layer = self
-        try content(&layer)
     }
 }
 

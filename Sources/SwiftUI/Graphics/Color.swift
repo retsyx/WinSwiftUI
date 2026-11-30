@@ -132,10 +132,15 @@ public struct Color: Hashable, Sendable {
         }
     }
 
-    /// The Core Graphics colour, when the colour does not depend on the environment.
+    /// The Core Graphics colour, or nil for a colour that depends on the
+    /// environment: a system or named colour.
     public var cgColor: CGColor? {
-        if case .cgColor(let box) = _storage { return box.object }
-        unimplemented()
+        switch _storage {
+        case .cgColor(let box): return box.object
+        case .system, .named: return nil
+        // Making a colour object from components needs Core Graphics's API.
+        case .rgba, .hsba, .platform, .opacity: unimplemented()
+        }
     }
 }
 

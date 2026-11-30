@@ -110,6 +110,27 @@ public struct ZStackLayout: Layout, Sendable {
     }
 }
 
+/// The layout of a `Grid`, usable as a `Layout` value.
+public struct GridLayout: Layout, Sendable {
+    public var alignment: Alignment
+    public var horizontalSpacing: CGFloat?
+    public var verticalSpacing: CGFloat?
+
+    public init(alignment: Alignment = .center, horizontalSpacing: CGFloat? = nil, verticalSpacing: CGFloat? = nil) {
+        self.alignment = alignment
+        self.horizontalSpacing = horizontalSpacing
+        self.verticalSpacing = verticalSpacing
+    }
+
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        unimplemented()
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        unimplemented()
+    }
+}
+
 // MARK: - Lazy stacks and grids
 
 /// The kinds of section header and footer that stay visible while their
