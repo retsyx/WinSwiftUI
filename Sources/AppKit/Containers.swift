@@ -153,11 +153,19 @@ import ShimSupport
 
     /// True when the dividers are vertical and the panes sit side by side.
     open var isVertical: Bool = false {
-        didSet { if isVertical != oldValue { _dividersMoved() } }
+        didSet {
+            guard isVertical != oldValue else { return }
+            needsLayout = true
+            _dividersMoved()
+        }
     }
 
     open var dividerStyle: DividerStyle = .thick {
-        didSet { if dividerStyle != oldValue { _dividersMoved() } }
+        didSet {
+            guard dividerStyle != oldValue else { return }
+            needsLayout = true
+            _dividersMoved()
+        }
     }
 
     open var dividerColor: NSColor { .separatorColor }
