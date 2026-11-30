@@ -510,6 +510,7 @@ void element_content_frame_changed(Element *element)
     case WSUElementText: text_element_update(element); break;
     case WSUElementShape: shape_element_update(element); break;
     case WSUElementImage: image_element_update(element); break;
+    case WSUElementSwapChain: swap_chain_element_update(element); break;
     default: break;
     }
     if (element->has_shadow) element_update_shadow(element);
@@ -801,9 +802,9 @@ extern "C" WSU_API WSUElement wsu_element_create(WSUElementKind kind)
     case WSUElementText:
     case WSUElementShape:
     case WSUElementImage:
-        break;
     case WSUElementCanvas:
     case WSUElementSwapChain:
+        break;
     case WSUElementScroll:
     case WSUElementButton:
     case WSUElementToggle:
@@ -852,6 +853,12 @@ extern "C" WSU_API WSUElement wsu_element_create(WSUElementKind kind)
             element->content = image;
             break;
         }
+        case WSUElementCanvas:
+            canvas_element_create(element.get());
+            break;
+        case WSUElementSwapChain:
+            swap_chain_element_create(element.get());
+            break;
         default:
             break;
         }

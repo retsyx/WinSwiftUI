@@ -465,6 +465,28 @@ WSUSize layout_text_block(muxc::TextBlock const &block, TextSpec const &spec, WS
     return {size.Width, spaced_height(spec, layout, size.Height)};
 }
 
+TextPlan plan_text(TextSpec const &spec, WSUSize frame)
+{
+    // The decision text_element_update applies for a frame of this size.
+    const WSUSize available{std::max(0.0, frame.width) + slack, std::max(0.0, frame.height) + slack};
+    TextPlan plan;
+    plan.width = available.width;
+    if (spec.empty()) return plan;
+    auto layout = decide_layout(spec, available);
+    plan.shown = layout.truncated ? *layout.truncated : spec;
+    plan.scale = layout.scale;
+    plan.max_lines = layout.max_lines;
+    plan.single_line = layout.single_line;
+    plan.trim = layout.trim;
+    plan.line_height = layout.line_height;
+    // Where the drawn text's first baseline is, as wsu_text_baselines finds it.
+    auto &block = measurer();
+    apply_layout(block, spec, layout);
+    block.Measure({static_cast<float>(available.width), std::numeric_limits<float>::infinity()});
+    plan.first_baseline = block.BaselineOffset() - layout.shift;
+    return plan;
+}
+
 void text_element_update(Element *element)
 {
     auto block = element->content.as<muxc::TextBlock>();

@@ -322,11 +322,26 @@ muxm::Brush angular_brush(PaintSpec const &paint, WSUSize bounds)
 {
     // XAML has no conic gradient; draw one into a bitmap that covers the
     // shape's frame at twice its size.
-    const double scale = 2;
-    const int32_t width = std::max(1, static_cast<int32_t>(std::ceil(bounds.width * scale)));
-    const int32_t height = std::max(1, static_cast<int32_t>(std::ceil(bounds.height * scale)));
+    int32_t width = 0, height = 0;
+    auto pixels = angular_gradient_pixels(paint, bounds, angular_gradient_scale, width, height);
     muxm::Imaging::WriteableBitmap bitmap(width, height);
-    uint8_t *pixels = bitmap.PixelBuffer().data();
+    std::memcpy(bitmap.PixelBuffer().data(), pixels.data(), pixels.size());
+    bitmap.Invalidate();
+    muxm::ImageBrush brush;
+    brush.ImageSource(bitmap);
+    brush.Stretch(muxm::Stretch::Fill);
+    return brush;
+}
+
+} // namespace
+
+std::vector<uint8_t> angular_gradient_pixels(PaintSpec const &paint, WSUSize bounds, double scale, int32_t &width,
+                                             int32_t &height)
+{
+    width = std::max(1, static_cast<int32_t>(std::ceil(bounds.width * scale)));
+    height = std::max(1, static_cast<int32_t>(std::ceil(bounds.height * scale)));
+    std::vector<uint8_t> result(static_cast<size_t>(width) * height * 4);
+    uint8_t *pixels = result.data();
     // `start` is the centre. The stops run from `start_angle` to `end_angle`,
     // measured as arcs are (from +x towards +y); both zero is one full turn
     // from +x. Beyond the end the last colour holds, as before the start the
@@ -354,14 +369,18 @@ muxm::Brush angular_brush(PaintSpec const &paint, WSUSize bounds)
             p[3] = static_cast<uint8_t>(std::lround(a * 255));
         }
     }
-    bitmap.Invalidate();
-    muxm::ImageBrush brush;
-    brush.ImageSource(bitmap);
-    brush.Stretch(muxm::Stretch::Fill);
-    return brush;
+    return result;
 }
 
-} // namespace
+WSUColor material_color(int32_t thickness)
+{
+    // Fallback until materials are implemented: a translucent solid in
+    // the theme's background colour, thicker materials more opaque.
+    static const float alphas[] = {0.45f, 0.6f, 0.72f, 0.82f, 0.9f};
+    const bool dark = app().theme == WSUThemeDark || (app().theme == WSUThemeSystem && system_is_dark());
+    const float alpha = alphas[std::clamp(thickness, 0, 4)];
+    return dark ? WSUColor{0.13f, 0.13f, 0.14f, alpha} : WSUColor{0.97f, 0.97f, 0.97f, alpha};
+}
 
 muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds, WSUPoint origin)
 {
@@ -403,14 +422,8 @@ muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds, WSUPoint origin)
     }
     case WSUPaintAngularGradient:
         return angular_brush(paint, bounds);
-    case WSUPaintMaterial: {
-        // Fallback until materials are implemented: a translucent solid in
-        // the theme's background colour, thicker materials more opaque.
-        static const float alphas[] = {0.45f, 0.6f, 0.72f, 0.82f, 0.9f};
-        const bool dark = app().theme == WSUThemeDark || (app().theme == WSUThemeSystem && system_is_dark());
-        const float alpha = alphas[std::clamp(paint.material_thickness, 0, 4)];
-        return muxm::SolidColorBrush(dark ? to_color({0.13f, 0.13f, 0.14f, alpha}) : to_color({0.97f, 0.97f, 0.97f, alpha}));
-    }
+    case WSUPaintMaterial:
+        return muxm::SolidColorBrush(to_color(material_color(paint.material_thickness)));
     default:
         return nullptr;
     }

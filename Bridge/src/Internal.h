@@ -7,6 +7,8 @@
 //   Input.cpp          pointer, key and focus dispatch, the same rules as the headless platform
 //   Text.cpp           fonts and text
 //   Graphics.cpp       paths, paints, shapes, shadows, images
+//   Canvas.cpp         canvas elements: command lists drawn with Direct2D
+//   SwapChain.cpp      swap-chain elements
 //   Clipboard.cpp      the clipboard
 //   Unimplemented.cpp  the rest of the interface, failing cleanly
 #pragma once
@@ -329,6 +331,46 @@ struct PaintSpec
 };
 PaintSpec make_paint_spec(const WSUPaint *paint);
 
+// MARK: Drawing surfaces (Canvas.cpp, SwapChain.cpp)
+
+/// How a text element shows a text in a frame of `frame`'s size, for drawing
+/// the same text another way: a canvas draws it with DirectWrite. (Text.cpp)
+struct TextPlan
+{
+    /// The runs shown: the text, or its head- or middle-truncated form.
+    TextSpec shown;
+    /// The factor every font size is shrunk by.
+    double scale = 1;
+    /// 0 for no limit.
+    int32_t max_lines = 0;
+    bool single_line = false;
+    /// The last line shown ends in an ellipsis where the text is cut.
+    bool trim = true;
+    /// With line spacing: each line's natural height; lines are this plus
+    /// the spacing apart. 0 without line spacing.
+    double line_height = 0;
+    /// From the frame's top to the first line's baseline, as drawn.
+    double first_baseline = 0;
+    /// The width lines wrap and align in: the frame's, with the text
+    /// element's slack.
+    double width = 0;
+};
+TextPlan plan_text(TextSpec const &spec, WSUSize frame);
+/// An angular gradient over `bounds`, drawn at `scale` pixels per point as
+/// BGRA8 premultiplied; shape elements stretch it over their frame. (Graphics.cpp)
+constexpr double angular_gradient_scale = 2;
+std::vector<uint8_t> angular_gradient_pixels(PaintSpec const &paint, WSUSize bounds, double scale, int32_t &width,
+                                             int32_t &height);
+/// The solid a material paint falls back to, in the current theme.
+WSUColor material_color(int32_t thickness);
+struct CanvasState;
+struct SwapChainState;
+/// Gives a new canvas or swap-chain element its content and state.
+void canvas_element_create(Element *element);
+void swap_chain_element_create(Element *element);
+/// Fits the shown swap chain to the element's frame.
+void swap_chain_element_update(Element *element);
+
 /// A COM interface the bridge's own XAML objects answer, so that an event's
 /// source can be traced back to its element.
 struct __declspec(uuid("8f2d6b1e-4c3a-4f57-9a1e-2b7c5d9e0f31")) IElementHost : ::IUnknown
@@ -429,6 +471,10 @@ struct Element : Object
     Ref<Image> image;
     WSUImageInterpolation interpolation = WSUImageInterpolationDefault;
     WSUColor tint{};
+
+    // Canvas and swap chain.
+    std::shared_ptr<CanvasState> canvas;
+    std::shared_ptr<SwapChainState> swap_chain;
 
     // Shadow.
     bool has_shadow = false;
