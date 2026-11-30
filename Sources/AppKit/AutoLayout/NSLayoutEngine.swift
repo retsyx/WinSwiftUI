@@ -1,4 +1,5 @@
 import Foundation
+import ShimSupport
 
 // The layout engine: one per view tree, kept by the tree's root view (for a
 // window, its frame view). It turns the tree's active constraints into a
@@ -51,8 +52,10 @@ import Foundation
 //   above every optional priority, so that it is met as closely as the
 //   others allow. A constraint is broken when it is the one that cannot be
 //   added, in the order: the root's size and the inputs' autoresizing, then
-//   intrinsic content sizes, then constraints in the order of the tree and of
-//   each view's `constraints`. The autoresizing of inputs is never broken.
+//   intrinsic content sizes, then constraints in the order they were
+//   activated (so the one activated last, as in AppKit, whose engine adds a
+//   constraint when it is activated). The autoresizing of inputs is never
+//   broken.
 @MainActor
 final class _NSLayoutEngine {
     // MARK: Change tracking and diagnostics
@@ -276,6 +279,7 @@ final class _NSLayoutEngine {
         // A constraint whose items are no longer inside the view holding it
         // was removed with them in AppKit; it is deactivated here.
         var valid: [(constraint: NSLayoutConstraint, first: NSView, second: NSView?)] = []
+        held.sort { $0.constraint._activationOrder < $1.constraint._activationOrder }
         for (constraint, host) in held {
             guard let first = _NSLayoutEngine.view(of: constraint.firstItem), first.isDescendant(of: host) else {
                 if !isFitting { constraint.isActive = false }
@@ -325,25 +329,28 @@ final class _NSLayoutEngine {
             found.guides[key] = guide
             found.names[key] = "NSLayoutGuide"
         }
-        /// Adds the views from `view` up to `space`, not including it.
+        /// Adds the views from `view` up to `space`, both included: a
+        /// position is carried up through their frames.
         func addChain(from view: NSView, to space: NSView) {
             var current = view
             while current !== space, let parent = current._superview {
                 add(view: current)
                 current = parent
             }
+            add(view: space)
         }
         if isFitting { add(view: root) }
         for (constraint, first, second) in valid where isFree(constraint.firstItem) || isFree(constraint.secondItem) {
             let space = second.flatMap { first.ancestorShared(with: $0) } ?? first
+            let isPosition = constraint.firstAttribute != .width && constraint.firstAttribute != .height
             for (item, view) in [(constraint.firstItem, first), (constraint.secondItem, second)] {
                 guard let view else { continue }
                 if let guide = item as? NSLayoutGuide {
                     add(guide: guide)
-                    addChain(from: view, to: space)
+                    if isPosition { addChain(from: view, to: space) }
                 } else {
                     add(view: view)
-                    if view !== space, let parent = view._superview { addChain(from: parent, to: space) }
+                    if isPosition, view !== space, let parent = view._superview { addChain(from: parent, to: space) }
                 }
             }
             found.constraints.append((constraint, space))
@@ -644,6 +651,12 @@ final class _NSLayoutEngine {
     }
 
     /// The value of an item's attribute in `space`'s coordinates.
+    ///
+    /// Auto Layout measures vertical positions downwards, from the top of the
+    /// coordinate space, whether or not the view is flipped: `top + 8` is
+    /// below `top` in every view, as LAD's `STEPExportOptionsView` relies on
+    /// in an unflipped view. Horizontal positions are measured rightwards
+    /// from the left edge.
     private func term(_ object: AnyObject?, _ attribute: NSLayoutConstraint.Attribute, in space: NSView) -> _LayoutExpression {
         guard let object, let item = items[ObjectIdentifier(object)] else { return _LayoutExpression() }
         switch attribute {
@@ -655,63 +668,56 @@ final class _NSLayoutEngine {
         default: break
         }
         let view = object as? NSView
-        // The coordinates the item's frame is in, and whether up there is
-        // towards larger y.
+        // The view whose coordinates the item's frame is in; nil for the
+        // space itself, whose own edges are used.
         let container: NSView? = view === space ? nil : (view?._superview ?? (object as? NSLayoutGuide)?.owningView)
         let isRightToLeft = (_NSLayoutEngine.view(of: object)?.userInterfaceLayoutDirection ?? .leftToRight) == .rightToLeft
-        let horizontal: Bool
-        var value: _LayoutExpression
+        let left: _LayoutExpression
+        let top: _LayoutExpression
         if let container {
-            let flipped = container.isFlipped
-            switch attribute {
-            case .left: value = _LayoutExpression(item.minX); horizontal = true
-            case .right: value = _LayoutExpression(item.minX).plus(item.width); horizontal = true
-            case .centerX: value = _LayoutExpression(item.minX).plus(item.width, times: 0.5); horizontal = true
-            case .leading:
-                value = isRightToLeft ? _LayoutExpression(item.minX).plus(item.width) : _LayoutExpression(item.minX)
-                horizontal = true
-            case .trailing:
-                value = isRightToLeft ? _LayoutExpression(item.minX) : _LayoutExpression(item.minX).plus(item.width)
-                horizontal = true
-            case .top:
-                value = flipped ? _LayoutExpression(item.minY) : _LayoutExpression(item.minY).plus(item.height)
-                horizontal = false
-            case .bottom:
-                value = flipped ? _LayoutExpression(item.minY).plus(item.height) : _LayoutExpression(item.minY)
-                horizontal = false
-            default:
-                value = _LayoutExpression(item.minY).plus(item.height, times: 0.5)
-                horizontal = false
-            }
-            return convert(value, horizontal: horizontal, from: container, to: space)
+            left = _LayoutExpression(item.minX)
+            top = topOffset(of: item, in: container)
+        } else {
+            left = _LayoutExpression()
+            top = _LayoutExpression()
         }
-        // The space's own edges, inside it.
-        let flipped = space.isFlipped
+        let value: _LayoutExpression
+        let horizontal: Bool
         switch attribute {
-        case .left: return _LayoutExpression()
-        case .right: return _LayoutExpression(item.width)
-        case .centerX: return _LayoutExpression(item.width, times: 0.5)
-        case .leading: return isRightToLeft ? _LayoutExpression(item.width) : _LayoutExpression()
-        case .trailing: return isRightToLeft ? _LayoutExpression() : _LayoutExpression(item.width)
-        case .top: return flipped ? _LayoutExpression() : _LayoutExpression(item.height)
-        case .bottom: return flipped ? _LayoutExpression(item.height) : _LayoutExpression()
-        default: return _LayoutExpression(item.height, times: 0.5)
+        case .left: value = left; horizontal = true
+        case .right: value = left.plus(item.width); horizontal = true
+        case .centerX: value = left.plus(item.width, times: 0.5); horizontal = true
+        case .leading: value = isRightToLeft ? left.plus(item.width) : left; horizontal = true
+        case .trailing: value = isRightToLeft ? left : left.plus(item.width); horizontal = true
+        case .top: value = top; horizontal = false
+        case .bottom: value = top.plus(item.height); horizontal = false
+        default: value = top.plus(item.height, times: 0.5); horizontal = false
         }
+        let converted = container.map { convert(value, horizontal: horizontal, from: $0, to: space) } ?? value
+        // Right to left, leading and trailing are measured leftwards, so that
+        // `leading + 10` is towards the trailing side either way.
+        if isRightToLeft, attribute == .leading || attribute == .trailing { return converted.scaled(by: -1) }
+        return converted
     }
 
-    /// Carries a coordinate from `view`'s coordinates up to `space`'s,
-    /// through each superview's frame, as `NSView.convert(_:to:)` does.
+    /// How far below the top of `container` the item's top edge is.
+    private func topOffset(of item: Item, in container: NSView) -> _LayoutExpression {
+        if container.isFlipped { return _LayoutExpression(item.minY) }
+        guard let containerItem = items[ObjectIdentifier(container)] else {
+            // Not reached: `collect` adds every container on the way.
+            return _LayoutExpression(constant: Double(container._bounds.height)).plus(item.minY, times: -1).plus(item.height, times: -1)
+        }
+        return _LayoutExpression(containerItem.height).plus(item.minY, times: -1).plus(item.height, times: -1)
+    }
+
+    /// Carries a position from `view`'s coordinates up to `space`'s, adding
+    /// the offset of each view in its superview.
     private func convert(_ value: _LayoutExpression, horizontal: Bool, from view: NSView, to space: NSView) -> _LayoutExpression {
         var result = value
         var current = view
         while current !== space, let parent = current._superview, let item = items[ObjectIdentifier(current)] {
-            if horizontal {
-                result = _LayoutExpression(item.minX).plus(result)
-            } else if current.isFlipped == parent.isFlipped {
-                result = _LayoutExpression(item.minY).plus(result)
-            } else {
-                result = _LayoutExpression(item.minY).plus(item.height).plus(result, times: -1)
-            }
+            let offset = horizontal ? _LayoutExpression(item.minX) : topOffset(of: item, in: parent)
+            result = offset.plus(result)
             current = parent
         }
         return result

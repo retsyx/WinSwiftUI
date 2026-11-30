@@ -132,7 +132,20 @@ import ShimSupport
 
     /// The view that holds the constraint while it is active. Set by
     /// `NSView.addConstraint(_:)` and cleared by `removeConstraint(_:)`.
-    weak var _host: NSView?
+    weak var _host: NSView? {
+        didSet {
+            guard _host != nil, oldValue == nil else { return }
+            NSLayoutConstraint._activations += 1
+            _activationOrder = NSLayoutConstraint._activations
+        }
+    }
+
+    /// When the constraint was last activated, counted across all
+    /// constraints. The engine adds constraints in this order, as AppKit's
+    /// adds them when they are activated, which decides which constraint of
+    /// a conflict is broken: the one activated last.
+    private(set) var _activationOrder = 0
+    private static var _activations = 0
 
     open var isActive: Bool {
         get { _host != nil }
