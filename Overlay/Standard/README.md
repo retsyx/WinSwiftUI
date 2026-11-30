@@ -7,7 +7,7 @@ Windows C runtime or Foundation. See DESIGN.md section 5.2.
 | File | Pins |
 | --- | --- |
 | `DarwinPins.swift` | Every name that both `WSUDarwin` and the C runtime declare: `close`, `read`, `write`, `open`, `stat`, `errno`, the `E...` numbers, `O_RDONLY` and so on. |
-| `FoundationPins.swift` | `FileHandle.fileDescriptor`, `FileHandle(fileDescriptor:closeOnDealloc:)` and `FileHandle(fileDescriptor:)`, which tie Foundation's file handles to the Darwin shim's descriptors; the `FileManager` members that take or report `.posixPermissions` (`createDirectory`, `createFile`, `setAttributes`, `attributesOfItem`), so that a mode is a real access control list (both in `Docs/darwin-descriptors.md`); and both forms of `NotificationCenter.removeObserver`. |
+| `FoundationPins.swift` | `FileHandle.fileDescriptor`, `FileHandle(fileDescriptor:closeOnDealloc:)`, `FileHandle(fileDescriptor:)`, `close()` and `closeFile()`, which tie Foundation's file handles to the Darwin shim's descriptors; the `FileManager` members that take or report `.posixPermissions` (`createDirectory`, `createFile`, `setAttributes`, `attributesOfItem`), so that a mode is a real access control list (both in `Docs/darwin-descriptors.md`); and both forms of `NotificationCenter.removeObserver`. |
 
 ## How a pin works
 
