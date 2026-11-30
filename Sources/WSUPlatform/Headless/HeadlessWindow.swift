@@ -376,7 +376,7 @@ public final class HeadlessWindow: PlatformWindow {
                      "HeadlessWindow.userPointerDown: press one button at a time")
         precondition(platform.activeDrag == nil, "HeadlessWindow.userPointerDown: a drag is in progress")
         if !isActive { activate() }
-        movePointer(to: point)
+        pointerArrives(at: point)
         platform.currentPointerButtons.insert(button)
         let clickCount = platform.registerPress(in: self, at: point, button: button)
 
@@ -428,7 +428,7 @@ public final class HeadlessWindow: PlatformWindow {
             drag.drop(at: point, in: self)
             return true
         }
-        movePointer(to: point)
+        pointerArrives(at: point)
         platform.currentPointerButtons.remove(button)
         if swallowedButtons.contains(button) {
             swallowedButtons.remove(button)
@@ -492,10 +492,7 @@ public final class HeadlessWindow: PlatformWindow {
     @discardableResult
     public func userScroll(at point: CGPoint, delta: CGSize, isPrecise: Bool = false) -> Bool {
         requireUsable("HeadlessWindow.userScroll")
-        if point != pointerLocation {
-            movePointer(to: point)
-            updateHover()
-        }
+        pointerArrives(at: point)
         let event = ScrollEvent(location: point, windowLocation: point, delta: delta, isPrecise: isPrecise,
                                 modifiers: platform.currentModifiers, timestamp: platform.now)
         var element = capturedElement ?? hitTest(point)
@@ -515,6 +512,7 @@ public final class HeadlessWindow: PlatformWindow {
     @discardableResult
     public func userMagnify(at point: CGPoint, by magnification: Double) -> Bool {
         requireUsable("HeadlessWindow.userMagnify")
+        pointerArrives(at: point)
         var element = capturedElement ?? hitTest(point)
         while let current = element {
             if let handler = current.input.magnified, let local = current.convertFromWindow(point) {
@@ -525,6 +523,14 @@ public final class HeadlessWindow: PlatformWindow {
             element = current.parent
         }
         return false
+    }
+
+    /// A press, release, scroll or pinch somewhere the pointer was not: it
+    /// moved there first, so hover catches up before the event.
+    private func pointerArrives(at point: CGPoint) {
+        let moved = point != pointerLocation
+        movePointer(to: point)
+        if moved { updateHover() }
     }
 
     func movePointer(to point: CGPoint) {
@@ -757,7 +763,7 @@ public final class HeadlessWindow: PlatformWindow {
     /// delegate's `windowShouldClose` returns false. Returns whether it closed.
     @discardableResult
     public func userCloses() -> Bool {
-        requireUsable("HeadlessWindow.userCloses")
+        precondition(!isClosed && isVisible, "HeadlessWindow.userCloses: the window \"\(title)\" is not open on screen")
         if let delegate, !delegate.windowShouldClose(self) { return false }
         close()
         return true
