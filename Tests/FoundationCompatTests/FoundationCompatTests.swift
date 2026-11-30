@@ -278,3 +278,17 @@ final class FoundationCompatTests: XCTestCase {
         wait(for: [cancelled], timeout: 5)
     }
 }
+
+final class NSStringPathTests: XCTestCase {
+    func testAbbreviatingWithTilde() {
+        let home = NSHomeDirectory()
+        XCTAssertEqual((home as NSString).abbreviatingWithTildeInPath, "~")
+        XCTAssertEqual(((home + "/Documents/a.lad") as NSString).abbreviatingWithTildeInPath, "~/Documents/a.lad")
+        XCTAssertEqual(((home.uppercased() + "\Desktop") as NSString).abbreviatingWithTildeInPath, "~\Desktop")
+        XCTAssertEqual(((home + "-other/file") as NSString).abbreviatingWithTildeInPath, home + "-other/file")
+        XCTAssertEqual(("Z:/elsewhere/file" as NSString).abbreviatingWithTildeInPath, "Z:/elsewhere/file")
+        // The round trip Foundation already provides.
+        XCTAssertEqual(("~/x" as NSString).expandingTildeInPath.replacingOccurrences(of: "\\", with: "/"),
+                       (home + "/x").replacingOccurrences(of: "\\", with: "/"))
+    }
+}

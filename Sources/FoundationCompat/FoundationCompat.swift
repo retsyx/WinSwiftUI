@@ -11,6 +11,7 @@
 //   NSFileCoordinator.swift: the classes of those names.
 // - FileSystemObjectSource.swift: `DispatchSource.makeFileSystemObjectSource`.
 // - FileHandleDescriptor.swift: `FileHandle.fileDescriptor`.
+// - NSStringPaths.swift: `NSString.abbreviatingWithTildeInPath`.
 //
 // A member Foundation already has under the same signature cannot be replaced
 // from here; the standard overlay pins those inside the app module and
