@@ -61,6 +61,7 @@ final class ListenerTests: XCTestCase {
         XCTAssertGreaterThan(others.count, 2, "The machine has addresses besides loopback to try.")
         for address in others {
             let error = Raw.probe(address)
+            print("Connecting to \(address.debugDescription) on the port of a listener bound to 127.0.0.1: Winsock error \(error)")
             XCTAssertNotEqual(error, 0, "\(address) reached a listener bound to 127.0.0.1.")
             XCTAssertEqual(error, WSAECONNREFUSED, "\(address)")
         }

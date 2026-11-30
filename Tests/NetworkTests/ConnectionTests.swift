@@ -151,6 +151,47 @@ final class ConnectionTests: XCTestCase {
         client.cancelAndWait()
     }
 
+    /// Once a peer has finished sending, Winsock reports a hang-up on every
+    /// wait. A large send to such a peer must still finish, and an idle
+    /// connection in that state must not keep the I/O thread busy.
+    func testAPeerThatHasFinishedSendingStillReceivesAndCostsNothingWhileIdle() throws {
+        let server = try LoggedListener()
+        XCTAssertEqual(server.startAndWait(), .ready)
+        defer { server.cancelAndWait() }
+        let client = try Raw.connected(to: server.port)
+        defer { closesocket(client) }
+        XCTAssertTrue(server.accepted.wait(count: 1))
+        let accepted = server.accepted.all[0]
+        XCTAssertTrue(accepted.waitReady())
+        Raw.shutdownSending(client)
+        Thread.sleep(forTimeInterval: 0.1)
+
+        // Idle, with the peer's end not yet read: no work for a second.
+        let before = Raw.processorTime
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertLessThan(Raw.processorTime - before, 0.3, "The I/O thread spins on a hung-up connection.")
+
+        let end = try XCTUnwrap(accepted.receive())
+        XCTAssertTrue(end.isComplete)
+        // Winsock takes a couple of large sends whole; the rest wait for room.
+        let large = pattern(32 * 1024 * 1024, seed: 5)
+        let chunk = 4 * 1024 * 1024
+        for start in stride(from: 0, to: large.count, by: chunk) {
+            accepted.connection.send(content: large[start..<(start + chunk)], completion: .idempotent)
+        }
+        let sent = Log<NWError?>()
+        accepted.connection.send(content: nil as Data?, contentContext: .finalMessage, isComplete: true,
+                                 completion: .contentProcessed { sent.append($0) })
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(sent.all.count, 0, "The sends wait for the reader.")
+        let received = Raw.receiveAll(client)
+        XCTAssertEqual(received?.count, large.count)
+        XCTAssertTrue(received == large)
+        XCTAssertTrue(sent.wait(count: 1))
+        XCTAssertEqual(sent.all, [nil])
+        accepted.cancelAndWait()
+    }
+
     func testCancellingCompletesPendingReceivesAndSendsThenReportsCancelled() throws {
         let (listening, port) = Raw.listening()
         defer { closesocket(listening) }
@@ -363,6 +404,7 @@ final class ConnectionTests: XCTestCase {
         server.accepted.removeAllForTesting()
         Thread.sleep(forTimeInterval: 0.5)
         let after = Raw.handleCount
+        print("Process handles before 1000 connections: \(before), after: \(after)")
         XCTAssertLessThan(after - before, 20, "Handles before: \(before), after: \(after).")
         server.cancelAndWait()
     }

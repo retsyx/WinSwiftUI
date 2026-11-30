@@ -181,6 +181,16 @@ enum Raw {
         return flags & DWORD(HANDLE_FLAG_INHERIT) != 0
     }
 
+    /// Seconds of processor time the process has used, kernel and user.
+    static var processorTime: Double {
+        var creation = FILETIME(), exit = FILETIME(), kernel = FILETIME(), user = FILETIME()
+        GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user)
+        func seconds(_ time: FILETIME) -> Double {
+            Double(UInt64(time.dwHighDateTime) << 32 | UInt64(time.dwLowDateTime)) / 10_000_000
+        }
+        return seconds(kernel) + seconds(user)
+    }
+
     static var handleCount: Int {
         var count: DWORD = 0
         GetProcessHandleCount(GetCurrentProcess(), &count)
