@@ -207,7 +207,7 @@ private final class FileSystemObjectSource: DispatchSourceFileSystemObject, @unc
         if let watch {
             // The handler runs once the watch has let go of the directory,
             // so that it may close the descriptor, as Mac code does there.
-            watch.stop(then: run.map { run in { queue.async { run.call() } } })
+            watch.stop(then: run.map { run in { @Sendable in queue.async { run.call() } } })
         } else if let run {
             queue.async { run.call() }
         }

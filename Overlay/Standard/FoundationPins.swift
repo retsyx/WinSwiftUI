@@ -29,6 +29,20 @@ extension FileHandle {
     convenience init(fileDescriptor fd: Int32) {
         self.init(_wsuFileDescriptor: fd, closeOnDealloc: false)
     }
+
+    // Closing is pinned so that a descriptor borrowed from the file handle,
+    // and a `flock` lock held through it, end when the file handle is closed
+    // and not when the descriptor table next looks.
+
+    /// Closes the file.
+    func close() throws {
+        try _wsuClose(self)
+    }
+
+    /// Closes the file, without reporting failure.
+    func closeFile() {
+        try? _wsuClose(self)
+    }
 }
 
 extension FileManager {

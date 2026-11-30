@@ -280,9 +280,10 @@ final class FileManagerPermissionsTests: XCTestCase {
         try manager._wsuSetAttributes([.posixPermissions: 0o400, .modificationDate: then], ofItemAtPath: url.path)
         XCTAssertEqual(mode(url), 0o400)
         XCTAssertEqual(try manager._wsuAttributesOfItem(atPath: url.path)[.modificationDate] as? Date, then)
-        try manager._wsuSetAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-        XCTAssertEqual(mode(url), 0o400)
         try manager._wsuSetAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try manager._wsuSetAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        XCTAssertEqual(mode(url), 0o600)
+        assertPrivate(url)
 
         XCTAssertThrowsError(try manager._wsuSetAttributes([.posixPermissions: 0o600], ofItemAtPath: folder.appendingPathComponent("absent").path)) {
             XCTAssertEqual(code(of: $0), CocoaError.Code.fileReadNoSuchFile.rawValue)

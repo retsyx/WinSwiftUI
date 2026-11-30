@@ -53,6 +53,8 @@ internal enum Identity {
     static let creatorOwner = wellKnown(WinCreatorOwnerSid)
     /// The placeholder for the rights of an object's owner, `S-1-3-4`.
     static let ownerRights = wellKnown(WinCreatorOwnerRightsSid)
+    /// Everyone, `S-1-1-0`.
+    static let everyone = wellKnown(WinWorldSid)
 
     /// Whether the process holds the Administrators group enabled, which is
     /// what "running elevated" means. A filtered token carries the group for

@@ -27,12 +27,18 @@ internal final class Description: @unchecked Sendable {
     private let lock = Lock()
     private var flags: Int32
     private var heldLock: Int32 = 0
+    private var marker: HANDLE?
     private var modeApplied = false
     private var stallBegan: Int64?
     private var lastStalledWrite: Int64 = 0
     private var roomWhenStalled: ULONG = 0
 
     init(statusFlags: Int32) { flags = statusFlags & Description.settableFlags }
+
+    /// When the last descriptor of the description has gone, so has its lock.
+    deinit {
+        if let marker { CloseHandle(marker) }
+    }
 
     /// The flags `F_SETFL` may change.
     static let settableFlags = O_NONBLOCK | O_APPEND
@@ -47,9 +53,37 @@ internal final class Description: @unchecked Sendable {
     var appends: Bool { statusFlags & O_APPEND != 0 }
 
     /// The `flock` lock held through this description: 0, `LOCK_SH` or `LOCK_EX`.
-    var lockHeld: Int32 {
-        get { lock.withLock { heldLock } }
-        set { lock.withLock { heldLock = newValue } }
+    var lockHeld: Int32 { lock.withLock { heldLock } }
+
+    /// Records the lock now held, with the handle that marks it as held for
+    /// as long as anybody has that handle (see Locks.swift), if it has one.
+    func holdLock(_ mode: Int32, marker: HANDLE?) {
+        lock.withLock {
+            heldLock = mode
+            self.marker = marker
+        }
+    }
+
+    /// Records that no lock is held. Returns the marker, for the caller to close.
+    func dropLock() -> HANDLE? {
+        lock.withLock {
+            heldLock = 0
+            defer { marker = nil }
+            return marker
+        }
+    }
+
+    /// A duplicate of the lock's marker that a child process can inherit, for
+    /// the caller to close once the child exists. Nil if no lock is held or
+    /// the lock has no marker.
+    func inheritableMarker() -> HANDLE? {
+        lock.withLock {
+            guard let marker else { return nil }
+            let process = GetCurrentProcess()
+            var copy: HANDLE?
+            guard DuplicateHandle(process, marker, process, &copy, 0, true, DWORD(DUPLICATE_SAME_ACCESS)) else { return nil }
+            return copy
+        }
     }
 
     /// Whether a pipe's end has been put into the wait mode the flags ask for.
@@ -360,6 +394,23 @@ internal final class DescriptorTable: @unchecked Sendable {
             return file
         }
         return previous != nil
+    }
+
+    /// Takes every dead entry out of the table: those borrowed from an object
+    /// that has gone or has closed its handle. A dead entry is found anyway
+    /// when its descriptor is next used or its number is wanted. This is for
+    /// what must not wait until then: an entry's description may hold a
+    /// lock, which lasts as long as the description does.
+    func releaseDead() {
+        let dead: [OpenFile] = lock.withLock {
+            var found: [OpenFile] = []
+            for index in entries.indices {
+                if let file = entries[index], !liveness(of: file).alive, let vacated = vacate(index) { found.append(vacated) }
+            }
+            return found
+        }
+        // Let go of outside the lock.
+        withExtendedLifetime(dead) {}
     }
 
     /// Whether the table owns the handle of a live entry.

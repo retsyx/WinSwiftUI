@@ -407,48 +407,6 @@ extension OpenFile {
             return result
         }
     }
-
-    // MARK: Locking
-
-    /// Where the lock of `flock` is taken: one byte far beyond any real data.
-    ///
-    /// A Windows byte-range lock stops other handles reading and writing the
-    /// bytes it covers, where a POSIX lock is advisory. Locking a byte no
-    /// file reaches gives the advisory kind: it excludes other lockers, which
-    /// lock the same byte, and gets in nobody's way otherwise.
-    static let lockOffset: UInt64 = 0x7FFF_FFFF_0000_0000
-
-    fileprivate func lock(_ operation: Int32) -> Int32 {
-        let wanted = operation & ~LOCK_NB
-        guard wanted == LOCK_SH || wanted == LOCK_EX || wanted == LOCK_UN else { return fail(EINVAL) }
-        guard kind == .regularFile else { return fail(ENOTSUP) }
-
-        var range = OVERLAPPED()
-        range.Offset = DWORD(truncatingIfNeeded: OpenFile.lockOffset)
-        range.OffsetHigh = DWORD(truncatingIfNeeded: OpenFile.lockOffset >> 32)
-
-        let held = description.lockHeld
-        if wanted == held { return 0 }
-        if held != 0 {
-            // Changing a shared lock into an exclusive one, or back, is
-            // unlock then lock. It is not atomic: another locker can get in
-            // between, and then this call waits, or with LOCK_NB fails and
-            // leaves the file unlocked. BSD's flock behaves the same way.
-            UnlockFileEx(handle, 0, 1, 0, &range)
-            description.lockHeld = 0
-        }
-        if wanted == LOCK_UN { return 0 }
-
-        var flags: DWORD = wanted == LOCK_EX ? DWORD(LOCKFILE_EXCLUSIVE_LOCK) : 0
-        if operation & LOCK_NB != 0 { flags |= DWORD(LOCKFILE_FAIL_IMMEDIATELY) }
-        guard LockFileEx(handle, flags, 0, 1, 0, &range) else {
-            let code = GetLastError()
-            return fail(code == DWORD(ERROR_LOCK_VIOLATION) || code == DWORD(ERROR_IO_PENDING)
-                ? EWOULDBLOCK : errorNumber(forWindowsError: code))
-        }
-        description.lockHeld = wanted
-        return 0
-    }
 }
 
 // MARK: Pausing

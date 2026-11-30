@@ -40,6 +40,18 @@ public func _wsuFileDescriptor(of fileHandle: FileHandle) -> Int32 {
     return _wsuDescriptor(forHandle: handle, lentBy: fileHandle, stillLends: lending(handle))
 }
 
+/// Closes a file handle. Not Apple API: the standard overlay forwards the
+/// app's `FileHandle.close()` and `closeFile()` here.
+///
+/// A descriptor that borrows the file handle's file dies with it. Nothing
+/// tells the descriptor table when a file handle closes, and it would notice
+/// only when it next had a reason to look. A lock held through the
+/// descriptor must not last that long, so the table is told here.
+public func _wsuClose(_ fileHandle: FileHandle) throws {
+    defer { _wsuReleaseDeadDescriptors() }
+    try fileHandle.close()
+}
+
 /// Whether a file handle still has `handle` open. A descriptor borrowed from
 /// a file handle is dead once this is false.
 private func lending(_ handle: HANDLE) -> @Sendable (AnyObject) -> Bool {
