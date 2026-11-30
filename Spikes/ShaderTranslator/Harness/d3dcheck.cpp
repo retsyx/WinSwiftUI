@@ -619,6 +619,16 @@ static void checkStagePlumbing() {
     Vec4 window = { 40.5f, 12.5f, 0.375f, 0.5f };
     report(close(&pixels[(12 * kMaskSize + 40) * 4], window, 1.0e-6f), "plumbing: fragment [[position]] is (x + 0.5, y + 0.5, depth, 1/w)",
            describe(&pixels[(12 * kMaskSize + 40) * 4], window));
+
+    // A fragment input that names fewer members than the vertex function produces: position and
+    // uv, but not tag. The vertex output is (uv, tag, position); the fragment input is (uv, position).
+    // The varyings agree register for register, and the rasterizer supplies the position wherever
+    // the pixel shader declares it.
+    Pipeline shortInput = makePipeline("probes\\plumbing_vertex.hlsl", "probes\\short_fragment.hlsl");
+    pixels = run(shortInput);
+    Vec4 byName = { 0.5f, -1.0f, 40.5f, 12.5f };
+    report(close(&pixels[(12 * kMaskSize + 40) * 4], byName, 0.0f), "plumbing: a fragment input naming a leading run of the varyings links",
+           describe(&pixels[(12 * kMaskSize + 40) * 4], byName));
 }
 
 // MARK: Checks 5 to 7: LAD's full-screen passes

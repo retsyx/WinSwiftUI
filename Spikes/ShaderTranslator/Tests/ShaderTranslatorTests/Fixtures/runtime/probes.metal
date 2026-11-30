@@ -154,3 +154,14 @@ fragment float4 plumbing_fragment(PlumbingOut in [[stage_in]]) {
 fragment float4 position_fragment(PlumbingOut in [[stage_in]]) {
     return in.position;
 }
+
+// A fragment input that names fewer members than plumbing_vertex produces.
+// Metal matches the two structs by member name, so this is legal there.
+struct ShortIn {
+    float4 position [[position]];
+    float2 uv;
+};
+
+fragment float4 short_fragment(ShortIn in [[stage_in]]) {
+    return float4(in.uv, in.position.xy);
+}

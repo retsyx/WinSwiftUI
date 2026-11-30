@@ -118,4 +118,30 @@ public enum ShaderTranslator {
         }
         return ShaderLibrary(entryPoints: entryPoints, structLayouts: layouts)
     }
+
+    /// Checks that `fragment` can be fed by `vertex` as translated. Returns
+    /// one message per problem; an empty array means the pair links.
+    ///
+    /// Metal matches a fragment input to a vertex output by member name.
+    /// Each entry point is translated on its own here, with varyings numbered
+    /// `TEXCOORDn` in declaration order, so the pair is right only when every
+    /// fragment input meets the vertex output of the same name at the same
+    /// semantic: when the fragment's varyings are a leading run of the
+    /// vertex's. The Metal layer calls this when it builds a pipeline state,
+    /// so that a pair outside that rule is an error and not wrong pixels.
+    public static func linkErrors(vertex: TranslatedEntryPoint, fragment: TranslatedEntryPoint) -> [String] {
+        guard vertex.stage == .vertex else { return ["'\(vertex.name)' is not a vertex function"] }
+        guard fragment.stage == .fragment else { return ["'\(fragment.name)' is not a fragment function"] }
+        var problems: [String] = []
+        for input in fragment.inputs where input.semantic.hasPrefix("TEXCOORD") {
+            guard let output = vertex.outputs.first(where: { $0.semantic == input.semantic }) else {
+                problems.append("fragment input '\(input.name)' (\(input.semantic)) of '\(fragment.name)' has no counterpart in the output of '\(vertex.name)'")
+                continue
+            }
+            if output.name != input.name || output.type != input.type {
+                problems.append("fragment input '\(input.type) \(input.name)' of '\(fragment.name)' would receive '\(output.type) \(output.name)' from '\(vertex.name)': both are \(input.semantic)")
+            }
+        }
+        return problems
+    }
 }

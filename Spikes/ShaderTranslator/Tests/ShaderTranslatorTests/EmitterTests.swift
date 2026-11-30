@@ -217,6 +217,42 @@ final class EmitterTests: XCTestCase {
         try FXC.assertCompiles(entry, label: "emitter-early-return")
     }
 
+    func testLiteralFormsLoopsAndReferenceParametersCompile() throws {
+        // Every literal spelling C allows, a constant defined from another, the
+        // three loops, `inout` through a struct with an array, and the integer operators.
+        let source = """
+            constant float kBase = 2.;
+            constant float kScaled = kBase * .5 + 1e-8 + 1.0e-5f + 9.536743e-07 + 1e3;
+            constant int kMask = 0x1F;
+            struct Pair { float2 a; float2 b[2]; };
+            static float total(Pair p) { return p.a.x + p.b[1].y; }
+            static void bump(thread Pair &p, float by) { p.a += by; p.b[0] = p.a; }
+            fragment float4 f(constant float4 &v [[buffer(0)]]) {
+                Pair p;
+                p.a = v.xy; p.b[0] = v.zw; p.b[1] = v.wz;
+                bump(p, kScaled);
+                int count = 0;
+                uint bits = 3u;
+                while (count < 3) { ++count; bits <<= 1u; }
+                do { count--; } while (count > 0 && bits != 0u);
+                for (uint i = 0; i < 2u; i++) { p.a[i] += float(i); }
+                float folded = (count & kMask) == 0 ? total(p) : -total(p);
+                return float4(folded, float(bits >> 2u), float(~count), float(-count % 3));
+            }
+            """
+        let entry = try XCTUnwrap(ShaderTranslator.translate(source).entryPoint(named: "f"))
+        for expected in [
+            "static const float kScaled = kBase * .5 + 1e-8 + 1.0e-5 + 9.536743e-07 + 1e3;",
+            "static const int kMask = 0x1F;",
+            "void bump(inout Pair p, float by) {",
+            "for (uint i = 0u; i < 2u; i++) {",
+            "} while (count > 0 && bits != 0u);",
+        ] {
+            XCTAssertTrue(entry.hlsl.contains(expected), "missing: \(expected)\n\(entry.hlsl)")
+        }
+        try FXC.assertCompiles(entry, label: "emitter-kitchen-sink")
+    }
+
     // MARK: The binding map
 
     func testBindingsOfTheCorpus() throws {
@@ -286,6 +322,49 @@ final class EmitterTests: XCTestCase {
         let members = vertex.hlsl.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.contains(" : ") && $0.hasSuffix(";") }
         XCTAssertEqual(members, ["float2 uv : TEXCOORD0;", "float3 normal : TEXCOORD1;", "float4 position : SV_Position;"])
         XCTAssertEqual(library.entryPoint(named: "f")?.inputs, [StageField(name: "uv", type: "float2", semantic: "TEXCOORD0")])
+    }
+
+    func testEveryPipelineLADBuildsLinks() throws {
+        // The eight pairs in CADViewportPasses.Pipelines.
+        let pipelines = [
+            ("cad_mask_vertex", "cad_mask_fragment"), ("cad_point_vertex", "cad_mask_fragment"), ("cad_mask_vertex", "cad_mask_fragment"),
+            ("cad_quad", "cad_contour"), ("cad_quad", "cad_highlight_horizontal"), ("cad_quad", "cad_highlight_overlay"),
+            ("cad_quad", "cad_translucent_composite"), ("cad_quad", "cad_partial_composite"),
+        ]
+        let library = try ShaderTranslator.translate(Fixtures.text("shaderSource.metal"))
+        for (vertexName, fragmentName) in pipelines {
+            let vertex = try XCTUnwrap(library.entryPoint(named: vertexName))
+            let fragment = try XCTUnwrap(library.entryPoint(named: fragmentName))
+            XCTAssertEqual(ShaderTranslator.linkErrors(vertex: vertex, fragment: fragment), [], "\(vertexName) + \(fragmentName)")
+        }
+        let program = try SceneKitShaderHost.translate(modifiers: [
+            .geometry: Fixtures.modifier("stroke.geometry"), .fragment: Fixtures.modifier("stroke-section-clipping.fragment"),
+        ])
+        XCTAssertEqual(ShaderTranslator.linkErrors(vertex: program.vertex, fragment: program.fragment), [])
+    }
+
+    func testAPairThatWouldMislinkIsReported() throws {
+        let source = """
+            struct V { float4 position [[position]]; float2 uv; float3 normal; };
+            struct Leading { float4 position [[position]]; float2 uv; };
+            struct Skipping { float4 position [[position]]; float3 normal; };
+            struct Extra { float2 uv; float3 normal; float fog; };
+            vertex V v(uint id [[vertex_id]]) { V out; out.position = float4(0.0); out.uv = float2(0.0); out.normal = float3(0.0); return out; }
+            fragment float4 leading(Leading in [[stage_in]]) { return float4(in.uv, 0.0, 1.0); }
+            fragment float4 skipping(Skipping in [[stage_in]]) { return float4(in.normal, 1.0); }
+            fragment float4 extra(Extra in [[stage_in]]) { return float4(in.normal, in.fog); }
+            """
+        let library = try ShaderTranslator.translate(source)
+        let vertex = try XCTUnwrap(library.entryPoint(named: "v"))
+        func errors(_ name: String) throws -> [String] {
+            ShaderTranslator.linkErrors(vertex: vertex, fragment: try XCTUnwrap(library.entryPoint(named: name)))
+        }
+        XCTAssertEqual(try errors("leading"), [])
+        // Metal would hand `normal` to the fragment by name. Numbered per entry point it is TEXCOORD0, which is `uv`.
+        XCTAssertEqual(try errors("skipping"), ["fragment input 'float3 normal' of 'skipping' would receive 'float2 uv' from 'v': both are TEXCOORD0"])
+        XCTAssertEqual(try errors("extra"), ["fragment input 'fog' (TEXCOORD2) of 'extra' has no counterpart in the output of 'v'"])
+        XCTAssertEqual(ShaderTranslator.linkErrors(vertex: try XCTUnwrap(library.entryPoint(named: "leading")), fragment: vertex),
+                       ["'leading' is not a vertex function"])
     }
 
     func testVertexAttributesAndFragmentColors() throws {
