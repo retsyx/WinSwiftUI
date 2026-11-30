@@ -240,8 +240,13 @@ final class HLSLEmitter {
             return ("mul(\(try emit(binary.rhs)), \(try emit(binary.lhs)))", Precedence.postfix)
         }
         let precedence = Precedence.binary[binary.op]!
-        let lhs = try emit(binary.lhs, precedence)
-        let rhs = try emit(binary.rhs, precedence + 1)
+        // `a && b || c` is correct without parentheses, but nobody reads it that way.
+        func operand(_ expr: Expr, _ minimum: Int) throws -> String {
+            if binary.op == "||", let inner = expr as? BinaryExpr, inner.op == "&&" { return "(\(try emit(expr)))" }
+            return try emit(expr, minimum)
+        }
+        let lhs = try operand(binary.lhs, precedence)
+        let rhs = try operand(binary.rhs, precedence + 1)
         return ("\(lhs) \(binary.op) \(rhs)", precedence)
     }
 

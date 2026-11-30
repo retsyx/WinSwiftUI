@@ -53,13 +53,24 @@ enum FXC {
         return Result(exitCode: process.terminationStatus, output: String(decoding: data, as: UTF8.self))
     }
 
+    /// The one warning that is expected: X3556, "integer divides may be much
+    /// slower, try using uints". Metal source that divides signed integers
+    /// (LAD's stroke modifier does, `cadSide / 2`) must divide signed integers
+    /// in HLSL too. It is advice about speed, not a sign of a lost type.
+    static let expectedWarnings = ["X3556"]
+
     /// Fails the test unless `fxc` accepts the shader with no errors and no
-    /// warnings. A warning usually means the translator lost track of a type.
-    static func assertCompiles(_ entry: TranslatedEntryPoint, label: String, file: StaticString = #filePath, line: UInt = #line) throws {
+    /// warnings other than `expectedWarnings`. Any other warning (implicit
+    /// truncation above all) means the translator lost track of a type.
+    @discardableResult
+    static func assertCompiles(_ entry: TranslatedEntryPoint, label: String, file: StaticString = #filePath,
+                               line: UInt = #line) throws -> Result {
         try XCTSkipUnless(isAvailable, "fxc.exe not found at \(path)")
         let result = try compile(hlsl: entry.hlsl, entryPoint: entry.hlslEntryPoint, profile: entry.profile, label: label)
         XCTAssertEqual(result.exitCode, 0, "fxc rejected \(label):\n\(result.output)", file: file, line: line)
-        XCTAssertEqual(result.warnings, [], "fxc warned about \(label)", file: file, line: line)
+        let unexpected = result.warnings.filter { warning in !expectedWarnings.contains { warning.contains("warning \($0)") } }
+        XCTAssertEqual(unexpected, [], "fxc warned about \(label)", file: file, line: line)
+        return result
     }
 }
 
