@@ -420,9 +420,10 @@ final class AppShapedTests: XCTestCase {
     /// pipes, `poll`, a self-pipe to interrupt the wait, and closing the
     /// input to make the child finish.
     func testChildProcessThroughNonBlockingPipes() throws {
-        let search = ProcessInfo.processInfo.environment.first { $0.key.uppercased() == "PATH" }?.value ?? ""
-        let candidates = search.split(separator: ";").map { URL(fileURLWithPath: String($0)).appendingPathComponent("python.exe") }
-        guard let python = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
+        // The Mac way: `PATH` split on colons, the program named without an extension.
+        let search = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let candidates = search.split(separator: ":").map { URL(fileURLWithPath: String($0)).appendingPathComponent("python") }
+        guard let python = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
             throw XCTSkip("Python 3 is not on PATH; this test needs it as a child process")
         }
         let process = Process()
