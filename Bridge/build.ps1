@@ -139,7 +139,7 @@ $systemLibs = @('WindowsApp.lib', 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'ol
     'shell32.lib', 'shlwapi.lib', 'shcore.lib', 'comctl32.lib', 'dwmapi.lib', 'd2d1.lib', 'dwrite.lib',
     'windowscodecs.lib', 'd3d11.lib', 'dxgi.lib')
 if (-not (Test-Path $dll) -or (Newest $objects) -gt (Get-Item $dll).LastWriteTimeUtc) {
-    Invoke-Tool 'link.exe' (@('/nologo', '/DLL', '/DEBUG', "/OUT:$dll", "/IMPLIB:$lib", "/PDB:$(Join-Path $out 'WSUBridge.pdb')") +
+    Invoke-Tool 'link.exe' (@('/nologo', '/DLL', '/DEBUG', '/INCREMENTAL:NO', "/OUT:$dll", "/IMPLIB:$lib", "/PDB:$(Join-Path $out 'WSUBridge.pdb')") +
         $objects + @($bootstrapLib) + $systemLibs) 'link WSUBridge.dll'
 }
 Copy-Item (Join-Path $deps.Sdk 'runtimes\win-x64\native\Microsoft.WindowsAppRuntime.Bootstrap.dll') $out -Force
@@ -164,7 +164,7 @@ if (-not $NoTests) {
         $exe = Join-Path $out "$($program.Name).exe"
         $inputs = @($program.Sources) + @($program.Headers) + @((Join-Path $include 'WSUBridge.h'), $manifest, $lib)
         if (-not (Test-Path $exe) -or (Newest $inputs) -gt (Get-Item $exe).LastWriteTimeUtc) {
-            Invoke-Tool 'cl.exe' ($testFlags + @('/MP') + @($program.Sources) + @("/Fo$testObj\", "/Fe$exe", '/link', '/DEBUG',
+            Invoke-Tool 'cl.exe' ($testFlags + @('/MP') + @($program.Sources) + @("/Fo$testObj\", "/Fe$exe", '/link', '/DEBUG', '/INCREMENTAL:NO',
                 '/SUBSYSTEM:CONSOLE', '/MANIFEST:EMBED', "/MANIFESTINPUT:$manifest", $lib, 'kernel32.lib', 'user32.lib',
                 'ole32.lib', 'oleaut32.lib', 'uuid.lib', 'psapi.lib', 'shlwapi.lib', 'dwmapi.lib')) "build $($program.Name).exe"
         }

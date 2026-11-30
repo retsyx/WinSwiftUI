@@ -18,50 +18,6 @@ namespace bridge_tests {
 
 namespace {
 
-// DIAGNOSTIC (temporary): where a crash comes from, written with Win32 only.
-HANDLE g_crash_log = INVALID_HANDLE_VALUE;
-void crash_line(const char *text)
-{
-    DWORD written = 0;
-    WriteFile(g_crash_log, text, static_cast<DWORD>(lstrlenA(text)), &written, nullptr);
-}
-void where(const char *what, uint64_t address)
-{
-    HMODULE module = nullptr;
-    char name[MAX_PATH] = "?";
-    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCSTR>(address), &module))
-        GetModuleFileNameA(module, name, MAX_PATH);
-    char line[512];
-    wsprintfA(line, "  %s %p = %s+0x%I64x\r\n", what, reinterpret_cast<void *>(address), name,
-              address - reinterpret_cast<uint64_t>(module));
-    crash_line(line);
-}
-const bool g_diagnostic = [] {
-    g_crash_log = CreateFileW(L"C:\\Users\\user\\AppData\\Local\\Temp\\claude\\29e293b6413f77d4\\d69ef4cd-1f43-4ac0-a833-03a0739e8af2\\scratchpad\\crash.log",
-                              FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    crash_line("static init\r\n");
-    AddVectoredExceptionHandler(1, [](EXCEPTION_POINTERS *info) -> LONG {
-        const DWORD code = info->ExceptionRecord->ExceptionCode;
-        if (code != EXCEPTION_ACCESS_VIOLATION && code != STATUS_HEAP_CORRUPTION && code != STATUS_STACK_BUFFER_OVERRUN)
-            return EXCEPTION_CONTINUE_SEARCH;
-        char line[256];
-        wsprintfA(line, "CRASH 0x%08lX at %p\r\n", code, info->ExceptionRecord->ExceptionAddress);
-        crash_line(line);
-        where("at", reinterpret_cast<uint64_t>(info->ExceptionRecord->ExceptionAddress));
-        const uint64_t *stack = reinterpret_cast<const uint64_t *>(info->ContextRecord->Rsp);
-        for (int i = 0; i < 64; ++i)
-        {
-            HMODULE module = nullptr;
-            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                   reinterpret_cast<LPCSTR>(stack[i]), &module))
-                where("stack", stack[i]);
-        }
-        return EXCEPTION_CONTINUE_SEARCH;
-    });
-    return true;
-}();
-
 WSUElement make_canvas(WSURect frame)
 {
     WSUElement canvas = wsu_element_create(WSUElementCanvas);

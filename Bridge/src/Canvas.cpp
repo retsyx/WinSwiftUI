@@ -59,16 +59,25 @@ uint64_t g_device_generation = 0;
 Device &device()
 {
     if (g_device) return *g_device;
+    // Direct3D is loaded when the first canvas draws, not with the bridge: a
+    // process that never shows a canvas never loads it.
+    using CreateDevice = HRESULT(WINAPI *)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT,
+                                           UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
+    static const auto create = [] {
+        HMODULE module = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return module ? reinterpret_cast<CreateDevice>(GetProcAddress(module, "D3D11CreateDevice")) : nullptr;
+    }();
+    if (!create) throw hresult_error(HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND), L"Direct3D 11 is not available");
     auto made = std::make_unique<Device>();
     const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION,
-                                   made->d3d.put(), nullptr, nullptr);
+    HRESULT hr = create(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, made->d3d.put(),
+                        nullptr, nullptr);
     if (FAILED(hr))
     {
         // No usable adapter: the software rasterizer draws the same commands.
         made->software = true;
-        check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION,
-                                        made->d3d.put(), nullptr, nullptr));
+        check_hresult(create(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, made->d3d.put(),
+                             nullptr, nullptr));
     }
     check_hresult(d2d_factory()->CreateDevice(made->d3d.as<IDXGIDevice>().get(), made->d2d.put()));
     check_hresult(made->d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, made->context.put()));
