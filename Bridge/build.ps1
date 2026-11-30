@@ -151,14 +151,22 @@ if (-not $NoTests) {
     $testFlags = @('/nologo', '/std:c++20', '/EHsc', '/permissive-', '/utf-8', '/W3', '/Z7', '/DUNICODE', '/D_UNICODE',
         '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS', "/I$include")
     if ($Configuration -eq 'Debug') { $testFlags += @('/Od', '/MDd') } else { $testFlags += @('/O2', '/MD') }
-    foreach ($program in @('BridgeTests', 'ManualInput')) {
-        $source = Join-Path $tests "$program.cpp"
-        $exe = Join-Path $out "$program.exe"
-        $inputs = @($source, (Join-Path $include 'WSUBridge.h'), $manifest, $lib)
+    # BridgeTests.exe is every .cpp in tests\ but ManualInput.cpp, which is a
+    # program of its own: a new scenario file is picked up by being there.
+    $testSources = Get-ChildItem $tests -Filter '*.cpp' | Where-Object { $_.Name -ne 'ManualInput.cpp' } | ForEach-Object FullName
+    $programs = @(
+        @{ Name = 'BridgeTests'; Sources = $testSources; Headers = @(Get-ChildItem $tests -Filter '*.h' | ForEach-Object FullName) },
+        @{ Name = 'ManualInput'; Sources = @(Join-Path $tests 'ManualInput.cpp'); Headers = @() }
+    )
+    $testObj = Join-Path $obj 'tests'
+    New-Item -ItemType Directory -Force $testObj | Out-Null
+    foreach ($program in $programs) {
+        $exe = Join-Path $out "$($program.Name).exe"
+        $inputs = @($program.Sources) + @($program.Headers) + @((Join-Path $include 'WSUBridge.h'), $manifest, $lib)
         if (-not (Test-Path $exe) -or (Newest $inputs) -gt (Get-Item $exe).LastWriteTimeUtc) {
-            Invoke-Tool 'cl.exe' ($testFlags + @($source, "/Fo$obj\", "/Fe$exe", '/link', '/DEBUG', '/SUBSYSTEM:CONSOLE',
-                '/MANIFEST:EMBED', "/MANIFESTINPUT:$manifest", $lib, 'kernel32.lib', 'user32.lib', 'ole32.lib',
-                'oleaut32.lib', 'uuid.lib', 'psapi.lib')) "build $program.exe"
+            Invoke-Tool 'cl.exe' ($testFlags + @('/MP') + @($program.Sources) + @("/Fo$testObj\", "/Fe$exe", '/link', '/DEBUG',
+                '/SUBSYSTEM:CONSOLE', '/MANIFEST:EMBED', "/MANIFESTINPUT:$manifest", $lib, 'kernel32.lib', 'user32.lib',
+                'ole32.lib', 'oleaut32.lib', 'uuid.lib', 'psapi.lib', 'shlwapi.lib', 'dwmapi.lib')) "build $($program.Name).exe"
         }
     }
 }

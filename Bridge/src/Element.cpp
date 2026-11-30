@@ -9,6 +9,8 @@
 #include "pch.h"
 #include "Internal.h"
 
+#include <inspectable.h>
+
 using namespace winrt;
 
 namespace wsu {
@@ -49,22 +51,44 @@ muxap::AutomationControlType control_type(Element const *element)
 
 bool element_enabled(Element const *element)
 {
-    for (auto e = element; e; e = e->parent)
-        if (!e->enabled) return false;
-    return true;
+    return element_effectively_enabled(element);
 }
 
-struct ElementPeer : muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr::IInvokeProvider, muxapr::IValueProvider>
+Element *element_of(mux::UIElement const &owner)
 {
-    using base = muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr::IInvokeProvider, muxapr::IValueProvider>;
+    auto host = owner ? owner.try_as<IElementHost>() : nullptr;
+    return host ? host->bridge_element() : nullptr;
+}
+
+/// The RangeValue pattern, read-only: a separate object, since its `Value`
+/// clashes with the Value pattern's.
+struct RangeProvider : implements<RangeProvider, muxapr::IRangeValueProvider>
+{
+    explicit RangeProvider(mux::UIElement const &owner) : owner(owner) {}
+    winrt::weak_ref<mux::UIElement> owner;
+
+    Element::Accessibility const *info() const
+    {
+        auto e = element_of(owner.get());
+        return e ? &e->accessibility : nullptr;
+    }
+    bool IsReadOnly() { return true; }
+    double Value() { auto a = info(); return a ? a->range_value : 0; }
+    double Minimum() { auto a = info(); return a ? a->range_minimum : 0; }
+    double Maximum() { auto a = info(); return a ? a->range_maximum : 0; }
+    double SmallChange() { return 0; }
+    double LargeChange() { return 0; }
+    void SetValue(double) { throw hresult_access_denied(L"the value is read-only"); }
+};
+
+struct ElementPeer : muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr::IInvokeProvider, muxapr::IValueProvider,
+                                                            muxapr::IToggleProvider>
+{
+    using base = muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr::IInvokeProvider, muxapr::IValueProvider,
+                                                        muxapr::IToggleProvider>;
     explicit ElementPeer(mux::FrameworkElement const &owner) : base(owner) {}
 
-    Element *element() const
-    {
-        auto owner = Owner();
-        auto host = owner ? owner.try_as<IElementHost>() : nullptr;
-        return host ? host->bridge_element() : nullptr;
-    }
+    Element *element() const { return element_of(Owner()); }
 
     hstring GetClassNameCore() { return L"WSUElement"; }
 
@@ -99,8 +123,13 @@ struct ElementPeer : muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr:
         auto e = element();
         if (e && !e->accessibility.hidden)
         {
-            if (pattern == muxap::PatternInterface::Invoke && e->accessibility.has_action) return *this;
-            if (pattern == muxap::PatternInterface::Value && !e->accessibility.value.empty()) return *this;
+            auto const &a = e->accessibility;
+            if (pattern == muxap::PatternInterface::Invoke && a.has_action) return *this;
+            if (pattern == muxap::PatternInterface::Value && !a.value.empty()) return *this;
+            if (pattern == muxap::PatternInterface::Toggle && a.role == WSUAccessibilityRoleToggle &&
+                a.toggle_state != WSUAccessibilityToggleNone)
+                return *this;
+            if (pattern == muxap::PatternInterface::RangeValue && a.has_range) return make<RangeProvider>(Owner());
         }
         return base::GetPatternCore(pattern);
     }
@@ -132,8 +161,7 @@ struct ElementPeer : muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr:
     {
         auto e = element();
         if (!e || !e->accessibility.has_action) throw hresult_error(uia_invalid_operation, L"no default action");
-        if (!element_enabled(e)) throw hresult_error(uia_element_not_enabled, L"the element is disabled");
-        if (e->has_input && e->input.accessibility_activated) e->input.accessibility_activated(e->input.context);
+        activate(e);
     }
 
     // IValueProvider: the value is read-only to assistive technology.
@@ -144,7 +172,141 @@ struct ElementPeer : muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr:
         return e ? hstring(e->accessibility.value) : hstring();
     }
     void SetValue(hstring const &) { throw hresult_access_denied(L"the value is read-only"); }
+
+    // IToggleProvider: toggling is the element's default action; the shim
+    // reports the new state with wsu_element_set_accessibility.
+    muxa::ToggleState ToggleState()
+    {
+        auto e = element();
+        switch (e ? e->accessibility.toggle_state : WSUAccessibilityToggleNone)
+        {
+        case WSUAccessibilityToggleOn: return muxa::ToggleState::On;
+        case WSUAccessibilityToggleMixed: return muxa::ToggleState::Indeterminate;
+        default: return muxa::ToggleState::Off;
+        }
+    }
+    void Toggle()
+    {
+        auto e = element();
+        if (!e) throw hresult_error(uia_invalid_operation, L"the element is gone");
+        activate(e);
+    }
+
+    static void activate(Element *e)
+    {
+        if (!element_enabled(e)) throw hresult_error(uia_element_not_enabled, L"the element is disabled");
+        if (e->has_input && e->input.accessibility_activated) e->input.accessibility_activated(e->input.context);
+    }
 };
+
+// MARK: Cursors
+
+struct __declspec(uuid("ac6f5065-90c4-46ce-beb7-05e138e54117")) IInputCursorStaticsInterop : ::IInspectable
+{
+    virtual HRESULT __stdcall CreateFromHCursor(HCURSOR cursor, void **result) = 0;
+};
+
+/// A cursor from BGRA8 premultiplied pixels.
+HCURSOR make_cursor(std::vector<uint8_t> const &pixels, int32_t width, int32_t height, int32_t hot_x, int32_t hot_y)
+{
+    BITMAPV5HEADER header{};
+    header.bV5Size = sizeof header;
+    header.bV5Width = width;
+    header.bV5Height = -height;
+    header.bV5Planes = 1;
+    header.bV5BitCount = 32;
+    header.bV5Compression = BI_BITFIELDS;
+    header.bV5RedMask = 0x00FF0000;
+    header.bV5GreenMask = 0x0000FF00;
+    header.bV5BlueMask = 0x000000FF;
+    header.bV5AlphaMask = 0xFF000000;
+    void *bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HBITMAP color = CreateDIBSection(screen, reinterpret_cast<BITMAPINFO *>(&header), DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, screen);
+    if (!color) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()), L"cannot make the cursor's bitmap");
+    // Cursors take straight alpha.
+    auto out = static_cast<uint8_t *>(bits);
+    for (size_t i = 0; i < static_cast<size_t>(width) * height; ++i)
+    {
+        const uint8_t a = pixels[i * 4 + 3];
+        for (int c = 0; c < 3; ++c)
+            out[i * 4 + c] = a ? static_cast<uint8_t>(std::min(255, pixels[i * 4 + c] * 255 / a)) : 0;
+        out[i * 4 + 3] = a;
+    }
+    HBITMAP mask = CreateBitmap(width, height, 1, 1, nullptr);
+    ICONINFO info{FALSE, static_cast<DWORD>(std::clamp(hot_x, 0, width - 1)),
+                  static_cast<DWORD>(std::clamp(hot_y, 0, height - 1)), mask, color};
+    HCURSOR cursor = CreateIconIndirect(&info);
+    DeleteObject(color);
+    DeleteObject(mask);
+    if (!cursor) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()), L"cannot make the cursor");
+    return cursor;
+}
+
+/// The open and closed hand Windows lacks: a white hand with a black
+/// outline, drawn on a 32-unit grid at the cursor size for `dpi`.
+HCURSOR hand_cursor(bool closed, UINT dpi)
+{
+    static std::map<std::pair<bool, UINT>, HCURSOR> cache;
+    auto key = std::make_pair(closed, dpi);
+    if (auto found = cache.find(key); found != cache.end()) return found->second;
+    const int32_t size = GetSystemMetricsForDpi(SM_CXCURSOR, dpi);
+    const float unit = size / 32.0f;
+    com_ptr<IWICBitmap> bitmap;
+    check_hresult(wic_factory()->CreateBitmap(size, size, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, bitmap.put()));
+    com_ptr<ID2D1RenderTarget> target;
+    auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                                                   D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    check_hresult(d2d_factory()->CreateWicBitmapRenderTarget(bitmap.get(), properties, target.put()));
+    struct Part
+    {
+        D2D1_ROUNDED_RECT shape;
+        float angle;
+    };
+    auto part = [](float l, float t, float r, float b, float radius, float angle = 0) {
+        return Part{D2D1::RoundedRect(D2D1::RectF(l, t, r, b), radius, radius), angle};
+    };
+    std::vector<Part> parts;
+    if (!closed)
+    {
+        parts = {part(9.2f, 6, 12.8f, 18, 1.8f), part(13.2f, 4, 16.8f, 18, 1.8f), part(17.2f, 5, 20.8f, 18, 1.8f),
+                 part(21.2f, 8, 24.8f, 18, 1.8f), part(9, 14, 25.5f, 27, 5), part(4.5f, 14, 8.1f, 23, 1.8f, -32)};
+    }
+    else
+    {
+        parts = {part(9.5f, 10, 13.1f, 16, 1.8f), part(13.1f, 9.5f, 16.7f, 16, 1.8f), part(16.7f, 9.5f, 20.3f, 16, 1.8f),
+                 part(20.3f, 10.5f, 23.9f, 16, 1.8f), part(9, 13, 25, 26, 5), part(6, 15, 11.5f, 19, 2)};
+    }
+    com_ptr<ID2D1SolidColorBrush> black, white;
+    check_hresult(target->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), black.put()));
+    check_hresult(target->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), white.put()));
+    target->BeginDraw();
+    target->Clear(D2D1::ColorF(0, 0, 0, 0));
+    // Outlines first, then the fills over them: only the outer edge stays.
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        for (auto const &p : parts)
+        {
+            const D2D1_POINT_2F pivot{p.shape.rect.right, p.shape.rect.bottom};
+            target->SetTransform(D2D1::Matrix3x2F::Rotation(p.angle, pivot) * D2D1::Matrix3x2F::Scale(unit, unit));
+            if (pass == 0) target->DrawRoundedRectangle(p.shape, black.get(), 2.0f);
+            else target->FillRoundedRectangle(p.shape, white.get());
+        }
+    }
+    check_hresult(target->EndDraw());
+    std::vector<uint8_t> pixels(static_cast<size_t>(size) * size * 4);
+    check_hresult(bitmap->CopyPixels(nullptr, size * 4, static_cast<UINT>(pixels.size()), pixels.data()));
+    HCURSOR cursor = make_cursor(pixels, size, size, static_cast<int32_t>(16 * unit), static_cast<int32_t>(15 * unit));
+    cache[key] = cursor;
+    return cursor;
+}
+
+UINT element_dpi(Element const *element)
+{
+    if (auto window = element_window(element)) return static_cast<UINT>(std::lround(window_scale(window) * 96));
+    return GetDpiForSystem();
+}
 
 } // namespace
 
@@ -161,8 +323,11 @@ void HostPanel::set_cursor(WSUCursor cursor)
     {
     case WSUCursorIBeam: shape = S::IBeam; break;
     case WSUCursorPointingHand: shape = S::Hand; break;
-    case WSUCursorOpenHand: shape = S::SizeAll; break; // Windows has no open hand
-    case WSUCursorClosedHand: shape = S::SizeAll; break;
+    case WSUCursorOpenHand:
+    case WSUCursorClosedHand:
+        // Windows has neither; the bridge draws its own.
+        set_cursor(hand_cursor(cursor == WSUCursorClosedHand, element ? element_dpi(element) : GetDpiForSystem()));
+        return;
     case WSUCursorCrosshair: shape = S::Cross; break;
     case WSUCursorResizeLeftRight: shape = S::SizeWestEast; break;
     case WSUCursorResizeUpDown: shape = S::SizeNorthSouth; break;
@@ -172,23 +337,23 @@ void HostPanel::set_cursor(WSUCursor cursor)
     ProtectedCursor(mui::InputSystemCursor::Create(shape));
 }
 
+void HostPanel::set_cursor(HCURSOR cursor)
+{
+    static auto statics = get_activation_factory<mui::InputCursor, IInputCursorStaticsInterop>();
+    void *result = nullptr;
+    check_hresult(statics->CreateFromHCursor(cursor, &result));
+    ProtectedCursor(mui::InputCursor{result, take_ownership_from_abi});
+}
+
 // MARK: Element objects
 
-struct InputHandlers
-{
-    mux::UIElement::PointerPressed_revoker pressed;
-    mux::UIElement::PointerReleased_revoker released;
-    mux::UIElement::PointerMoved_revoker moved;
-    mux::UIElement::PointerEntered_revoker entered;
-    mux::UIElement::PointerExited_revoker exited;
-    mux::UIElement::PointerCanceled_revoker canceled;
-    mux::UIElement::PointerWheelChanged_revoker wheel;
-    mux::UIElement::KeyDown_revoker key_down;
-    mux::UIElement::KeyUp_revoker key_up;
-    mux::UIElement::GotFocus_revoker got_focus;
-    mux::UIElement::LostFocus_revoker lost_focus;
-    mux::UIElement::ManipulationDelta_revoker manipulation;
-};
+namespace {
+
+/// Image elements, so that an image that becomes or stops being a template
+/// can be shown again. UI thread only.
+std::vector<Element *> g_image_elements;
+
+} // namespace
 
 Element::Element(WSUElementKind kind) : Object(ObjectType::Element), kind(kind)
 {
@@ -197,13 +362,16 @@ Element::Element(WSUElementKind kind) : Object(ObjectType::Element), kind(kind)
     host = impl.as<muxc::Canvas>();
     // Frames are exact: pixel snapping is the shim's decision, not WinUI's.
     host.UseLayoutRounding(false);
+    if (kind == WSUElementImage) g_image_elements.push_back(this);
 }
 
 Element::~Element()
 {
+    if (kind == WSUElementImage)
+        g_image_elements.erase(std::remove(g_image_elements.begin(), g_image_elements.end(), this), g_image_elements.end());
+    if (cursor_image) DestroyCursor(cursor_image);
     try
     {
-        handlers.reset();
         for (auto child : children)
         {
             child->parent = nullptr;
@@ -246,8 +414,6 @@ Window *element_window(Element const *element) noexcept
 
 namespace {
 
-void install_key_preview(Element *root);
-
 Element *checked(WSUElement handle, const char *function)
 {
     return from_handle<Element>(handle, function);
@@ -261,6 +427,11 @@ void apply_frame(Element *element)
     muxc::Canvas::SetLeft(element->host, f.x);
     muxc::Canvas::SetTop(element->host, f.y);
     if (element->shadow_layer) shadow_layer_sync(element);
+    if (element->background_layer)
+    {
+        element->background_layer.Width(std::max(0.0, f.width));
+        element->background_layer.Height(std::max(0.0, f.height));
+    }
 }
 
 /// Takes the element out of its parent, with its shadow, dropping the
@@ -275,7 +446,6 @@ void detach_from_parent(Element *element)
     if (parent->host.Children().IndexOf(element->host, xaml_index)) parent->host.Children().RemoveAt(xaml_index);
     if (position != list.end()) list.erase(position);
     element->parent = nullptr;
-    element->pointer_inside = false;
     element->release();
 }
 
@@ -324,14 +494,12 @@ void shadow_layer_sync(Element *element)
 Element *make_root_element()
 {
     auto root = new Element(WSUElementContainer);
-    install_key_preview(root);
     return root;
 }
 
 void element_tear_down(Element *element)
 {
     for (auto child : element->children) element_tear_down(child);
-    element->handlers.reset();
     element->has_input = false;
 }
 
@@ -349,19 +517,94 @@ void element_content_frame_changed(Element *element)
 
 void element_update_hit_testing(Element *element)
 {
-    // XAML does not hit-test a panel with no background. A transparent brush
-    // draws nothing but makes the whole frame take pointer input.
+    auto &host = element->host;
+    // The hit-testing rules: an element without input callbacks is
+    // transparent to the pointer, and one with them is hit over its whole
+    // frame (a shape too, not only its path). XAML hit-tests a panel exactly
+    // where it has a background, so the host gets a transparent one when it
+    // takes input and none otherwise. A window's root always takes input,
+    // so that the bridge sees the pointer anywhere in the window; it passes
+    // nothing on unless it has callbacks.
+    const winrt::Windows::UI::Color clear{0, 0, 0, 0};
+    if (element->window)
+    {
+        host.Background(muxm::SolidColorBrush(element->background.alpha > 0 ? to_color(element->background) : clear));
+        return;
+    }
+    // An element with a cursor or a tooltip of its own is hit by WinUI too,
+    // so that WinUI shows them over it; routing is the bridge's (Input.cpp).
+    const bool hit = element_takes_pointer_input(element) || element->cursor != WSUCursorArrow ||
+                     element->cursor_image || element->has_tooltip;
+    host.Background(hit ? muxm::SolidColorBrush(clear) : nullptr);
+    // A colour is drawn by a layer of its own that never takes input.
     if (element->background.alpha > 0)
     {
-        element->host.Background(muxm::SolidColorBrush(to_color(element->background)));
+        if (!element->background_layer)
+        {
+            element->background_layer = muxc::Canvas();
+            element->background_layer.IsHitTestVisible(false);
+            element->background_layer.UseLayoutRounding(false);
+            host.Children().InsertAt(0, element->background_layer);
+        }
+        element->background_layer.Width(std::max(0.0, element->frame.width));
+        element->background_layer.Height(std::max(0.0, element->frame.height));
+        element->background_layer.Background(muxm::SolidColorBrush(to_color(element->background)));
     }
-    else if (element->has_input)
+    else if (element->background_layer)
     {
-        element->host.Background(muxm::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
+        uint32_t index = 0;
+        if (host.Children().IndexOf(element->background_layer, index)) host.Children().RemoveAt(index);
+        element->background_layer = nullptr;
     }
-    else
+}
+
+bool element_effectively_visible(Element const *element) noexcept
+{
+    for (auto e = element; e; e = e->parent)
+        if (e->hidden) return false;
+    return true;
+}
+
+bool element_effectively_enabled(Element const *element) noexcept
+{
+    for (auto e = element; e; e = e->parent)
+        if (!e->enabled) return false;
+    return true;
+}
+
+WSUPoint element_from_window(Element const *element, WSUPoint point) noexcept
+{
+    std::vector<Element const *> chain;
+    for (auto e = element; e && e->parent; e = e->parent) chain.push_back(e);
+    WSUPoint p = point;
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it)
     {
-        element->host.Background(nullptr);
+        Element const *e = *it;
+        p.x -= e->frame.x;
+        p.y -= e->frame.y;
+        if (e->has_transform)
+        {
+            auto const &t = e->transform;
+            const double det = t.a * t.d - t.b * t.c;
+            if (det != 0)
+            {
+                const double x = p.x - t.tx, y = p.y - t.ty;
+                p = {(t.d * x - t.c * y) / det, (-t.b * x + t.a * y) / det};
+            }
+        }
+    }
+    return p;
+}
+
+void image_elements_refresh(Image *image)
+{
+    for (auto element : std::vector<Element *>(g_image_elements))
+    {
+        if (element->image.get() != image) continue;
+        guarded_void("wsu_image_set_template", [&] {
+            image_element_update(element);
+            if (element->has_shadow) element_update_shadow(element);
+        });
     }
 }
 
@@ -371,334 +614,6 @@ winrt::Windows::UI::Color to_color(WSUColor color) noexcept
         return static_cast<uint8_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
     };
     return {channel(color.alpha), channel(color.red), channel(color.green), channel(color.blue)};
-}
-
-// MARK: Input
-
-namespace {
-
-struct ClickTracker
-{
-    double time = -1;
-    POINT screen{};
-    uint32_t button = 0;
-    int32_t count = 0;
-};
-ClickTracker g_clicks;
-muxi::Pointer g_pressed_pointer{nullptr};
-
-uint32_t pointer_buttons(mui::PointerPointProperties const &properties)
-{
-    uint32_t result = 0;
-    if (properties.IsLeftButtonPressed()) result |= WSUPointerButtonPrimary;
-    if (properties.IsRightButtonPressed()) result |= WSUPointerButtonSecondary;
-    if (properties.IsMiddleButtonPressed()) result |= WSUPointerButtonMiddle;
-    return result;
-}
-
-uint32_t changed_button(mui::PointerUpdateKind kind)
-{
-    using K = mui::PointerUpdateKind;
-    switch (kind)
-    {
-    case K::LeftButtonPressed:
-    case K::LeftButtonReleased: return WSUPointerButtonPrimary;
-    case K::RightButtonPressed:
-    case K::RightButtonReleased: return WSUPointerButtonSecondary;
-    case K::MiddleButtonPressed:
-    case K::MiddleButtonReleased: return WSUPointerButtonMiddle;
-    default: return 0;
-    }
-}
-
-uint32_t key_modifiers(winrt::Windows::System::VirtualKeyModifiers modifiers)
-{
-    using M = winrt::Windows::System::VirtualKeyModifiers;
-    uint32_t result = 0;
-    if ((modifiers & M::Shift) == M::Shift) result |= WSUModifierShift;
-    if ((modifiers & M::Control) == M::Control) result |= WSUModifierControl;
-    if ((modifiers & M::Menu) == M::Menu) result |= WSUModifierAlt;
-    if ((modifiers & M::Windows) == M::Windows) result |= WSUModifierWindows;
-    if (GetKeyState(VK_CAPITAL) & 1) result |= WSUModifierCapsLock;
-    return result;
-}
-
-WSUPointerDevice device_of(mui::PointerDeviceType type)
-{
-    switch (type)
-    {
-    case mui::PointerDeviceType::Touch: return WSUPointerDeviceTouch;
-    case mui::PointerDeviceType::Pen: return WSUPointerDevicePen;
-    case mui::PointerDeviceType::Touchpad: return WSUPointerDeviceTouchpad;
-    default: return WSUPointerDeviceMouse;
-    }
-}
-
-/// Whether the event was raised for this element itself rather than bubbled
-/// up from a descendant.
-bool is_own_event(Element *element, wf::IInspectable const &source)
-{
-    return source == element->host || (element->content && source == element->content);
-}
-
-mux::UIElement window_content(Element *element)
-{
-    auto top = element;
-    while (top->parent) top = top->parent;
-    return top->host;
-}
-
-WSUPointerEvent make_pointer_event(Element *element, muxi::PointerRoutedEventArgs const &args)
-{
-    auto point = args.GetCurrentPoint(element->host);
-    auto window_point = args.GetCurrentPoint(window_content(element));
-    auto properties = point.Properties();
-    WSUPointerEvent event{};
-    event.location = {point.Position().X, point.Position().Y};
-    event.window_location = {window_point.Position().X, window_point.Position().Y};
-    event.button = changed_button(properties.PointerUpdateKind());
-    event.buttons = pointer_buttons(properties);
-    event.modifiers = key_modifiers(args.KeyModifiers());
-    event.click_count = g_clicks.count > 0 ? g_clicks.count : 1;
-    event.device = device_of(point.PointerDeviceType());
-    event.timestamp = monotonic_seconds();
-    return event;
-}
-
-void count_click(WSUPointerEvent &event)
-{
-    POINT screen{};
-    GetCursorPos(&screen);
-    const double now = event.timestamp;
-    const bool same = g_clicks.button == event.button &&
-                      now - g_clicks.time <= GetDoubleClickTime() / 1000.0 &&
-                      std::abs(screen.x - g_clicks.screen.x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 &&
-                      std::abs(screen.y - g_clicks.screen.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2;
-    g_clicks.count = same ? g_clicks.count + 1 : 1;
-    g_clicks.time = now;
-    g_clicks.screen = screen;
-    g_clicks.button = event.button;
-    event.click_count = g_clicks.count;
-}
-
-bool deliverable(Element *element)
-{
-    return element && element->has_input && element_enabled(element);
-}
-
-void on_pressed(HostPanel *self, muxi::PointerRoutedEventArgs const &args)
-{
-    auto element = self->element;
-    if (!deliverable(element)) return;
-    auto event = make_pointer_event(element, args);
-    // A press bubbles through several elements; count it once, by its
-    // input frame.
-    static uint32_t last_frame = 0;
-    static uint32_t last_pointer = 0;
-    auto point = args.GetCurrentPoint(nullptr);
-    if (point.FrameId() != last_frame || point.PointerId() != last_pointer || g_clicks.time < 0)
-    {
-        last_frame = point.FrameId();
-        last_pointer = point.PointerId();
-        count_click(event);
-        g_pressed_pointer = args.Pointer();
-    }
-    else
-    {
-        event.click_count = g_clicks.count;
-    }
-    if (element->input.pointer_down && element->input.pointer_down(element->input.context, &event)) args.Handled(true);
-}
-
-void on_released(HostPanel *self, muxi::PointerRoutedEventArgs const &args)
-{
-    auto element = self->element;
-    if (!deliverable(element)) return;
-    auto event = make_pointer_event(element, args);
-    if (element->input.pointer_up && element->input.pointer_up(element->input.context, &event)) args.Handled(true);
-}
-
-void on_moved(HostPanel *self, muxi::PointerRoutedEventArgs const &args)
-{
-    auto element = self->element;
-    if (!deliverable(element)) return;
-    auto event = make_pointer_event(element, args);
-    event.button = 0;
-    // Moves with no button held arrive only while tracking is on.
-    if (event.buttons == 0 && !element->tracks_pointer) return;
-    if (element->input.pointer_moved && element->input.pointer_moved(element->input.context, &event)) args.Handled(true);
-}
-
-void on_entered(HostPanel *self, muxi::PointerRoutedEventArgs const &args)
-{
-    auto element = self->element;
-    if (!deliverable(element) || !is_own_event(element, args.OriginalSource())) return;
-    auto event = make_pointer_event(element, args);
-    event.button = 0;
-    if (element->pointer_inside) return;
-    element->pointer_inside = true;
-    if (event.buttons == 0 && !element->tracks_pointer) return;
-    if (element->input.pointer_entered) element->input.pointer_entered(element->input.context, &event);
-}
-
-void on_exited(HostPanel *self, muxi::PointerRoutedEventArgs const &args)
-{
-    auto element = self->element;
-    if (!deliverable(element) || !is_own_event(element, args.OriginalSource())) return;
-    auto event = make_pointer_event(element, args);
-    event.button = 0;
-    if (!element->pointer_inside) return;
-    element->pointer_inside = false;
-    if (event.buttons == 0 && !element->tracks_pointer) return;
-    if (element->input.pointer_exited) element->input.pointer_exited(element->input.context, &event);
-}
-
-void on_wheel(HostPanel *self, muxi::PointerRoutedEventArgs const &args)
-{
-    auto element = self->element;
-    if (!deliverable(element) || !element->input.scrolled) return;
-    auto point = args.GetCurrentPoint(element->host);
-    auto window_point = args.GetCurrentPoint(window_content(element));
-    auto properties = point.Properties();
-    const int32_t delta = properties.MouseWheelDelta();
-    UINT lines = 3;
-    SystemParametersInfoW(properties.IsHorizontalMouseWheel() ? SPI_GETWHEELSCROLLCHARS : SPI_GETWHEELSCROLLLINES, 0,
-                          &lines, 0);
-    if (lines == WHEEL_PAGESCROLL) lines = 10;
-    // One notch scrolls `lines` lines of about 16 points each.
-    const double points = delta / static_cast<double>(WHEEL_DELTA) * lines * 16.0;
-    WSUScrollEvent event{};
-    event.location = {point.Position().X, point.Position().Y};
-    event.window_location = {window_point.Position().X, window_point.Position().Y};
-    // Positive deltas move content towards its start: down for a wheel
-    // rolled away from the user, right for a wheel tilted left.
-    if (properties.IsHorizontalMouseWheel()) event.delta_x = -points;
-    else event.delta_y = points;
-    event.is_precise = point.PointerDeviceType() == mui::PointerDeviceType::Touchpad || (delta % WHEEL_DELTA) != 0;
-    event.modifiers = key_modifiers(args.KeyModifiers());
-    event.timestamp = monotonic_seconds();
-    if (element->input.scrolled(element->input.context, &event)) args.Handled(true);
-}
-
-bool is_modifier_key(uint32_t key)
-{
-    switch (key)
-    {
-    case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT:
-    case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL:
-    case VK_MENU: case VK_LMENU: case VK_RMENU:
-    case VK_LWIN: case VK_RWIN: case VK_CAPITAL:
-        return true;
-    default:
-        return false;
-    }
-}
-
-void on_key(HostPanel *self, muxi::KeyRoutedEventArgs const &args, bool down)
-{
-    auto element = self->element;
-    if (!deliverable(element)) return;
-    auto status = args.KeyStatus();
-    const auto key = static_cast<uint32_t>(args.Key());
-    // As in AppKit, a modifier key on its own is a change of modifiers
-    // (flagsChanged), not a key press.
-    if (is_modifier_key(key))
-    {
-        if (element->input.modifiers_changed) element->input.modifiers_changed(element->input.context, modifiers_now());
-        return;
-    }
-    auto callback = down ? element->input.key_down : element->input.key_up;
-    if (!callback) return;
-    WSUKeyEvent event{};
-    std::string characters, unmodified;
-    fill_key_event(event, key, status.ScanCode, down && status.WasKeyDown, characters, unmodified);
-    if (callback(element->input.context, &event)) args.Handled(true);
-}
-
-void on_focus(HostPanel *self, mux::RoutedEventArgs const &args, bool has_focus)
-{
-    auto element = self->element;
-    if (!deliverable(element) || !is_own_event(element, args.OriginalSource())) return;
-    // WinUI can report the same focus twice (programmatic focus, then the
-    // window's activation); report changes only.
-    if (element->has_focus == has_focus) return;
-    element->has_focus = has_focus;
-    if (element->input.focus_changed) element->input.focus_changed(element->input.context, has_focus);
-}
-
-void install_input(Element *element)
-{
-    if (element->handlers) return;
-    auto handlers = std::make_unique<InputHandlers>();
-    HostPanel *self = element->impl.get();
-    auto &host = element->host;
-    handlers->pressed = host.PointerPressed(auto_revoke, [self](auto &&, auto const &args) { on_pressed(self, args); });
-    handlers->released = host.PointerReleased(auto_revoke, [self](auto &&, auto const &args) { on_released(self, args); });
-    handlers->moved = host.PointerMoved(auto_revoke, [self](auto &&, auto const &args) { on_moved(self, args); });
-    handlers->entered = host.PointerEntered(auto_revoke, [self](auto &&, auto const &args) { on_entered(self, args); });
-    handlers->exited = host.PointerExited(auto_revoke, [self](auto &&, auto const &args) { on_exited(self, args); });
-    handlers->canceled = host.PointerCanceled(auto_revoke, [self](auto &&, auto const &args) { on_exited(self, args); });
-    handlers->wheel = host.PointerWheelChanged(auto_revoke, [self](auto &&, auto const &args) { on_wheel(self, args); });
-    handlers->key_down = host.KeyDown(auto_revoke, [self](auto &&, auto const &args) { on_key(self, args, true); });
-    handlers->key_up = host.KeyUp(auto_revoke, [self](auto &&, auto const &args) { on_key(self, args, false); });
-    handlers->got_focus = host.GotFocus(auto_revoke, [self](auto &&, auto const &args) { on_focus(self, args, true); });
-    handlers->lost_focus = host.LostFocus(auto_revoke, [self](auto &&, auto const &args) { on_focus(self, args, false); });
-    handlers->manipulation = host.ManipulationDelta(auto_revoke, [self](auto &&, muxi::ManipulationDeltaRoutedEventArgs const &args) {
-        auto element = self->element;
-        if (!deliverable(element) || !element->input.magnified) return;
-        const double scale = args.Delta().Scale;
-        if (scale == 1.0) return;
-        WSUMagnifyEvent event{};
-        event.location = {args.Position().X, args.Position().Y};
-        event.magnification = scale - 1.0;
-        event.timestamp = monotonic_seconds();
-        if (element->input.magnified(element->input.context, &event)) args.Handled(true);
-    });
-    element->handlers = std::move(handlers);
-}
-
-void install_key_preview(Element *root)
-{
-    HostPanel *self = root->impl.get();
-    auto preview = [self](muxi::KeyRoutedEventArgs const &args, bool down) {
-        auto element = self->element;
-        if (!element || !element->window || !element->window->key_preview) return;
-        auto status = args.KeyStatus();
-        WSUKeyEvent event{};
-        std::string characters, unmodified;
-        fill_key_event(event, static_cast<uint32_t>(args.Key()), status.ScanCode, down && status.WasKeyDown, characters,
-                       unmodified);
-        if (window_preview_key(element->window, &event, down)) args.Handled(true);
-    };
-    root->host.PreviewKeyDown([preview](auto &&, muxi::KeyRoutedEventArgs const &args) { preview(args, true); });
-    root->host.PreviewKeyUp([preview](auto &&, muxi::KeyRoutedEventArgs const &args) { preview(args, false); });
-}
-
-} // namespace
-
-void fill_key_event(WSUKeyEvent &event, uint32_t virtual_key, uint32_t scan_code, bool is_repeat,
-                    std::string &characters, std::string &unmodified)
-{
-    event.virtual_key = virtual_key;
-    event.scan_code = scan_code;
-    event.modifiers = modifiers_now();
-    event.is_repeat = is_repeat;
-    event.timestamp = monotonic_seconds();
-    BYTE state[256] = {};
-    GetKeyboardState(state);
-    HKL layout = GetKeyboardLayout(0);
-    wchar_t buffer[8] = {};
-    // Flag 4: leave the keyboard's dead-key state alone.
-    int count = ToUnicodeEx(virtual_key, scan_code, state, buffer, 8, 4, layout);
-    characters = count > 0 ? narrow(std::wstring_view(buffer, static_cast<size_t>(count))) : std::string();
-    BYTE shift_only[256] = {};
-    shift_only[VK_SHIFT] = state[VK_SHIFT];
-    shift_only[VK_LSHIFT] = state[VK_LSHIFT];
-    shift_only[VK_RSHIFT] = state[VK_RSHIFT];
-    count = ToUnicodeEx(virtual_key, scan_code, shift_only, buffer, 8, 4, layout);
-    unmodified = count > 0 ? narrow(std::wstring_view(buffer, static_cast<size_t>(count))) : std::string();
-    event.characters = characters.c_str();
-    event.characters_ignoring_modifiers = unmodified.c_str();
 }
 
 // MARK: Clips
@@ -994,6 +909,8 @@ extern "C" WSU_API void wsu_element_insert_child(WSUElement parent_handle, WSUEl
         child->parent = parent;
         xaml_children.InsertAt(xaml_at, child->host);
         shadow_layer_attach(child);
+        // The element may have left the window of a press or of the focus.
+        input_tree_changed();
     });
 }
 
@@ -1002,7 +919,10 @@ extern "C" WSU_API void wsu_element_remove_from_parent(WSUElement handle)
     WSU_UI_THREAD();
     auto element = checked(handle, __func__);
     if (!element || !element->parent) return;
-    guarded_void(__func__, [&] { detach_from_parent(element); });
+    guarded_void(__func__, [&] {
+        detach_from_parent(element);
+        input_tree_changed();
+    });
 }
 
 extern "C" WSU_API void wsu_element_set_frame(WSUElement handle, WSURect frame)
@@ -1063,6 +983,7 @@ extern "C" WSU_API void wsu_element_set_hidden(WSUElement handle, bool hidden)
         element->hidden = hidden;
         element->host.Visibility(hidden ? mux::Visibility::Collapsed : mux::Visibility::Visible);
         shadow_layer_sync(element);
+        input_tree_changed();
     });
 }
 
@@ -1093,6 +1014,7 @@ extern "C" WSU_API void wsu_element_set_clip(WSUElement handle, WSUPath path_han
         {
             element->clip = Ref<Path>();
         }
+        element->clip_geometry = nullptr;
         apply_clip(element);
         // A container's shadow takes the clip's shape.
         if (element->has_shadow) element_update_shadow(element);
@@ -1106,7 +1028,8 @@ extern "C" WSU_API void wsu_element_set_hit_testable(WSUElement handle, bool hit
     if (!element) return;
     guarded_void(__func__, [&] {
         element->hit_testable = hit_testable;
-        element->host.IsHitTestVisible(hit_testable);
+        // A disabled or non-hit-testable element is skipped with its subtree.
+        element->host.IsHitTestVisible(hit_testable && element->enabled);
     });
 }
 
@@ -1120,6 +1043,8 @@ extern "C" WSU_API void wsu_element_set_enabled(WSUElement handle, bool enabled)
         // A disabled element takes no input: its callbacks stop, and it
         // leaves the tab order.
         element->host.IsTabStop(enabled && element->focusable);
+        element->host.IsHitTestVisible(element->hit_testable && enabled);
+        input_tree_changed();
     });
 }
 
@@ -1135,7 +1060,43 @@ extern "C" WSU_API void wsu_element_set_cursor(WSUElement handle, WSUCursor curs
     }
     guarded_void(__func__, [&] {
         element->cursor = cursor;
-        element->impl->set_cursor(cursor);
+        // A cursor image, while set, takes precedence.
+        if (!element->cursor_image) element->impl->set_cursor(cursor);
+        element_update_hit_testing(element);
+    });
+}
+
+extern "C" WSU_API void wsu_element_set_cursor_image(WSUElement handle, WSUImage image_handle, WSUPoint hot_spot)
+{
+    WSU_UI_THREAD();
+    auto element = checked(handle, __func__);
+    if (!element) return;
+    Image *image = nullptr;
+    if (image_handle)
+    {
+        image = from_handle<Image>(image_handle, __func__);
+        if (!image) return;
+    }
+    guarded_void(__func__, [&] {
+        HCURSOR previous = element->cursor_image;
+        element->cursor_image = nullptr;
+        if (!image)
+        {
+            element->impl->set_cursor(element->cursor);
+        }
+        else
+        {
+            // Drawn at the element's scale: the image's size in points.
+            const double scale = element_dpi(element) / 96.0;
+            const int32_t width = std::max(1, static_cast<int32_t>(std::lround(image->width / image->scale * scale)));
+            const int32_t height = std::max(1, static_cast<int32_t>(std::lround(image->height / image->scale * scale)));
+            auto pixels = image_pixels_at(*image, width, height);
+            element->cursor_image = make_cursor(pixels, width, height, static_cast<int32_t>(std::lround(hot_spot.x * scale)),
+                                                static_cast<int32_t>(std::lround(hot_spot.y * scale)));
+            element->impl->set_cursor(element->cursor_image);
+        }
+        if (previous) DestroyCursor(previous);
+        element_update_hit_testing(element);
     });
 }
 
@@ -1145,8 +1106,10 @@ extern "C" WSU_API void wsu_element_set_tooltip(WSUElement handle, const char *t
     auto element = checked(handle, __func__);
     if (!element) return;
     guarded_void(__func__, [&] {
-        if (text && *text) muxc::ToolTipService::SetToolTip(element->host, box_value(hstring(widen(text))));
+        element->has_tooltip = text && *text;
+        if (element->has_tooltip) muxc::ToolTipService::SetToolTip(element->host, box_value(hstring(widen(text))));
         else muxc::ToolTipService::SetToolTip(element->host, nullptr);
+        element_update_hit_testing(element);
     });
 }
 
@@ -1207,6 +1170,11 @@ extern "C" WSU_API void wsu_element_set_accessibility(WSUElement handle, const W
             a.identifier = widen(info->identifier);
             a.hidden = info->hidden;
             a.has_action = info->has_action;
+            a.toggle_state = info->toggle_state;
+            a.has_range = info->has_range;
+            a.range_value = info->range_value;
+            a.range_minimum = info->range_minimum;
+            a.range_maximum = info->range_maximum;
         }
         auto &host = element->host;
         muxa::AutomationProperties::SetName(host, a.label);
@@ -1224,102 +1192,6 @@ extern "C" WSU_API void wsu_element_set_accessibility(WSUElement handle, const W
                 element->content, (a.hidden || !a.label.empty()) ? muxap::AccessibilityView::Raw
                                                                 : muxap::AccessibilityView::Content);
         }
-    });
-}
-
-// MARK: Input events
-
-extern "C" WSU_API void wsu_element_set_input_callbacks(WSUElement handle, const WSUInputCallbacks *callbacks)
-{
-    WSU_UI_THREAD();
-    auto element = checked(handle, __func__);
-    if (!element) return;
-    guarded_void(__func__, [&] {
-        if (callbacks)
-        {
-            element->input = *callbacks;
-            element->has_input = true;
-            install_input(element);
-            element->host.ManipulationMode(callbacks->magnified ? muxi::ManipulationModes::Scale
-                                                                : muxi::ManipulationModes::System);
-        }
-        else
-        {
-            element->input = {};
-            element->has_input = false;
-            element->handlers.reset();
-            element->pointer_inside = false;
-            element->host.ManipulationMode(muxi::ManipulationModes::System);
-        }
-        element_update_hit_testing(element);
-    });
-}
-
-extern "C" WSU_API void wsu_element_set_tracks_pointer(WSUElement handle, bool tracks)
-{
-    WSU_UI_THREAD();
-    auto element = checked(handle, __func__);
-    if (!element) return;
-    element->tracks_pointer = tracks;
-}
-
-extern "C" WSU_API void wsu_element_capture_pointer(WSUElement handle)
-{
-    WSU_UI_THREAD();
-    auto element = checked(handle, __func__);
-    if (!element) return;
-    guarded_void(__func__, [&] {
-        if (!g_pressed_pointer || wsu_current_pointer_buttons() == 0)
-        {
-            set_error(E_NOT_VALID_STATE, "wsu_element_capture_pointer: no pointer button is down");
-            return;
-        }
-        if (!element->host.CapturePointer(g_pressed_pointer))
-            set_error(E_FAIL, "wsu_element_capture_pointer: WinUI refused the capture");
-    });
-}
-
-extern "C" WSU_API void wsu_element_release_pointer(WSUElement handle)
-{
-    WSU_UI_THREAD();
-    auto element = checked(handle, __func__);
-    if (!element) return;
-    guarded_void(__func__, [&] { element->host.ReleasePointerCaptures(); });
-}
-
-extern "C" WSU_API void wsu_element_set_focusable(WSUElement handle, bool focusable)
-{
-    WSU_UI_THREAD();
-    auto element = checked(handle, __func__);
-    if (!element) return;
-    guarded_void(__func__, [&] {
-        element->focusable = focusable;
-        element->host.IsTabStop(focusable && element->enabled);
-        element->host.AllowFocusOnInteraction(focusable);
-        // The shim draws its own focus ring.
-        element->host.UseSystemFocusVisuals(false);
-    });
-}
-
-extern "C" WSU_API bool wsu_element_focus(WSUElement handle)
-{
-    WSU_UI_THREAD();
-    auto element = checked(handle, __func__);
-    if (!element) return false;
-    return guarded(__func__, false, [&] {
-        if (!element->focusable || !element_enabled(element))
-        {
-            set_error(E_NOT_VALID_STATE, "wsu_element_focus: the element is not focusable or is disabled");
-            return false;
-        }
-        if (!element->host.XamlRoot())
-        {
-            set_error(E_NOT_VALID_STATE, "wsu_element_focus: the element is not in a window");
-            return false;
-        }
-        const bool focused = element->host.Focus(mux::FocusState::Programmatic);
-        if (!focused) set_error(E_FAIL, "wsu_element_focus: WinUI did not move focus to the element");
-        return focused;
     });
 }
 
@@ -1422,7 +1294,7 @@ void restore_after_render(Element *element, std::vector<Element *> const &collap
 /// The element's own transform is removed for the capture, so the result is
 /// in its own coordinates.
 fire_and_forget render_element(Ref<Element> element,
-                               void (*receive)(void *, const uint8_t *, int32_t, int32_t, int32_t), void *context)
+                               void (*receive)(void *, const uint8_t *, int32_t, int32_t, int32_t, double), void *context)
 {
     bool delivered = false;
     Element *top = element.get();
@@ -1517,7 +1389,7 @@ fire_and_forget render_element(Ref<Element> element,
         if (lent) return_from_render_host(top);
         lent = Ref<Element>();
         delivered = true;
-        receive(context, pixels.data(), width, height, width * 4);
+        receive(context, pixels.data(), width, height, width * 4, scale);
     }
     catch (...)
     {
@@ -1531,14 +1403,14 @@ fire_and_forget render_element(Ref<Element> element,
         {
         }
     }
-    if (!delivered) receive(context, nullptr, 0, 0, 0);
+    if (!delivered) receive(context, nullptr, 0, 0, 0, 0);
 }
 
 } // namespace
 
 extern "C" WSU_API void wsu_element_render(WSUElement handle,
                                            void (*receive)(void *context, const uint8_t *pixels, int32_t width,
-                                                           int32_t height, int32_t bytes_per_row),
+                                                           int32_t height, int32_t bytes_per_row, double scale),
                                            void *context)
 {
     WSU_UI_THREAD();
@@ -1550,7 +1422,7 @@ extern "C" WSU_API void wsu_element_render(WSUElement handle,
     auto element = checked(handle, __func__);
     if (!element)
     {
-        receive(context, nullptr, 0, 0, 0);
+        receive(context, nullptr, 0, 0, 0, 0);
         return;
     }
     render_element(Ref<Element>(element), receive, context);

@@ -75,6 +75,10 @@ WSUInputCallbacks callbacks_for(const char *name, bool handles)
     }
     callbacks.pointer_entered = [](void *c, const WSUPointerEvent *e) { print_pointer("entered", c, e); };
     callbacks.pointer_exited = [](void *c, const WSUPointerEvent *e) { print_pointer("exited", c, e); };
+    callbacks.pointer_canceled = [](void *c) {
+        std::printf("%-8s canceled\n", name_of(c));
+        std::fflush(stdout);
+    };
     callbacks.magnified = [](void *c, const WSUMagnifyEvent *e) {
         std::printf("%-8s magnified    %.3f at (%.1f, %.1f)\n", name_of(c), e->magnification, e->location.x, e->location.y);
         std::fflush(stdout);

@@ -149,6 +149,7 @@ void CALLBACK event_signalled(PVOID parameter, BOOLEAN)
         // again, and work queued earlier is picked up by this drain.
         ResetEvent(watch->event);
         watch->drain(watch->context);
+        loop_activity();
         arm(watch);
     });
 }
@@ -177,10 +178,67 @@ void notify_appearance_changed()
     });
 }
 
+// MARK: Single instance
+
+/// Names the running instance when `single_instance_key` is set: its mutex
+/// and the title of its notification window, which receives further
+/// launches' files and URLs.
+std::wstring g_instance_name;
+constexpr ULONG_PTR open_urls_message = 0x57535555; // "WSUU"
+
+void deliver_open_urls(std::vector<std::string> const &urls)
+{
+    if (urls.empty() || !app().callbacks.open_urls) return;
+    std::vector<const char *> pointers;
+    for (auto &url : urls) pointers.push_back(url.c_str());
+    app().callbacks.open_urls(app().callbacks.context, pointers.data(), static_cast<int32_t>(pointers.size()));
+}
+
+/// Hands this launch's files and URLs to the first instance. False when it
+/// could not be reached.
+bool forward_to_first_instance(std::vector<std::string> const &urls)
+{
+    // The first instance may still be starting: wait a little for its window.
+    HWND target = nullptr;
+    for (int attempt = 0; attempt < 100 && !target; ++attempt)
+    {
+        target = FindWindowW(L"WSUBridgeNotifications", g_instance_name.c_str());
+        if (!target) Sleep(50);
+    }
+    if (!target) return false;
+    DWORD process = 0;
+    GetWindowThreadProcessId(target, &process);
+    AllowSetForegroundWindow(process);
+    std::string payload;
+    for (auto &url : urls) payload.append(url).push_back('\0');
+    COPYDATASTRUCT data{open_urls_message, static_cast<DWORD>(payload.size()), payload.data()};
+    DWORD_PTR result = 0;
+    return SendMessageTimeoutW(target, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data), SMTO_ABORTIFHUNG, 10000,
+                               &result) != 0;
+}
+
+// MARK: Notifications
+
 LRESULT CALLBACK notification_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
     switch (message)
     {
+    case WM_COPYDATA: {
+        // A further launch of this app, when it is single-instance.
+        auto data = reinterpret_cast<const COPYDATASTRUCT *>(lparam);
+        if (!data || data->dwData != open_urls_message || g_instance_name.empty()) break;
+        std::vector<std::string> urls;
+        auto bytes = static_cast<const char *>(data->lpData);
+        size_t start = 0;
+        for (size_t i = 0; i < data->cbData; ++i)
+        {
+            if (bytes[i] != '\0') continue;
+            if (i > start) urls.emplace_back(bytes + start, i - start);
+            start = i + 1;
+        }
+        post_to_ui([urls] { deliver_open_urls(urls); });
+        return TRUE;
+    }
     case WM_SETTINGCHANGE: {
         auto area = reinterpret_cast<const wchar_t *>(lparam);
         if ((area && std::wcscmp(area, L"ImmersiveColorSet") == 0) || wparam == SPI_SETHIGHCONTRAST ||
@@ -206,7 +264,7 @@ void watch_appearance()
     window_class.hInstance = GetModuleHandleW(nullptr);
     window_class.lpszClassName = L"WSUBridgeNotifications";
     RegisterClassW(&window_class);
-    CreateWindowExW(WS_EX_TOOLWINDOW, window_class.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
+    CreateWindowExW(WS_EX_TOOLWINDOW, window_class.lpszClassName, g_instance_name.c_str(), WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
                     window_class.hInstance, nullptr);
     // The accent colour changes without a broadcast.
     try
@@ -245,6 +303,48 @@ std::vector<std::string> launch_urls()
     }
     LocalFree(arguments);
     return urls;
+}
+
+// MARK: Before waiting
+
+/// `will_wait`: WinUI owns the loop, so the bridge watches it. Activity that
+/// reaches the shim's world (a message for one of the bridge's windows, work
+/// posted with wsu_post, a watched event drained) arms one low-priority
+/// task, which the dispatcher runs only once nothing more urgent is pending:
+/// that is the moment the loop is about to wait. The dispatcher's own
+/// messages do not arm it, so running the task does not re-arm it and an
+/// idle loop stays idle.
+bool g_will_wait_armed = false;
+
+void arm_will_wait()
+{
+    if (g_will_wait_armed || !app().callbacks.will_wait || !app().queue) return;
+    g_will_wait_armed = true;
+    app().queue.TryEnqueue(mud::DispatcherQueuePriority::Low, [] {
+        g_will_wait_armed = false;
+        if (app().callbacks.will_wait) app().callbacks.will_wait(app().callbacks.context);
+    });
+}
+
+bool is_bridge_window(HWND hwnd)
+{
+    if (!hwnd) return false;
+    for (auto window : app().windows)
+        if (window->hwnd == hwnd || IsChild(window->hwnd, hwnd)) return true;
+    return false;
+}
+
+LRESULT CALLBACK message_taken(int code, WPARAM removal, LPARAM message)
+{
+    if (code >= 0 && removal == PM_REMOVE && is_bridge_window(reinterpret_cast<MSG *>(message)->hwnd)) arm_will_wait();
+    return CallNextHookEx(nullptr, code, removal, message);
+}
+
+void install_will_wait()
+{
+    if (!app().callbacks.will_wait) return;
+    SetWindowsHookExW(WH_GETMESSAGE, message_taken, nullptr, GetCurrentThreadId());
+    arm_will_wait();
 }
 
 struct BridgeApp : mux::ApplicationT<BridgeApp, mux::Markup::IXamlMetadataProvider>
@@ -289,15 +389,14 @@ struct BridgeApp : mux::ApplicationT<BridgeApp, mux::Markup::IXamlMetadataProvid
 
         if (app().callbacks.launched) app().callbacks.launched(app().callbacks.context);
 
-        auto urls = launch_urls();
-        if (!urls.empty() && app().callbacks.open_urls)
-        {
-            std::vector<const char *> pointers;
-            for (auto &url : urls) pointers.push_back(url.c_str());
-            app().callbacks.open_urls(app().callbacks.context, pointers.data(), static_cast<int32_t>(pointers.size()));
-        }
+        deliver_open_urls(launch_urls());
         // Posts made before launch run after the launch callback, in order.
-        for (auto &post : posts) app().queue.TryEnqueue([post] { post.function(post.context); });
+        for (auto &post : posts)
+            app().queue.TryEnqueue([post] {
+                post.function(post.context);
+                loop_activity();
+            });
+        install_will_wait();
     }
 
     mux::Markup::IXamlType GetXamlType(winrt::Windows::UI::Xaml::Interop::TypeName const &type)
@@ -319,12 +418,20 @@ void send_will_terminate()
 
 } // namespace
 
+void loop_activity()
+{
+    arm_will_wait();
+}
+
 void post_to_ui(std::function<void()> function)
 {
     std::lock_guard lock(g_post_mutex);
     if (app().queue)
     {
-        app().queue.TryEnqueue([function = std::move(function)] { function(); });
+        app().queue.TryEnqueue([function = std::move(function)] {
+            function();
+            loop_activity();
+        });
     }
     else
     {
@@ -404,6 +511,21 @@ void application_terminate(bool force)
 
 using namespace wsu;
 
+namespace {
+
+/// Windows and elements belong to the UI thread; paths, fonts and images
+/// may be retained and released anywhere.
+void ui_thread_objects_only([[maybe_unused]] Object *object, [[maybe_unused]] const char *function)
+{
+#ifdef WSU_DEBUG
+    if ((object->type == ObjectType::Window || object->type == ObjectType::Element) && g_ui_thread &&
+        GetCurrentThreadId() != g_ui_thread)
+        ui_thread_violation(function);
+#endif
+}
+
+} // namespace
+
 // MARK: Basic types
 
 extern "C" WSU_API void wsu_release(void *handle)
@@ -415,6 +537,7 @@ extern "C" WSU_API void wsu_release(void *handle)
         set_error(E_INVALIDARG, "wsu_release: the handle is not live");
         return;
     }
+    ui_thread_objects_only(object, "wsu_release");
     object->release();
 }
 
@@ -427,6 +550,7 @@ extern "C" WSU_API void wsu_retain(void *handle)
         set_error(E_INVALIDARG, "wsu_retain: the handle is not live");
         return;
     }
+    ui_thread_objects_only(object, "wsu_retain");
     object->retain();
 }
 
@@ -453,6 +577,21 @@ extern "C" WSU_API WSUStatus wsu_application_run(const WSUApplicationOptions *op
         app().theme = options->theme;
         app().display_name = widen(options->display_name);
         app().keeps_running_without_windows = options->keeps_running_without_windows;
+        if (options->single_instance_key && *options->single_instance_key)
+        {
+            // One instance per key: a further launch hands its files and URLs
+            // to the first instance and exits, before starting WinUI.
+            std::wstring key = widen(options->single_instance_key);
+            std::replace(key.begin(), key.end(), L'\\', L'/');
+            g_instance_name = L"WSUBridge.SingleInstance." + key;
+            static HANDLE mutex = CreateMutexW(nullptr, FALSE, (L"Local\\" + g_instance_name).c_str());
+            if (mutex && GetLastError() == ERROR_ALREADY_EXISTS && forward_to_first_instance(launch_urls()))
+            {
+                std::fflush(stdout);
+                std::fflush(stderr);
+                ExitProcess(0);
+            }
+        }
     }
 
     // Windows App SDK 1.7, any servicing release that is installed.
@@ -520,7 +659,10 @@ extern "C" WSU_API void wsu_post(void (*function)(void *context), void *context)
         std::lock_guard lock(g_post_mutex);
         if (app().queue)
         {
-            if (!app().queue.TryEnqueue([function, context] { function(context); }))
+            if (!app().queue.TryEnqueue([function, context] {
+                    function(context);
+                    loop_activity();
+                }))
                 set_error(E_FAIL, "wsu_post: the UI thread's queue is shut down");
         }
         else
@@ -532,6 +674,7 @@ extern "C" WSU_API void wsu_post(void (*function)(void *context), void *context)
 
 extern "C" WSU_API void wsu_watch_event(void *event, void (*drain)(void *context), void *context)
 {
+    WSU_UI_THREAD();
     if (!event || !drain)
     {
         set_error(E_INVALIDARG, "wsu_watch_event: the event and the drain function must not be NULL");
@@ -548,6 +691,7 @@ extern "C" WSU_API void wsu_watch_event(void *event, void (*drain)(void *context
 
 extern "C" WSU_API void wsu_system_appearance(WSUSystemAppearance *out)
 {
+    WSU_UI_THREAD();
     if (!out)
     {
         set_error(E_INVALIDARG, "wsu_system_appearance: out is NULL");
@@ -608,11 +752,13 @@ WSURect points_rect(RECT const &r, double scale)
 
 extern "C" WSU_API int32_t wsu_screen_count(void)
 {
+    WSU_UI_THREAD();
     return guarded(__func__, 0, [] { return static_cast<int32_t>(monitors().size()); });
 }
 
 extern "C" WSU_API WSUStatus wsu_screen_info(int32_t index, WSUScreenInfo *out)
 {
+    WSU_UI_THREAD();
     if (!out)
     {
         set_error(E_INVALIDARG, "wsu_screen_info: out is NULL");
@@ -637,11 +783,13 @@ extern "C" WSU_API WSUStatus wsu_screen_info(int32_t index, WSUScreenInfo *out)
 
 extern "C" WSU_API uint32_t wsu_current_modifiers(void)
 {
+    WSU_UI_THREAD();
     return modifiers_now();
 }
 
 extern "C" WSU_API uint32_t wsu_current_pointer_buttons(void)
 {
+    WSU_UI_THREAD();
     const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
     uint32_t result = 0;
     const bool left = GetAsyncKeyState(VK_LBUTTON) < 0;
@@ -654,6 +802,7 @@ extern "C" WSU_API uint32_t wsu_current_pointer_buttons(void)
 
 extern "C" WSU_API WSUPoint wsu_pointer_location(void)
 {
+    WSU_UI_THREAD();
     POINT point{};
     if (!GetCursorPos(&point))
     {
@@ -669,11 +818,13 @@ extern "C" WSU_API WSUPoint wsu_pointer_location(void)
 
 extern "C" WSU_API void wsu_beep(void)
 {
+    WSU_UI_THREAD();
     MessageBeep(MB_OK);
 }
 
 extern "C" WSU_API WSUStatus wsu_open_url(const char *url)
 {
+    WSU_UI_THREAD();
     if (!url || !*url)
     {
         set_error(E_INVALIDARG, "wsu_open_url: the URL is empty");
@@ -701,6 +852,7 @@ extern "C" WSU_API WSUStatus wsu_open_url(const char *url)
 
 extern "C" WSU_API WSUStatus wsu_reveal_in_file_manager(const char *path)
 {
+    WSU_UI_THREAD();
     if (!path || !*path)
     {
         set_error(E_INVALIDARG, "wsu_reveal_in_file_manager: the path is empty");

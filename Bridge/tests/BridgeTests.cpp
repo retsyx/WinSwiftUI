@@ -10,272 +10,12 @@
 //   BridgeTests.exe --thread-violation
 //       calls a UI-thread function from another thread; a Debug bridge must
 //       end the process with a fail-fast (0xC0000409)
-#include <windows.h>
+#include "TestSupport.h"
+
 #include <psapi.h>
 #include <UIAutomation.h>
 
-#include <atomic>
-#include <cmath>
-#include <coroutine>
-#include <cstdarg>
-#include <cstdio>
-#include <cstring>
-#include <functional>
-#include <string>
-#include <thread>
-#include <vector>
-
-#include "WSUBridge.h"
-
-int g_appearance_changes = 0;
-
 namespace {
-
-// MARK: Checks
-
-int g_failures = 0;
-int g_checks = 0;
-std::string g_scenario;
-
-void log(const char *format, ...)
-{
-    va_list arguments;
-    va_start(arguments, format);
-    std::vfprintf(stdout, format, arguments);
-    va_end(arguments);
-    std::fflush(stdout);
-}
-
-bool check(bool condition, const char *format, ...)
-{
-    ++g_checks;
-    char message[1024];
-    va_list arguments;
-    va_start(arguments, format);
-    std::vsnprintf(message, sizeof message, format, arguments);
-    va_end(arguments);
-    if (!condition)
-    {
-        ++g_failures;
-        log("  FAIL [%s] %s\n", g_scenario.c_str(), message);
-    }
-    else
-    {
-        log("  ok   %s\n", message);
-    }
-    return condition;
-}
-
-// MARK: Coroutines
-
-struct Task
-{
-    struct promise_type
-    {
-        std::coroutine_handle<> continuation;
-        Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
-        std::suspend_always initial_suspend() noexcept { return {}; }
-        struct Final
-        {
-            bool await_ready() noexcept { return false; }
-            std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_type> handle) noexcept
-            {
-                auto next = handle.promise().continuation;
-                return next ? next : std::noop_coroutine();
-            }
-            void await_resume() noexcept {}
-        };
-        Final final_suspend() noexcept { return {}; }
-        void return_void() {}
-        void unhandled_exception() { std::terminate(); }
-    };
-    std::coroutine_handle<promise_type> handle;
-    explicit Task(std::coroutine_handle<promise_type> h) : handle(h) {}
-    Task(Task &&other) noexcept : handle(other.handle) { other.handle = {}; }
-    ~Task()
-    {
-        if (handle) handle.destroy();
-    }
-    bool await_ready() { return false; }
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<> awaiting)
-    {
-        handle.promise().continuation = awaiting;
-        return handle;
-    }
-    void await_resume() {}
-    void start() { handle.resume(); }
-};
-
-void resume_from_post(void *context)
-{
-    std::coroutine_handle<>::from_address(context).resume();
-}
-
-/// Resumes after the UI loop has had a turn.
-struct NextTurn
-{
-    bool await_ready() { return false; }
-    void await_suspend(std::coroutine_handle<> handle) { wsu_post(resume_from_post, handle.address()); }
-    void await_resume() {}
-};
-
-/// Resumes on the UI thread after `milliseconds`.
-struct Delay
-{
-    int milliseconds;
-    bool await_ready() { return false; }
-    void await_suspend(std::coroutine_handle<> handle)
-    {
-        std::thread([handle, ms = milliseconds] {
-            Sleep(static_cast<DWORD>(ms));
-            wsu_post(resume_from_post, handle.address());
-        }).detach();
-    }
-    void await_resume() {}
-};
-
-struct Pixels
-{
-    std::vector<uint8_t> data;
-    int width = 0, height = 0, stride = 0;
-    bool ok = false;
-    /// Pixels per point, from the element's width in points.
-    double scale = 1;
-
-    struct Color
-    {
-        int b, g, r, a;
-    };
-    Color at_pixel(int x, int y) const
-    {
-        if (!ok || x < 0 || y < 0 || x >= width || y >= height) return {-1, -1, -1, -1};
-        const uint8_t *p = data.data() + static_cast<size_t>(y) * stride + static_cast<size_t>(x) * 4;
-        return {p[0], p[1], p[2], p[3]};
-    }
-    /// The pixel under a point given in the element's coordinates.
-    Color at(double x, double y) const
-    {
-        return at_pixel(static_cast<int>(std::floor(x * scale)), static_cast<int>(std::floor(y * scale)));
-    }
-};
-
-std::string describe(Pixels::Color c)
-{
-    char text[64];
-    std::snprintf(text, sizeof text, "rgba(%d,%d,%d,%d)", c.r, c.g, c.b, c.a);
-    return text;
-}
-
-/// With WSU_TEST_DUMP set to a directory, every render is saved there as a
-/// numbered BMP, for looking at failures.
-void dump(Pixels const &p)
-{
-    static int counter = 0;
-    char directory[MAX_PATH];
-    if (!GetEnvironmentVariableA("WSU_TEST_DUMP", directory, MAX_PATH)) return;
-    char path[MAX_PATH + 64];
-    std::snprintf(path, sizeof path, "%s\\%03d-%s.bmp", directory, counter++, g_scenario.c_str());
-    FILE *file = std::fopen(path, "wb");
-    if (!file) return;
-    BITMAPFILEHEADER header{};
-    BITMAPINFOHEADER info{};
-    info.biSize = sizeof info;
-    info.biWidth = p.width;
-    info.biHeight = -p.height;
-    info.biPlanes = 1;
-    info.biBitCount = 32;
-    header.bfType = 0x4D42;
-    header.bfOffBits = sizeof header + sizeof info;
-    header.bfSize = header.bfOffBits + static_cast<DWORD>(p.width) * p.height * 4;
-    std::fwrite(&header, sizeof header, 1, file);
-    std::fwrite(&info, sizeof info, 1, file);
-    for (int y = 0; y < p.height; ++y) std::fwrite(p.data.data() + static_cast<size_t>(y) * p.stride, 4, p.width, file);
-    std::fclose(file);
-}
-
-bool close_to(Pixels::Color c, int r, int g, int b, int a = 255, int tolerance = 6)
-{
-    return std::abs(c.r - r) <= tolerance && std::abs(c.g - g) <= tolerance && std::abs(c.b - b) <= tolerance &&
-           std::abs(c.a - a) <= tolerance;
-}
-
-struct Render
-{
-    WSUElement element;
-    double width_points;
-    Pixels result;
-    std::coroutine_handle<> handle;
-
-    bool await_ready() { return false; }
-    void await_suspend(std::coroutine_handle<> h)
-    {
-        handle = h;
-        wsu_element_render(element, &Render::receive, this);
-    }
-    Pixels await_resume() { return std::move(result); }
-
-    static void receive(void *context, const uint8_t *pixels, int32_t width, int32_t height, int32_t stride)
-    {
-        auto self = static_cast<Render *>(context);
-        if (pixels)
-        {
-            self->result.ok = true;
-            self->result.width = width;
-            self->result.height = height;
-            self->result.stride = stride;
-            self->result.data.assign(pixels, pixels + static_cast<size_t>(stride) * height);
-            self->result.scale = self->width_points > 0 ? width / self->width_points : 1;
-            dump(self->result);
-        }
-        else
-        {
-            log("  render failed: %s\n", wsu_last_error_message());
-        }
-        self->handle.resume();
-    }
-};
-
-// MARK: Helpers
-
-constexpr WSUColor red{1, 0, 0, 1}, green{0, 1, 0, 1}, blue{0, 0, 1, 1}, white{1, 1, 1, 1}, black{0, 0, 0, 1};
-
-/// A hidden window that hosts elements for rendering. Never shown.
-WSUWindow g_stage = nullptr;
-
-WSUElement container(WSURect frame, WSUColor background)
-{
-    WSUElement element = wsu_element_create(WSUElementContainer);
-    wsu_element_set_frame(element, frame);
-    wsu_element_set_background(element, background);
-    return element;
-}
-
-/// Adds `element` to the stage's root, taking over the caller's reference.
-void stage_add(WSUElement element)
-{
-    wsu_element_insert_child(wsu_window_root(g_stage), element, -1);
-    wsu_release(element);
-}
-
-void stage_clear(WSUElement element)
-{
-    wsu_element_remove_from_parent(element);
-}
-
-WSUPath rect_path(WSURect rect)
-{
-    WSUPath path = wsu_path_create();
-    wsu_path_add_rect(path, rect);
-    return path;
-}
-
-WSUPaint solid(WSUColor color)
-{
-    WSUPaint paint{};
-    paint.kind = WSUPaintColor;
-    paint.color = color;
-    return paint;
-}
 
 // MARK: Scenarios
 
@@ -304,6 +44,8 @@ Task scenario_frames()
     check(close_to(p.at(190, 140), 255, 255, 255), "far corner is white: %s", describe(p.at(190, 140)).c_str());
     check(p.width == static_cast<int>(std::lround(200 * p.scale)) && p.height == static_cast<int>(std::lround(150 * p.scale)),
           "render size matches the frame at the window scale (%dx%d)", p.width, p.height);
+    check(std::abs(p.reported_scale - p.scale) < 1e-9 && std::abs(p.reported_scale - wsu_window_scale(g_stage)) < 1e-9,
+          "render reports its scale: %.2f pixels per point", p.reported_scale);
 
     // Moving a frame moves the drawing.
     wsu_element_set_frame(b, {0, 100, 60, 50});
@@ -614,6 +356,24 @@ Task scenario_shapes()
           "dashes alternate every 10 points: %s %s %s", describe(p.at(105, 50)).c_str(), describe(p.at(115, 50)).c_str(),
           describe(p.at(125, 50)).c_str());
 
+    // Angular gradients spread their stops from start_angle to end_angle.
+    WSUPaint half_turn{};
+    half_turn.kind = WSUPaintAngularGradient;
+    half_turn.stops = stops;
+    half_turn.stop_count = 2;
+    half_turn.start = {0.5, 0.5};
+    half_turn.start_angle = 0;
+    half_turn.end_angle = 3.14159265358979;
+    wsu_shape_set(even, whole, &half_turn, false, nullptr, nullptr);
+    p = co_await Render{board, 400};
+    auto below = p.at(250, 95), left_side = p.at(203, 51), above_left = p.at(215, 15), above_right = p.at(285, 15);
+    check(below.r > 90 && below.r < 165 && below.b > 90 && below.b < 165,
+          "half a turn: a quarter turn from the start is halfway between the colours: %s", describe(below).c_str());
+    check(close_to(left_side, 0, 0, 255, 255, 30), "half a turn: blue at the end angle: %s", describe(left_side).c_str());
+    check(close_to(above_left, 0, 0, 255, 255, 30) && close_to(above_right, 255, 0, 0, 255, 30),
+          "beyond the end the end colours hold, meeting halfway: %s %s", describe(above_left).c_str(),
+          describe(above_right).c_str());
+
     wsu_release(line);
     wsu_release(lower);
     wsu_release(whole);
@@ -754,6 +514,87 @@ Task scenario_text()
     WSUSize mixed_size = wsu_text_measure(mixed, runs, 2, &options, unlimited);
     check(mixed_size.height > s1.height * 1.5, "a run in a larger font makes the line taller (%.2f)", mixed_size.height);
 
+    // Line spacing goes between lines only: one line is no taller for it,
+    // two lines are taller by it once.
+    WSUTextLayoutOptions spaced = options;
+    spaced.line_spacing = 10;
+    WSUSize one_spaced = wsu_text_measure(short_text, &r1, 1, &spaced, unlimited);
+    check(std::abs(one_spaced.height - s1.height) < 0.01, "line spacing leaves a single line's height alone (%.2f, %.2f)",
+          one_spaced.height, s1.height);
+    WSUTextLayoutOptions spaced_two = spaced;
+    spaced_two.line_limit = 2;
+    WSUTextLayoutOptions plain_two = options;
+    plain_two.line_limit = 2;
+    WSUSize two_plain = wsu_text_measure(paragraph, &rp, 1, &plain_two, {150, INFINITY});
+    WSUSize two_spaced = wsu_text_measure(paragraph, &rp, 1, &spaced_two, {150, INFINITY});
+    check(std::abs(two_spaced.height - (two_plain.height + 10)) < 0.05,
+          "two lines with 10 points of spacing are 10 points taller (%.2f vs %.2f)", two_spaced.height, two_plain.height);
+    // Drawn, the first line starts at the frame's top as without spacing.
+    WSUElement spaced_label = wsu_element_create(WSUElementText);
+    wsu_text_set(spaced_label, paragraph, &rp, 1, &spaced_two);
+    wsu_element_set_frame(spaced_label, {20, 20, two_spaced.width, two_spaced.height});
+    WSUElement plain_label = wsu_element_create(WSUElementText);
+    wsu_text_set(plain_label, paragraph, &rp, 1, &plain_two);
+    wsu_element_set_frame(plain_label, {200, 20, two_plain.width, two_plain.height});
+    wsu_element_set_hidden(truncated, true);
+    wsu_element_insert_child(board, spaced_label, -1);
+    wsu_element_insert_child(board, plain_label, -1);
+    p = co_await Render{board, 400};
+    auto ink_rows = [&](double x0, double x1) {
+        int top = -1, bottom = -1;
+        for (int y = 0; y < p.height; ++y)
+            for (int x = static_cast<int>(x0 * p.scale); x < static_cast<int>(x1 * p.scale); ++x)
+                if (p.at_pixel(x, y).r < 160)
+                {
+                    if (top < 0) top = y;
+                    bottom = y;
+                }
+        return std::make_pair(top / p.scale, bottom / p.scale);
+    };
+    auto spaced_ink = ink_rows(20, 20 + two_spaced.width);
+    auto plain_ink = ink_rows(200, 200 + two_plain.width);
+    check(std::abs(spaced_ink.first - plain_ink.first) < 0.7,
+          "with spacing the first line's ink starts where it does without (%.2f vs %.2f)", spaced_ink.first, plain_ink.first);
+    check(spaced_ink.second <= 20 + two_spaced.height && std::abs((spaced_ink.second - spaced_ink.first) -
+                                                                   (plain_ink.second - plain_ink.first) - 10) < 0.8,
+          "and its last line's ink is 10 points lower, inside the frame (%.2f to %.2f)", spaced_ink.first, spaced_ink.second);
+
+    // Baselines, as the text is drawn.
+    double first_baseline = 0, last_baseline = 0;
+    WSUStatus status = wsu_text_baselines(short_text, &r1, 1, &options, unlimited, &first_baseline, &last_baseline);
+    WSUFontMetrics m15{};
+    wsu_font_metrics(font, &m15);
+    check(status == 0 && first_baseline > s1.height * 0.5 && first_baseline < s1.height && last_baseline == first_baseline,
+          "one line: first and last baselines are the same, inside the line (%.2f of %.2f)", first_baseline, s1.height);
+    double first2 = 0, last2 = 0, spaced_first = 0, spaced_last = 0;
+    wsu_text_baselines(paragraph, &rp, 1, &plain_two, {150, INFINITY}, &first2, &last2);
+    wsu_text_baselines(paragraph, &rp, 1, &spaced_two, {150, INFINITY}, &spaced_first, &spaced_last);
+    check(std::abs(first2 - first_baseline) < 0.01 && std::abs((last2 - first2) - two_plain.height / 2) < 0.05,
+          "two lines: the last baseline is one line below the first (%.2f, %.2f)", first2, last2);
+    check(std::abs(spaced_first - first2) < 0.05 && std::abs((spaced_last - spaced_first) - (last2 - first2) - 10) < 0.05,
+          "with spacing: the first baseline stays and the last moves down by the spacing (%.2f, %.2f)", spaced_first,
+          spaced_last);
+    // The drawn glyphs of "Hello" sit on the first baseline.
+    WSUElement hello = wsu_element_create(WSUElementText);
+    wsu_text_set(hello, short_text, &r1, 1, &options);
+    wsu_element_set_frame(hello, {20, 150, s1.width, s1.height});
+    wsu_element_set_hidden(spaced_label, true);
+    wsu_element_set_hidden(plain_label, true);
+    wsu_element_insert_child(board, hello, -1);
+    p = co_await Render{board, 400};
+    int bottom_row = -1;
+    for (int y = 0; y < p.height; ++y)
+        for (int x = 0; x < p.width; ++x)
+            if (p.at_pixel(x, y).r < 128) bottom_row = y;
+    const double ink_bottom = (bottom_row + 1) / p.scale - 150;
+    check(std::abs(ink_bottom - first_baseline) < 1.0, "the glyphs' bottom meets the first baseline (%.2f vs %.2f)", ink_bottom,
+          first_baseline);
+    double unused = 0;
+    check(wsu_text_baselines(short_text, &r1, 1, &options, unlimited, nullptr, &unused) != 0, "baselines need outputs");
+    wsu_release(hello);
+    wsu_release(spaced_label);
+    wsu_release(plain_label);
+
     wsu_release(label);
     wsu_release(truncated);
     wsu_release(font);
@@ -823,7 +664,7 @@ Task scenario_images()
         },
         &png);
     check(status == 0 && png.size() > 8 && png[1] == 'P', "PNG encoding (%zu bytes)", png.size());
-    WSUImage decoded = wsu_image_create_encoded(png.data(), png.size());
+    WSUImage decoded = wsu_image_create_encoded(png.data(), png.size(), 2);
     std::vector<uint8_t> read_decoded;
     if (decoded)
     {
@@ -837,7 +678,12 @@ Task scenario_images()
     bool same = read_decoded.size() == source.size();
     for (size_t i = 0; same && i < source.size(); ++i) same = std::abs(read_decoded[i] - source[i]) <= 1;
     check(decoded && same, "PNG round trip gives the same pixels");
-    WSUImage bad = wsu_image_create_encoded(reinterpret_cast<const uint8_t *>("not an image"), 12);
+    WSUSize decoded_size = decoded ? wsu_image_size(decoded) : WSUSize{};
+    check(decoded_size.width == w / 2.0 && decoded_size.height == h / 2.0,
+          "a decoded image's size follows the scale given (%.1f x %.1f points at 2)", decoded_size.width, decoded_size.height);
+    WSUImage no_scale = wsu_image_create_encoded(png.data(), png.size(), 0);
+    check(no_scale == nullptr, "a decoded image needs a positive scale: %s", wsu_last_error_message());
+    WSUImage bad = wsu_image_create_encoded(reinterpret_cast<const uint8_t *>("not an image"), 12, 1);
     check(bad == nullptr && std::strlen(wsu_last_error_message()) > 0, "undecodable data gives NULL: %s", wsu_last_error_message());
 
     // Pixels in, render, same pixels out.
@@ -894,6 +740,24 @@ Task scenario_images()
     auto edge_left = p.at(15.5, 4), edge_right = p.at(16.5, 4);
     check(close_to(edge_left, 255, 0, 0, 255, 3) && close_to(edge_right, 0, 255, 0, 255, 3),
           "no interpolation: the block edge stays sharp (%s | %s)", describe(edge_left).c_str(), describe(edge_right).c_str());
+
+    // A tint fills a template's coverage; an image that is not a template is
+    // drawn as it is, whatever the tint.
+    wsu_image_set(view, image, WSUImageInterpolationDefault, green);
+    wsu_element_set_frame(view, {0, 0, size.width, size.height});
+    p = co_await Render{board, 40};
+    check(close_to(p.at(1, 1), 255, 0, 0, 255, 8), "a tint leaves an image that is not a template alone: %s",
+          describe(p.at(1, 1)).c_str());
+    wsu_image_set_template(image, true);
+    co_await NextTurn{};
+    p = co_await Render{board, 40};
+    check(close_to(p.at(1, 1), 0, 255, 0, 255, 8) && close_to(p.at(size.width - 1, 1), 0, 255, 0, 255, 8),
+          "made a template, the image shown is filled with the tint at once: %s", describe(p.at(1, 1)).c_str());
+    wsu_image_set_template(image, false);
+    co_await NextTurn{};
+    p = co_await Render{board, 40};
+    check(close_to(p.at(1, 1), 255, 0, 0, 255, 8), "and no longer a template, drawn as it is again: %s",
+          describe(p.at(1, 1)).c_str());
 
     wsu_release(view);
     wsu_release(image);
@@ -1115,6 +979,40 @@ Task scenario_windows()
           "a released open window's root is still usable");
     wsu_window_close(kept);
 
+    // A window without a title bar, or whose content runs under it, has no
+    // title bar height.
+    WSUWindow untitled = wsu_window_create(0, nullptr);
+    WSUWindow full = wsu_window_create(WSUWindowStyleTitled | WSUWindowStyleFullSizeContent, nullptr);
+    WSUWindow titled = wsu_window_create(WSUWindowStyleTitled, nullptr);
+    check(wsu_window_title_bar_height(untitled) == 0 && wsu_window_title_bar_height(full) == 0 &&
+              wsu_window_title_bar_height(titled) > 20,
+          "title bar heights: none %.1f, full-size content %.1f, titled %.1f (hidden windows)",
+          wsu_window_title_bar_height(untitled), wsu_window_title_bar_height(full), wsu_window_title_bar_height(titled));
+    // A hidden window's frame excludes the resize border too.
+    wsu_window_set_frame(titled, {50, 60, 400, 250});
+    WSURect hidden_frame = wsu_window_frame(titled);
+    check(std::abs(hidden_frame.x - 50) < 1 && std::abs(hidden_frame.width - 400) < 1 && std::abs(hidden_frame.height - 250) < 1,
+          "a hidden window's frame reads back as set: (%.1f, %.1f) %.1f x %.1f", hidden_frame.x, hidden_frame.y,
+          hidden_frame.width, hidden_frame.height);
+    check(!wsu_window_is_maximized(titled), "a new window is not maximized");
+    // Shown, it lands where its frame said, as Windows draws it.
+    wsu_window_set_title(titled, "WSU hidden frame test");
+    wsu_window_show(titled, false);
+    co_await Delay{250};
+    RECT drawn{};
+    DwmGetWindowAttribute(find_window(L"WSU hidden frame test"), DWMWA_EXTENDED_FRAME_BOUNDS, &drawn, sizeof drawn);
+    const double titled_scale = wsu_window_scale(titled);
+    check(std::abs(drawn.left / titled_scale - 50) < 1 && std::abs(drawn.top / titled_scale - 60) < 1 &&
+              std::abs((drawn.right - drawn.left) / titled_scale - 400) < 1 &&
+              std::abs((drawn.bottom - drawn.top) / titled_scale - 250) < 1,
+          "a frame set while hidden is where the window shows: (%.1f, %.1f) %.1f x %.1f", drawn.left / titled_scale,
+          drawn.top / titled_scale, (drawn.right - drawn.left) / titled_scale, (drawn.bottom - drawn.top) / titled_scale);
+    for (WSUWindow w : {untitled, full, titled})
+    {
+        wsu_window_close(w);
+        wsu_release(w);
+    }
+
     // Styles, checked on the Win32 window underneath. These windows stay hidden.
     static WindowProbe owned_probe;
     WSUWindowCallbacks owned_callbacks{};
@@ -1206,6 +1104,41 @@ Task scenario_windows()
     wsu_window_restore(mini);
     co_await Delay{200};
     check(!wsu_window_is_minimized(mini), "restore restores");
+
+    // The frame is the visible window, without the invisible resize border,
+    // both read and set.
+    HWND mini_hwnd = find_window(L"WSU minimise test");
+    RECT visible{};
+    DwmGetWindowAttribute(mini_hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof visible);
+    const double mini_scale = wsu_window_scale(mini);
+    WSURect seen = wsu_window_frame(mini);
+    check(std::abs(seen.x - visible.left / mini_scale) < 0.01 && std::abs(seen.y - visible.top / mini_scale) < 0.01 &&
+              std::abs(seen.width - (visible.right - visible.left) / mini_scale) < 0.01 &&
+              std::abs(seen.height - (visible.bottom - visible.top) / mini_scale) < 0.01,
+          "the frame is the visible bounds Windows reports: (%.1f, %.1f) %.1f x %.1f", seen.x, seen.y, seen.width,
+          seen.height);
+    wsu_window_set_frame(mini, {100, 120, 300, 180});
+    co_await Delay{100};
+    DwmGetWindowAttribute(mini_hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof visible);
+    check(std::abs(visible.left / mini_scale - 100) < 1 && std::abs(visible.top / mini_scale - 120) < 1 &&
+              std::abs((visible.right - visible.left) / mini_scale - 300) < 1 &&
+              std::abs((visible.bottom - visible.top) / mini_scale - 180) < 1,
+          "setting the frame places the visible window there: (%.1f, %.1f) %.1f x %.1f", visible.left / mini_scale,
+          visible.top / mini_scale, (visible.right - visible.left) / mini_scale, (visible.bottom - visible.top) / mini_scale);
+    seen = wsu_window_frame(mini);
+    check(std::abs(seen.x - 100) < 1 && std::abs(seen.width - 300) < 1, "and reads back as set");
+    const double bar = wsu_window_title_bar_height(mini);
+    POINT content_origin{0, 0};
+    ClientToScreen(mini_hwnd, &content_origin);
+    check(bar > 20 && std::abs(bar - (content_origin.y - visible.top) / mini_scale) < 0.01 &&
+              std::abs(seen.height - bar - wsu_window_content_size(mini).height) < 1.5,
+          "the title bar is the visible frame above the content: %.2f points", bar);
+    wsu_window_toggle_maximize(mini);
+    co_await Delay{250};
+    check(wsu_window_is_maximized(mini), "toggle_maximize maximizes");
+    wsu_window_toggle_maximize(mini);
+    co_await Delay{250};
+    check(!wsu_window_is_maximized(mini), "and toggles back");
     wsu_window_close(mini);
 
     // Operations on a closed window fail cleanly.
@@ -1366,6 +1299,75 @@ Task scenario_accessibility()
     check(probe.invoked && probe.activated == 1, "invoking it through UI Automation calls accessibility_activated (%d)",
           probe.activated);
     check(!probe.secret_found, "an element hidden from accessibility is not reported");
+
+    // A toggle's state through the Toggle pattern, and a slider's range
+    // through a read-only RangeValue pattern.
+    static int toggled = 0;
+    WSUElement toggle = container({150, 20, 40, 15}, {0.8f, 0.8f, 0.8f, 1});
+    WSUAccessibility toggle_info{};
+    toggle_info.role = WSUAccessibilityRoleToggle;
+    toggle_info.label = "Wrap lines";
+    toggle_info.identifier = "toggle1";
+    toggle_info.has_action = true;
+    toggle_info.toggle_state = WSUAccessibilityToggleOn;
+    wsu_element_set_accessibility(toggle, &toggle_info);
+    WSUInputCallbacks toggle_callbacks{};
+    toggle_callbacks.accessibility_activated = [](void *) { toggled++; };
+    wsu_element_set_input_callbacks(toggle, &toggle_callbacks);
+    wsu_element_insert_child(root, toggle, -1);
+    WSUElement slider = container({150, 40, 40, 15}, {0.8f, 0.8f, 0.8f, 1});
+    WSUAccessibility slider_info{};
+    slider_info.role = WSUAccessibilityRoleSlider;
+    slider_info.label = "Volume";
+    slider_info.identifier = "slider1";
+    slider_info.has_range = true;
+    slider_info.range_value = 30;
+    slider_info.range_minimum = 0;
+    slider_info.range_maximum = 120;
+    wsu_element_set_accessibility(slider, &slider_info);
+    wsu_element_insert_child(root, slider, -1);
+    co_await Delay{200};
+    static ToggleState state = ToggleState_Off;
+    static bool toggle_invoked = false;
+    static double range[3] = {-1, -1, -1};
+    static BOOL range_read_only = FALSE;
+    static HRESULT set_result = S_OK;
+    co_await AwaitAutomation{[hwnd](IUIAutomation *automation) {
+        if (IUIAutomationElement *found = find_by_id(automation, hwnd, L"toggle1"))
+        {
+            IUIAutomationTogglePattern *pattern = nullptr;
+            if (SUCCEEDED(found->GetCurrentPatternAs(UIA_TogglePatternId, IID_PPV_ARGS(&pattern))) && pattern)
+            {
+                pattern->get_CurrentToggleState(&state);
+                toggle_invoked = SUCCEEDED(pattern->Toggle());
+                pattern->Release();
+            }
+            found->Release();
+        }
+        if (IUIAutomationElement *found = find_by_id(automation, hwnd, L"slider1"))
+        {
+            IUIAutomationRangeValuePattern *pattern = nullptr;
+            if (SUCCEEDED(found->GetCurrentPatternAs(UIA_RangeValuePatternId, IID_PPV_ARGS(&pattern))) && pattern)
+            {
+                pattern->get_CurrentValue(&range[0]);
+                pattern->get_CurrentMinimum(&range[1]);
+                pattern->get_CurrentMaximum(&range[2]);
+                pattern->get_CurrentIsReadOnly(&range_read_only);
+                set_result = pattern->SetValue(50);
+                pattern->Release();
+            }
+            found->Release();
+        }
+    }};
+    co_await Delay{200};
+    check(state == ToggleState_On, "UI Automation reads the toggle's state (%d)", static_cast<int>(state));
+    check(toggle_invoked && toggled == 1, "toggling it through UI Automation calls accessibility_activated (%d)", toggled);
+    check(range[0] == 30 && range[1] == 0 && range[2] == 120 && range_read_only,
+          "UI Automation reads the range, read-only: %.0f in %.0f-%.0f", range[0], range[1], range[2]);
+    check(FAILED(set_result), "setting the range from assistive technology is refused (0x%08lX)",
+          static_cast<unsigned long>(set_result));
+    wsu_release(toggle);
+    wsu_release(slider);
 
     // Hit testing: an empty container with input callbacks takes pointer
     // input over its whole frame. UI Automation's ElementFromPoint asks
@@ -1557,6 +1559,25 @@ Task scenario_input()
     wsu_element_focus(other);
     co_await Delay{300};
     check(probe.focus_out == 1, "focus_changed(false) when focus moves away (%d)", probe.focus_out);
+    check(wsu_window_focused_element(window) == other, "the window reports the new focus at once");
+
+    // With nothing focused, keys go to the window's root element.
+    static int root_keys = 0;
+    WSUInputCallbacks root_callbacks{};
+    root_callbacks.key_down = [](void *, const WSUKeyEvent *) {
+        root_keys++;
+        return true;
+    };
+    wsu_element_set_input_callbacks(root, &root_callbacks);
+    wsu_element_set_focusable(other, false);
+    check(wsu_window_focused_element(window) == nullptr, "made unfocusable, the focused element leaves nothing focused");
+    co_await Delay{200};
+    const int parent_before = probe.parent_key_down;
+    PostMessageW(input, WM_KEYDOWN, 'E', 0x00120001);
+    co_await Delay{300};
+    check(root_keys == 1 && probe.parent_key_down == parent_before, "a key with nothing focused reaches the root (%d)",
+          root_keys);
+    wsu_element_set_input_callbacks(root, nullptr);
     wsu_release(other);
 
     wsu_element_set_focusable(field, false);
@@ -1566,8 +1587,41 @@ Task scenario_input()
     wsu_release(field);
 }
 
+/// Runs `body` and reports whether it set no error: the last-error message
+/// is not cleared by success, so a sentinel failure goes first.
+bool quietly(std::function<void()> const &body)
+{
+    wsu_path_move_to(nullptr, {0, 0});
+    const std::string sentinel = wsu_last_error_message();
+    body();
+    return sentinel == wsu_last_error_message();
+}
+
 Task scenario_appearance()
 {
+    // Cursors: the system's, the bridge's own open and closed hands, and
+    // cursors made from images.
+    WSUElement pointer_target = container({0, 0, 20, 20}, red);
+    stage_add(pointer_target);
+    check(quietly([&] {
+              for (int c = WSUCursorArrow; c <= WSUCursorNotAllowed; ++c)
+                  wsu_element_set_cursor(pointer_target, static_cast<WSUCursor>(c));
+          }),
+          "every cursor can be set, the open and closed hands included");
+    std::vector<uint8_t> arrow(24 * 24 * 4, 0);
+    for (int i = 0; i < 24; ++i) std::memset(arrow.data() + (i * 24 + i) * 4, 255, 4);
+    WSUImage cursor_image = wsu_image_create_pixels(arrow.data(), 24, 24, 24 * 4, WSUPixelFormatBGRA8Premultiplied, 1);
+    check(quietly([&] { wsu_element_set_cursor_image(pointer_target, cursor_image, {2, 2}); }),
+          "a cursor is made from an image");
+    check(quietly([&] { wsu_element_set_cursor_image(pointer_target, nullptr, {0, 0}); }),
+          "NULL goes back to the element's cursor");
+    WSUPath not_an_image = wsu_path_create();
+    wsu_element_set_cursor_image(pointer_target, reinterpret_cast<WSUImage>(not_an_image), {0, 0});
+    check(std::strstr(wsu_last_error_message(), "not a live image") != nullptr, "a cursor image must be an image: %s",
+          wsu_last_error_message());
+    wsu_release(not_an_image);
+    wsu_release(cursor_image);
+    stage_clear(pointer_target);
     // A drop shadow follows what the element draws, offset and blurred.
     WSUElement board = container({0, 0, 120, 80}, white);
     stage_add(board);
@@ -1750,12 +1804,6 @@ Task scenario_errors()
             log("  FAIL %s: failed=%d message=%s\n", name, failed, wsu_last_error_message());
         }
     };
-    uint8_t byte = 0;
-    WSUDataItem item{"public.utf8-plain-text", &byte, 1};
-    expect("wsu_clipboard_set", wsu_clipboard_set(&item, 1) != 0);
-    expect("wsu_clipboard_change_count", wsu_clipboard_change_count() == 0);
-    expect("wsu_clipboard_has_type", !wsu_clipboard_has_type("public.png"));
-    expect("wsu_clipboard_read", wsu_clipboard_read("public.png", [](void *, const uint8_t *, size_t) {}, nullptr) != 0);
     expect("wsu_image_create_file_icon", wsu_image_create_file_icon("C:\\Windows", 16) == nullptr);
     wsu_canvas_begin(nullptr, {1, 1}); expect("wsu_canvas_begin", true);
     wsu_canvas_end(nullptr); expect("wsu_canvas_end", true);
@@ -1806,6 +1854,7 @@ Task scenario_errors()
     wsu_menu_set_items(nullptr, nullptr, 0); expect("wsu_menu_set_items", true);
     wsu_menu_update_item(nullptr, 0, nullptr); expect("wsu_menu_update_item", true);
     wsu_menu_popup(nullptr, nullptr, {}); expect("wsu_menu_popup", true);
+    expect("wsu_menu_popup_modal", !wsu_menu_popup_modal(nullptr, nullptr, {}));
     wsu_element_set_context_menu(nullptr, nullptr); expect("wsu_element_set_context_menu", true);
     wsu_button_set_menu(nullptr, nullptr); expect("wsu_button_set_menu", true);
     expect("wsu_popover_show", wsu_popover_show(nullptr, {}, nullptr, {}, WSUEdgeTop, nullptr, nullptr) != 0);
@@ -1867,7 +1916,21 @@ void check_exports()
     check(declared > 150 && missing == 0, "all %d functions in the header are exported (%d missing)", declared, missing);
 }
 
+} // namespace
+
 // MARK: Runner
+
+// Scenarios defined in other files of this program (build.ps1 compiles every
+// .cpp in this folder but ManualInput.cpp into it). A new scenario file
+// declares its scenarios here and adds them to the table, one per line.
+namespace bridge_tests {
+Task scenario_application();
+Task scenario_threads();
+Task scenario_pointer();
+Task scenario_clipboard();
+} // namespace bridge_tests
+
+namespace {
 
 struct Scenario
 {
@@ -1876,10 +1939,22 @@ struct Scenario
 };
 
 const Scenario scenarios[] = {
-    {"frames", scenario_frames},       {"stacking", scenario_stacking}, {"clip", scenario_clip},
-    {"shapes", scenario_shapes},       {"text", scenario_text},         {"images", scenario_images},
-    {"handles", scenario_handles},     {"windows", scenario_windows},   {"accessibility", scenario_accessibility},
-    {"input", scenario_input},         {"appearance", scenario_appearance}, {"system", scenario_system},
+    {"application", scenario_application},
+    {"frames", scenario_frames},
+    {"stacking", scenario_stacking},
+    {"clip", scenario_clip},
+    {"shapes", scenario_shapes},
+    {"text", scenario_text},
+    {"images", scenario_images},
+    {"handles", scenario_handles},
+    {"threads", scenario_threads},
+    {"windows", scenario_windows},
+    {"accessibility", scenario_accessibility},
+    {"input", scenario_input},
+    {"pointer", scenario_pointer},
+    {"appearance", scenario_appearance},
+    {"system", scenario_system},
+    {"clipboard", scenario_clipboard},
     {"errors", scenario_errors},
 };
 
@@ -1947,9 +2022,11 @@ Task *g_main_task = nullptr;
 int main(int argc, char **argv)
 {
     bool thread_violation = false;
+    const char *second_instance_key = nullptr;
     for (int i = 1; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--thread-violation") == 0) thread_violation = true;
+        else if (std::strcmp(argv[i], "--second-instance") == 0 && i + 1 < argc) second_instance_key = argv[++i];
         else g_selected.push_back(argv[i]);
     }
     WSUApplicationOptions options{};
@@ -1957,7 +2034,14 @@ int main(int argc, char **argv)
     options.display_name = "WSU bridge tests";
     options.keeps_running_without_windows = true;
     WSUApplicationCallbacks callbacks{};
-    if (thread_violation)
+    if (second_instance_key)
+    {
+        // Started by the application scenario: with the first run's key this
+        // launch must hand over its arguments and exit without launching.
+        options.single_instance_key = second_instance_key;
+        callbacks.launched = [](void *) { ExitProcess(5); };
+    }
+    else if (thread_violation)
     {
         callbacks.launched = [](void *) {
             std::thread([] {
@@ -1970,10 +2054,19 @@ int main(int argc, char **argv)
     }
     else
     {
+        g_instance_key = "WSUBridgeTests." + std::to_string(GetCurrentProcessId());
+        options.single_instance_key = g_instance_key.c_str();
         callbacks.launched = [](void *) {
+            g_launch_order += g_launch_order.empty() ? "launched" : ",launched";
             g_main_task = new Task(run_all());
             g_main_task->start();
         };
+        callbacks.will_wait = [](void *) { g_will_wait_calls++; };
+        callbacks.open_urls = [](void *, const char *const *urls, int32_t count) {
+            for (int32_t i = 0; i < count; ++i) g_opened_urls.push_back(urls[i]);
+        };
+        // Posted before the loop runs: it must run after `launched`.
+        wsu_post([](void *) { g_launch_order += g_launch_order.empty() ? "early post" : ",early post"; }, nullptr);
         callbacks.appearance_changed = [](void *) { g_appearance_changes++; };
         callbacks.should_terminate = [](void *) {
             ++g_should_terminate_calls;

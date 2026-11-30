@@ -1,0 +1,1012 @@
+// Input.cpp: pointer, key and focus dispatch.
+//
+// The rules are the interface's (WSUBridge.h, at WSUInputCallbacks and
+// wsu_element_set_hit_testable), which are the headless platform's
+// (Sources/WSUPlatform/Headless/HeadlessWindow.swift). To keep them exact,
+// XAML routes nothing itself: each window's root host takes every pointer,
+// key and focus event; the bridge finds the target with the headless
+// platform's hit test over its own model (frames, transforms, clips and the
+// stated rules), delivers to the target and up its ancestors, keeps hover,
+// capture and the press, and cancels a press whose element went away.
+//
+// XAML's own hit testing still decides where WinUI shows cursors and
+// tooltips and what UI Automation finds at a point, so
+// element_update_hit_testing gives a transparent background to exactly the
+// hosts that should be hit; background colours are drawn by a separate
+// layer.
+#include "pch.h"
+#include "Internal.h"
+
+using namespace winrt;
+
+namespace wsu {
+
+namespace {
+
+// MARK: References
+
+void hold(Element *&slot, Element *value)
+{
+    if (value) value->retain();
+    if (slot) slot->release();
+    slot = value;
+}
+
+// MARK: The press
+
+/// The pointer press in progress: at most one, in one window.
+struct Press
+{
+    Window *window = nullptr;
+    /// Buttons held from presses in `window`.
+    uint32_t buttons = 0;
+    /// The element whose `pointer_down` handled the press.
+    Element *handler = nullptr;
+    /// The element that captured the pointer.
+    Element *capturer = nullptr;
+    /// The press was cancelled: its release reaches no element.
+    bool swallowed = false;
+    /// WinUI's pointer, captured by the window's root during the press, so
+    /// that its release arrives even outside the window.
+    muxi::Pointer pointer{nullptr};
+};
+Press g_press;
+/// The element a drag started from, which hears the cancel too.
+Element *g_drag_source = nullptr;
+int g_dispatch_depth = 0;
+bool g_cancel_pending = false;
+
+struct ClickTracker
+{
+    Window *window = nullptr;
+    double time = -1;
+    WSUPoint point{};
+    uint32_t button = 0;
+    int32_t count = 0;
+};
+ClickTracker g_clicks;
+
+struct PointerInput
+{
+    WSUPoint point{};
+    /// The button that went down or up; 0 for moves.
+    uint32_t button = 0;
+    uint32_t buttons = 0;
+    uint32_t modifiers = 0;
+    WSUPointerDevice device = WSUPointerDeviceMouse;
+    int32_t click_count = 0;
+    muxi::Pointer pointer{nullptr};
+};
+
+enum class Phase { Down, Moved, Up };
+
+bool in_window(Element const *element, Window const *window) noexcept
+{
+    return element && window && !window->closed && element_window(element) == window;
+}
+
+bool deliverable(Element const *element) noexcept
+{
+    return element && element_takes_pointer_input(element) && element_effectively_enabled(element);
+}
+
+/// The element that handled the press, or the capturing one, left the
+/// press's window or was hidden or disabled.
+bool press_is_broken() noexcept
+{
+    for (Element *element : {g_press.handler, g_press.capturer})
+    {
+        if (!element) continue;
+        if (!in_window(element, g_press.window) || !element_effectively_visible(element) ||
+            !element_effectively_enabled(element))
+            return true;
+    }
+    return false;
+}
+
+void update_hover(Window *window, bool leaving = false);
+
+/// Ends the press without a release reaching it. While pointer callbacks
+/// run, the cancel waits until they return.
+void cancel_press()
+{
+    if (g_dispatch_depth > 0)
+    {
+        g_cancel_pending = true;
+        return;
+    }
+    g_cancel_pending = false;
+    std::vector<Element *> recipients;
+    for (Element *element : {g_press.handler, g_press.capturer, g_drag_source})
+    {
+        if (element && std::find(recipients.begin(), recipients.end(), element) == recipients.end())
+        {
+            element->retain();
+            recipients.push_back(element);
+        }
+    }
+    hold(g_press.handler, nullptr);
+    hold(g_press.capturer, nullptr);
+    hold(g_drag_source, nullptr);
+    if (g_press.buttons) g_press.swallowed = true;
+    Window *window = g_press.window;
+    for (Element *element : recipients)
+    {
+        if (element->has_input && element->input.pointer_canceled) element->input.pointer_canceled(element->input.context);
+        element->release();
+    }
+    if (window && !window->closed && window->visible && !window->minimized) update_hover(window);
+}
+
+/// Runs pointer callbacks; afterwards carries out a cancel they asked for,
+/// or one their changes made necessary.
+template <typename F> auto dispatching(F &&body)
+{
+    ++g_dispatch_depth;
+    struct Leave
+    {
+        ~Leave()
+        {
+            --g_dispatch_depth;
+            if (g_dispatch_depth == 0 && (g_cancel_pending || press_is_broken())) cancel_press();
+        }
+    } leave;
+    return body();
+}
+
+// MARK: Hit testing
+
+bool clip_contains(Element *element, WSUPoint p)
+{
+    auto clip = element->clip.get();
+    if (!clip) return true;
+    switch (clip->simple)
+    {
+    case Path::Simple::Empty: return false;
+    case Path::Simple::Rect: {
+        auto const &r = clip->simple_rect;
+        return p.x >= r.x && p.y >= r.y && p.x < r.x + r.width && p.y < r.y + r.height;
+    }
+    default: {
+        if (!element->clip_geometry) element->clip_geometry = make_d2d_geometry(*clip, false);
+        BOOL inside = FALSE;
+        element->clip_geometry->FillContainsPoint({static_cast<float>(p.x), static_cast<float>(p.y)}, nullptr, &inside);
+        return inside != FALSE;
+    }
+    }
+}
+
+/// The headless platform's hit test: the deepest element of the subtree
+/// under a point (in the parent's coordinates) that takes pointer input,
+/// children topmost first. Hidden, disabled and non-hit-testable elements
+/// are skipped with their subtrees, as are points outside an element's
+/// clip. Children outside their parent's frame are still hit. Bounds are
+/// half-open.
+Element *hit_test_in(Element *element, WSUPoint point, WSUSize root_size)
+{
+    if (element->hidden || !element->hit_testable || !element->enabled) return nullptr;
+    WSUPoint local = point;
+    WSUSize size = root_size;
+    if (element->parent)
+    {
+        local = {point.x - element->frame.x, point.y - element->frame.y};
+        if (element->has_transform)
+        {
+            auto const &t = element->transform;
+            const double det = t.a * t.d - t.b * t.c;
+            if (det == 0) return nullptr;
+            const double x = local.x - t.tx, y = local.y - t.ty;
+            local = {(t.d * x - t.c * y) / det, (-t.b * x + t.a * y) / det};
+        }
+        size = {element->frame.width, element->frame.height};
+    }
+    if (!clip_contains(element, local)) return nullptr;
+    for (auto it = element->children.rbegin(); it != element->children.rend(); ++it)
+        if (Element *hit = hit_test_in(*it, local, size)) return hit;
+    const bool in_bounds = local.x >= 0 && local.y >= 0 && local.x < size.width && local.y < size.height;
+    return in_bounds && element_takes_pointer_input(element) ? element : nullptr;
+}
+
+/// The element a pointer event at `point` (content coordinates) goes to.
+/// The bridge's own model decides, by the same rules as the headless
+/// platform, so the answer does not wait for WinUI's layout.
+Element *hit_test(Window *window, WSUPoint point)
+{
+    if (!window || window->closed || !window->root) return nullptr;
+    auto client = window->app_window.ClientSize();
+    const double scale = window_scale(window);
+    return hit_test_in(window->root, point, {client.Width / scale, client.Height / scale});
+}
+WSUPointerEvent make_event(Element const *element, PointerInput const &input)
+{
+    WSUPointerEvent event{};
+    event.location = element_from_window(element, input.point);
+    event.window_location = input.point;
+    event.button = input.button;
+    event.buttons = input.buttons;
+    event.modifiers = input.modifiers;
+    event.click_count = input.click_count;
+    event.device = input.device;
+    event.timestamp = monotonic_seconds();
+    return event;
+}
+
+/// Sends a pointer event to `target` and up its ancestors until one
+/// handles it; returns that one.
+Element *deliver(Phase phase, Element *target, PointerInput const &input)
+{
+    for (Element *element = target; element; element = element->parent)
+    {
+        if (!deliverable(element)) continue;
+        bool (*callback)(void *, const WSUPointerEvent *) = nullptr;
+        switch (phase)
+        {
+        case Phase::Down: callback = element->input.pointer_down; break;
+        case Phase::Up: callback = element->input.pointer_up; break;
+        case Phase::Moved:
+            // Moves with no button held go only to elements that track.
+            if (input.buttons != 0 || element->tracks_pointer) callback = element->input.pointer_moved;
+            break;
+        }
+        if (!callback) continue;
+        Ref<Element> keep(element);
+        const WSUPointerEvent event = make_event(element, input);
+        if (callback(element->input.context, &event)) return element;
+    }
+    return nullptr;
+}
+
+// MARK: Hover
+
+/// Exits the tracking elements no longer under the pointer (innermost
+/// first), then enters the new ones (outermost first). Frozen while the
+/// pointer is captured.
+void update_hover(Window *window, bool leaving)
+{
+    if (!window || (g_press.capturer && g_press.window == window)) return;
+    std::vector<Element *> chain;
+    if (!leaving && window->has_pointer && !window->closed)
+    {
+        for (Element *element = hit_test(window, window->pointer); element; element = element->parent)
+            if (element->tracks_pointer && deliverable(element)) chain.push_back(element);
+    }
+    for (auto element : chain) element->retain();
+    std::vector<Element *> previous;
+    previous.swap(window->hovered);
+    window->hovered = chain;
+    PointerInput input;
+    input.point = window->pointer;
+    input.buttons = g_press.window == window ? g_press.buttons : 0;
+    input.modifiers = modifiers_now();
+    for (auto element : previous)
+    {
+        if (std::find(chain.begin(), chain.end(), element) != chain.end()) continue;
+        if (deliverable(element) && element->input.pointer_exited)
+        {
+            const WSUPointerEvent event = make_event(element, input);
+            element->input.pointer_exited(element->input.context, &event);
+        }
+    }
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+    {
+        Element *element = *it;
+        if (std::find(previous.begin(), previous.end(), element) != previous.end()) continue;
+        if (deliverable(element) && element->input.pointer_entered)
+        {
+            const WSUPointerEvent event = make_event(element, input);
+            element->input.pointer_entered(element->input.context, &event);
+        }
+    }
+    for (auto element : previous) element->release();
+}
+
+// MARK: Pointer phases
+
+void count_click(Window *window, PointerInput &input)
+{
+    const double now = monotonic_seconds();
+    const double scale = window_scale(window);
+    const bool same = g_clicks.window == window && g_clicks.button == input.button &&
+                      now - g_clicks.time <= GetDoubleClickTime() / 1000.0 &&
+                      std::abs(input.point.x - g_clicks.point.x) * scale <= GetSystemMetrics(SM_CXDOUBLECLK) / 2.0 &&
+                      std::abs(input.point.y - g_clicks.point.y) * scale <= GetSystemMetrics(SM_CYDOUBLECLK) / 2.0;
+    g_clicks.count = same ? g_clicks.count + 1 : 1;
+    g_clicks.window = window;
+    g_clicks.time = now;
+    g_clicks.point = input.point;
+    g_clicks.button = input.button;
+    input.click_count = g_clicks.count;
+}
+
+/// The pointer is at `point`: hover catches up first when it moved.
+void pointer_arrives(Window *window, WSUPoint point)
+{
+    const bool moved = !window->has_pointer || point.x != window->pointer.x || point.y != window->pointer.y;
+    window->pointer = point;
+    window->has_pointer = true;
+    if (moved) update_hover(window);
+}
+
+bool pointer_down(Window *window, PointerInput input)
+{
+    pointer_arrives(window, input.point);
+    if (g_press.window != window || g_press.buttons == 0 || g_press.swallowed)
+    {
+        // A new press: nothing of an earlier one is awaited.
+        g_press.window = window;
+        g_press.buttons = 0;
+        g_press.swallowed = false;
+        hold(g_press.handler, nullptr);
+        hold(g_press.capturer, nullptr);
+    }
+    g_press.buttons |= input.button;
+    input.buttons |= input.button;
+    count_click(window, input);
+    if (input.pointer)
+    {
+        g_press.pointer = input.pointer;
+        window->root->host.CapturePointer(input.pointer);
+    }
+    return dispatching([&] {
+        Element *target = g_press.capturer ? g_press.capturer : hit_test(window, input.point);
+        Element *handler = deliver(Phase::Down, target, input);
+        if (handler && !g_press.handler) hold(g_press.handler, handler);
+        return handler != nullptr;
+    });
+}
+
+bool pointer_moved(Window *window, PointerInput input)
+{
+    window->pointer = input.point;
+    window->has_pointer = true;
+    update_hover(window);
+    input.button = 0;
+    input.click_count = 0;
+    return dispatching([&] {
+        Element *target = g_press.capturer && g_press.window == window ? g_press.capturer : hit_test(window, input.point);
+        return deliver(Phase::Moved, target, input) != nullptr;
+    });
+}
+
+void end_press(Window *window)
+{
+    hold(g_press.handler, nullptr);
+    hold(g_press.capturer, nullptr);
+    g_press.swallowed = false;
+    if (g_press.pointer && window && window->root)
+    {
+        auto pointer = g_press.pointer;
+        g_press.pointer = nullptr;
+        window->root->host.ReleasePointerCapture(pointer);
+    }
+    update_hover(window);
+}
+
+bool pointer_up(Window *window, PointerInput input)
+{
+    pointer_arrives(window, input.point);
+    if (g_press.window == window) g_press.buttons &= ~input.button;
+    input.buttons &= ~input.button;
+    if (g_press.window == window && g_press.swallowed)
+    {
+        // The release of a cancelled press goes nowhere.
+        if (g_press.buttons == 0) end_press(window);
+        return true;
+    }
+    input.click_count = g_clicks.button == input.button ? std::max(1, g_clicks.count) : 1;
+    const bool handled = dispatching([&] {
+        Element *target = g_press.capturer && g_press.window == window ? g_press.capturer : hit_test(window, input.point);
+        const bool result = deliver(Phase::Up, target, input) != nullptr;
+        if (g_press.buttons == 0)
+        {
+            // The release reached the press: it is over, not cancelled.
+            hold(g_press.handler, nullptr);
+            hold(g_press.capturer, nullptr);
+        }
+        return result;
+    });
+    if (g_press.window != window || g_press.buttons == 0) end_press(window);
+    return handled;
+}
+
+void pointer_leaves(Window *window)
+{
+    if (g_press.capturer && g_press.window == window) return;
+    update_hover(window, true);
+    window->has_pointer = false;
+}
+
+bool scrolled(Window *window, WSUPoint point, WSUScrollEvent event)
+{
+    pointer_arrives(window, point);
+    return dispatching([&] {
+        Element *element = g_press.capturer && g_press.window == window ? g_press.capturer : hit_test(window, point);
+        for (; element; element = element->parent)
+        {
+            if (!deliverable(element) || !element->input.scrolled) continue;
+            Ref<Element> keep(element);
+            event.location = element_from_window(element, point);
+            if (element->input.scrolled(element->input.context, &event)) return true;
+        }
+        return false;
+    });
+}
+
+// MARK: WinUI pointer events
+
+uint32_t pointer_buttons(mui::PointerPointProperties const &properties)
+{
+    uint32_t result = 0;
+    if (properties.IsLeftButtonPressed()) result |= WSUPointerButtonPrimary;
+    if (properties.IsRightButtonPressed()) result |= WSUPointerButtonSecondary;
+    if (properties.IsMiddleButtonPressed()) result |= WSUPointerButtonMiddle;
+    return result;
+}
+
+uint32_t changed_button(mui::PointerUpdateKind kind)
+{
+    using K = mui::PointerUpdateKind;
+    switch (kind)
+    {
+    case K::LeftButtonPressed:
+    case K::LeftButtonReleased: return WSUPointerButtonPrimary;
+    case K::RightButtonPressed:
+    case K::RightButtonReleased: return WSUPointerButtonSecondary;
+    case K::MiddleButtonPressed:
+    case K::MiddleButtonReleased: return WSUPointerButtonMiddle;
+    default: return 0;
+    }
+}
+
+uint32_t key_modifiers(winrt::Windows::System::VirtualKeyModifiers modifiers)
+{
+    using M = winrt::Windows::System::VirtualKeyModifiers;
+    uint32_t result = 0;
+    if ((modifiers & M::Shift) == M::Shift) result |= WSUModifierShift;
+    if ((modifiers & M::Control) == M::Control) result |= WSUModifierControl;
+    if ((modifiers & M::Menu) == M::Menu) result |= WSUModifierAlt;
+    if ((modifiers & M::Windows) == M::Windows) result |= WSUModifierWindows;
+    if (GetKeyState(VK_CAPITAL) & 1) result |= WSUModifierCapsLock;
+    return result;
+}
+
+WSUPointerDevice device_of(mui::PointerDeviceType type)
+{
+    switch (type)
+    {
+    case mui::PointerDeviceType::Touch: return WSUPointerDeviceTouch;
+    case mui::PointerDeviceType::Pen: return WSUPointerDevicePen;
+    case mui::PointerDeviceType::Touchpad: return WSUPointerDeviceTouchpad;
+    default: return WSUPointerDeviceMouse;
+    }
+}
+
+Window *window_of(HostPanel *root)
+{
+    Element *element = root->element;
+    return element && element->window && !element->window->closed ? element->window : nullptr;
+}
+
+PointerInput input_from(Window *window, muxi::PointerRoutedEventArgs const &args)
+{
+    auto point = args.GetCurrentPoint(window->root->host);
+    auto properties = point.Properties();
+    PointerInput input;
+    input.point = {point.Position().X, point.Position().Y};
+    input.button = changed_button(properties.PointerUpdateKind());
+    input.buttons = pointer_buttons(properties);
+    input.modifiers = key_modifiers(args.KeyModifiers());
+    input.device = device_of(point.PointerDeviceType());
+    input.pointer = args.Pointer();
+    return input;
+}
+
+// MARK: Keys
+
+bool is_modifier_key(uint32_t key)
+{
+    switch (key)
+    {
+    case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT:
+    case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL:
+    case VK_MENU: case VK_LMENU: case VK_RMENU:
+    case VK_LWIN: case VK_RWIN: case VK_CAPITAL:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void fill_key_event(WSUKeyEvent &event, uint32_t virtual_key, uint32_t scan_code, bool is_repeat,
+                    std::string &characters, std::string &unmodified)
+{
+    event.virtual_key = virtual_key;
+    event.scan_code = scan_code;
+    event.modifiers = modifiers_now();
+    event.is_repeat = is_repeat;
+    event.timestamp = monotonic_seconds();
+    BYTE state[256] = {};
+    GetKeyboardState(state);
+    HKL layout = GetKeyboardLayout(0);
+    wchar_t buffer[8] = {};
+    // Flag 4: leave the keyboard's dead-key state alone.
+    int count = ToUnicodeEx(virtual_key, scan_code, state, buffer, 8, 4, layout);
+    characters = count > 0 ? narrow(std::wstring_view(buffer, static_cast<size_t>(count))) : std::string();
+    BYTE shift_only[256] = {};
+    shift_only[VK_SHIFT] = state[VK_SHIFT];
+    shift_only[VK_LSHIFT] = state[VK_LSHIFT];
+    shift_only[VK_RSHIFT] = state[VK_RSHIFT];
+    count = ToUnicodeEx(virtual_key, scan_code, shift_only, buffer, 8, 4, layout);
+    unmodified = count > 0 ? narrow(std::wstring_view(buffer, static_cast<size_t>(count))) : std::string();
+    event.characters = characters.c_str();
+    event.characters_ignoring_modifiers = unmodified.c_str();
+}
+
+/// Where key events start: the focused element, or the root with nothing
+/// focused.
+Element *key_target(Window *window)
+{
+    if (window->focused && element_can_take_focus(window->focused)) return window->focused;
+    return window->root;
+}
+
+/// After the key preview (the root's tunnelling PreviewKeyDown): the
+/// focused element's `key_down`, then its ancestors'.
+void on_key(Window *window, muxi::KeyRoutedEventArgs const &args, bool down)
+{
+    const auto key = static_cast<uint32_t>(args.Key());
+    Ref<Element> target(key_target(window));
+    if (is_modifier_key(key))
+    {
+        // As in AppKit, a modifier key alone changes modifiers; it is not a press.
+        const uint32_t modifiers = modifiers_now();
+        for (Element *element = target.get(); element; element = element->parent)
+            if (deliverable(element) && element->input.modifiers_changed)
+                element->input.modifiers_changed(element->input.context, modifiers);
+        return;
+    }
+    auto status = args.KeyStatus();
+    WSUKeyEvent event{};
+    std::string characters, unmodified;
+    fill_key_event(event, key, status.ScanCode, down && status.WasKeyDown, characters, unmodified);
+    for (Element *element = target.get(); element; element = element->parent)
+    {
+        if (!deliverable(element)) continue;
+        auto callback = down ? element->input.key_down : element->input.key_up;
+        if (!callback) continue;
+        Ref<Element> keep(element);
+        if (callback(element->input.context, &event))
+        {
+            args.Handled(true);
+            return;
+        }
+    }
+}
+
+void on_preview_key(Window *window, muxi::KeyRoutedEventArgs const &args, bool down)
+{
+    if (!window->key_preview) return;
+    auto status = args.KeyStatus();
+    WSUKeyEvent event{};
+    std::string characters, unmodified;
+    fill_key_event(event, static_cast<uint32_t>(args.Key()), status.ScanCode, down && status.WasKeyDown, characters,
+                   unmodified);
+    if (window_preview_key(window, &event, down)) args.Handled(true);
+}
+
+// MARK: Focus
+
+/// Moves the interface's focus, calling `focus_changed` on the element
+/// leaving and the element arriving.
+void move_focus(Window *window, Element *element)
+{
+    if (window->focused == element) return;
+    Element *previous = window->focused;
+    window->focused = element;
+    if (element) element->retain();
+    if (previous)
+    {
+        if (previous->has_focus)
+        {
+            previous->has_focus = false;
+            if (previous->has_input && previous->input.focus_changed)
+                previous->input.focus_changed(previous->input.context, false);
+        }
+        previous->release();
+        if (window->focused != element) return;
+    }
+    if (element && !element->has_focus)
+    {
+        element->has_focus = true;
+        if (element->has_input && element->input.focus_changed) element->input.focus_changed(element->input.context, true);
+    }
+}
+
+/// WinUI's focus follows the interface's when the window can take it.
+void sync_xaml_focus(Window *window)
+{
+    if (!window || window->closed || !window->root || !window->root->host.XamlRoot()) return;
+    try
+    {
+        if (window->focused) window->focused->host.Focus(mux::FocusState::Programmatic);
+        else window->root->host.Focus(mux::FocusState::Programmatic);
+    }
+    catch (...)
+    {
+    }
+}
+
+/// Focus WinUI moved by the user's own action (a click, Tab) becomes the
+/// interface's focus. Focus WinUI moves by itself is ignored: nothing is
+/// focused but by the shim or the user.
+void on_got_focus(Window *window, mux::RoutedEventArgs const &args)
+{
+    auto source = args.OriginalSource().try_as<mux::UIElement>();
+    if (!source) return;
+    const auto state = source.FocusState();
+    if (state != mux::FocusState::Pointer && state != mux::FocusState::Keyboard) return;
+    Element *element = element_for_xaml(source);
+    if (element == window->root && !(element && element->focusable)) element = nullptr;
+    if (element && !element_can_take_focus(element)) return;
+    if (element && element_window(element) != window) return;
+    move_focus(window, element);
+}
+
+// MARK: Magnify
+
+void on_manipulation(Window *window, muxi::ManipulationDeltaRoutedEventArgs const &args)
+{
+    const double scale = args.Delta().Scale;
+    if (scale == 1.0) return;
+    Element *element = element_for_xaml(args.OriginalSource().try_as<mux::DependencyObject>());
+    WSUPoint point{args.Position().X, args.Position().Y};
+    if (auto container = args.Container())
+    {
+        auto p = container.TransformToVisual(window->root->host).TransformPoint(args.Position());
+        point = {p.X, p.Y};
+    }
+    WSUMagnifyEvent event{};
+    event.window_location = point;
+    event.magnification = scale - 1.0;
+    event.modifiers = modifiers_now();
+    event.timestamp = monotonic_seconds();
+    const bool handled = dispatching([&] {
+        for (; element; element = element->parent)
+        {
+            if (!deliverable(element) || !element->input.magnified) continue;
+            Ref<Element> keep(element);
+            event.location = element_from_window(element, point);
+            if (element->input.magnified(element->input.context, &event)) return true;
+        }
+        return false;
+    });
+    if (handled) args.Handled(true);
+}
+
+} // namespace
+
+// MARK: Shared with the other sources
+
+bool element_takes_pointer_input(Element const *element) noexcept
+{
+    if (!element->has_input) return false;
+    // As in the headless platform: an element whose callbacks are all NULL
+    // is transparent too.
+    auto const &i = element->input;
+    return i.pointer_down || i.pointer_up || i.pointer_moved || i.pointer_entered || i.pointer_exited ||
+           i.pointer_canceled || i.scrolled || i.magnified || i.key_down || i.key_up || i.modifiers_changed ||
+           i.focus_changed || i.accessibility_activated;
+}
+
+bool element_can_take_focus(Element const *element) noexcept
+{
+    if (!element || !element->focusable || !element_effectively_enabled(element) || !element_effectively_visible(element))
+        return false;
+    Window *window = element_window(element);
+    return window && !window->closed;
+}
+
+bool window_preview_key(Window *window, const WSUKeyEvent *event, bool is_down)
+{
+    return window && window->key_preview && window->key_preview(window->key_preview_context, event, is_down);
+}
+
+void input_install(Window *window)
+{
+    auto root = window->root->host;
+    HostPanel *self = window->root->impl.get();
+    // The root always takes pointer input, so that leaving every element
+    // for empty space is seen; it has no callbacks unless the shim sets them.
+    root.PointerPressed([self](auto &&, muxi::PointerRoutedEventArgs const &args) {
+        if (Window *w = window_of(self))
+            if (pointer_down(w, input_from(w, args))) args.Handled(true);
+    });
+    root.PointerMoved([self](auto &&, muxi::PointerRoutedEventArgs const &args) {
+        if (Window *w = window_of(self))
+            if (pointer_moved(w, input_from(w, args))) args.Handled(true);
+    });
+    root.PointerReleased([self](auto &&, muxi::PointerRoutedEventArgs const &args) {
+        if (Window *w = window_of(self))
+            if (pointer_up(w, input_from(w, args))) args.Handled(true);
+    });
+    root.PointerExited([self](auto &&, muxi::PointerRoutedEventArgs const &args) {
+        Window *w = window_of(self);
+        if (w && args.OriginalSource() == w->root->host) pointer_leaves(w);
+    });
+    auto lost = [self](auto &&, muxi::PointerRoutedEventArgs const &) {
+        // The system took the pointer away (a capture lost to another window,
+        // a touch cancelled): the press ends without a release.
+        Window *w = window_of(self);
+        if (!w || g_press.window != w || g_press.buttons == 0 || g_press.swallowed) return;
+        g_press.pointer = nullptr;
+        cancel_press();
+    };
+    root.PointerCaptureLost(lost);
+    root.PointerCanceled(lost);
+    root.PointerWheelChanged([self](auto &&, muxi::PointerRoutedEventArgs const &args) {
+        Window *w = window_of(self);
+        if (!w) return;
+        auto point = args.GetCurrentPoint(w->root->host);
+        auto properties = point.Properties();
+        const int32_t delta = properties.MouseWheelDelta();
+        UINT lines = 3;
+        SystemParametersInfoW(properties.IsHorizontalMouseWheel() ? SPI_GETWHEELSCROLLCHARS : SPI_GETWHEELSCROLLLINES, 0,
+                              &lines, 0);
+        if (lines == WHEEL_PAGESCROLL) lines = 10;
+        // A notch is the system's lines per notch times 16 points.
+        const double points = delta / static_cast<double>(WHEEL_DELTA) * lines * 16.0;
+        WSUScrollEvent event{};
+        const WSUPoint where{point.Position().X, point.Position().Y};
+        event.window_location = where;
+        // Positive deltas move content towards its start: down for a wheel
+        // rolled away from the user, right for a wheel tilted left.
+        if (properties.IsHorizontalMouseWheel()) event.delta_x = -points;
+        else event.delta_y = points;
+        event.is_precise = point.PointerDeviceType() == mui::PointerDeviceType::Touchpad || (delta % WHEEL_DELTA) != 0;
+        event.modifiers = key_modifiers(args.KeyModifiers());
+        event.timestamp = monotonic_seconds();
+        if (scrolled(w, where, event)) args.Handled(true);
+    });
+    root.ManipulationDelta([self](auto &&, muxi::ManipulationDeltaRoutedEventArgs const &args) {
+        if (Window *w = window_of(self)) on_manipulation(w, args);
+    });
+    root.PreviewKeyDown([self](auto &&, muxi::KeyRoutedEventArgs const &args) {
+        if (Window *w = window_of(self)) on_preview_key(w, args, true);
+    });
+    root.PreviewKeyUp([self](auto &&, muxi::KeyRoutedEventArgs const &args) {
+        if (Window *w = window_of(self)) on_preview_key(w, args, false);
+    });
+    root.KeyDown([self](auto &&, muxi::KeyRoutedEventArgs const &args) {
+        if (Window *w = window_of(self)) on_key(w, args, true);
+    });
+    root.KeyUp([self](auto &&, muxi::KeyRoutedEventArgs const &args) {
+        if (Window *w = window_of(self)) on_key(w, args, false);
+    });
+    root.GotFocus([self](auto &&, mux::RoutedEventArgs const &args) {
+        if (Window *w = window_of(self)) on_got_focus(w, args);
+    });
+    // With nothing focused, keys still need somewhere to arrive in WinUI:
+    // the root holds WinUI's focus then, without a focus visual.
+    root.IsTabStop(true);
+    root.AllowFocusOnInteraction(false);
+    root.UseSystemFocusVisuals(false);
+}
+
+void input_tree_changed()
+{
+    if (g_dispatch_depth == 0 && press_is_broken()) cancel_press();
+    else if (press_is_broken()) g_cancel_pending = true;
+    for (Window *window : std::vector<Window *>(app().windows))
+    {
+        if (window->focused && (!element_can_take_focus(window->focused) || element_window(window->focused) != window))
+        {
+            // Nothing else is focused in its place.
+            move_focus(window, nullptr);
+            sync_xaml_focus(window);
+        }
+        auto &hovered = window->hovered;
+        for (auto it = hovered.begin(); it != hovered.end();)
+        {
+            if (element_window(*it) != window)
+            {
+                (*it)->release();
+                it = hovered.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
+}
+
+void input_window_lost(Window *window, bool closed)
+{
+    if (g_press.window == window && (g_press.buttons || g_press.handler || g_press.capturer)) cancel_press();
+    if (closed)
+    {
+        if (g_press.window == window)
+        {
+            g_press.window = nullptr;
+            g_press.buttons = 0;
+            g_press.swallowed = false;
+            g_press.pointer = nullptr;
+        }
+        move_focus(window, nullptr);
+        for (auto element : window->hovered) element->release();
+        window->hovered.clear();
+        window->has_pointer = false;
+    }
+}
+
+void input_drag_started(Element *source)
+{
+    // The drag owns the pointer from now on (see HeadlessWindow.pointerTakenByDrag).
+    hold(g_drag_source, source);
+    cancel_press();
+}
+
+void input_window_shown(Window *window)
+{
+    post_to_ui([window = Ref<Window>(window)] { sync_xaml_focus(window.get()); });
+}
+
+void input_window_destroyed(Window *window)
+{
+    if (g_press.window == window) g_press = Press{};
+    if (g_clicks.window == window) g_clicks.window = nullptr;
+    hold(window->focused, nullptr);
+    for (auto element : window->hovered) element->release();
+    window->hovered.clear();
+}
+
+} // namespace wsu
+
+using namespace wsu;
+
+// MARK: Input events
+
+extern "C" WSU_API void wsu_element_set_input_callbacks(WSUElement handle, const WSUInputCallbacks *callbacks)
+{
+    WSU_UI_THREAD();
+    auto element = from_handle<Element>(handle, __func__);
+    if (!element) return;
+    guarded_void(__func__, [&] {
+        element->input = callbacks ? *callbacks : WSUInputCallbacks{};
+        element->has_input = callbacks != nullptr;
+        // Touch pinches reach `magnified` through XAML manipulations.
+        element->host.ManipulationMode(callbacks && callbacks->magnified ? muxi::ManipulationModes::Scale
+                                                                         : muxi::ManipulationModes::System);
+        element_update_hit_testing(element);
+    });
+}
+
+extern "C" WSU_API void wsu_element_set_tracks_pointer(WSUElement handle, bool tracks)
+{
+    WSU_UI_THREAD();
+    auto element = from_handle<Element>(handle, __func__);
+    if (!element) return;
+    element->tracks_pointer = tracks;
+}
+
+extern "C" WSU_API void wsu_element_capture_pointer(WSUElement handle)
+{
+    WSU_UI_THREAD();
+    auto element = from_handle<Element>(handle, __func__);
+    if (!element) return;
+    Window *window = element_window(element);
+    if (!window || g_press.window != window || g_press.buttons == 0 || g_press.swallowed)
+    {
+        set_error(E_NOT_VALID_STATE, "wsu_element_capture_pointer: no pointer button is held in the element's window");
+        return;
+    }
+    hold(g_press.capturer, element);
+}
+
+extern "C" WSU_API void wsu_element_release_pointer(WSUElement handle)
+{
+    WSU_UI_THREAD();
+    auto element = from_handle<Element>(handle, __func__);
+    if (!element || g_press.capturer != element) return;
+    Window *window = g_press.window;
+    hold(g_press.capturer, nullptr);
+    update_hover(window);
+}
+
+extern "C" WSU_API void wsu_element_set_focusable(WSUElement handle, bool focusable)
+{
+    WSU_UI_THREAD();
+    auto element = from_handle<Element>(handle, __func__);
+    if (!element) return;
+    guarded_void(__func__, [&] {
+        element->focusable = focusable;
+        element->host.IsTabStop(focusable && element->enabled);
+        element->host.AllowFocusOnInteraction(focusable);
+        // The shim draws its own focus ring.
+        element->host.UseSystemFocusVisuals(false);
+        input_tree_changed();
+    });
+}
+
+extern "C" WSU_API bool wsu_element_focus(WSUElement handle)
+{
+    WSU_UI_THREAD();
+    auto element = from_handle<Element>(handle, __func__);
+    if (!element) return false;
+    return guarded(__func__, false, [&] {
+        if (!element_can_take_focus(element))
+        {
+            set_error(E_NOT_VALID_STATE,
+                      "wsu_element_focus: the element must be focusable, enabled, visible and in an open window");
+            return false;
+        }
+        // The element takes focus at once, whether or not the window is
+        // shown; WinUI's focus follows as soon as the window can take it.
+        Window *window = element_window(element);
+        move_focus(window, element);
+        if (window->focused == element) sync_xaml_focus(window);
+        return window->focused == element;
+    });
+}
+
+extern "C" WSU_API WSUElement wsu_window_focused_element(WSUWindow handle)
+{
+    WSU_UI_THREAD();
+    auto window = from_handle<Window>(handle, __func__);
+    if (!window || window->closed || !window->focused) return nullptr;
+    return to_handle<WSUElement>(window->focused);
+}
+
+// MARK: Testing
+
+/// Not part of the interface. Drives the bridge's pointer handling from a
+/// test, as WinUI's pointer events would, with WinUI's own hit testing, so
+/// that routing, hover, capture and cancelling can be checked without
+/// moving the user's pointer. `action`: 0 press, 1 move, 2 release, 3 the
+/// pointer leaves the window, 4 the system takes the pointer away.
+extern "C" __declspec(dllexport) WSUStatus wsu_testing_pointer(WSUWindow handle, int32_t action, WSUPoint point,
+                                                               uint32_t button)
+{
+    WSU_UI_THREAD();
+    static uint32_t held = 0;
+    auto window = from_handle<Window>(handle, __func__);
+    if (!window) return E_INVALIDARG;
+    if (window->closed)
+    {
+        held = 0;
+        return E_INVALIDARG;
+    }
+    return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        PointerInput input;
+        input.point = point;
+        input.modifiers = modifiers_now();
+        switch (action)
+        {
+        case 0:
+            input.button = button;
+            input.buttons = held;
+            held |= button;
+            pointer_down(window, input);
+            break;
+        case 1:
+            input.buttons = held;
+            pointer_moved(window, input);
+            break;
+        case 2:
+            held &= ~button;
+            input.button = button;
+            input.buttons = held;
+            pointer_up(window, input);
+            break;
+        case 3:
+            pointer_leaves(window);
+            break;
+        case 4:
+            if (g_press.window == window && g_press.buttons && !g_press.swallowed) cancel_press();
+            break;
+        default:
+            return E_INVALIDARG;
+        }
+        return 0;
+    });
+}

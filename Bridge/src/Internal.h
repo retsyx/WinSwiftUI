@@ -1,11 +1,13 @@
 // Internal.h: declarations shared by the bridge's source files.
 //
-// Layout of the sources:
+// Layout of the sources (build.ps1 compiles every .cpp in this folder):
 //   Core.cpp           handles, errors, threads, application, run loop, system services
 //   Window.cpp         windows
-//   Element.cpp        elements, accessibility, input events, verification
+//   Element.cpp        elements, accessibility, cursors, verification
+//   Input.cpp          pointer, key and focus dispatch, the same rules as the headless platform
 //   Text.cpp           fonts and text
 //   Graphics.cpp       paths, paints, shapes, shadows, images
+//   Clipboard.cpp      the clipboard
 //   Unimplemented.cpp  the rest of the interface, failing cleanly
 #pragma once
 
@@ -152,6 +154,8 @@ App &app();
 
 /// Runs `function` on the UI thread soon. Any thread.
 void post_to_ui(std::function<void()> function);
+/// Something reached the shim's world: will_wait is due once the loop is idle.
+void loop_activity();
 /// Seconds on a monotonic clock.
 double monotonic_seconds() noexcept;
 uint32_t modifiers_now() noexcept;
@@ -192,10 +196,21 @@ struct Window : Object
     void *key_preview_context = nullptr;
     WSUTheme theme = WSUThemeSystem;
     double last_scale = 0;
+
+    // Input state, kept by Input.cpp. Each element here holds a reference.
+    /// The element with keyboard focus, as the interface sees it; WinUI's
+    /// own focus follows it whenever the window can take focus.
+    Element *focused = nullptr;
+    /// Elements under the pointer that track it, innermost first.
+    std::vector<Element *> hovered;
+    WSUPoint pointer{};
+    bool has_pointer = false;
 };
 
 /// Window scale in pixels per point, from its monitor's DPI.
 double window_scale(Window const *window) noexcept;
+/// The window's visible frame in points, without the invisible resize border.
+WSURect window_visible_frame(Window const *window);
 /// Closes without consulting `should_close`.
 void window_close(Window *window);
 /// Applies the app theme to every open window.
@@ -282,15 +297,23 @@ struct Image : Object
 
     int32_t width = 0, height = 0;
     double scale = 1;
-    /// BGRA8, premultiplied, rows packed.
+    /// BGRA8, premultiplied, rows packed. Never changed after creation, so
+    /// any thread may read it.
     std::vector<uint8_t> pixels;
-    /// Symbols are templates: shown tinted.
-    bool is_template = false;
+    /// A template is shown as its coverage filled with the tint. Symbols are
+    /// templates from the start. Set from any thread.
+    std::atomic<bool> is_template{false};
+    /// UI thread only.
     muxm::Imaging::WriteableBitmap bitmap{nullptr};
 };
 
 muxm::ImageSource image_source(Image &image, WSUColor tint, bool nearest, int32_t target_width,
                                int32_t target_height);
+/// Makes sure COM can be used on a thread that is not the UI thread, for the
+/// "any thread" functions that use WIC.
+void ensure_com_for_any_thread();
+/// Pixels of an image drawn at another size, BGRA8 premultiplied.
+std::vector<uint8_t> image_pixels_at(Image &image, int32_t width, int32_t height);
 
 // MARK: Elements
 
@@ -301,6 +324,7 @@ struct PaintSpec
     std::vector<WSUGradientStop> stops;
     WSUPoint start{}, end{};
     double start_radius = 0, end_radius = 0;
+    double start_angle = 0, end_angle = 0;
     int32_t material_thickness = 0;
 };
 PaintSpec make_paint_spec(const WSUPaint *paint);
@@ -321,9 +345,8 @@ struct HostPanel : muxc::CanvasT<HostPanel, IElementHost>
     Element *__stdcall bridge_element() noexcept override { return element; }
     muxap::AutomationPeer OnCreateAutomationPeer();
     void set_cursor(WSUCursor cursor);
+    void set_cursor(HCURSOR cursor);
 };
-
-struct InputHandlers;
 
 struct Element : Object
 {
@@ -335,8 +358,12 @@ struct Element : Object
     winrt::com_ptr<HostPanel> impl;
     muxc::Canvas host{nullptr};
     /// The drawing object of a text, shape or image element; the host's
-    /// first child.
+    /// first child, after the background layer.
     mux::FrameworkElement content{nullptr};
+    /// Draws a background colour. A separate object, not the host's own
+    /// background, so that a colour does not make the element take pointer
+    /// input (the host's background is what XAML hit-tests).
+    muxc::Canvas background_layer{nullptr};
     /// A drop shadow: a sibling just below the host in the parent's
     /// children, following the element's frame, transform, opacity and
     /// visibility.
@@ -363,13 +390,16 @@ struct Element : Object
     bool focusable = false;
     bool tracks_pointer = false;
     WSUCursor cursor = WSUCursorArrow;
+    /// A cursor made from an image; owned by the element.
+    HCURSOR cursor_image = nullptr;
+    bool has_tooltip = false;
     Ref<Path> clip;
+    /// The clip as Direct2D geometry, made when hit testing first needs it.
+    winrt::com_ptr<ID2D1Geometry> clip_geometry;
 
     // Input.
     bool has_input = false;
     WSUInputCallbacks input{};
-    std::unique_ptr<InputHandlers> handlers;
-    bool pointer_inside = false;
 
     // Accessibility.
     struct Accessibility
@@ -379,6 +409,9 @@ struct Element : Object
         std::wstring label, value, hint, identifier;
         bool hidden = false;
         bool has_action = false;
+        WSUAccessibilityToggleState toggle_state = WSUAccessibilityToggleNone;
+        bool has_range = false;
+        double range_value = 0, range_minimum = 0, range_maximum = 0;
     } accessibility;
 
     // Text.
@@ -419,16 +452,48 @@ Element *make_root_element();
 void element_tear_down(Element *element);
 /// Re-lays out kind-specific content after the frame changed.
 void element_content_frame_changed(Element *element);
-/// Ensures the host takes pointer input over its frame when it must.
+/// Ensures the host takes pointer input over its frame exactly when the
+/// hit-testing rules say it should, and draws its background colour.
 void element_update_hit_testing(Element *element);
 void text_element_update(Element *element);
 void shape_element_update(Element *element);
 void image_element_update(Element *element);
 void element_update_shadow(Element *element);
+/// Whether the element and its ancestors are visible, and enabled.
+bool element_effectively_visible(Element const *element) noexcept;
+bool element_effectively_enabled(Element const *element) noexcept;
+/// The point, given in its window's content coordinates, in the element's.
+WSUPoint element_from_window(Element const *element, WSUPoint point) noexcept;
+/// Every element of the kind that shows images, for refreshing after an
+/// image becomes or stops being a template.
+void image_elements_refresh(Image *image);
+
+// MARK: Input (Input.cpp)
+
+/// Registers the window's pointer, key and focus handling on its root.
+void input_install(Window *window);
+/// Restores the input invariants after the tree or an element's state
+/// changed: a press whose element left its window or was hidden or disabled
+/// is cancelled; a focused element that can no longer hold focus loses it;
+/// hovered elements no longer in their window are forgotten.
+void input_tree_changed();
+/// The window was minimized, hidden or closed: its press is cancelled; when
+/// it closed, its focus is dropped too.
+void input_window_lost(Window *window, bool closed);
+/// A drag started from `source` (for the drag-and-drop slice): the press is
+/// cancelled, and the source hears `pointer_canceled` even if it neither
+/// handled the press nor captured the pointer.
+void input_drag_started(Element *source);
+/// The window was shown: WinUI's focus catches up with the interface's.
+void input_window_shown(Window *window);
+/// Drops the window's references to elements.
+void input_window_destroyed(Window *window);
+/// Whether the element has input callbacks, so that it takes pointer input.
+bool element_takes_pointer_input(Element const *element) noexcept;
+/// Whether `element` could hold focus in its window now.
+bool element_can_take_focus(Element const *element) noexcept;
 /// Delivers a key event to a window's preview hook; true when consumed.
 bool window_preview_key(Window *window, const WSUKeyEvent *event, bool is_down);
-void fill_key_event(WSUKeyEvent &event, uint32_t virtual_key, uint32_t scan_code, bool is_repeat,
-                    std::string &characters, std::string &unmodified);
 
 /// A brush for `paint` over a frame of size `bounds`. XAML maps a shape's
 /// absolute brush coordinates from its geometry's top-left corner, `origin`.
