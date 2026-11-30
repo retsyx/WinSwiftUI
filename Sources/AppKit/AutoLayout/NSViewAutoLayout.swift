@@ -79,6 +79,28 @@ extension NSView {
         return _NSLayoutEngine.fittingSize(of: self)
     }
 
+    /// Deactivates the constraints held by `oldSuperview` and its ancestors
+    /// that name this view or anything inside it, as AppKit does when a view
+    /// leaves its superview.
+    ///
+    /// `removeFromSuperview()` and moving a view to another superview do not
+    /// call this yet: they are outside the layout functions this work
+    /// package may change. Until they do, the engine deactivates such
+    /// constraints at the tree's next layout, which differs only for a view
+    /// put back before then.
+    func _deactivateConstraintsLeaving(_ oldSuperview: NSView) {
+        var ancestor: NSView? = oldSuperview
+        while let host = ancestor {
+            for constraint in host.constraints {
+                let names = [constraint.firstItem, constraint.secondItem].contains { item in
+                    _NSLayoutEngine.view(of: item)?.isDescendant(of: self) ?? false
+                }
+                if names { constraint.isActive = false }
+            }
+            ancestor = host._superview
+        }
+    }
+
     func _addLayoutGuide(_ guide: NSLayoutGuide) {
         guard guide._owningView !== self else { return }
         guide._owningView?._removeLayoutGuide(guide)

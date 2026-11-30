@@ -474,6 +474,26 @@ final class AutoLayoutTests: XCTestCase {
         }
     }
 
+    /// What `removeFromSuperview()` would call to deactivate at once.
+    func testDeactivatingTheConstraintsOfAViewThatLeaves() {
+        onMainActor {
+            let root = NSView(frame: rect(0, 0, 300, 100))
+            let box = placed(NSView(), in: root)
+            let inner = placed(ALSizedView(intrinsic: NSSize(width: 10, height: 10)), in: box)
+            let other = placed(ALSizedView(intrinsic: NSSize(width: 10, height: 10)), in: root)
+            let toInner = other.leadingAnchor.constraint(equalTo: inner.trailingAnchor)
+            let toBox = box.leadingAnchor.constraint(equalTo: root.leadingAnchor)
+            let unrelated = other.topAnchor.constraint(equalTo: root.topAnchor)
+            let insideBox = inner.leadingAnchor.constraint(equalTo: box.leadingAnchor)
+            NSLayoutConstraint.activate([toInner, toBox, unrelated, insideBox])
+            box._deactivateConstraintsLeaving(root)
+            XCTAssertFalse(toInner.isActive)
+            XCTAssertFalse(toBox.isActive)
+            XCTAssertTrue(unrelated.isActive)
+            XCTAssertTrue(insideBox.isActive)
+        }
+    }
+
     // MARK: Conflicts and ambiguity
 
     func testARequiredConflictBreaksOneConstraintWithADiagnostic() {
