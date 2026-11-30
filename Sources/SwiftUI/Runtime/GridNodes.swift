@@ -143,15 +143,22 @@ internal struct _GridEngine {
     /// for an offer.
     private static func share(_ available: CGFloat?, count: Int, _ length: (Int, CGFloat?) -> CGFloat) -> [CGFloat] {
         guard let available else { return (0..<count).map { length($0, nil) } }
-        let order = (0..<count)
-            .map { (index: $0, flexibility: length($0, .infinity) - length($0, 0)) }
-            .sorted { $0.flexibility < $1.flexibility || ($0.flexibility == $1.flexibility && $0.index < $1.index) }
+        var flexibility: [CGFloat] = []
+        for index in 0..<count {
+            let most: CGFloat = length(index, .infinity)
+            let least: CGFloat = length(index, 0)
+            flexibility.append(most - least)
+        }
+        // A stable sort: equally flexible lengths keep their order.
+        let order = (0..<count).sorted { (a: Int, b: Int) -> Bool in
+            flexibility[a] < flexibility[b] || (flexibility[a] == flexibility[b] && a < b)
+        }
         var lengths = Array(repeating: CGFloat(0), count: count)
         var remaining = available, unserved = count
-        for entry in order {
+        for index in order {
             let offer = max(0, remaining / CGFloat(unserved))
-            lengths[entry.index] = length(entry.index, offer)
-            remaining -= lengths[entry.index]
+            lengths[index] = length(index, offer)
+            remaining -= lengths[index]
             unserved -= 1
         }
         return lengths
@@ -171,7 +178,11 @@ internal struct _GridEngine {
             }
         }
         solution.widths = Self.share(proposal.width.map { $0 - totalHorizontalSpacing }, count: columns) { column, offer in
-            byColumn[column].reduce(0) { max($0, $1.sizeThatFits(ProposedViewSize(width: offer, height: nil)).width) }
+            var widest: CGFloat = 0
+            for subview in byColumn[column] {
+                widest = max(widest, subview.sizeThatFits(ProposedViewSize(width: offer, height: nil)).width)
+            }
+            return widest
         }
 
         // A cell across several columns widens them when it needs more than
@@ -183,9 +194,9 @@ internal struct _GridEngine {
         for row in structure.rows {
             for cell in row.cells where cell.span > 1 && !cell.unsized.contains(.horizontal) {
                 let range = cell.column..<(cell.column + cell.span)
-                let spanned = range.reduce(CGFloat(0)) { $0 + solution.widths[$1] } + horizontalSpacing * CGFloat(cell.span - 1)
-                let used = solution.widths.reduce(0, +) + totalHorizontalSpacing
-                let offer = proposal.width.map { spanned + max(0, $0 - used) }
+                let spanned: CGFloat = width(of: cell, in: solution)
+                let used: CGFloat = solution.widths.reduce(0, +) + totalHorizontalSpacing
+                let offer: CGFloat? = proposal.width.map { spanned + max(0, $0 - used) }
                 let needed = cell.subview.sizeThatFits(ProposedViewSize(width: offer, height: nil)).width
                 if needed > spanned {
                     let extra = (needed - spanned) / CGFloat(cell.span)
@@ -204,9 +215,12 @@ internal struct _GridEngine {
             let sized = row.cells.filter { !$0.unsized.contains(.vertical) }
             let considered = sized.isEmpty ? row.cells : sized
             let height = sized.isEmpty ? nil : offer
-            return considered.reduce(0) { result, cell in
-                max(result, cell.subview.sizeThatFits(ProposedViewSize(width: width(of: cell, in: solution), height: height)).height)
+            var tallest: CGFloat = 0
+            for cell in considered {
+                let proposal = ProposedViewSize(width: width(of: cell, in: solution), height: height)
+                tallest = max(tallest, cell.subview.sizeThatFits(proposal).height)
             }
+            return tallest
         }
 
         solution.size = CGSize(width: solution.widths.reduce(0, +) + totalHorizontalSpacing,
