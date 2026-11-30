@@ -104,11 +104,13 @@ RECT invisible_border(Window const *window)
         SUCCEEDED(DwmGetWindowAttribute(window->hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof visible)) &&
         visible.right > visible.left && visible.left >= outer.left && visible.right <= outer.right)
         return {visible.left - outer.left, visible.top - outer.top, outer.right - visible.right, outer.bottom - visible.bottom};
-    const LONG style = static_cast<LONG>(GetWindowLongPtrW(window->hwnd, GWL_STYLE));
-    if (!(style & WS_THICKFRAME) || (window->style & WSUWindowStyleBorderless)) return {0, 0, 0, 0};
-    // The sizing frame, less the one pixel of it that is drawn.
+    if (window->style & WSUWindowStyleBorderless) return {0, 0, 0, 0};
+    // The frame the window's style implies, less the one pixel of it that
+    // is drawn: the rest of the left, right and bottom edges is invisible.
+    const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(window->hwnd, GWL_STYLE));
+    const DWORD ex_style = static_cast<DWORD>(GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE));
     RECT frame{0, 0, 0, 0};
-    AdjustWindowRectExForDpi(&frame, WS_THICKFRAME, FALSE, 0, GetDpiForWindow(window->hwnd));
+    AdjustWindowRectExForDpi(&frame, style, FALSE, ex_style, GetDpiForWindow(window->hwnd));
     return {std::max(0L, -frame.left - 1), 0, std::max(0L, frame.right - 1), std::max(0L, frame.bottom - 1)};
 }
 

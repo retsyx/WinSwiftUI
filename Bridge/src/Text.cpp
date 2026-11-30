@@ -582,23 +582,17 @@ extern "C" WSU_API WSUStatus wsu_text_baselines(const char *text, const WSUTextR
         auto &block = measurer();
         apply_layout(block, spec, layout);
         block.Measure({static_cast<float>(available.width), std::numeric_limits<float>::infinity()});
-        auto size = block.DesiredSize();
-        block.Arrange({0, 0, size.Width, size.Height});
+        const double total = spaced_height(spec, layout, block.DesiredSize().Height);
         const double first = block.BaselineOffset() - layout.shift;
-        double last = first;
-        try
-        {
-            // The last line's offset from the first, from where their characters are.
-            auto start = block.ContentStart().GetCharacterRect(muxd::LogicalDirection::Forward);
-            auto end = block.ContentEnd().GetCharacterRect(muxd::LogicalDirection::Backward);
-            last = first + std::max(0.0f, end.Y - start.Y);
-        }
-        catch (...)
-        {
-            report_exception("wsu_text_baselines");
-            return E_FAIL;
-        }
-        *first_baseline = first;
+        // Lines stack at the text's line height (plus the spacing between
+        // them), so the last baseline is the first moved down by everything
+        // below the first line.
+        TextLayout one_line = layout;
+        one_line.single_line = true;
+        one_line.max_lines = 1;
+        one_line.trim = false;
+        const double line = measure(spec, one_line, infinity).height;
+        const double last = first + std::max(0.0, total - line);        *first_baseline = first;
         *last_baseline = last;
         return 0;
     });

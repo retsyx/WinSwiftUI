@@ -4,14 +4,16 @@
 // wsu_element_set_hit_testable), which are the headless platform's
 // (Sources/WSUPlatform/Headless/HeadlessWindow.swift). To keep them exact,
 // XAML routes nothing itself: each window's root host takes every pointer,
-// key and focus event, finds the target with WinUI's own hit test
-// (VisualTreeHelper.FindElementsInHostCoordinates), and the bridge delivers
-// to the target and up its ancestors, keeps hover, capture and the press,
-// and cancels a press whose element went away.
+// key and focus event; the bridge finds the target with the headless
+// platform's hit test over its own model (frames, transforms, clips and the
+// stated rules), delivers to the target and up its ancestors, keeps hover,
+// capture and the press, and cancels a press whose element went away.
 //
-// XAML hit-tests a host only when it has a background, so
-// element_update_hit_testing gives exactly the elements that take pointer
-// input a transparent one; background colours are drawn by a separate layer.
+// XAML's own hit testing still decides where WinUI shows cursors and
+// tooltips and what UI Automation finds at a point, so
+// element_update_hit_testing gives a transparent background to exactly the
+// hosts that should be hit; background colours are drawn by a separate
+// layer.
 #include "pch.h"
 #include "Internal.h"
 
@@ -83,7 +85,7 @@ bool in_window(Element const *element, Window const *window) noexcept
 
 bool deliverable(Element const *element) noexcept
 {
-    return element && element->has_input && element_effectively_enabled(element);
+    return element && element_takes_pointer_input(element) && element_effectively_enabled(element);
 }
 
 /// The element that handled the press, or the capturing one, left the
@@ -151,20 +153,67 @@ template <typename F> auto dispatching(F &&body)
 
 // MARK: Hit testing
 
-/// The element a pointer event at `point` (content coordinates) goes to:
-/// WinUI's own hit test, which finds the topmost element that takes input.
+bool clip_contains(Element *element, WSUPoint p)
+{
+    auto clip = element->clip.get();
+    if (!clip) return true;
+    switch (clip->simple)
+    {
+    case Path::Simple::Empty: return false;
+    case Path::Simple::Rect: {
+        auto const &r = clip->simple_rect;
+        return p.x >= r.x && p.y >= r.y && p.x < r.x + r.width && p.y < r.y + r.height;
+    }
+    default: {
+        if (!element->clip_geometry) element->clip_geometry = make_d2d_geometry(*clip, false);
+        BOOL inside = FALSE;
+        element->clip_geometry->FillContainsPoint({static_cast<float>(p.x), static_cast<float>(p.y)}, nullptr, &inside);
+        return inside != FALSE;
+    }
+    }
+}
+
+/// The headless platform's hit test: the deepest element of the subtree
+/// under a point (in the parent's coordinates) that takes pointer input,
+/// children topmost first. Hidden, disabled and non-hit-testable elements
+/// are skipped with their subtrees, as are points outside an element's
+/// clip. Children outside their parent's frame are still hit. Bounds are
+/// half-open.
+Element *hit_test_in(Element *element, WSUPoint point, WSUSize root_size)
+{
+    if (element->hidden || !element->hit_testable || !element->enabled) return nullptr;
+    WSUPoint local = point;
+    WSUSize size = root_size;
+    if (element->parent)
+    {
+        local = {point.x - element->frame.x, point.y - element->frame.y};
+        if (element->has_transform)
+        {
+            auto const &t = element->transform;
+            const double det = t.a * t.d - t.b * t.c;
+            if (det == 0) return nullptr;
+            const double x = local.x - t.tx, y = local.y - t.ty;
+            local = {(t.d * x - t.c * y) / det, (-t.b * x + t.a * y) / det};
+        }
+        size = {element->frame.width, element->frame.height};
+    }
+    if (!clip_contains(element, local)) return nullptr;
+    for (auto it = element->children.rbegin(); it != element->children.rend(); ++it)
+        if (Element *hit = hit_test_in(*it, local, size)) return hit;
+    const bool in_bounds = local.x >= 0 && local.y >= 0 && local.x < size.width && local.y < size.height;
+    return in_bounds && element_takes_pointer_input(element) ? element : nullptr;
+}
+
+/// The element a pointer event at `point` (content coordinates) goes to.
+/// The bridge's own model decides, by the same rules as the headless
+/// platform, so the answer does not wait for WinUI's layout.
 Element *hit_test(Window *window, WSUPoint point)
 {
     if (!window || window->closed || !window->root) return nullptr;
-    auto found = muxm::VisualTreeHelper::FindElementsInHostCoordinates(
-        wf::Point{static_cast<float>(point.x), static_cast<float>(point.y)}, window->root->host, false);
-    for (auto const &candidate : found)
-    {
-        if (auto element = element_for_xaml(candidate.try_as<mux::DependencyObject>())) return element;
-    }
-    return nullptr;
+    auto client = window->app_window.ClientSize();
+    const double scale = window_scale(window);
+    return hit_test_in(window->root, point, {client.Width / scale, client.Height / scale});
 }
-
 WSUPointerEvent make_event(Element const *element, PointerInput const &input)
 {
     WSUPointerEvent event{};
@@ -635,6 +684,17 @@ void on_manipulation(Window *window, muxi::ManipulationDeltaRoutedEventArgs cons
 
 // MARK: Shared with the other sources
 
+bool element_takes_pointer_input(Element const *element) noexcept
+{
+    if (!element->has_input) return false;
+    // As in the headless platform: an element whose callbacks are all NULL
+    // is transparent too.
+    auto const &i = element->input;
+    return i.pointer_down || i.pointer_up || i.pointer_moved || i.pointer_entered || i.pointer_exited ||
+           i.pointer_canceled || i.scrolled || i.magnified || i.key_down || i.key_up || i.modifiers_changed ||
+           i.focus_changed || i.accessibility_activated;
+}
+
 bool element_can_take_focus(Element const *element) noexcept
 {
     if (!element || !element->focusable || !element_effectively_enabled(element) || !element_effectively_visible(element))
@@ -907,7 +967,6 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_pointer(WSUWindow handle,
         return E_INVALIDARG;
     }
     return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
-        window->root->host.UpdateLayout();
         PointerInput input;
         input.point = point;
         input.modifiers = modifiers_now();

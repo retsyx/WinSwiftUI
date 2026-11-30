@@ -531,7 +531,11 @@ void element_update_hit_testing(Element *element)
         host.Background(muxm::SolidColorBrush(element->background.alpha > 0 ? to_color(element->background) : clear));
         return;
     }
-    host.Background(element->has_input ? muxm::SolidColorBrush(clear) : nullptr);
+    // An element with a cursor or a tooltip of its own is hit by WinUI too,
+    // so that WinUI shows them over it; routing is the bridge's (Input.cpp).
+    const bool hit = element_takes_pointer_input(element) || element->cursor != WSUCursorArrow ||
+                     element->cursor_image || element->has_tooltip;
+    host.Background(hit ? muxm::SolidColorBrush(clear) : nullptr);
     // A colour is drawn by a layer of its own that never takes input.
     if (element->background.alpha > 0)
     {
@@ -1010,6 +1014,7 @@ extern "C" WSU_API void wsu_element_set_clip(WSUElement handle, WSUPath path_han
         {
             element->clip = Ref<Path>();
         }
+        element->clip_geometry = nullptr;
         apply_clip(element);
         // A container's shadow takes the clip's shape.
         if (element->has_shadow) element_update_shadow(element);
@@ -1057,6 +1062,7 @@ extern "C" WSU_API void wsu_element_set_cursor(WSUElement handle, WSUCursor curs
         element->cursor = cursor;
         // A cursor image, while set, takes precedence.
         if (!element->cursor_image) element->impl->set_cursor(cursor);
+        element_update_hit_testing(element);
     });
 }
 
@@ -1090,6 +1096,7 @@ extern "C" WSU_API void wsu_element_set_cursor_image(WSUElement handle, WSUImage
             element->impl->set_cursor(element->cursor_image);
         }
         if (previous) DestroyCursor(previous);
+        element_update_hit_testing(element);
     });
 }
 
@@ -1099,8 +1106,10 @@ extern "C" WSU_API void wsu_element_set_tooltip(WSUElement handle, const char *t
     auto element = checked(handle, __func__);
     if (!element) return;
     guarded_void(__func__, [&] {
-        if (text && *text) muxc::ToolTipService::SetToolTip(element->host, box_value(hstring(widen(text))));
+        element->has_tooltip = text && *text;
+        if (element->has_tooltip) muxc::ToolTipService::SetToolTip(element->host, box_value(hstring(widen(text))));
         else muxc::ToolTipService::SetToolTip(element->host, nullptr);
+        element_update_hit_testing(element);
     });
 }
 

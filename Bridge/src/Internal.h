@@ -390,7 +390,10 @@ struct Element : Object
     WSUCursor cursor = WSUCursorArrow;
     /// A cursor made from an image; owned by the element.
     HCURSOR cursor_image = nullptr;
+    bool has_tooltip = false;
     Ref<Path> clip;
+    /// The clip as Direct2D geometry, made when hit testing first needs it.
+    winrt::com_ptr<ID2D1Geometry> clip_geometry;
 
     // Input.
     bool has_input = false;
@@ -479,6 +482,8 @@ void input_window_lost(Window *window, bool closed);
 void input_window_shown(Window *window);
 /// Drops the window's references to elements.
 void input_window_destroyed(Window *window);
+/// Whether the element has input callbacks, so that it takes pointer input.
+bool element_takes_pointer_input(Element const *element) noexcept;
 /// Whether `element` could hold focus in its window now.
 bool element_can_take_focus(Element const *element) noexcept;
 /// Delivers a key event to a window's preview hook; true when consumed.

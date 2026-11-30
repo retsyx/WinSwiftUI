@@ -1303,7 +1303,7 @@ Task scenario_accessibility()
     // A toggle's state through the Toggle pattern, and a slider's range
     // through a read-only RangeValue pattern.
     static int toggled = 0;
-    WSUElement toggle = container({20, 60, 40, 20}, {0.8f, 0.8f, 0.8f, 1});
+    WSUElement toggle = container({150, 20, 40, 15}, {0.8f, 0.8f, 0.8f, 1});
     WSUAccessibility toggle_info{};
     toggle_info.role = WSUAccessibilityRoleToggle;
     toggle_info.label = "Wrap lines";
@@ -1315,7 +1315,7 @@ Task scenario_accessibility()
     toggle_callbacks.accessibility_activated = [](void *) { toggled++; };
     wsu_element_set_input_callbacks(toggle, &toggle_callbacks);
     wsu_element_insert_child(root, toggle, -1);
-    WSUElement slider = container({70, 60, 60, 20}, {0.8f, 0.8f, 0.8f, 1});
+    WSUElement slider = container({150, 40, 40, 15}, {0.8f, 0.8f, 0.8f, 1});
     WSUAccessibility slider_info{};
     slider_info.role = WSUAccessibilityRoleSlider;
     slider_info.label = "Volume";
