@@ -157,7 +157,7 @@ Work package 3.9 brought the bridge to version 1 of the header. These are the qu
 91. **A secure field is a PasswordBox, which has less to offer.** It has no selection: `wsu_field_set_selection` is kept and reported back clamped, and after an edit the insertion point is taken to be the end of what changed. It has no read-only mode: when not editable, a change is undone at once. It has no alignment of its own: the bridge aligns its text host. It has no undo, so `wsu_field_insert` replaces the text. It never copies its text, as macOS does not.
 92. **`wsu_field_insert` sets TextBox's selected text,** which TextBox records in its undo history. Undo is checked by hand (Ctrl+Z after an insertion), since the tests post keys without modifiers.
 93. **`wsu_field_content_height`** measures the text in the field's font, wrapped at the width, as a text block measures it: one line for empty text, and one more for a trailing line break, as the editor shows. It does not include the field's padding or border.
-94. **Plain fields and text colours use lightweight styling** (TextBox's own resources for its background, border and text in each state), applied by applying the template again.
+94. **Plain fields and text colours use lightweight styling** (TextBox's own resources for its background, border and text in each state). Set after the control has loaded, they are read again through a change of the control's theme and back; applying the template again would not reach the style's setters, and loses the colour of text set afterwards.
 95. **`wsu_field_scroll_selection_to_visible`** scrolls an editor's own scroll viewer to the end of the selection. A single-line field and a secure field keep their insertion point in view themselves.
 
 ### Scroll elements

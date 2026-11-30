@@ -148,6 +148,29 @@ void post_key(HWND input, UINT key)
     PostMessageW(input, WM_KEYUP, key, up);
 }
 
+/// Pixels within `points` of the backdrop colour's opposite: what was drawn
+/// over a red backdrop in a region (in points).
+int ink(Pixels const &p, double x0, double y0, double x1, double y1)
+{
+    int count = 0;
+    for (double y = y0; y < y1; y += 0.5)
+        for (double x = x0; x < x1; x += 0.5)
+            if (!close_to(p.at(x, y), 255, 0, 0, 255, 60)) ++count;
+    return count;
+}
+
+int differing(Pixels const &a, Pixels const &b)
+{
+    int count = 0;
+    for (int y = 0; y < std::min(a.height, b.height); ++y)
+        for (int x = 0; x < std::min(a.width, b.width); ++x)
+        {
+            auto p = a.at_pixel(x, y), q = b.at_pixel(x, y);
+            if (p.r != q.r || p.g != q.g || p.b != q.b || p.a != q.a) ++count;
+        }
+    return count;
+}
+
 std::string read_text(WSUElement field)
 {
     std::string text;
@@ -271,6 +294,27 @@ Task scenario_controls()
     check(toggle_size.width > 40 && toggle_size.height > 20, "a toggle measures (%.1f x %.1f)", toggle_size.width,
           toggle_size.height);
 
+    // An image beside the title widens a button; prominence changes its look.
+    std::vector<uint8_t> square(16 * 16 * 4, 255);
+    WSUImage image = wsu_image_create_pixels(square.data(), 16, 16, 64, WSUPixelFormatBGRA8Premultiplied, 1);
+    wsu_control_set_size(button, WSUControlSizeRegular);
+    wsu_control_set_title(button, "OK");
+    const double text_only = wsu_control_measure(button, {INFINITY, INFINITY}).width;
+    wsu_control_set_image(button, image);
+    const double with_image = wsu_control_measure(button, {INFINITY, INFINITY}).width;
+    check(with_image >= text_only + 16, "an image beside the title widens the button (%.1f to %.1f)", text_only, with_image);
+    wsu_control_set_image(button, nullptr);
+    wsu_release(image);
+    co_await Delay{150};
+    auto standard = co_await Render{button, 100};
+    wsu_control_set_prominence(button, WSUControlProminenceProminent);
+    co_await Delay{250};
+    auto accent = co_await Render{button, 100};
+    auto s1 = standard.at(6, 16), s2 = accent.at(6, 16);
+    check(std::abs(s1.r - s2.r) + std::abs(s1.g - s2.g) + std::abs(s1.b - s2.b) > 60 && s2.b > s2.r,
+          "a prominent button is drawn in the accent colour (%s, then %s)", describe(s1).c_str(), describe(s2).c_str());
+    wsu_control_set_prominence(button, WSUControlProminenceStandard);
+
     // The wrong kind of element is refused.
     wsu_control_set_items(button, items, 3);
     check(std::strstr(wsu_last_error_message(), "wsu_control_set_items") != nullptr, "items on a button are refused: %s",
@@ -391,6 +435,59 @@ Task scenario_fields()
     check(location == 11 && length == 0, "and leaves the insertion point after it (%d+%d)", location, length);
     wsu_field_scroll_selection_to_visible(field);
     check(take().empty(), "changes made through the interface call no callbacks");
+
+    // Drawing, over a red backdrop: background, placeholder, colour, alignment.
+    WSUElement backdrop = make(root, WSUElementContainer, {10, 200, 200, 40});
+    wsu_element_set_background(backdrop, red);
+    WSUElement drawn = make(backdrop, WSUElementTextField, {0, 4, 200, 32});
+    co_await Delay{150};
+    auto framed = co_await Render{backdrop, 200};
+    check(!close_to(framed.at(100, 20), 255, 0, 0), "a field draws its own background (%s)", describe(framed.at(100, 20)).c_str());
+    wsu_field_set_plain(drawn, true);
+    co_await Delay{150};
+    auto bare = co_await Render{backdrop, 200};
+    check(close_to(bare.at(100, 20), 255, 0, 0) && ink(bare, 0, 4, 200, 36) == 0, "a plain field draws none (%d)",
+          ink(bare, 0, 4, 200, 36));
+    wsu_field_set_placeholder(drawn, "Name");
+    co_await Delay{150};
+    auto placeholder = co_await Render{backdrop, 200};
+    check(ink(placeholder, 0, 4, 200, 36) > 20, "the placeholder is drawn (%d)", ink(placeholder, 0, 4, 200, 36));
+    wsu_field_set_placeholder(drawn, nullptr);
+    WSUFontDescription description{};
+    description.size = 20;
+    description.weight = 700;
+    WSUFont font = wsu_font_create(&description);
+    wsu_field_set_font(drawn, font, {0, 0, 1, 1});
+    wsu_release(font);
+    wsu_field_set_text(drawn, "MM");
+    co_await Delay{150};
+    auto coloured = co_await Render{backdrop, 200};
+    int blue_ink = 0;
+    for (double y = 4; y < 36; y += 0.5)
+        for (double x = 0; x < 60; x += 0.5)
+            if (close_to(coloured.at(x, y), 0, 0, 255, 255, 40)) ++blue_ink;
+    check(blue_ink > 20, "the text is drawn in the field's colour (%d)", blue_ink);
+    check(ink(coloured, 100, 4, 200, 36) == 0, "leading: nothing in the right half (%d)", ink(coloured, 100, 4, 200, 36));
+    wsu_field_set_alignment(drawn, WSUTextAlignmentTrailing);
+    co_await Delay{150};
+    auto trailing = co_await Render{backdrop, 200};
+    check(ink(trailing, 0, 4, 100, 36) == 0 && ink(trailing, 100, 4, 200, 36) > 20, "trailing: the text moves right (%d, %d)",
+          ink(trailing, 0, 4, 100, 36), ink(trailing, 100, 4, 200, 36));
+    wsu_element_remove_from_parent(backdrop);
+
+    // Scrolling an editor's selection into view moves its text.
+    WSUElement tall = make(root, WSUElementTextEditor, {220, 200, 180, 60});
+    std::string lines;
+    for (int i = 1; i <= 20; ++i) lines += "line " + std::to_string(i) + "\n";
+    wsu_field_set_text(tall, lines.c_str());
+    co_await Delay{200};
+    auto unscrolled = co_await Render{tall, 180};
+    wsu_field_set_selection(tall, static_cast<int32_t>(lines.size()), 0);
+    wsu_field_scroll_selection_to_visible(tall);
+    co_await Delay{300};
+    auto scrolled = co_await Render{tall, 180};
+    check(differing(unscrolled, scrolled) > 50, "the editor shows its end (%d pixels changed)", differing(unscrolled, scrolled));
+    wsu_element_remove_from_parent(tall);
 
     // Typing, through the window's own input window.
     HWND input_window = input_site(L"WSU bridge fields test");
@@ -531,6 +628,7 @@ Task scenario_scroll()
     wsu_scroll_set_axes(scroll, false, true);
     check(wsu_scroll_offset(scroll).x == 0, "losing an axis limits the offset again");
     wsu_scroll_set_indicators_visible(scroll, false);
+    check(std::strstr(wsu_last_error_message(), "wsu_scroll") == nullptr, "axes and indicators are set without error");
     wsu_scroll_set_offset(scroll, {0, 120}, false);
     wsu_scroll_set_offset(scroll, {0, 160}, false);
     co_await Delay{150};

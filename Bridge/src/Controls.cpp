@@ -84,12 +84,6 @@ void release_captures(mux::UIElement const &element)
         if (auto child = muxm::VisualTreeHelper::GetChild(element, i).try_as<mux::UIElement>()) release_captures(child);
 }
 
-/// Resources are read when a template is applied: apply it again.
-void retemplate(muxc::Control const &control)
-{
-    control.Template(nullptr);
-    control.ClearValue(muxc::Control::TemplateProperty());
-}
 
 // MARK: Content
 
@@ -249,7 +243,7 @@ void apply_prominence(ControlState &s)
     default:
         break;
     }
-    retemplate(button);
+    reread_theme_resources(button);
 }
 
 // MARK: Making controls
@@ -456,6 +450,18 @@ void control_apply_size(ControlState &s)
     case WSUControlSizeLarge: control.Padding({16, 8, 16, 9}); break;
     default: control.ClearValue(muxc::Control::PaddingProperty()); break;
     }
+}
+
+void reread_theme_resources(muxc::Control const &control)
+{
+    // A change of theme makes a control look its theme resources up again
+    // (its style's and its template's). Applying the template again instead
+    // would not reach the style, and loses a text box's text colour.
+    const auto local = control.ReadLocalValue(mux::FrameworkElement::RequestedThemeProperty());
+    control.RequestedTheme(control.ActualTheme() == mux::ElementTheme::Dark ? mux::ElementTheme::Light
+                                                                             : mux::ElementTheme::Dark);
+    if (local == mux::DependencyProperty::UnsetValue()) control.ClearValue(mux::FrameworkElement::RequestedThemeProperty());
+    else control.SetValue(mux::FrameworkElement::RequestedThemeProperty(), local);
 }
 
 ControlState *control_of(WSUElement handle, const char *function, std::initializer_list<WSUElementKind> kinds)

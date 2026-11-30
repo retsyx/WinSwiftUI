@@ -167,11 +167,16 @@ void apply_resources(ControlState &s)
                          L"TextControlBackgroundDisabled", L"TextControlBorderBrush", L"TextControlBorderBrushPointerOver",
                          L"TextControlBorderBrushFocused", L"TextControlBorderBrushDisabled"})
             put(key, clear);
+        // The style's own setters were read before: these replace them.
         control.BorderThickness({0, 0, 0, 0});
+        control.Background(clear);
+        control.BorderBrush(clear);
     }
     else
     {
         control.ClearValue(muxc::Control::BorderThicknessProperty());
+        control.ClearValue(muxc::Control::BackgroundProperty());
+        control.ClearValue(muxc::Control::BorderBrushProperty());
     }
     if (s.has_text_color)
     {
@@ -184,8 +189,7 @@ void apply_resources(ControlState &s)
     {
         control.ClearValue(muxc::Control::ForegroundProperty());
     }
-    control.Template(nullptr);
-    control.ClearValue(muxc::Control::TemplateProperty());
+    reread_theme_resources(control);
 }
 
 void apply_font(ControlState &s)
