@@ -6,10 +6,12 @@ import Foundation
 ///   encodes them as an uncompressed PNG.
 /// - Made from encoded data, it keeps the data and reads the pixel size from
 ///   the header of a PNG, GIF, BMP or JPEG (other formats report a zero
-///   size). It has no pixels, and encoding it as its own type returns the
+///   size); its size in points is that divided by the scale it was made
+///   with. It has no pixels, and encoding it as its own type returns the
 ///   data it was made from.
 /// - Symbols, file icons and canvas snapshots are named placeholders of the
 ///   requested size, with no pixels and no encoding.
+/// - Symbols start as templates; every other image starts as not one.
 @MainActor
 public final class HeadlessImage: PlatformImage {
     public enum Source: Equatable, Sendable {
@@ -29,6 +31,7 @@ public final class HeadlessImage: PlatformImage {
     public let pixels: PlatformBitmap?
     /// The data an encoded image was made from.
     public let encodedData: Data?
+    public var isTemplate: Bool
 
     init(source: Source, size: CGSize, scale: Double = 1, pixels: PlatformBitmap? = nil, encodedData: Data? = nil) {
         self.source = source
@@ -36,6 +39,11 @@ public final class HeadlessImage: PlatformImage {
         self.scale = scale
         self.pixels = pixels
         self.encodedData = encodedData
+        if case .symbol = source {
+            isTemplate = true
+        } else {
+            isTemplate = false
+        }
     }
 
     public func encoded(as type: String, quality: Double) -> Data? {
@@ -53,13 +61,15 @@ public final class HeadlessImage: PlatformImage {
     /// A short description, for `describe()`.
     public var summary: String {
         let size = HeadlessGeometry.format(self.size)
+        let kind: String
         switch source {
-        case .pixels: return "pixels\(size)"
-        case .encoded(let type): return "encoded(\(type))\(size)"
-        case .symbol(let name, _): return "symbol(\(name))\(size)"
-        case .fileIcon(let path): return "file-icon(\(path))\(size)"
-        case .canvasSnapshot: return "snapshot\(size)"
+        case .pixels: kind = "pixels"
+        case .encoded(let type): kind = "encoded(\(type))"
+        case .symbol(let name, _): kind = "symbol(\(name))"
+        case .fileIcon(let path): kind = "file-icon(\(path))"
+        case .canvasSnapshot: kind = "snapshot"
         }
+        return kind + size + (isTemplate ? " template" : "")
     }
 }
 

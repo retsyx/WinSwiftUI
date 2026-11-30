@@ -146,6 +146,9 @@ public protocol PlatformElement: AnyObject {
     /// A disabled control is dimmed and takes no input.
     var isEnabled: Bool { get set }
     var cursor: PlatformCursor { get set }
+    /// A cursor drawn from an image, with `hotSpot` in the image's points
+    /// from its top left. Nil goes back to `cursor`.
+    func setCursorImage(_ image: (any PlatformImage)?, hotSpot: CGPoint)
     /// Hover text.
     var tooltip: String? { get set }
     var input: InputHandlers { get set }

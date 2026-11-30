@@ -346,6 +346,21 @@ public enum AccessibilityRole: Int32, Sendable {
     case none, button, text, image, group, list, listItem, header, toggle, slider, link
 }
 
+public enum AccessibilityToggleState: Int32, Sendable { case none, off, on, mixed }
+
+/// A number and its limits, for a slider.
+public struct AccessibilityRange: Equatable, Sendable {
+    public var value: Double
+    public var minimum: Double
+    public var maximum: Double
+
+    public init(value: Double, minimum: Double, maximum: Double) {
+        self.value = value
+        self.minimum = minimum
+        self.maximum = maximum
+    }
+}
+
 public struct PlatformAccessibility: Equatable, Sendable {
     public var role: AccessibilityRole
     public var label: String?
@@ -357,9 +372,14 @@ public struct PlatformAccessibility: Equatable, Sendable {
     public var isHidden: Bool
     /// The default action is available; invoking it calls `InputHandlers.accessibilityActivated`.
     public var hasAction: Bool
+    /// For role `toggle`: its state.
+    public var toggleState: AccessibilityToggleState
+    /// For role `slider`: the number and its limits, read-only to assistive technology.
+    public var range: AccessibilityRange?
 
     public init(role: AccessibilityRole = .none, label: String? = nil, value: String? = nil, hint: String? = nil,
-                identifier: String? = nil, isHidden: Bool = false, hasAction: Bool = false) {
+                identifier: String? = nil, isHidden: Bool = false, hasAction: Bool = false,
+                toggleState: AccessibilityToggleState = .none, range: AccessibilityRange? = nil) {
         self.role = role
         self.label = label
         self.value = value
@@ -367,6 +387,8 @@ public struct PlatformAccessibility: Equatable, Sendable {
         self.identifier = identifier
         self.isHidden = isHidden
         self.hasAction = hasAction
+        self.toggleState = toggleState
+        self.range = range
     }
 }
 
@@ -403,12 +425,15 @@ public struct PlatformBitmap: Equatable, Sendable {
     public var height: Int
     public var bytesPerRow: Int
     public var data: Data
+    /// Pixels per point.
+    public var scale: Double
 
-    public init(width: Int, height: Int, bytesPerRow: Int, data: Data) {
+    public init(width: Int, height: Int, bytesPerRow: Int, data: Data, scale: Double = 1) {
         self.width = width
         self.height = height
         self.bytesPerRow = bytesPerRow
         self.data = data
+        self.scale = scale
     }
 
     /// The colour of one pixel, as stored (premultiplied).

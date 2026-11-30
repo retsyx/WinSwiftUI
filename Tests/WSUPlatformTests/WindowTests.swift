@@ -387,6 +387,52 @@ final class MenuTests: XCTestCase {
             """)
     }
 
+    func testAModalPopUpIsAnsweredFromTheQueue() {
+        let f = Fixture()
+        let anchor = f.container(rect(10, 10, 50, 50))
+        let sub = f.menu("Sub", [MenuItem(title: "Deep", tag: 9)])
+        let menu = f.menu("Context", [MenuItem(title: "Copy", tag: 1), MenuItem(title: "Off", tag: 2, isEnabled: false),
+                                      MenuItem(title: "More", tag: 3, submenu: sub)])
+        f.logMenu(menu)
+        f.logMenu(sub)
+        f.platform.queueMenuResponse(.choose(tag: 1))
+        f.platform.queueMenuResponse(.dismiss)
+        f.platform.queueMenuResponse(.choose(tag: 2))
+        f.platform.queueMenuResponse(.choose(tag: 9))
+
+        XCTAssertTrue(menu.popUpModal(at: point(3, 4), in: anchor))
+        XCTAssertEqual(f.log.entries, ["Context.open", "Context.chosen(1)", "Context.closed"])
+        XCTAssertTrue(menu.lastPopUpWasModal)
+        XCTAssertEqual(menu.popUpLocation, point(3, 4))
+        XCTAssertTrue(menu.popUpElement === anchor)
+
+        f.log.clear()
+        XCTAssertFalse(menu.popUpModal(at: point(3, 4), in: anchor))
+        XCTAssertEqual(f.log.entries, ["Context.open", "Context.closed"], "dismissed")
+
+        f.log.clear()
+        XCTAssertFalse(menu.popUpModal(at: point(3, 4), in: anchor))
+        XCTAssertEqual(f.log.entries, ["Context.open", "Context.closed"], "a disabled item is not chosen")
+        XCTAssertFalse(menu.isOpen, "the call returns once the menu has closed")
+
+        f.log.clear()
+        XCTAssertTrue(menu.popUpModal(at: point(3, 4), in: anchor))
+        XCTAssertEqual(f.log.entries, ["Context.open", "Sub.open", "Sub.chosen(9)", "Sub.closed", "Context.closed"])
+    }
+
+    func testAModalPopUpChoosesAfterWillOpenRefreshesTheItems() {
+        let f = Fixture()
+        let menu = f.menu("Context", [MenuItem(title: "Paste", tag: 1, isEnabled: false)])
+        var chosen: [UInt64] = []
+        menu.chosen = { chosen.append($0) }
+        menu.willOpen = { menu.updateItem(tag: 1, to: MenuItem(title: "Paste", tag: 1)) }
+        f.platform.queueMenuResponse(.choose(tag: 1))
+        XCTAssertTrue(menu.popUpModal(at: .zero, in: f.root))
+        XCTAssertEqual(chosen, [1])
+        menu.popUp(at: .zero, in: f.root)
+        XCTAssertFalse(menu.lastPopUpWasModal)
+    }
+
     func testPopUpOpensTheMenuAndRecordsWhere() {
         let f = Fixture()
         let anchor = f.container(rect(10, 10, 50, 50))

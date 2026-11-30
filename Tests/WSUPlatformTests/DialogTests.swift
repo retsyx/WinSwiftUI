@@ -246,6 +246,39 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(HeadlessImageCoding.crc32(Array("123456789".utf8)), 0xCBF4_3926)
     }
 
+    func testEncodedImagesTakeAScale() {
+        let platform = HeadlessPlatform()
+        let pixels = platform.makeImage(pixels: Data(repeating: 255, count: 4 * 2 * 4), width: 4, height: 2,
+                                        bytesPerRow: 16, format: .bgra8Premultiplied, scale: 2)!
+        XCTAssertEqual(pixels.size, CGSize(width: 2, height: 1))
+        XCTAssertEqual(pixels.pixels?.scale, 2)
+        let png = pixels.encoded(as: "public.png", quality: 1)!
+        let atTwo = platform.makeImage(encoded: png, scale: 2) as! HeadlessImage
+        XCTAssertEqual(atTwo.size, CGSize(width: 2, height: 1), "4 x 2 pixels at 2 pixels per point")
+        XCTAssertEqual(atTwo.scale, 2)
+        XCTAssertEqual(platform.makeImage(encoded: png, scale: 0.5)?.size, CGSize(width: 8, height: 4))
+        XCTAssertNil(platform.makeImage(encoded: png, scale: 0))
+        let services: any PlatformServices = platform
+        XCTAssertEqual(services.makeImage(encoded: png)?.size, CGSize(width: 4, height: 2),
+                       "without a scale, one pixel per point")
+    }
+
+    func testSymbolsAreTemplatesFromTheStart() {
+        let platform = HeadlessPlatform()
+        let symbol = platform.makeSymbolImage(named: "Add", pointSize: 16, weight: 400)!
+        let icon = platform.makeFileIcon(forPath: "C:\\a.txt", pointSize: 16)!
+        let pixels = platform.makeImage(pixels: Data(count: 4), width: 1, height: 1, bytesPerRow: 4,
+                                        format: .bgra8Premultiplied, scale: 1)!
+        let snapshot = (platform.makeCanvas() as! HeadlessCanvasElement).snapshot(scale: 1)!
+        XCTAssertTrue(symbol.isTemplate)
+        XCTAssertEqual([icon, pixels, snapshot].map { $0.isTemplate }, [false, false, false])
+        pixels.isTemplate = true
+        symbol.isTemplate = false
+        XCTAssertTrue(pixels.isTemplate)
+        XCTAssertFalse(symbol.isTemplate)
+        XCTAssertEqual((pixels as! HeadlessImage).summary, "pixels(1, 1) template")
+    }
+
     func testSymbolsAndFileIconsArePlaceholdersOfTheRequestedSize() {
         let platform = HeadlessPlatform()
         let symbol = platform.makeSymbolImage(named: "U+E8A5", pointSize: 20, weight: 600) as! HeadlessImage
@@ -339,6 +372,14 @@ final class ServicesTests: XCTestCase {
         XCTAssertTrue(platform.isTerminated)
         XCTAssertEqual(log.entries, ["launched", "willWait", "open(a.lad)", "appearance", "shouldTerminate",
                                      "shouldTerminate", "willTerminate"])
+    }
+
+    func testTheSingleInstanceKeyIsRecorded() {
+        XCTAssertNil(ApplicationOptions(displayName: "LAD").singleInstanceKey)
+        let platform = HeadlessPlatform()
+        platform.launch(ApplicationOptions(displayName: "LAD", singleInstanceKey: "com.example.lad"),
+                        delegate: AppDelegateRecorder(log: EventLog()))
+        XCTAssertEqual(platform.options?.singleInstanceKey, "com.example.lad")
     }
 
     func testAForcedTerminationDoesNotAsk() {

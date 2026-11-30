@@ -95,6 +95,17 @@ struct HeadlessTextLayout {
         return CGSize(width: width, height: height)
     }
 
+    /// From the top of the laid-out text down to the first and last lines'
+    /// baselines: each line's baseline is 3/4 of its height below its top
+    /// (its largest font's ascent), and lines are stacked with `lineSpacing`
+    /// between them. No lines give (0, 0).
+    func baselines(_ runs: [TextRun], options: TextLayoutOptions, proposed: CGSize) -> (first: Double, last: Double) {
+        let lines = lines(runs, options: options, width: Double(proposed.width))
+        guard let firstLine = lines.first, let lastLine = lines.last else { return (0, 0) }
+        let lastTop = lines.dropLast().reduce(0) { $0 + $1.height } + options.lineSpacing * Double(lines.count - 1)
+        return (firstLine.height * 0.75, lastTop + lastLine.height * 0.75)
+    }
+
     /// Metrics as fractions of the line height (`lineHeightFactor × size`):
     /// ascent 3/4, descent 1/4, no leading, cap height 1/2, x-height 3/8.
     func metrics(for font: FontDescription) -> FontMetrics {
