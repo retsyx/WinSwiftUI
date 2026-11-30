@@ -1,0 +1,22 @@
+# SwiftPM
+.build/
+.build-*/
+.swiftpm/
+Package.resolved.orig
+
+# Generated sources (lowered copies of target apps)
+Generated/
+
+# Native bridge build output
+/Bridge/build/
+/out/
+
+# Editor and OS
+.vs/
+.vscode/
+*.user
+Thumbs.db
+.DS_Store
+
+# Checkpoint loop
+.checkpoint.lock
