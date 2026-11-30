@@ -3,7 +3,7 @@
 # member, crashed, or timed out.
 #
 #   .\Scripts\run-lad-tests.ps1 [-Jobs <n>] [-TimeoutSeconds <n>] [-Filter <regex>]
-#                               [-ScratchPath <dir>] [-OutputPath <dir>]
+#                               [-ScratchPath <dir>] [-OutputPath <dir>] [-UpstreamRoot <dir>]
 #
 # Build the tests first with Scripts\test-lad.ps1. Results go to
 # Apps\LAD\test-results (ignored by git): results.jsonl with one record per
@@ -42,7 +42,10 @@ param(
     # Run only the tests whose name ("LADTests.Class/testName") matches.
     [string]$Filter,
     [string]$ExclusionsPath,
-    [string]$OutputPath
+    [string]$OutputPath,
+    # LAD's checkout: the folder holding Engine, Sources and Tests. Defaults to
+    # the one the lowered tests were made from.
+    [string]$UpstreamRoot
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -55,6 +58,13 @@ $product = Join-Path $binDir 'LADPackageTests.xctest'
 if (-not (Test-Path $product)) { throw "Test product not found at $product; run Scripts\test-lad.ps1 first" }
 if (-not $ExclusionsPath) { $ExclusionsPath = Join-Path $adapter 'test-exclusions.txt' }
 if (-not $OutputPath) { $OutputPath = Join-Path $adapter 'test-results' }
+if (-not $UpstreamRoot) {
+    # Every lowered file starts by naming its original: <root>/Tests/LADTests/<file>.
+    $lowered = Get-ChildItem (Join-Path $adapter 'Generated\LADTests') -Filter '*Tests.swift' | Select-Object -First 1
+    $origin = [regex]::Match((Get-Content -LiteralPath $lowered.FullName -TotalCount 4 | Out-String), '#sourceLocation\(file: "([^"]+)"')
+    $UpstreamRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $origin.Groups[1].Value))
+}
+if (-not (Test-Path (Join-Path $UpstreamRoot 'Engine\agent-tools.json'))) { throw "LAD's checkout not found at $UpstreamRoot" }
 
 # XCTest and Testing are not beside the Swift runtime; `swift test` adds them
 # to the path, and so must anything else that starts the test product.
@@ -156,8 +166,19 @@ $before = Get-WatchedEntries
 # ---------------------------------------------------------------------------
 # Running.
 
-$runRoot = Join-Path ([IO.Path]::GetTempPath()) ("wsu-lad-tests-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+# Short names: LAD's design packages hold files named by a 64-digit hash two
+# folders down, and Foundation's atomic write fails past 260 characters.
+$runRoot = Join-Path ([IO.Path]::GetTempPath()) ("wl-" + [Guid]::NewGuid().ToString('N').Substring(0, 4))
 New-Item -ItemType Directory -Force $runRoot | Out-Null
+
+# LAD reads its engine scripts and tool catalogue from <root>\Engine, where the
+# root is the working directory unless LAD_ROOT names another. Under
+# `swift test` the working directory is LAD's checkout. Here it is the test's
+# sandbox, so the tests get a copy of Engine and LAD_ROOT pointing at it;
+# nothing a test writes beside it can then land in the checkout.
+$ladRoot = Join-Path $runRoot 'root'
+New-Item -ItemType Directory -Force $ladRoot | Out-Null
+Copy-Item -LiteralPath (Join-Path $UpstreamRoot 'Engine') -Destination (Join-Path $ladRoot 'Engine') -Recurse
 if (Test-Path $OutputPath) { Remove-Item -Recurse -Force $OutputPath }
 $rawDir = Join-Path $OutputPath 'output'
 New-Item -ItemType Directory -Force $rawDir | Out-Null
@@ -172,8 +193,8 @@ for ($index = 0; $index -lt $Jobs; $index++) {
 }
 
 function Start-Test($worker, [string]$name, [int]$number) {
-    $box = Join-Path $runRoot ("t$number")
-    foreach ($sub in '', 'tmp', 'AppData\Local', 'AppData\Roaming', 'Documents', 'Desktop', 'Downloads') {
+    $box = Join-Path $runRoot "$number"
+    foreach ($sub in '', 't', 'AppData\Local', 'AppData\Roaming', 'Documents', 'Desktop', 'Downloads') {
         New-Item -ItemType Directory -Force (Join-Path $box $sub) | Out-Null
     }
     $outFile = Join-Path $rawDir (($name -replace '[\\/:]', '.') + '.txt')
@@ -184,8 +205,8 @@ function Start-Test($worker, [string]$name, [int]$number) {
     $psi.CreateNoWindow = $true
     $psi.WorkingDirectory = $box
     $environment = @{
-        Path = $childPath; TEMP = (Join-Path $box 'tmp'); TMP = (Join-Path $box 'tmp'); TMPDIR = (Join-Path $box 'tmp')
-        USERPROFILE = $box; HOME = $box; CFFIXED_USER_HOME = $box
+        Path = $childPath; TEMP = (Join-Path $box 't'); TMP = (Join-Path $box 't'); TMPDIR = (Join-Path $box 't')
+        USERPROFILE = $box; HOME = $box; CFFIXED_USER_HOME = $box; LAD_ROOT = $ladRoot
         APPDATA = (Join-Path $box 'AppData\Roaming'); LOCALAPPDATA = (Join-Path $box 'AppData\Local')
     }
     foreach ($key in $environment.Keys) { $psi.EnvironmentVariables[$key] = $environment[$key] }

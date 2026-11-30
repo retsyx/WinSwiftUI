@@ -87,9 +87,12 @@ function Get-AppCaller([string]$test) {
 # One spelling for messages that differ only in a sandbox path, an
 # identifier or an address.
 function Get-MessageKey([string]$message) {
-    $key = $message -replace '[A-Za-z]:[\\/][^"'']*?wsu-lad-tests-\w+[\\/]t\d+', '<sandbox>'
+    $key = $message -replace '(?:file:///)?[A-Za-z]:[\\/][^"'']*?[\\/]wl-\w{4}[\\/]\d+', '<sandbox>'
     $key = $key -replace '[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}', '<uuid>'
+    $key = $key -replace '\b[0-9a-f]{64}\b', '<hash>'
     $key = $key -replace '0x[0-9A-Fa-f]{6,}', '<address>'
+    # The entries of an error's userInfo come out in any order.
+    $key = $key -replace 'UserInfo=\{.*$', 'UserInfo={...}'
     return $key
 }
 
