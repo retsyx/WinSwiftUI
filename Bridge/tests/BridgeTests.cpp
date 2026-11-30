@@ -10,272 +10,12 @@
 //   BridgeTests.exe --thread-violation
 //       calls a UI-thread function from another thread; a Debug bridge must
 //       end the process with a fail-fast (0xC0000409)
-#include <windows.h>
+#include "TestSupport.h"
+
 #include <psapi.h>
 #include <UIAutomation.h>
 
-#include <atomic>
-#include <cmath>
-#include <coroutine>
-#include <cstdarg>
-#include <cstdio>
-#include <cstring>
-#include <functional>
-#include <string>
-#include <thread>
-#include <vector>
-
-#include "WSUBridge.h"
-
-int g_appearance_changes = 0;
-
 namespace {
-
-// MARK: Checks
-
-int g_failures = 0;
-int g_checks = 0;
-std::string g_scenario;
-
-void log(const char *format, ...)
-{
-    va_list arguments;
-    va_start(arguments, format);
-    std::vfprintf(stdout, format, arguments);
-    va_end(arguments);
-    std::fflush(stdout);
-}
-
-bool check(bool condition, const char *format, ...)
-{
-    ++g_checks;
-    char message[1024];
-    va_list arguments;
-    va_start(arguments, format);
-    std::vsnprintf(message, sizeof message, format, arguments);
-    va_end(arguments);
-    if (!condition)
-    {
-        ++g_failures;
-        log("  FAIL [%s] %s\n", g_scenario.c_str(), message);
-    }
-    else
-    {
-        log("  ok   %s\n", message);
-    }
-    return condition;
-}
-
-// MARK: Coroutines
-
-struct Task
-{
-    struct promise_type
-    {
-        std::coroutine_handle<> continuation;
-        Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
-        std::suspend_always initial_suspend() noexcept { return {}; }
-        struct Final
-        {
-            bool await_ready() noexcept { return false; }
-            std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_type> handle) noexcept
-            {
-                auto next = handle.promise().continuation;
-                return next ? next : std::noop_coroutine();
-            }
-            void await_resume() noexcept {}
-        };
-        Final final_suspend() noexcept { return {}; }
-        void return_void() {}
-        void unhandled_exception() { std::terminate(); }
-    };
-    std::coroutine_handle<promise_type> handle;
-    explicit Task(std::coroutine_handle<promise_type> h) : handle(h) {}
-    Task(Task &&other) noexcept : handle(other.handle) { other.handle = {}; }
-    ~Task()
-    {
-        if (handle) handle.destroy();
-    }
-    bool await_ready() { return false; }
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<> awaiting)
-    {
-        handle.promise().continuation = awaiting;
-        return handle;
-    }
-    void await_resume() {}
-    void start() { handle.resume(); }
-};
-
-void resume_from_post(void *context)
-{
-    std::coroutine_handle<>::from_address(context).resume();
-}
-
-/// Resumes after the UI loop has had a turn.
-struct NextTurn
-{
-    bool await_ready() { return false; }
-    void await_suspend(std::coroutine_handle<> handle) { wsu_post(resume_from_post, handle.address()); }
-    void await_resume() {}
-};
-
-/// Resumes on the UI thread after `milliseconds`.
-struct Delay
-{
-    int milliseconds;
-    bool await_ready() { return false; }
-    void await_suspend(std::coroutine_handle<> handle)
-    {
-        std::thread([handle, ms = milliseconds] {
-            Sleep(static_cast<DWORD>(ms));
-            wsu_post(resume_from_post, handle.address());
-        }).detach();
-    }
-    void await_resume() {}
-};
-
-struct Pixels
-{
-    std::vector<uint8_t> data;
-    int width = 0, height = 0, stride = 0;
-    bool ok = false;
-    /// Pixels per point, from the element's width in points.
-    double scale = 1;
-
-    struct Color
-    {
-        int b, g, r, a;
-    };
-    Color at_pixel(int x, int y) const
-    {
-        if (!ok || x < 0 || y < 0 || x >= width || y >= height) return {-1, -1, -1, -1};
-        const uint8_t *p = data.data() + static_cast<size_t>(y) * stride + static_cast<size_t>(x) * 4;
-        return {p[0], p[1], p[2], p[3]};
-    }
-    /// The pixel under a point given in the element's coordinates.
-    Color at(double x, double y) const
-    {
-        return at_pixel(static_cast<int>(std::floor(x * scale)), static_cast<int>(std::floor(y * scale)));
-    }
-};
-
-std::string describe(Pixels::Color c)
-{
-    char text[64];
-    std::snprintf(text, sizeof text, "rgba(%d,%d,%d,%d)", c.r, c.g, c.b, c.a);
-    return text;
-}
-
-/// With WSU_TEST_DUMP set to a directory, every render is saved there as a
-/// numbered BMP, for looking at failures.
-void dump(Pixels const &p)
-{
-    static int counter = 0;
-    char directory[MAX_PATH];
-    if (!GetEnvironmentVariableA("WSU_TEST_DUMP", directory, MAX_PATH)) return;
-    char path[MAX_PATH + 64];
-    std::snprintf(path, sizeof path, "%s\\%03d-%s.bmp", directory, counter++, g_scenario.c_str());
-    FILE *file = std::fopen(path, "wb");
-    if (!file) return;
-    BITMAPFILEHEADER header{};
-    BITMAPINFOHEADER info{};
-    info.biSize = sizeof info;
-    info.biWidth = p.width;
-    info.biHeight = -p.height;
-    info.biPlanes = 1;
-    info.biBitCount = 32;
-    header.bfType = 0x4D42;
-    header.bfOffBits = sizeof header + sizeof info;
-    header.bfSize = header.bfOffBits + static_cast<DWORD>(p.width) * p.height * 4;
-    std::fwrite(&header, sizeof header, 1, file);
-    std::fwrite(&info, sizeof info, 1, file);
-    for (int y = 0; y < p.height; ++y) std::fwrite(p.data.data() + static_cast<size_t>(y) * p.stride, 4, p.width, file);
-    std::fclose(file);
-}
-
-bool close_to(Pixels::Color c, int r, int g, int b, int a = 255, int tolerance = 6)
-{
-    return std::abs(c.r - r) <= tolerance && std::abs(c.g - g) <= tolerance && std::abs(c.b - b) <= tolerance &&
-           std::abs(c.a - a) <= tolerance;
-}
-
-struct Render
-{
-    WSUElement element;
-    double width_points;
-    Pixels result;
-    std::coroutine_handle<> handle;
-
-    bool await_ready() { return false; }
-    void await_suspend(std::coroutine_handle<> h)
-    {
-        handle = h;
-        wsu_element_render(element, &Render::receive, this);
-    }
-    Pixels await_resume() { return std::move(result); }
-
-    static void receive(void *context, const uint8_t *pixels, int32_t width, int32_t height, int32_t stride)
-    {
-        auto self = static_cast<Render *>(context);
-        if (pixels)
-        {
-            self->result.ok = true;
-            self->result.width = width;
-            self->result.height = height;
-            self->result.stride = stride;
-            self->result.data.assign(pixels, pixels + static_cast<size_t>(stride) * height);
-            self->result.scale = self->width_points > 0 ? width / self->width_points : 1;
-            dump(self->result);
-        }
-        else
-        {
-            log("  render failed: %s\n", wsu_last_error_message());
-        }
-        self->handle.resume();
-    }
-};
-
-// MARK: Helpers
-
-constexpr WSUColor red{1, 0, 0, 1}, green{0, 1, 0, 1}, blue{0, 0, 1, 1}, white{1, 1, 1, 1}, black{0, 0, 0, 1};
-
-/// A hidden window that hosts elements for rendering. Never shown.
-WSUWindow g_stage = nullptr;
-
-WSUElement container(WSURect frame, WSUColor background)
-{
-    WSUElement element = wsu_element_create(WSUElementContainer);
-    wsu_element_set_frame(element, frame);
-    wsu_element_set_background(element, background);
-    return element;
-}
-
-/// Adds `element` to the stage's root, taking over the caller's reference.
-void stage_add(WSUElement element)
-{
-    wsu_element_insert_child(wsu_window_root(g_stage), element, -1);
-    wsu_release(element);
-}
-
-void stage_clear(WSUElement element)
-{
-    wsu_element_remove_from_parent(element);
-}
-
-WSUPath rect_path(WSURect rect)
-{
-    WSUPath path = wsu_path_create();
-    wsu_path_add_rect(path, rect);
-    return path;
-}
-
-WSUPaint solid(WSUColor color)
-{
-    WSUPaint paint{};
-    paint.kind = WSUPaintColor;
-    paint.color = color;
-    return paint;
-}
 
 // MARK: Scenarios
 
@@ -823,7 +563,7 @@ Task scenario_images()
         },
         &png);
     check(status == 0 && png.size() > 8 && png[1] == 'P', "PNG encoding (%zu bytes)", png.size());
-    WSUImage decoded = wsu_image_create_encoded(png.data(), png.size());
+    WSUImage decoded = wsu_image_create_encoded(png.data(), png.size(), 2);
     std::vector<uint8_t> read_decoded;
     if (decoded)
     {
@@ -837,7 +577,7 @@ Task scenario_images()
     bool same = read_decoded.size() == source.size();
     for (size_t i = 0; same && i < source.size(); ++i) same = std::abs(read_decoded[i] - source[i]) <= 1;
     check(decoded && same, "PNG round trip gives the same pixels");
-    WSUImage bad = wsu_image_create_encoded(reinterpret_cast<const uint8_t *>("not an image"), 12);
+    WSUImage bad = wsu_image_create_encoded(reinterpret_cast<const uint8_t *>("not an image"), 12, 1);
     check(bad == nullptr && std::strlen(wsu_last_error_message()) > 0, "undecodable data gives NULL: %s", wsu_last_error_message());
 
     // Pixels in, render, same pixels out.
@@ -1750,12 +1490,6 @@ Task scenario_errors()
             log("  FAIL %s: failed=%d message=%s\n", name, failed, wsu_last_error_message());
         }
     };
-    uint8_t byte = 0;
-    WSUDataItem item{"public.utf8-plain-text", &byte, 1};
-    expect("wsu_clipboard_set", wsu_clipboard_set(&item, 1) != 0);
-    expect("wsu_clipboard_change_count", wsu_clipboard_change_count() == 0);
-    expect("wsu_clipboard_has_type", !wsu_clipboard_has_type("public.png"));
-    expect("wsu_clipboard_read", wsu_clipboard_read("public.png", [](void *, const uint8_t *, size_t) {}, nullptr) != 0);
     expect("wsu_image_create_file_icon", wsu_image_create_file_icon("C:\\Windows", 16) == nullptr);
     wsu_canvas_begin(nullptr, {1, 1}); expect("wsu_canvas_begin", true);
     wsu_canvas_end(nullptr); expect("wsu_canvas_end", true);
@@ -1806,6 +1540,7 @@ Task scenario_errors()
     wsu_menu_set_items(nullptr, nullptr, 0); expect("wsu_menu_set_items", true);
     wsu_menu_update_item(nullptr, 0, nullptr); expect("wsu_menu_update_item", true);
     wsu_menu_popup(nullptr, nullptr, {}); expect("wsu_menu_popup", true);
+    expect("wsu_menu_popup_modal", !wsu_menu_popup_modal(nullptr, nullptr, {}));
     wsu_element_set_context_menu(nullptr, nullptr); expect("wsu_element_set_context_menu", true);
     wsu_button_set_menu(nullptr, nullptr); expect("wsu_button_set_menu", true);
     expect("wsu_popover_show", wsu_popover_show(nullptr, {}, nullptr, {}, WSUEdgeTop, nullptr, nullptr) != 0);
