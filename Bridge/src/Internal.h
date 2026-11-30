@@ -179,6 +179,8 @@ struct Window : Object
     uint32_t style = 0;
     std::wstring title;
     bool document_edited = false;
+    /// Closing by the bridge's own request, which skips `should_close`.
+    bool closing = false;
     bool closed = false;
     bool active = false;
     bool minimized = false;
@@ -194,6 +196,8 @@ struct Window : Object
 
 /// Window scale in pixels per point, from its monitor's DPI.
 double window_scale(Window const *window) noexcept;
+/// Closes without consulting `should_close`.
+void window_close(Window *window);
 /// Applies the app theme to every open window.
 void windows_apply_theme(WSUTheme theme);
 

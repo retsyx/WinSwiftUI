@@ -358,10 +358,7 @@ void application_terminate(bool force)
     // Close what is still open, then end the loop; wsu_application_run exits
     // the process once Application::Start returns.
     auto windows = app().windows;
-    for (auto window : windows)
-    {
-        if (!window->closed && window->xaml) window->xaml.Close();
-    }
+    for (auto window : windows) window_close(window);
     if (auto current = mux::Application::Current()) current.Exit();
 }
 
