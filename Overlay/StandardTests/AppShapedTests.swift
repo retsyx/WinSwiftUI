@@ -1,0 +1,390 @@
+// This file is written the way a Mac app's source is: Apple's module names,
+// unqualified POSIX names, and the idioms LAD uses. The target is compiled
+// with the module aliases an app adapter passes and with the standard
+// overlay's files inside it (see Package.swift). The two imports below are
+// what the lowering tool puts at the top of every app file.
+import ObjectiveC
+import FoundationCompat
+
+import Combine
+import CoreFoundation
+import CryptoKit
+import Darwin
+import Foundation
+import Network
+import UniformTypeIdentifiers
+import XCTest
+import zlib
+
+// Mac code reaches flock(2) this way where the structure of that name hides it.
+@_silgen_name("flock")
+private func lockFile(_ descriptor: Int32, _ operation: Int32) -> Int32
+
+/// Stands in for an AppKit window: an object with an observable property and
+/// notifications posted about it.
+private class StandInWindow: NSObject {
+    static let didBecomeKeyNotification = Notification.Name("StandInWindowDidBecomeKey")
+    static let didResignKeyNotification = Notification.Name("StandInWindowDidResignKey")
+
+    var isVisible = false {
+        willSet { willChangeValue(for: \.isVisible) }
+        didSet { didChangeValue(for: \.isVisible) }
+    }
+}
+
+/// Stands in for a view that follows its window with selector-based
+/// observers, as LAD's viewport does. The registrations are what the lowering
+/// tool generates for `@objc` methods.
+private final class StandInView: NSObject {
+    private static let regions = NSHashTable<StandInView>.weakObjects()
+    private var windowVisibilityObservation: NSKeyValueObservation?
+    private var commitObserver: CFRunLoopObserver?
+    private static let beforeCommitOrder = 1_999_999
+    private(set) var log: [String] = []
+
+    static let lowered: Void = {
+        _objcRegisterMethod(StandInView.self, "windowBecameKey") { o, _ in o.windowBecameKey() }
+        _objcRegisterMethod(StandInView.self, "windowResignedKey:") { o, a in o.windowResignedKey(a[0]) }
+    }()
+
+    override init() {
+        _ = StandInView.lowered
+        super.init()
+        Self.regions.add(self)
+    }
+
+    static var liveRegions: [StandInView] { regions.allObjects }
+
+    func windowBecameKey() { log.append("key") }
+    func windowResignedKey(_ notification: Notification) { log.append("resigned \(notification.name.rawValue)") }
+    private func finishPendingLayoutCheck() { log.append("commit") }
+
+    func attach(to window: StandInWindow) {
+        NotificationCenter.default.addObserver(self, selector: Selector("windowResignedKey:"),
+                                               name: StandInWindow.didResignKeyNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: Selector("windowBecameKey"),
+                                               name: StandInWindow.didBecomeKeyNotification, object: window)
+        windowVisibilityObservation = window.observe(\.isVisible) { [weak self] window, _ in
+            if window.isVisible { self?.log.append("visible") }
+        }
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true,
+                                                          Self.beforeCommitOrder) { [weak self] _, _ in
+            self?.finishPendingLayoutCheck()
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        commitObserver = observer
+    }
+
+    func detach(from window: StandInWindow) {
+        NotificationCenter.default.removeObserver(self, name: StandInWindow.didResignKeyNotification, object: window)
+        NotificationCenter.default.removeObserver(self, name: StandInWindow.didBecomeKeyNotification, object: window)
+        windowVisibilityObservation = nil
+        if let commitObserver { CFRunLoopObserverInvalidate(commitObserver) }
+        commitObserver = nil
+        Self.regions.remove(self)
+    }
+}
+
+/// `ObservableObject` and `@Published` with no import of Combine in sight on
+/// macOS: Foundation re-exports it.
+private final class Server: ObservableObject {
+    @Published private(set) var isRunning = false
+    @Published private(set) var endpoint: String?
+
+    func start() {
+        isRunning = true
+        endpoint = "http://127.0.0.1:47512"
+    }
+}
+
+extension SHA256 {
+    fileprivate static func hexDigest<D: DataProtocol>(_ data: D) -> String {
+        hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+private enum Drag {
+    static let type = UTType(exportedAs: "studio.example.queued-request")
+
+    static func provider(_ data: Data?) -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .ownProcess) { completion in
+            completion(data, nil)
+            return nil
+        }
+        return provider
+    }
+}
+
+final class AppShapedTests: XCTestCase {
+    private var folder: URL!
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("WSUOverlayTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    // MARK: Darwin pins
+
+    func testUnqualifiedPOSIXNamesReachTheShim() throws {
+        let url = folder.appendingPathComponent("file.bin")
+        let path = url.withUnsafeFileSystemRepresentation { String(cString: $0!) }
+
+        let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        let bytes = [UInt8]("pinned".utf8)
+        XCTAssertEqual(write(descriptor, bytes, bytes.count), bytes.count)
+        XCTAssertEqual(fsync(descriptor), 0)
+        close(descriptor)
+
+        let reader = open(path, O_RDONLY)
+        guard reader >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(reader) }
+        var info = stat()
+        guard fstat(reader, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            return XCTFail(String(cString: strerror(errno)))
+        }
+        XCTAssertTrue(info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG))
+        XCTAssertTrue(info.st_nlink == 1 && info.st_size >= 1 && info.st_size <= 1_000 && info.st_uid == getuid())
+        XCTAssertEqual(Int(info.st_size), bytes.count)
+        var buffer = [UInt8](repeating: 0, count: 32)
+        XCTAssertEqual(read(reader, &buffer, buffer.count), bytes.count)
+        XCTAssertEqual(Darwin.pread(reader, &buffer, 3, off_t(3)), 3)
+        XCTAssertEqual(Array(buffer.prefix(3)), Array("ned".utf8))
+
+        var missing = stat()
+        XCTAssertNotEqual(lstat(path + ".absent", &missing), 0)
+        XCTAssertTrue(errno == ENOENT)
+        XCTAssertFalse(errno == EEXIST || errno == ENOTEMPTY || errno == EINTR || errno == EAGAIN || errno == ENXIO)
+        XCTAssertEqual(open(path, O_WRONLY | O_CREAT | O_EXCL, 0o600), -1)
+        XCTAssertEqual(errno, EEXIST)
+
+        // The pinned constants are the shim's, not the C runtime's.
+        XCTAssertEqual(O_CREAT, Darwin.O_CREAT)
+        XCTAssertEqual(S_IFDIR, Darwin.S_IFDIR)
+        XCTAssertEqual(SIGTERM, Darwin.SIGTERM)
+        XCTAssertNil(signal(SIGPIPE, SIG_IGN))
+    }
+
+    /// Declarations LAD makes that must compile; some have bodies that arrive later.
+    func testDeclarationsCompileAsMacSourceWritesThem() {
+        let poll = [pollfd(fd: -1, events: Int16(POLLIN | POLLHUP | POLLERR), revents: 0),
+                    pollfd(fd: -1, events: Int16(POLLOUT | POLLHUP | POLLERR), revents: 0)]
+        XCTAssertEqual(nfds_t(poll.count), 2)
+        XCTAssertEqual(copyfile_flags_t(COPYFILE_CLONE), 1 << 24)
+        XCTAssertEqual(UInt32(RENAME_EXCL) | UInt32(RENAME_SWAP), 6)
+        XCTAssertEqual([CChar](repeating: 0, count: Int(PATH_MAX)).count, 1_024)
+        XCTAssertLessThanOrEqual(64, Int(PIPE_BUF))
+        _ = [O_NONBLOCK, O_DIRECTORY, O_EVTONLY, F_SETFL, F_GETFL, F_SETFD, FD_CLOEXEC, F_SETNOSIGPIPE,
+             F_DUPFD_CLOEXEC, LOCK_SH, LOCK_EX, LOCK_NB, XATTR_NOFOLLOW, SIGKILL, ENOATTR]
+
+        func neverCalled(_ file: FileHandle, _ process: Process, _ fd: Int32) {
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+            _ = fcntl(file.fileDescriptor, F_SETNOSIGPIPE, 1)
+            _ = Darwin.fcntl(file.fileDescriptor, F_DUPFD_CLOEXEC, 3)
+            _ = Darwin.openat(fd, "name", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+            _ = Darwin.openat(fd, "name", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            _ = Darwin.mkdirat(fd, "name", mode_t(0o700))
+            _ = Darwin.renameat(fd, "old", fd, "new")
+            Darwin.unlinkat(fd, "name", 0)
+            Darwin.kill(process.processIdentifier, SIGKILL)
+            _ = lockFile(fd, LOCK_EX | LOCK_NB)
+            _ = copyfile("from", "to", nil, copyfile_flags_t(COPYFILE_CLONE))
+            _ = renamex_np("from", "to", UInt32(RENAME_EXCL))
+            _ = mkfifo("path", 0o600)
+            var info = [UInt8](repeating: 0, count: 32)
+            _ = info.withUnsafeMutableBytes { getxattr("path", "com.apple.FinderInfo", $0.baseAddress, $0.count, 0, XATTR_NOFOLLOW) }
+            var descriptors = poll
+            _ = Darwin.poll(&descriptors, nfds_t(descriptors.count), -1)
+            let watcher = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write], queue: .main)
+            watcher.setEventHandler {}
+            watcher.setCancelHandler { Darwin.close(fd) }
+            watcher.resume()
+        }
+        _ = neverCalled
+    }
+
+    // MARK: Foundation pins and FoundationCompat
+
+    func testSelectorObserversKeyValueObservationAndRunLoopObserver() {
+        let window = StandInWindow()
+        let view = StandInView()
+        XCTAssertTrue(StandInView.liveRegions.contains { $0 === view })
+        view.attach(to: window)
+
+        NotificationCenter.default.post(name: StandInWindow.didBecomeKeyNotification, object: window)
+        NotificationCenter.default.post(name: StandInWindow.didBecomeKeyNotification, object: StandInWindow())
+        NotificationCenter.default.post(name: StandInWindow.didResignKeyNotification, object: window)
+        window.isVisible = true
+        CFRunLoopGetMain()._notifyObservers(.beforeWaiting)
+        XCTAssertEqual(view.log, ["key", "resigned StandInWindowDidResignKey", "visible", "commit"])
+
+        // The app's own `removeObserver(_:name:object:)` is the pinned one,
+        // which also removes the selector-based registrations.
+        view.detach(from: window)
+        NotificationCenter.default.post(name: StandInWindow.didBecomeKeyNotification, object: window)
+        window.isVisible = false
+        window.isVisible = true
+        CFRunLoopGetMain()._notifyObservers(.beforeWaiting)
+        XCTAssertEqual(view.log.count, 4)
+        XCTAssertFalse(StandInView.liveRegions.contains { $0 === view })
+    }
+
+    func testRemoveObserverPinTakesBlockTokensAndWholeObservers() {
+        let center = NotificationCenter.default
+        let name = Notification.Name("WSUOverlayTests.pin")
+        var blockCount = 0
+        var observers: [NSObjectProtocol] = []
+        observers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in blockCount += 1 })
+        observers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in blockCount += 1 })
+
+        let view = StandInView()
+        center.addObserver(view, selector: Selector("windowBecameKey"), name: name, object: nil)
+        center.post(name: name, object: nil)
+        XCTAssertEqual(blockCount, 2)
+        XCTAssertEqual(view.log, ["key"])
+
+        observers.forEach(center.removeObserver)
+        center.removeObserver(view)
+        center.post(name: name, object: nil)
+        XCTAssertEqual(blockCount, 2)
+        XCTAssertEqual(view.log, ["key"])
+    }
+
+    func testCombineThroughFoundation() {
+        let server = Server()
+        var announcements = 0
+        var subscription: AnyCancellable? = server.objectWillChange.sink { announcements += 1 }
+        server.start()
+        XCTAssertEqual(announcements, 2)
+        XCTAssertTrue(server.isRunning)
+
+        let changed = Notification.Name("WSUOverlayTests.changed")
+        var received = 0
+        subscription = NotificationCenter.default.publisher(for: changed).sink { _ in received += 1 }
+        NotificationCenter.default.post(name: changed, object: nil)
+        XCTAssertEqual(received, 1)
+        subscription = nil
+        _ = subscription
+    }
+
+    func testJSONBooleanCheckAndBridging() throws {
+        let value = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(#"{"flag": true, "count": 1}"#.utf8)) as? [String: Any])
+        guard let flag = value["flag"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
+            return XCTFail("a JSON Boolean must have the Boolean type identifier")
+        }
+        guard let count = value["count"] as? NSNumber, CFGetTypeID(count) != CFBooleanGetTypeID(),
+              count.doubleValue == Double(count.intValue) else {
+            return XCTFail("a JSON number must not have the Boolean type identifier")
+        }
+        let options = ["shouldCache" as CFString: false] as CFDictionary
+        XCTAssertEqual((options as? [CFString: Any])?.count, 1)
+        XCTAssertEqual((Data([1, 2]) as CFData).length, 2)
+    }
+
+    func testUniformTypesAndItemProvider() {
+        let extensions: Set<String> = ["step", "stp", "dxf"]
+        let allowed: [UTType] = [.image] + extensions.sorted().compactMap { UTType(filenameExtension: $0) }
+        XCTAssertEqual(allowed.count, 4)
+        XCTAssertEqual([UTType(filenameExtension: "lad") ?? .package].count, 1)
+        XCTAssertEqual(UTType.png.identifier as CFString, "public.png")
+        XCTAssertTrue(UTType(filenameExtension: "PNG")?.conforms(to: .image) == true)
+        XCTAssertTrue(UTType("public.utf8-plain-text")?.conforms(to: .text) == true)
+        XCTAssertNil(UTType("NSStringPboardType"))
+        if let type = UTType("public.jpeg"), type.conforms(to: .image), let suffix = type.preferredFilenameExtension {
+            XCTAssertEqual(suffix, "jpeg")
+        } else {
+            XCTFail("public.jpeg is an image with a filename extension")
+        }
+
+        let payload = Data("payload".utf8)
+        let loaded = expectation(description: "data loaded")
+        Drag.provider(payload).loadDataRepresentation(forTypeIdentifier: Drag.type.identifier) { data, _ in
+            guard let data else { return }
+            XCTAssertEqual(data, payload)
+            loaded.fulfill()
+        }
+        wait(for: [loaded], timeout: 5)
+    }
+
+    func testNetworkCryptoAndZlibAsLADCallsThem() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: 0)!)
+        parameters.allowLocalEndpointReuse = false
+        let listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { [weak listener] connection in
+            guard listener != nil else { connection.cancel(); return }
+            connection.send(content: Data(), completion: .contentProcessed { _ in connection.cancel() })
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, complete, error in
+                let failure: NWError? = error
+                _ = (data, complete, failure)
+            }
+        }
+        listener.stateUpdateHandler = { [weak listener] state in
+            switch state {
+            case .ready: _ = listener?.port?.rawValue
+            case .failed(let error), .waiting(let error): _ = error as any Error
+            case .cancelled: break
+            default: break
+            }
+        }
+        listener.cancel()
+
+        XCTAssertEqual(SHA256.hexDigest(Data("abc".utf8)),
+                       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        var hasher = SHA256()
+        hasher.update(data: Data("abc".utf8))
+        XCTAssertEqual(Array(hasher.finalize()), Array(SHA256.hash(data: Data("abc".utf8))))
+
+        let data = Data(repeating: 7, count: 4_096)
+        var capacity = compressBound(uLong(data.count))
+        var result = Data(count: Int(capacity))
+        let status = result.withUnsafeMutableBytes { destination in
+            data.withUnsafeBytes { source in
+                compress2(destination.bindMemory(to: Bytef.self).baseAddress!, &capacity,
+                          source.bindMemory(to: Bytef.self).baseAddress!, uLong(data.count), Z_DEFAULT_COMPRESSION)
+            }
+        }
+        guard status == Z_OK else { return XCTFail("compress2 failed") }
+        result.count = Int(capacity)
+        var count = uLongf(data.count), sourceCount = uLong(result.count), output = Data(count: data.count)
+        let expanded = output.withUnsafeMutableBytes { destination in
+            result.withUnsafeBytes { source in
+                uncompress2(destination.bindMemory(to: Bytef.self).baseAddress!, &count,
+                            source.bindMemory(to: Bytef.self).baseAddress!, &sourceCount)
+            }
+        }
+        XCTAssertTrue(expanded == Z_OK && count == data.count && sourceCount == result.count)
+        XCTAssertEqual(output, data)
+    }
+
+    func testFileCoordinationAsLADCallsIt() throws {
+        let url = folder.appendingPathComponent("design.lad")
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        var coordinationError: NSError?
+        var outcome: Result<URL, Error>?
+        coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { writable in
+            outcome = Result {
+                try Data("design".utf8).write(to: writable)
+                return writable
+            }
+        }
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { readable in
+            XCTAssertEqual(try? Data(contentsOf: readable), Data("design".utf8))
+        }
+        let moved = folder.appendingPathComponent("moved.lad")
+        coordinator.coordinate(writingItemAt: url, options: .forMoving, writingItemAt: moved, options: .forReplacing,
+                               error: &coordinationError) { old, target in
+            coordinator.item(at: old, willMoveTo: target)
+            try? FileManager.default.moveItem(at: old, to: target)
+            coordinator.item(at: old, didMoveTo: target)
+        }
+        if let outcome { XCTAssertEqual(try outcome.get(), url) }
+        else { throw coordinationError ?? NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.path))
+    }
+}

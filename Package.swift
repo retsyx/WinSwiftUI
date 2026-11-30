@@ -90,8 +90,28 @@ let support: [Target] = [
     ),
 ]
 
+/// The Apple modules the app-shaped test below imports under Apple's names.
+let overlayTestModules = [
+    "ObjectiveC", "Darwin", "CoreFoundation", "UniformTypeIdentifiers", "Network", "Combine", "CryptoKit", "zlib",
+]
+
 /// Tests for the system modules (work package 1.5A).
 let systemTests: [Target] = [
+    // A module built the way an app is: it imports the shims by Apple's names
+    // through module aliases, and has the standard overlay compiled into it.
+    // It checks that source written for macOS compiles and that the pins take
+    // effect. The tests sit beside the overlay because a target's sources
+    // must share a folder; apps get `Overlay/Standard` only.
+    .testTarget(
+        name: "StandardOverlayTests",
+        dependencies: overlayTestModules.map { shim($0) } + ["FoundationCompat"],
+        path: "Overlay",
+        exclude: ["Standard/README.md"],
+        sources: ["Standard", "StandardTests"],
+        swiftSettings: [
+            .unsafeFlags(overlayTestModules.flatMap { ["-module-alias", "\($0)=WSU\($0)"] }),
+        ]
+    ),
     .testTarget(name: "DarwinTests", dependencies: [shim("Darwin")]),
     .testTarget(name: "CoreFoundationTests", dependencies: [shim("CoreFoundation")]),
     .testTarget(name: "FoundationCompatTests", dependencies: ["FoundationCompat"]),

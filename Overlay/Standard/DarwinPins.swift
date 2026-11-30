@@ -40,6 +40,26 @@ func open(_ path: UnsafePointer<CChar>, _ oflag: Int32) -> Int32 { Darwin.open(p
 @inline(__always) @discardableResult
 func open(_ path: UnsafePointer<CChar>, _ oflag: Int32, _ mode: mode_t) -> Int32 { Darwin.open(path, oflag, mode) }
 
+// The C runtime declares `open`, `read` and `write` with other parameter
+// types. A pin shadows only the declaration whose signature it repeats, so
+// each of those signatures is pinned as well. They are disfavoured: a call
+// that fits both, such as one with a literal argument, takes Darwin's form.
+
+@_disfavoredOverload @inline(__always) @discardableResult
+func open(_ path: UnsafePointer<CChar>, _ oflag: Int32, _ mode: Int32) -> Int32 {
+    Darwin.open(path, oflag, mode_t(truncatingIfNeeded: mode))
+}
+
+@_disfavoredOverload @inline(__always) @discardableResult
+func read(_ fd: Int32, _ buf: UnsafeMutableRawPointer!, _ nbyte: UInt32) -> Int32 {
+    Int32(Darwin.read(fd, buf, Int(nbyte)))
+}
+
+@_disfavoredOverload @inline(__always) @discardableResult
+func write(_ fd: Int32, _ buf: UnsafeRawPointer!, _ nbyte: UInt32) -> Int32 {
+    Int32(Darwin.write(fd, buf, Int(nbyte)))
+}
+
 @inline(__always) @discardableResult
 func fstat(_ fd: Int32, _ buf: UnsafeMutablePointer<stat>!) -> Int32 { Darwin.fstat(fd, buf) }
 
