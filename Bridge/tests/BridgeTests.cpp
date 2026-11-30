@@ -1851,11 +1851,6 @@ Task scenario_errors()
     wsu_field_content_height(nullptr, 10); expect("wsu_field_content_height", true);
     wsu_field_scroll_selection_to_visible(nullptr); expect("wsu_field_scroll_selection_to_visible", true);
     wsu_button_set_menu(nullptr, nullptr); expect("wsu_button_set_menu", true);
-    expect("wsu_drag_type_count", wsu_drag_type_count(nullptr) == 0);
-    expect("wsu_drag_type", wsu_drag_type(nullptr, 0) == nullptr);
-    expect("wsu_drag_read", wsu_drag_read(nullptr, "public.png", nullptr, nullptr) != 0);
-    wsu_element_set_drop_callbacks(nullptr, nullptr); expect("wsu_element_set_drop_callbacks", true);
-    expect("wsu_drag_begin", wsu_drag_begin(nullptr, nullptr, 0, nullptr, 0, nullptr, nullptr) != 0);
     check(failures == 0, "every unimplemented function fails and says it is not implemented (%d wrong)", failures);
     co_return;
 }
@@ -1910,6 +1905,10 @@ Task scenario_threads();
 Task scenario_pointer();
 Task scenario_clipboard();
 Task scenario_menus();
+Task scenario_presentations();
+Task scenario_alerts();
+Task scenario_file_dialogs();
+Task scenario_color_panel();
 } // namespace bridge_tests
 
 namespace {
@@ -1938,6 +1937,10 @@ const Scenario scenarios[] = {
     {"system", scenario_system},
     {"clipboard", scenario_clipboard},
     {"menus", scenario_menus},
+    {"presentations", scenario_presentations},
+    {"alerts", scenario_alerts},
+    {"file-dialogs", scenario_file_dialogs},
+    {"color-panel", scenario_color_panel},
     {"errors", scenario_errors},
 };
 

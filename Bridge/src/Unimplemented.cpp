@@ -126,28 +126,3 @@ extern "C" WSU_API void wsu_field_scroll_selection_to_visible(WSUElement) { WSU_
 // MARK: Menus
 
 extern "C" WSU_API void wsu_button_set_menu(WSUElement, WSUMenu) { WSU_NOT_IMPLEMENTED(); }
-
-// MARK: Drag and drop
-
-extern "C" WSU_API int32_t wsu_drag_type_count(WSUDragSession)
-{
-    WSU_NOT_IMPLEMENTED();
-    return 0;
-}
-extern "C" WSU_API const char *wsu_drag_type(WSUDragSession, int32_t)
-{
-    WSU_NOT_IMPLEMENTED();
-    return nullptr;
-}
-extern "C" WSU_API WSUStatus wsu_drag_read(WSUDragSession, const char *, void (*)(void *, const uint8_t *, size_t), void *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return E_NOTIMPL;
-}
-extern "C" WSU_API void wsu_element_set_drop_callbacks(WSUElement, const WSUDropCallbacks *) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API WSUStatus wsu_drag_begin(WSUElement, const WSUDataItem *, int32_t, WSUImage, uint32_t,
-                                            void (*)(void *, uint32_t), void *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return E_NOTIMPL;
-}

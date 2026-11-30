@@ -351,7 +351,7 @@ extern "C" WSU_API WSUStatus wsu_popover_show(WSUElement content_handle, WSUSize
         return E_INVALIDARG;
     }
     Window *window = element_window(anchor);
-    if (!window || window->closed || !window->visible || window->minimized || !IsWindowVisible(window->hwnd))
+    if (!window || window->closed || window->minimized || !IsWindowVisible(window->hwnd))
     {
         set_error(E_NOT_VALID_STATE, "wsu_popover_show: the anchor is in no visible window");
         return E_NOT_VALID_STATE;

@@ -334,6 +334,7 @@ extern "C" WSU_API WSUWindow wsu_window_create(uint32_t style, const WSUWindowCa
         apply_title_bar_theme(window);
         install_events(window);
         input_install(window);
+        drop_install(window);
         SetWindowSubclass(window->hwnd, window_subclass, subclass_id, reinterpret_cast<DWORD_PTR>(window));
 
         // The open window holds a reference until it closes, so the shim may

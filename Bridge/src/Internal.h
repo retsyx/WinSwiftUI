@@ -264,6 +264,8 @@ Element *layer_key_target(Window *window, Element *focused);
 void layers_window_lost(Window *window, bool closed);
 /// The window's content size changed: sheets and popovers keep their place.
 void layers_window_resized(Window *window);
+/// Makes the window's root take drops for the elements with drop callbacks.
+void drop_install(Window *window);
 
 // MARK: Paths
 
