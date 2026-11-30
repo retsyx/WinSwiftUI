@@ -1850,12 +1850,6 @@ Task scenario_errors()
     wsu_field_insert(nullptr, ""); expect("wsu_field_insert", true);
     wsu_field_content_height(nullptr, 10); expect("wsu_field_content_height", true);
     wsu_field_scroll_selection_to_visible(nullptr); expect("wsu_field_scroll_selection_to_visible", true);
-    expect("wsu_menu_create", wsu_menu_create("File", nullptr) == nullptr);
-    wsu_menu_set_items(nullptr, nullptr, 0); expect("wsu_menu_set_items", true);
-    wsu_menu_update_item(nullptr, 0, nullptr); expect("wsu_menu_update_item", true);
-    wsu_menu_popup(nullptr, nullptr, {}); expect("wsu_menu_popup", true);
-    expect("wsu_menu_popup_modal", !wsu_menu_popup_modal(nullptr, nullptr, {}));
-    wsu_element_set_context_menu(nullptr, nullptr); expect("wsu_element_set_context_menu", true);
     wsu_button_set_menu(nullptr, nullptr); expect("wsu_button_set_menu", true);
     expect("wsu_popover_show", wsu_popover_show(nullptr, {}, nullptr, {}, WSUEdgeTop, nullptr, nullptr) != 0);
     wsu_popover_dismiss(nullptr); expect("wsu_popover_dismiss", true);
@@ -1928,6 +1922,7 @@ Task scenario_application();
 Task scenario_threads();
 Task scenario_pointer();
 Task scenario_clipboard();
+Task scenario_menus();
 } // namespace bridge_tests
 
 namespace {
@@ -1955,6 +1950,7 @@ const Scenario scenarios[] = {
     {"appearance", scenario_appearance},
     {"system", scenario_system},
     {"clipboard", scenario_clipboard},
+    {"menus", scenario_menus},
     {"errors", scenario_errors},
 };
 
