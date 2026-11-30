@@ -32,7 +32,8 @@ open class Process: NSObject, @unchecked Sendable {
     private var process: HANDLE?
     private var identifier: DWORD = 0
     private var exitCode: DWORD = 0
-    private var session: Sandbox.Session?
+    /// The sandbox of a launch through `sandbox-exec`, while it runs.
+    internal private(set) var session: Sandbox.Session?
 
     public override init() {
         super.init()

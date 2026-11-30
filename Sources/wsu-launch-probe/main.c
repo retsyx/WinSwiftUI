@@ -20,6 +20,7 @@
 // Operations, done in the order given:
 //
 //   --read=<path>      open a file or pipe and read up to 4096 bytes
+//   --read-next <path> the same, with the path as an argument of its own
 //   --write=<path>     create a file and write to it
 //   --list=<path>      list a directory
 //   --connect=<port>   open a TCP connection to 127.0.0.1:<port>
@@ -280,6 +281,7 @@ int main(void) {
     for (int index = 1; index < count; index++) {
         const wchar_t *argument = arguments[index];
         if (wcsncmp(argument, L"--read=", 7) == 0) do_read(argument + 7);
+        else if (wcscmp(argument, L"--read-next") == 0 && index + 1 < count) do_read(arguments[++index]);
         else if (wcsncmp(argument, L"--write=", 8) == 0) do_write(argument + 8);
         else if (wcsncmp(argument, L"--list=", 7) == 0) do_list(argument + 7);
         else if (wcsncmp(argument, L"--connect=", 10) == 0) do_connect(argument + 10);
