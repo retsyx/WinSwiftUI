@@ -1,6 +1,6 @@
 # WinSwiftUI: running macOS Swift apps on Windows, starting with LAD
 
-**Status:** proposal, nothing implemented. **Date:** 2026-11-29.
+**Status:** in implementation. Milestone 1 ("it compiles") was reached on 2026-11-30: LAD's unmodified sources compile and link against the shim. PLAN.md has the current state. **Design date:** 2026-11-29.
 **Analysed against:** [retsyx/LAD](https://github.com/retsyx/LAD) commit `8c6a808` (2026-11-29).
 
 ## 1. Goal and constraints
