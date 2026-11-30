@@ -1789,8 +1789,8 @@ Task scenario_errors()
     wsu_release(path);
 
     // Element kinds of later slices.
-    WSUElement button = wsu_element_create(WSUElementButton);
-    check(button == nullptr && std::strstr(wsu_last_error_message(), "not implemented"),
+    WSUElement canvas = wsu_element_create(WSUElementCanvas);
+    check(canvas == nullptr && std::strstr(wsu_last_error_message(), "not implemented"),
           "an unimplemented element kind gives NULL: %s", wsu_last_error_message());
 
     // Every unimplemented function fails and says so.
@@ -1820,36 +1820,6 @@ Task scenario_errors()
     expect("wsu_graphics_device", wsu_graphics_device() == nullptr);
     expect("wsu_swap_chain_configure", wsu_swap_chain_configure(nullptr, 1, 1, 87) != 0);
     expect("wsu_swap_chain_native", wsu_swap_chain_native(nullptr) == nullptr);
-    wsu_scroll_set_callbacks(nullptr, nullptr); expect("wsu_scroll_set_callbacks", true);
-    wsu_scroll_set_axes(nullptr, true, true); expect("wsu_scroll_set_axes", true);
-    wsu_scroll_set_indicators_visible(nullptr, true); expect("wsu_scroll_set_indicators_visible", true);
-    wsu_scroll_offset(nullptr); expect("wsu_scroll_offset", true);
-    wsu_scroll_set_offset(nullptr, {}, false); expect("wsu_scroll_set_offset", true);
-    wsu_control_set_callbacks(nullptr, nullptr); expect("wsu_control_set_callbacks", true);
-    wsu_control_set_title(nullptr, ""); expect("wsu_control_set_title", true);
-    wsu_control_set_image(nullptr, nullptr); expect("wsu_control_set_image", true);
-    wsu_control_set_size(nullptr, WSUControlSizeRegular); expect("wsu_control_set_size", true);
-    wsu_control_set_prominence(nullptr, WSUControlProminenceStandard); expect("wsu_control_set_prominence", true);
-    wsu_control_set_value(nullptr, 0); expect("wsu_control_set_value", true);
-    wsu_control_value(nullptr); expect("wsu_control_value", true);
-    wsu_control_set_range(nullptr, 0, 1, 0); expect("wsu_control_set_range", true);
-    wsu_control_set_items(nullptr, nullptr, 0); expect("wsu_control_set_items", true);
-    wsu_progress_set_style(nullptr, false, false); expect("wsu_progress_set_style", true);
-    wsu_color_well_set(nullptr, {}, false); expect("wsu_color_well_set", true);
-    wsu_control_measure(nullptr, {}); expect("wsu_control_measure", true);
-    wsu_field_set_text(nullptr, ""); expect("wsu_field_set_text", true);
-    wsu_field_read_text(nullptr, [](void *, const char *) {}, nullptr); expect("wsu_field_read_text", true);
-    wsu_field_set_placeholder(nullptr, ""); expect("wsu_field_set_placeholder", true);
-    wsu_field_set_font(nullptr, nullptr, {}); expect("wsu_field_set_font", true);
-    wsu_field_set_editable(nullptr, true); expect("wsu_field_set_editable", true);
-    wsu_field_set_plain(nullptr, true); expect("wsu_field_set_plain", true);
-    wsu_field_set_alignment(nullptr, WSUTextAlignmentLeading); expect("wsu_field_set_alignment", true);
-    wsu_field_set_selection(nullptr, 0, 0); expect("wsu_field_set_selection", true);
-    int32_t location = 5, length = 5;
-    wsu_field_selection(nullptr, &location, &length); expect("wsu_field_selection", location == 0 && length == 0);
-    wsu_field_insert(nullptr, ""); expect("wsu_field_insert", true);
-    wsu_field_content_height(nullptr, 10); expect("wsu_field_content_height", true);
-    wsu_field_scroll_selection_to_visible(nullptr); expect("wsu_field_scroll_selection_to_visible", true);
     expect("wsu_menu_create", wsu_menu_create("File", nullptr) == nullptr);
     wsu_menu_set_items(nullptr, nullptr, 0); expect("wsu_menu_set_items", true);
     wsu_menu_update_item(nullptr, 0, nullptr); expect("wsu_menu_update_item", true);
@@ -1928,6 +1898,9 @@ Task scenario_application();
 Task scenario_threads();
 Task scenario_pointer();
 Task scenario_clipboard();
+Task scenario_controls();
+Task scenario_fields();
+Task scenario_scroll();
 } // namespace bridge_tests
 
 namespace {
@@ -1955,6 +1928,9 @@ const Scenario scenarios[] = {
     {"appearance", scenario_appearance},
     {"system", scenario_system},
     {"clipboard", scenario_clipboard},
+    {"controls", scenario_controls},
+    {"fields", scenario_fields},
+    {"scroll", scenario_scroll},
     {"errors", scenario_errors},
 };
 

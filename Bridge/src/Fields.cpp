@@ -72,9 +72,15 @@ void report_user_changes(ControlState &s)
         }
         if (s.password_box)
         {
-            // Typing leaves the insertion point after what it typed; the
-            // bridge cannot see where, and takes the end.
-            s.known_location = static_cast<int32_t>(text.size());
+            // A PasswordBox does not tell where its insertion point is. An
+            // edit replaces one span, and leaves the insertion point after
+            // what replaced it: where the old and new text agree again.
+            std::wstring const &old = s.known_text;
+            size_t prefix = 0, suffix = 0;
+            const size_t shorter = std::min(old.size(), text.size());
+            while (prefix < shorter && old[prefix] == text[prefix]) ++prefix;
+            while (suffix < shorter - prefix && old[old.size() - 1 - suffix] == text[text.size() - 1 - suffix]) ++suffix;
+            s.known_location = static_cast<int32_t>(text.size() - suffix);
             s.known_length = 0;
         }
         if (!s.editing)

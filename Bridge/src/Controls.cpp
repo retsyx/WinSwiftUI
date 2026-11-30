@@ -813,11 +813,10 @@ extern "C" WSU_API WSUSize wsu_control_measure(WSUElement handle, WSUSize propos
     return guarded(__func__, WSUSize{0, 0}, [&]() -> WSUSize {
         auto view = s->view;
         const double width = view.Width(), height = view.Height();
-        const double nan = std::numeric_limits<double>::quiet_NaN();
         const float inf = std::numeric_limits<float>::infinity();
         const bool finite_w = std::isfinite(proposed.width), finite_h = std::isfinite(proposed.height);
-        view.Width(nan);
-        view.Height(nan);
+        view.ClearValue(mux::FrameworkElement::WidthProperty());
+        view.ClearValue(mux::FrameworkElement::HeightProperty());
         view.Measure({finite_w ? static_cast<float>(std::max(0.0, proposed.width)) : inf,
                       finite_h ? static_cast<float>(std::max(0.0, proposed.height)) : inf});
         auto desired = view.DesiredSize();
