@@ -35,6 +35,10 @@ public struct _ObjCArguments {
 /// boxed result out. A method returning `Void` yields `nil`.
 public typealias _ObjCIMP = (AnyObject, _ObjCArguments) -> Any?
 
+/// A class-method implementation. Its receiver is the class itself, which on
+/// Windows is not an object, so it has its own type.
+public typealias _ObjCClassIMP = (AnyClass, _ObjCArguments) -> Any?
+
 /// The outcome of sending a selector.
 public enum _ObjCSendResult {
     /// No class in the receiver's chain implements the selector.
@@ -56,10 +60,10 @@ public enum _ObjCSendResult {
 private struct RuntimeState {
     /// Implementations by the class that declares them.
     var instanceMethods: [ObjectIdentifier: [Selector: _ObjCIMP]] = [:]
-    var classMethods: [ObjectIdentifier: [Selector: _ObjCIMP]] = [:]
+    var classMethods: [ObjectIdentifier: [Selector: _ObjCClassIMP]] = [:]
     /// Resolved lookups by receiver class. `.some(nil)` records a miss.
     var instanceCache: [ObjectIdentifier: [Selector: _ObjCIMP?]] = [:]
-    var classCache: [ObjectIdentifier: [Selector: _ObjCIMP?]] = [:]
+    var classCache: [ObjectIdentifier: [Selector: _ObjCClassIMP?]] = [:]
 }
 
 private let runtime = Mutex(RuntimeState())
@@ -75,7 +79,7 @@ public func _objcRegisterIMP(_ cls: AnyClass, _ selector: Selector, _ imp: @esca
 }
 
 /// Registers a raw implementation for the class object itself (`class func`).
-public func _objcRegisterClassIMP(_ cls: AnyClass, _ selector: Selector, _ imp: @escaping _ObjCIMP) {
+public func _objcRegisterClassIMP(_ cls: AnyClass, _ selector: Selector, _ imp: @escaping _ObjCClassIMP) {
     runtime.withLock { state in
         state.classMethods[ObjectIdentifier(cls), default: [:]][selector] = imp
         state.classCache.removeAll(keepingCapacity: true)
@@ -146,11 +150,11 @@ public func _objcLookup(_ cls: AnyClass, _ selector: Selector) -> _ObjCIMP? {
 }
 
 /// The class-method implementation `cls` or its nearest superclass registered.
-public func _objcLookupClassMethod(_ cls: AnyClass, _ selector: Selector) -> _ObjCIMP? {
+public func _objcLookupClassMethod(_ cls: AnyClass, _ selector: Selector) -> _ObjCClassIMP? {
     runtime.withLock { state in
         let key = ObjectIdentifier(cls)
         if let cached = state.classCache[key]?[selector] { return cached }
-        var found: _ObjCIMP?
+        var found: _ObjCClassIMP?
         var current: AnyClass? = cls
         while let candidate = current {
             if let imp = state.classMethods[ObjectIdentifier(candidate)]?[selector] {

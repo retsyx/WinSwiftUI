@@ -1,3 +1,4 @@
+import Foundation
 import SwiftParser
 import SwiftSyntax
 
@@ -169,7 +170,10 @@ private final class LoweringPass: SyntaxVisitor {
         let normalized = relativePath.replacingOccurrences(of: "\\", with: "/")
         let fileName = normalized.split(separator: "/").last.map(String.init) ?? normalized
         let stem = fileName.hasSuffix(".swift") ? String(fileName.dropLast(6)) : fileName
-        let safeStem = String(stem.map { $0.isLetter || $0.isNumber ? $0 : "_" })
+        let characters: [Character] = stem.map { character in
+            character.isLetter || character.isNumber ? character : "_"
+        }
+        let safeStem = String(characters)
         var hash: UInt32 = 2_166_136_261
         for byte in normalized.utf8 { hash = (hash ^ UInt32(byte)) &* 16_777_619 }
         let hex = String(hash, radix: 16)

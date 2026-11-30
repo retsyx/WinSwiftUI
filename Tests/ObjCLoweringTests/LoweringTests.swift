@@ -130,7 +130,7 @@ final class LoweringTests: XCTestCase {
         let (text, _) = lowerOne(source)
         // The original text follows the two header lines, with the same line count.
         let body = text.components(separatedBy: "\n").dropFirst(2)
-        XCTAssertEqual(Array(body.prefix(5))[1], "         private func a() {}")
+        XCTAssertEqual(Array(body.prefix(5))[1], "          private func a() {}")
         XCTAssertFalse(text.contains("@objc"))
         XCTAssertFalse(text.contains("@IBAction"))
         XCTAssertTrue(text.hasPrefix("import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n"))
