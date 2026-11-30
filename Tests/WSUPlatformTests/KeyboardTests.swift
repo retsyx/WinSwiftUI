@@ -181,6 +181,27 @@ final class KeyboardTests: XCTestCase {
         XCTAssertTrue(c.isFocused)
     }
 
+    func testTabStaysInsideAShownSheet() {
+        let f = Fixture()
+        let outside = focusable(f, "outside")
+        let sheet = f.platform.makeContainer() as! HeadlessElement
+        let first = f.platform.makeContainer() as! HeadlessElement
+        let second = f.platform.makeContainer() as! HeadlessElement
+        for element in [first, second] {
+            element.isFocusable = true
+            sheet.insertChild(element, at: nil)
+        }
+        outside.focus()
+        _ = f.window.showSheet(sheet, size: CGSize(width: 100, height: 100))
+        f.window.userPressesKey(VirtualKey.tab, characters: "\t")
+        XCTAssertTrue(first.isFocused)
+        f.window.userPressesKey(VirtualKey.tab, characters: "\t")
+        f.window.userPressesKey(VirtualKey.tab, characters: "\t")
+        XCTAssertTrue(first.isFocused, "focus cycles within the sheet")
+        f.window.dismissSheet(sheet)
+        XCTAssertNil(f.window.focusedElement, "focus left with the sheet")
+    }
+
     func testAHandledTabDoesNotMoveFocus() {
         let f = Fixture()
         let a = focusable(f, "a")

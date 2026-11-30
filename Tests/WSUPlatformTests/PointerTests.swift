@@ -81,6 +81,15 @@ final class PointerTests: XCTestCase {
         XCTAssertTrue(f.window.hoveredElements.isEmpty)
     }
 
+    func testAPressSomewhereNewEntersBeforeThePress() {
+        let f = Fixture()
+        let a = f.target("a", rect(0, 0, 100, 100))
+        a.tracksPointer = true
+        a.input.pointerEntered = { [log = f.log] _ in log.add("a.entered") }
+        f.window.userPointerDown(at: point(10, 10))
+        XCTAssertEqual(f.log.entries, ["a.entered", "a.down(10, 10)"])
+    }
+
     func testHoverIsFrozenWhileThePointerIsCaptured() {
         let f = Fixture()
         let a = f.target("a", rect(0, 0, 100, 100))
@@ -157,6 +166,27 @@ final class PointerTests: XCTestCase {
         f.window.userScroll(at: point(50, 50), delta: CGSize(width: 0, height: -40))
         XCTAssertEqual(log.entries, ["interaction(true)", "offset(0, 40)", "interaction(false)",
                                      "interaction(true)", "offset(0, 50)", "interaction(false)", "root"])
+    }
+
+    func testSettingTheScrollOffsetClampsItAndReportsTheChange() {
+        let f = Fixture()
+        let scroll = f.platform.makeScroll() as! HeadlessScrollElement
+        scroll.frame = rect(0, 0, 100, 100)
+        f.root.insertChild(scroll, at: nil)
+        f.container(rect(0, 0, 300, 300), in: scroll)
+        var offsets: [CGPoint] = []
+        var interactions = 0
+        scroll.offsetChanged = { offsets.append($0) }
+        scroll.interactionChanged = { _ in interactions += 1 }
+        scroll.setOffset(point(50, 500), animated: true)
+        XCTAssertEqual(scroll.offset, point(0, 200), "only the vertical axis scrolls by default")
+        XCTAssertTrue(scroll.lastOffsetWasAnimated)
+        scroll.setOffset(point(0, 200), animated: false)
+        scroll.setAxes(horizontal: true, vertical: true)
+        scroll.setOffset(point(50, 200), animated: false)
+        scroll.setAxes(horizontal: false, vertical: false)
+        XCTAssertEqual(offsets, [point(0, 200), point(50, 200), .zero])
+        XCTAssertEqual(interactions, 0, "only the user's scrolling is an interaction")
     }
 
     func testMagnifyGoesToTheTargetThenItsAncestors() {

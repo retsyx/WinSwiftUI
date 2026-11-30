@@ -5,13 +5,30 @@ import XCTest
 
 @MainActor
 final class WindowTests: XCTestCase {
+    /// Windows hold their delegates weakly, so the test keeps them.
+    private var delegates: [WindowDelegateRecorder] = []
+
     private func window(_ platform: HeadlessPlatform, _ name: String, _ log: EventLog,
                         style: WindowStyle = [.titled, .closable, .resizable]) -> (HeadlessWindow, WindowDelegateRecorder) {
         let window = platform.makeHeadlessWindow(style: style)
         window.title = name
         let delegate = WindowDelegateRecorder(name, log: log)
+        delegates.append(delegate)
         window.delegate = delegate
         return (window, delegate)
+    }
+
+    func testTheDelegateIsHeldWeakly() {
+        let platform = HeadlessPlatform()
+        let window = platform.makeHeadlessWindow()
+        weak var weakDelegate: WindowDelegateRecorder?
+        do {
+            let delegate = WindowDelegateRecorder("w", log: EventLog())
+            weakDelegate = delegate
+            window.delegate = delegate
+        }
+        XCTAssertNil(weakDelegate)
+        XCTAssertNil(window.delegate)
     }
 
     func testANewWindowIsHiddenWithTheDefaultSize() {
@@ -95,6 +112,34 @@ final class WindowTests: XCTestCase {
         w.userRestores()
         XCTAssertFalse(w.isMinimized)
         XCTAssertEqual(log.entries, ["w.active(false)", "w.minimized(true)", "w.minimized(false)", "w.active(true)"])
+    }
+
+    func testShowingAMinimizedWindowWithActivationRestoresIt() {
+        let platform = HeadlessPlatform()
+        let log = EventLog()
+        let (w, _) = window(platform, "w", log)
+        w.show(activating: false)
+        w.minimize()
+        w.show(activating: false)
+        XCTAssertTrue(w.isMinimized)
+        w.show(activating: true)
+        XCTAssertFalse(w.isMinimized)
+        XCTAssertEqual(log.entries, ["w.minimized(true)", "w.minimized(false)", "w.active(true)"])
+    }
+
+    func testHidingOrMinimizingDismissesTheWindowsPopovers() {
+        let f = Fixture()
+        var dismissals = 0
+        _ = f.platform.showPopover(f.platform.makeContainer(), size: CGSize(width: 10, height: 10), anchor: f.root,
+                                   anchorRect: .zero, preferredEdge: .bottom) { dismissals += 1 }
+        f.window.hide()
+        XCTAssertEqual(dismissals, 1)
+        f.window.show(activating: true)
+        _ = f.platform.showPopover(f.platform.makeContainer(), size: CGSize(width: 10, height: 10), anchor: f.root,
+                                   anchorRect: .zero, preferredEdge: .bottom) { dismissals += 1 }
+        f.window.minimize()
+        XCTAssertEqual(dismissals, 2)
+        XCTAssertTrue(f.window.popovers.isEmpty)
     }
 
     func testResizingAndMovingAreReported() {
@@ -299,6 +344,25 @@ final class MenuTests: XCTestCase {
         f.window.keyPreview = { _, _ in true }
         f.window.userPressesKey(0x53, modifiers: .control)
         XCTAssertEqual(f.log.entries, [], "the key preview comes first")
+    }
+
+    func testDescribeListsTheItems() {
+        let f = Fixture()
+        let sub = f.menu("Sub", [MenuItem(title: "Deep", tag: 9)])
+        let menu = f.menu("Edit", [
+            MenuItem(title: "Copy", tag: 1, shortcut: KeyShortcut(virtualKey: 0x43, modifiers: .control)),
+            .separator,
+            MenuItem(title: "Wrap", tag: 2, isEnabled: false, state: .on, isToggle: true),
+            MenuItem(title: "More", tag: 3, submenu: sub),
+        ])
+        XCTAssertEqual(menu.describe(), """
+            menu "Edit"
+              1 "Copy" shortcut=2+0x43
+              ---
+              2 "Wrap" disabled state=on toggle
+              3 "More"
+                9 "Deep"
+            """)
     }
 
     func testPopUpOpensTheMenuAndRecordsWhere() {

@@ -284,6 +284,26 @@ final class ControlTests: XCTestCase {
         XCTAssertEqual(field.text, "z")
     }
 
+    func testAFieldTheUserCannotReachTakesNoTyping() {
+        let f = Fixture()
+        let field = f.field()
+        logHandlers(field, f.log)
+        field.isHidden = true
+        XCTAssertFalse(field.userTypes("a"))
+        let detached = f.platform.makeField(.textField) as! HeadlessField
+        XCTAssertFalse(detached.userTypes("a"))
+        XCTAssertEqual(field.text, "")
+        XCTAssertEqual(f.log.entries, [])
+    }
+
+    func testAFocusedFieldTakesKeysFromTheWindow() {
+        let f = Fixture()
+        let field = f.field()
+        field.focus()
+        f.window.userTypes("hi")
+        XCTAssertEqual(field.text, "hi")
+    }
+
     func testTheUserSelectingTextCallsSelectionChanged() {
         let f = Fixture()
         let field = f.field()
