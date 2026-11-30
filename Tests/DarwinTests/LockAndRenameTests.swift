@@ -129,8 +129,8 @@ final class LockTests: DarwinTestCase {
                     flags = 1 | (2 if word == "exclusive" else 0)
                     print("locked" if kernel32.LockFileEx(handle, flags, 0, 1, 0, ctypes.byref(where)) else "busy", flush=True)
             """
-        let descriptor = openLockFile()
         let (process, input, output) = try Tools.python(code, [path("lock"), String(OpenFile.lockOffset)])
+        let descriptor = openLockFile()
         try process.run()
         defer {
             try? input.fileHandleForWriting.close()
@@ -231,10 +231,21 @@ final class RenameTests: DarwinTestCase {
         XCTAssertTrue(exists("other"))
     }
 
-    func testExclusiveRenameChangesTheCaseOfAName() throws {
+    /// Names differ by case only: on a volume that ignores case the
+    /// destination "exists", and it is the file being renamed. Mac code uses
+    /// an exclusive rename for exactly this.
+    func testRenameChangesTheCaseOfAName() throws {
         try make("design.lad", containing: "x")
         XCTAssertEqual(renamex_np(path("design.lad"), path("Design.lad"), UInt32(RENAME_EXCL)), 0, "errno \(errno)")
         XCTAssertEqual(listing(), ["Design.lad"])
+        XCTAssertEqual(rename(path("Design.lad"), path("DESIGN.lad")), 0, "errno \(errno)")
+        XCTAssertEqual(listing(), ["DESIGN.lad"])
+        XCTAssertEqual(contents("DESIGN.lad"), "x")
+
+        // A different file under a name that differs by case is still in the way.
+        try make("other.lad", containing: "y")
+        assertFails(renamex_np(path("other.lad"), path("design.LAD"), UInt32(RENAME_EXCL)), EEXIST)
+        XCTAssertEqual(listing(), ["DESIGN.lad", "other.lad"])
     }
 
     func testSwapExchangesTwoDirectories() throws {

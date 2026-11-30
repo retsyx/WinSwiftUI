@@ -14,17 +14,7 @@ import WinSDK
 /// One FIFO made by `mkfifo`.
 internal final class FIFO: @unchecked Sendable {
     /// What identifies the marker file, however its path is spelled.
-    struct Marker: Hashable {
-        var volume: DWORD
-        var index: UInt64
-
-        init?(_ handle: HANDLE) {
-            var information = BY_HANDLE_FILE_INFORMATION()
-            guard GetFileInformationByHandle(handle, &information) else { return nil }
-            volume = information.dwVolumeSerialNumber
-            index = UInt64(information.nFileIndexHigh) << 32 | UInt64(information.nFileIndexLow)
-        }
-    }
+    typealias Marker = FileIdentity
 
     let marker: Marker
     /// The marker's path as `mkfifo` was given it, in Win32 form.
@@ -99,21 +89,21 @@ internal final class FIFO: @unchecked Sendable {
             // already, and with the access control list the mode asks for.
             // It starts in no-wait mode so that asking whether a reader has
             // connected never blocks.
-            let name = #"\\.\pipe\wsu-fifo-\#(GetCurrentProcessId())-\#(randomName())"#
-            let server = name.withCString(encodedAs: UTF16.self) {
-                CreateNamedPipeW(
-                    $0, DWORD(PIPE_ACCESS_OUTBOUND) | DWORD(FILE_FLAG_FIRST_PIPE_INSTANCE),
-                    DWORD(PIPE_TYPE_BYTE) | DWORD(PIPE_NOWAIT) | DWORD(PIPE_REJECT_REMOTE_CLIENTS), 1, 65_536, 0, 0, &attributes)
-            }
-            guard let server, server != INVALID_HANDLE_VALUE, let marker = Marker(file) else {
+            let name = "wsu-fifo-\(GetCurrentProcessId())-\(randomName())"
+            guard let marker = Marker(file) else {
                 let code = GetLastError()
-                if let server, server != INVALID_HANDLE_VALUE { CloseHandle(server) }
                 remove(file)
                 return fail(errorNumber(forWindowsError: code))
             }
-            let fifo = FIFO(marker: marker, path: path, pipeName: name, server: server)
-            lock.withLock { known[marker] = fifo }
-            return 0
+            switch Native.createOutboundPipe(name: name, capacity: 65_536, security: security) {
+            case .success(let server):
+                let fifo = FIFO(marker: marker, path: path, pipeName: #"\\.\pipe\"# + name, server: server)
+                lock.withLock { known[marker] = fifo }
+                return 0
+            case .failure(let failure):
+                remove(file)
+                return fail(failure.errorNumber)
+            }
         }
     }
 

@@ -16,11 +16,15 @@ internal enum Native {
     typealias FileInformation = @convention(c) (
         HANDLE, UnsafeMutablePointer<IO_STATUS_BLOCK>, UnsafeMutableRawPointer, ULONG, Int32) -> NTSTATUS
     typealias StatusToError = @convention(c) (NTSTATUS) -> ULONG
+    typealias CreateNamedPipeFile = @convention(c) (
+        UnsafeMutablePointer<HANDLE?>, DWORD, UnsafeMutablePointer<OBJECT_ATTRIBUTES>, UnsafeMutablePointer<IO_STATUS_BLOCK>,
+        ULONG, ULONG, ULONG, ULONG, ULONG, ULONG, ULONG, ULONG, ULONG, UnsafeMutablePointer<LARGE_INTEGER>?) -> NTSTATUS
 
     static let createFile: CreateFile = function("NtCreateFile")
     static let setInformationFile: FileInformation = function("NtSetInformationFile")
     static let queryInformationFile: FileInformation = function("NtQueryInformationFile")
     static let statusToError: StatusToError = function("RtlNtStatusToDosError")
+    static let createNamedPipeFile: CreateNamedPipeFile = function("NtCreateNamedPipeFile")
 
     private static func function<Function>(_ name: String) -> Function {
         let library = "ntdll.dll".withCString(encodedAs: UTF16.self) { GetModuleHandleW($0) }
@@ -53,6 +57,7 @@ internal enum Native {
     static let invalidParameter = NTSTATUS(bitPattern: 0xC000_000D)
     static let notSupported = NTSTATUS(bitPattern: 0xC000_00BB)
     static let notImplemented = NTSTATUS(bitPattern: 0xC000_0002)
+    static let objectNameCollision = NTSTATUS(bitPattern: 0xC000_0035)
 
     /// Whether a status means the file system does not know an information
     /// class or its flags, so the older class should be tried.
@@ -89,9 +94,15 @@ internal enum Native {
     ///
     /// `name` uses backslashes and has no `.` or `..` components. The handle
     /// is not inheritable.
+    ///
+    /// The handle is given the rights to wait on it and to read the file's
+    /// attributes as well as `access`, as Win32 gives every handle it opens.
+    /// With `exactAccess` it gets `access` and nothing more, for looking at a
+    /// file whose access control list grants its owner next to nothing; such
+    /// a handle is good for queries and not for reading or writing.
     static func open(
         relativeTo root: HANDLE, name: String, access: DWORD, attributes: DWORD = DWORD(FILE_ATTRIBUTE_NORMAL),
-        disposition: Int32, options: Int32, security: UnsafeMutableRawPointer? = nil
+        disposition: Int32, options: Int32, security: UnsafeMutableRawPointer? = nil, exactAccess: Bool = false
     ) -> Result<Opened, NativeFailure> {
         var units = Array(name.utf16)
         guard units.count < 32_767 else { return .failure(NativeFailure(errorNumber: ENAMETOOLONG)) }
@@ -104,11 +115,53 @@ internal enum Native {
                     Attributes: ULONG(OBJ_CASE_INSENSITIVE), SecurityDescriptor: security, SecurityQualityOfService: nil)
                 var block = IO_STATUS_BLOCK()
                 var handle: HANDLE?
+                let wanted = exactAccess ? access : access | DWORD(SYNCHRONIZE) | DWORD(FILE_READ_ATTRIBUTES)
                 let status = createFile(
-                    &handle, access | DWORD(SYNCHRONIZE) | DWORD(FILE_READ_ATTRIBUTES), &object, &block, nil, attributes,
+                    &handle, wanted, &object, &block, nil, attributes,
                     ULONG(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), ULONG(disposition), ULONG(options), nil, 0)
                 guard status >= 0, let handle else { return .failure(NativeFailure(errorNumber: errorNumber(status))) }
                 return .success(Opened(handle: handle, created: block.Information == fileCreated))
+            }
+        }
+    }
+
+    /// Creates the server end of a new named pipe that this process writes
+    /// and its client reads, in no-wait mode, with room for `capacity` bytes.
+    ///
+    /// This is what `CreateNamedPipeW` does for an outbound pipe, with one
+    /// difference that is the reason for not calling it: the handle may also
+    /// read the pipe's attributes. Win32 gives the writing end of an outbound
+    /// pipe no such right, and without it the pipe cannot be asked how much
+    /// room it has or whether its reader has gone, which `poll` and a
+    /// non-blocking `write` need to know.
+    ///
+    /// The pipe has one instance, takes local clients only, and fails with
+    /// "already exists" if anything has `name` already, so nobody can have
+    /// put a pipe of their own in its place. `name` is the part after
+    /// `\\.\pipe\`.
+    static func createOutboundPipe(
+        name: String, capacity: ULONG, security: UnsafeMutableRawPointer?
+    ) -> Result<HANDLE, NativeFailure> {
+        var units = Array((#"\??\pipe\"# + name).utf16)
+        return units.withUnsafeMutableBufferPointer { buffer -> Result<HANDLE, NativeFailure> in
+            var objectName = UNICODE_STRING(
+                Length: USHORT(buffer.count * 2), MaximumLength: USHORT(buffer.count * 2), Buffer: buffer.baseAddress)
+            return withUnsafeMutablePointer(to: &objectName) { objectName in
+                var object = OBJECT_ATTRIBUTES(
+                    Length: ULONG(MemoryLayout<OBJECT_ATTRIBUTES>.size), RootDirectory: nil, ObjectName: objectName,
+                    Attributes: ULONG(OBJ_CASE_INSENSITIVE), SecurityDescriptor: security, SecurityQualityOfService: nil)
+                var block = IO_STATUS_BLOCK()
+                var handle: HANDLE?
+                // How long a client's WaitNamedPipe waits by default: 50 ms, as Win32 sets it.
+                var timeout = LARGE_INTEGER()
+                timeout.QuadPart = -500_000
+                let byteStream: ULONG = 0, rejectRemoteClients: ULONG = 0x2, noWait: ULONG = 1
+                let status = createNamedPipeFile(
+                    &handle, DWORD(GENERIC_WRITE) | DWORD(FILE_READ_ATTRIBUTES) | DWORD(SYNCHRONIZE), &object, &block,
+                    ULONG(FILE_SHARE_READ), ULONG(FILE_CREATE), ULONG(FILE_SYNCHRONOUS_IO_NONALERT),
+                    byteStream | rejectRemoteClients, byteStream, noWait, 1, 0, capacity, &timeout)
+                guard status >= 0, let handle else { return .failure(NativeFailure(errorNumber: errorNumber(status))) }
+                return .success(handle)
             }
         }
     }

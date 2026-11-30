@@ -10,6 +10,20 @@ internal func isLink(reparseTag: DWORD) -> Bool {
     reparseTag & 0x2000_0000 != 0
 }
 
+/// What identifies a file on this machine, however its path is spelled: the
+/// volume it is on and its index there.
+internal struct FileIdentity: Hashable {
+    var volume: DWORD
+    var index: UInt64
+
+    init?(_ handle: HANDLE) {
+        var information = BY_HANDLE_FILE_INFORMATION()
+        guard GetFileInformationByHandle(handle, &information) else { return nil }
+        volume = information.dwVolumeSerialNumber
+        index = UInt64(information.nFileIndexHigh) << 32 | UInt64(information.nFileIndexLow)
+    }
+}
+
 /// A file's attributes and, for a reparse point, its tag.
 internal struct FileKind {
     var isDirectory: Bool

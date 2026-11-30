@@ -42,10 +42,29 @@ public func lstat(_ path: UnsafePointer<CChar>!, _ buf: UnsafeMutablePointer<sta
         return handle
     }
     // The owner and the access control list need the right to read them.
-    // Without it the file's other facts are still reported, and it counts
-    // as somebody else's and open to all.
-    var opened = handle(access: DWORD(FILE_READ_ATTRIBUTES) | DWORD(READ_CONTROL))
-    if opened == nil, GetLastError() == DWORD(ERROR_ACCESS_DENIED) { opened = handle(access: DWORD(FILE_READ_ATTRIBUTES)) }
+    let attributes = DWORD(FILE_READ_ATTRIBUTES), security = DWORD(READ_CONTROL)
+    var opened = handle(access: attributes | security)
+    if opened == nil, GetLastError() == DWORD(ERROR_ACCESS_DENIED) {
+        // Win32 asks for the right to wait on every handle it opens, which a
+        // file's access control list may not grant even its owner. The
+        // native API asks for exactly what is needed: the right to read the
+        // security descriptor, which an owner always has, and the right to
+        // read attributes, which listing the folder gives. Failing that,
+        // attributes alone; the file then counts as somebody else's and open
+        // to all.
+        if let location = Location(directory: AT_FDCWD, path: path) {
+            defer { location.close() }
+            for access in [attributes | security, attributes] where opened == nil {
+                if case .success(let found) = Native.open(
+                    relativeTo: location.directory, name: location.name, access: access, disposition: FILE_OPEN,
+                    options: FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT, exactAccess: true)
+                {
+                    opened = found.handle
+                }
+            }
+        }
+        guard opened != nil else { return fail(EACCES) }
+    }
     guard let opened else { return failWithLastError() }
     defer { CloseHandle(opened) }
     return fileStatus(of: opened, into: buf)
@@ -539,8 +558,26 @@ private func move(_ source: Location, to destination: Location, replacing: Bool)
         // still refuses an existing destination atomically.
         information.storeBytes(of: ULONG(replacing ? 1 : 0), as: ULONG.self)
         status = Native.setInformationFile(opened, &block, information, ULONG(size), Native.fileRenameInformation)
+    } else if status == Native.objectNameCollision, !replacing, isSameFile(opened, destination) {
+        // The name that is in the way is the file's own, spelled in another
+        // case: the volume ignores case, and the POSIX form does not. Mac
+        // code changes the case of a name with an exclusive rename. The
+        // older form does that, and still refuses any other file's name.
+        information.storeBytes(of: ULONG(0), as: ULONG.self)
+        status = Native.setInformationFile(opened, &block, information, ULONG(size), Native.fileRenameInformation)
     }
     return status >= 0 ? 0 : Native.fail(status)
+}
+
+/// Whether the entry at `location` is the file open as `handle`.
+private func isSameFile(_ handle: HANDLE, _ location: Location) -> Bool {
+    guard case .success(let other) = Native.open(
+        relativeTo: location.directory, name: location.name, access: DWORD(FILE_READ_ATTRIBUTES), disposition: FILE_OPEN,
+        options: FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT, exactAccess: true)
+    else { return false }
+    defer { CloseHandle(other.handle) }
+    guard let first = FileIdentity(handle), let second = FileIdentity(other.handle) else { return false }
+    return first == second
 }
 
 /// `RENAME_SWAP`: exchanges two entries.

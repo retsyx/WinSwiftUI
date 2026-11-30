@@ -98,6 +98,14 @@ class DarwinTestCase: XCTestCase {
         return String(decoding: bytes, as: UTF8.self)
     }
 
+    /// Gives a file a second name: a hard link.
+    func link(_ name: String, to existing: String) throws {
+        let made = path(name).withCString(encodedAs: UTF16.self) { link in
+            path(existing).withCString(encodedAs: UTF16.self) { CreateHardLinkW(link, $0, nil) }
+        }
+        if !made { throw XCTSkip("this volume has no hard links (error \(GetLastError()))") }
+    }
+
     func exists(_ name: String) -> Bool {
         FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path)
     }
@@ -144,7 +152,9 @@ class DarwinTestCase: XCTestCase {
 enum Tools {
     /// Python 3, if it is on PATH and runs.
     static let python: URL? = {
-        let folders = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ";")
+        // The variable is spelled `Path` on Windows, and the dictionary's keys keep their case.
+        let search = ProcessInfo.processInfo.environment.first { $0.key.uppercased() == "PATH" }?.value ?? ""
+        let folders = search.split(separator: ";")
         for folder in folders {
             let candidate = URL(fileURLWithPath: String(folder)).appendingPathComponent("python.exe")
             guard FileManager.default.fileExists(atPath: candidate.path) else { continue }

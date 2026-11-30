@@ -348,12 +348,13 @@ final class OpenTests: DarwinTestCase {
 
         // A second name for the file shows in the link count, which is what
         // Mac code checks to refuse hard links.
-        try FileManager.default.linkItem(at: folder.appendingPathComponent("sized.bin"), to: folder.appendingPathComponent("other-name"))
-        XCTAssertEqual(status("sized.bin").st_nlink, 2)
-
         XCTAssertEqual(status("").st_mode & S_IFMT, S_IFDIR)
         var missing = stat()
         assertFails(lstat(path("absent"), &missing), ENOENT)
+
+        try link("other-name", to: "sized.bin")
+        XCTAssertEqual(status("sized.bin").st_nlink, 2)
+        XCTAssertEqual(status("other-name").st_ino, info.st_ino)
     }
 
     func testFsyncOnFilesAndDirectories() throws {
