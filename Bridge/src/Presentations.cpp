@@ -219,7 +219,7 @@ void begin_layer(std::shared_ptr<Layer> const &layer)
     {
         layer->surface = load_xaml(LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
             Background="{ThemeResource FlyoutPresenterBackground}" BorderBrush="{ThemeResource FlyoutBorderThemeBrush}"
-            BorderThickness="1" CornerRadius="{ThemeResource OverlayCornerRadius}"/>)")
+            BorderThickness="1" CornerRadius="8"/>)")
                              .as<muxc::Border>();
     }
     layer->surface.UseLayoutRounding(false);
@@ -351,9 +351,10 @@ extern "C" WSU_API WSUStatus wsu_popover_show(WSUElement content_handle, WSUSize
         return E_INVALIDARG;
     }
     Window *window = element_window(anchor);
-    if (!window || window->closed || window->minimized || !IsWindowVisible(window->hwnd))
+    if (!window || window->closed || window->minimized || !window->app_window.IsVisible())
     {
-        set_error(E_NOT_VALID_STATE, "wsu_popover_show: the anchor is in no visible window");
+        set_error(E_NOT_VALID_STATE, "wsu_popover_show: the anchor is in no visible window (%s)",
+                  !window ? "no window" : window->closed ? "closed" : window->minimized ? "minimized" : "hidden");
         return E_NOT_VALID_STATE;
     }
     if (!(content_size.width >= 0) || !(content_size.height >= 0))

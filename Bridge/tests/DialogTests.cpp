@@ -213,12 +213,41 @@ struct AlertResult
     bool suppressed = false;
 };
 
+/// Alerts answered so far, counted across threads, and whether a thread is
+/// still answering one.
+std::atomic<int> g_answers{0};
+std::atomic<bool> g_answering{false};
+
 void alert_completed(void *c, int32_t index, bool suppressed)
 {
     auto r = static_cast<AlertResult *>(c);
     r->calls++;
     r->index = index;
     r->suppressed = suppressed;
+    ++g_answers;
+}
+
+/// From a thread of its own: presses the alert button named `name` in the
+/// window until an alert has been answered. WinUI keeps a closing dialog's
+/// elements a little while, so a press may land on the last alert and do
+/// nothing; it is repeated. Ticks `check_box` first, once.
+void answer_alert(HWND hwnd, const wchar_t *name, const wchar_t *check_box = nullptr)
+{
+    const int start = g_answers;
+    g_answering = true;
+    later(500, [hwnd, name, check_box, start] {
+        struct Done
+        {
+            ~Done() { g_answering = false; }
+        } done;
+        Automation a;
+        if (check_box) a.toggle(hwnd, check_box);
+        for (int waited = 0; waited < 8000 && g_answers == start; waited += 400)
+        {
+            a.invoke(hwnd, UIA_NamePropertyId, name);
+            Sleep(400);
+        }
+    });
 }
 
 } // namespace
@@ -251,8 +280,8 @@ Task scenario_presentations()
           "content already in a tree is refused: %s", wsu_last_error_message());
 
     // Beside its anchor, centred along the preferred edge.
-    check(wsu_popover_show(content, {80, 40}, anchor, {0, 0, 50, 20}, WSUEdgeBottom, dismissed, nullptr) == 0,
-          "the popover is shown");
+    const WSUStatus shown = wsu_popover_show(content, {80, 40}, anchor, {0, 0, 50, 20}, WSUEdgeBottom, dismissed, nullptr);
+    check(shown == 0, "the popover is shown %s", shown ? wsu_last_error_message() : "");
     check(wsu_element_window(content) == window, "its content is in the anchor's window");
     WSUPoint p = wsu_element_convert_to_window(content, {1, 2});
     check(p.x == 86 && p.y == 122, "under the anchor, centred: (1, 2) is at (%.0f, %.0f) in the window", p.x, p.y);
@@ -391,15 +420,8 @@ Task scenario_alerts()
     check(result.calls == 0, "completed is not called inside the call");
     co_await Delay{800};
     check(wsu_element_window(accessory) == window, "the accessory is in the alert's window while it is shown");
-    static bool answered = false;
-    answered = false;
-    later(0, [hwnd] {
-        Automation a;
-        a.toggle(hwnd, L"Don't ask again");
-        answered = a.invoke(hwnd, UIA_NamePropertyId, L"Discard");
-    });
-    co_await wait_until([] { return result.calls > 0; }, 5000);
-    check(answered, "the alert's buttons are found through UI Automation");
+    answer_alert(hwnd, L"Discard", L"Don't ask again");
+    co_await wait_until([] { return result.calls > 0; }, 9000);
     check(result.calls == 1 && result.index == 2 && result.suppressed,
           "completed reports the button and the check box (%d calls, button %d, suppressed %d)", result.calls, result.index,
           result.suppressed);
@@ -414,8 +436,8 @@ Task scenario_alerts()
     many.button_count = 4;
     result = {};
     wsu_alert_show(window, &many, alert_completed, &result);
-    later(800, [hwnd] { Automation().invoke(hwnd, UIA_NamePropertyId, L"Four"); });
-    co_await wait_until([] { return result.calls > 0; }, 5000);
+    answer_alert(hwnd, L"Four");
+    co_await wait_until([] { return result.calls > 0; }, 9000);
     check(result.index == 3 && !result.suppressed, "the fourth button reports index 3 (%d)", result.index);
 
     // Two alerts at once are shown one after the other.
@@ -432,23 +454,26 @@ Task scenario_alerts()
     two.style = WSUAlertStyleCritical;
     wsu_alert_show(window, &one, alert_completed, &first);
     wsu_alert_show(nullptr, &two, alert_completed, &second);
-    later(800, [hwnd] { Automation().invoke(hwnd, UIA_NamePropertyId, L"OK"); });
-    co_await wait_until([] { return first.calls > 0; }, 5000);
+    answer_alert(hwnd, L"OK");
+    co_await wait_until([] { return first.calls > 0; }, 9000);
     check(first.calls == 1 && second.calls == 0, "the second alert waits for the first");
-    later(800, [hwnd] { Automation().invoke(hwnd, UIA_NamePropertyId, L"OK"); });
-    co_await wait_until([] { return second.calls > 0; }, 5000);
+    answer_alert(hwnd, L"OK");
+    co_await wait_until([] { return second.calls > 0; }, 9000);
     check(second.calls == 1 && second.index == 0, "then the second is shown, app-wide over the window, and answered");
 
     // Modal: the loop runs (posted functions too) until a button is chosen.
     static bool posted_ran = false;
     later(300, [] { wsu_post([](void *) { posted_ran = true; }, nullptr); });
-    later(900, [hwnd] { Automation().invoke(hwnd, UIA_NamePropertyId, L"Save"); });
+    answer_alert(hwnd, L"Save");
     bool suppressed = true;
     const int32_t index = wsu_alert_run_modal(window, &alert, &suppressed);
+    ++g_answers;
+    co_await wait_until([] { return !g_answering; }, 2000);
     check(index == 0 && !suppressed && posted_ran, "wsu_alert_run_modal returns the button (%d, suppressed %d, posted %d)",
           index, suppressed, posted_ran);
-    later(900, [hwnd] { Automation().invoke(hwnd, UIA_NamePropertyId, L"Cancel"); });
+    answer_alert(hwnd, L"Cancel");
     const int32_t cancelled = wsu_alert_run_modal(window, &alert, nullptr);
+    ++g_answers;
     check(cancelled == 1, "the cancel button reports its index (%d)", cancelled);
 
     wsu_window_close(window);

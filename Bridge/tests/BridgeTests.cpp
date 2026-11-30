@@ -1804,7 +1804,6 @@ Task scenario_errors()
             log("  FAIL %s: failed=%d message=%s\n", name, failed, wsu_last_error_message());
         }
     };
-    expect("wsu_image_create_file_icon", wsu_image_create_file_icon("C:\\Windows", 16) == nullptr);
     wsu_canvas_begin(nullptr, {1, 1}); expect("wsu_canvas_begin", true);
     wsu_canvas_end(nullptr); expect("wsu_canvas_end", true);
     wsu_canvas_save(nullptr); expect("wsu_canvas_save", true);

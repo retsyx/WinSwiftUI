@@ -287,8 +287,9 @@ Task scenario_drag_and_drop()
     wsu_element_set_input_callbacks(source, &source_callbacks);
     wsu_element_insert_child(wsu_window_root(g_window), source, -1);
     WSUDataItem item = hello;
-    check(wsu_drag_begin(source, &item, 1, nullptr, WSUDragOperationCopy, nullptr, nullptr) != 0,
-          "without a button held, no drag starts");
+    // (Without a button held wsu_drag_begin refuses, since the system would
+    // drop at once wherever the pointer is. Not checked here: if the user
+    // happened to hold a button, a real drag would start.)
     testing_drag()(nullptr, 4, {}, nullptr, 0, 0);
     testing_pointer()(g_window, 0, {10, 10}, WSUPointerButtonPrimary);
     check(started == 0, "wsu_drag_begin succeeds in a pointer callback");

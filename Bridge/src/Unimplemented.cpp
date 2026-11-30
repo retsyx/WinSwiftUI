@@ -9,14 +9,6 @@ using namespace wsu;
 
 #define WSU_NOT_IMPLEMENTED() set_not_implemented(__func__)
 
-// MARK: Images
-
-extern "C" WSU_API WSUImage wsu_image_create_file_icon(const char *, double)
-{
-    WSU_NOT_IMPLEMENTED();
-    return nullptr;
-}
-
 // MARK: Canvas
 
 extern "C" WSU_API void wsu_canvas_begin(WSUElement, WSUSize) { WSU_NOT_IMPLEMENTED(); }

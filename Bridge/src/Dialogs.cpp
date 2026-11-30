@@ -92,6 +92,7 @@ struct Alert : std::enable_shared_from_this<Alert>
     int32_t chosen = -1;
     bool suppressed = false;
     bool finished = false;
+    int attempts = 0;
     ModalLoop *modal = nullptr;
     /// A window made to hold an alert that has none.
     mux::Window own_window{nullptr};
@@ -347,24 +348,45 @@ void show_alert_now(std::shared_ptr<Alert> const &alert)
     own.Activate();
 }
 
+/// Runs `function` on the UI thread after `milliseconds`.
+void run_later(int milliseconds, std::function<void()> function)
+{
+    auto timer = app().queue.CreateTimer();
+    timer.Interval(std::chrono::milliseconds(milliseconds));
+    timer.IsRepeating(false);
+    timer.Tick([function = std::move(function)](mud::DispatcherQueueTimer const &t, auto &&) {
+        t.Stop();
+        function();
+        loop_activity();
+    });
+    timer.Start();
+}
+
 void show_next_alert()
 {
     if (g_alert_showing || g_alerts_waiting.empty()) return;
     auto alert = g_alerts_waiting.front();
     g_alerts_waiting.erase(g_alerts_waiting.begin());
-    guarded_void("wsu_alert_show", [&] {
-        try
+    try
+    {
+        show_alert_now(alert);
+    }
+    catch (...)
+    {
+        g_alert_showing = nullptr;
+        alert->dialog = nullptr;
+        // WinUI refuses a dialog while the last one is still closing: try
+        // again shortly, for up to two seconds.
+        if (++alert->attempts < 40 && !alert->own_window)
         {
-            show_alert_now(alert);
+            g_alerts_waiting.insert(g_alerts_waiting.begin(), alert);
+            run_later(50, [] { show_next_alert(); });
+            return;
         }
-        catch (...)
-        {
-            g_alert_showing = nullptr;
-            alert->chosen = -1;
-            alert_finished(alert);
-            throw;
-        }
-    });
+        report_exception("wsu_alert_show");
+        alert->chosen = -1;
+        alert_finished(alert);
+    }
 }
 
 std::shared_ptr<Alert> make_alert(WSUWindow window_handle, const WSUAlert *info, const char *function)
