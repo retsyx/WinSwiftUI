@@ -253,6 +253,10 @@ open class SCNMaterial: NSObject, NSCopying, SCNShadable {
         customValues[key]
     }
 
+    /// Every value set with `setValue(_:forKey:)`, which the renderer reads
+    /// for the modifiers' arguments.
+    var _customValues: [String: Any] { customValues }
+
     // MARK: Copying
 
     /// A material with the same settings. Values set with

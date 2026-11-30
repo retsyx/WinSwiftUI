@@ -49,6 +49,10 @@ open class SCNGeometrySource: NSObject {
     /// solids share one vertex source) share this too.
     let _decoded = DecodedSourceCache()
 
+    /// The source's vertex buffer, made by the renderer on first use and
+    /// shared by every geometry that has the source.
+    let _renderBuffer = DeviceBufferCache<SourceBuffer>()
+
     public override init() {
         super.init()
     }
@@ -106,6 +110,10 @@ open class SCNGeometryElement: NSObject {
     open private(set) var primitiveType = SCNGeometryPrimitiveType.triangles
     open private(set) var primitiveCount: Int = 0
     open private(set) var bytesPerIndex: Int = 0
+
+    /// The element's index buffer, made by the renderer on first use and
+    /// shared by every geometry that has the element.
+    let _renderBuffer = DeviceBufferCache<ElementBuffer>()
 
     public override init() {
         super.init()
@@ -224,6 +232,10 @@ open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume {
     open func value(forKey key: String) -> Any? {
         customValues[key]
     }
+
+    /// Every value set with `setValue(_:forKey:)`, which the renderer reads
+    /// for the modifiers' arguments.
+    var _customValues: [String: Any] { customValues }
 
     // MARK: Bounding volume
 
