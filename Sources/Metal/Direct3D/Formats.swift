@@ -207,29 +207,36 @@ extension MTLBlendFactor {
         switch self {
         case .blendAlpha, .oneMinusBlendAlpha:
             unimplemented(case: "MTLBlendFactor.\(self) for colour channels on Direct3D 11")
+        case .sourceColor: return D3D11_BLEND_SRC_COLOR
+        case .oneMinusSourceColor: return D3D11_BLEND_INV_SRC_COLOR
+        case .destinationColor: return D3D11_BLEND_DEST_COLOR
+        case .oneMinusDestinationColor: return D3D11_BLEND_INV_DEST_COLOR
+        case .source1Color: return D3D11_BLEND_SRC1_COLOR
+        case .oneMinusSource1Color: return D3D11_BLEND_INV_SRC1_COLOR
         default:
             return d3dAlpha
         }
     }
 
-    /// The factor for the alpha channel.
+    /// The factor for the alpha channel. Direct3D refuses the colour factors
+    /// there; for the alpha channel they mean the alpha factors.
     var d3dAlpha: D3D11_BLEND {
         switch self {
         case .zero: return D3D11_BLEND_ZERO
         case .one: return D3D11_BLEND_ONE
-        case .sourceColor: return D3D11_BLEND_SRC_COLOR
-        case .oneMinusSourceColor: return D3D11_BLEND_INV_SRC_COLOR
+        case .sourceColor: return D3D11_BLEND_SRC_ALPHA
+        case .oneMinusSourceColor: return D3D11_BLEND_INV_SRC_ALPHA
         case .sourceAlpha: return D3D11_BLEND_SRC_ALPHA
         case .oneMinusSourceAlpha: return D3D11_BLEND_INV_SRC_ALPHA
-        case .destinationColor: return D3D11_BLEND_DEST_COLOR
-        case .oneMinusDestinationColor: return D3D11_BLEND_INV_DEST_COLOR
+        case .destinationColor: return D3D11_BLEND_DEST_ALPHA
+        case .oneMinusDestinationColor: return D3D11_BLEND_INV_DEST_ALPHA
         case .destinationAlpha: return D3D11_BLEND_DEST_ALPHA
         case .oneMinusDestinationAlpha: return D3D11_BLEND_INV_DEST_ALPHA
         case .sourceAlphaSaturated: return D3D11_BLEND_SRC_ALPHA_SAT
         case .blendColor, .blendAlpha: return D3D11_BLEND_BLEND_FACTOR
         case .oneMinusBlendColor, .oneMinusBlendAlpha: return D3D11_BLEND_INV_BLEND_FACTOR
-        case .source1Color: return D3D11_BLEND_SRC1_COLOR
-        case .oneMinusSource1Color: return D3D11_BLEND_INV_SRC1_COLOR
+        case .source1Color: return D3D11_BLEND_SRC1_ALPHA
+        case .oneMinusSource1Color: return D3D11_BLEND_INV_SRC1_ALPHA
         case .source1Alpha: return D3D11_BLEND_SRC1_ALPHA
         case .oneMinusSource1Alpha: return D3D11_BLEND_INV_SRC1_ALPHA
         }
