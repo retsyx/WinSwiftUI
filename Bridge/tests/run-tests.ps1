@@ -31,9 +31,6 @@ function Invoke-Test([string[]]$arguments, [int]$timeoutSeconds) {
     $stderr = $process.StandardError.ReadToEndAsync()
     if (-not $process.WaitForExit($timeoutSeconds * 1000)) {
         $process.Kill()
-        $process.WaitForExit()
-        Write-Host $stdout.Result
-        Write-Host $stderr.Result
         throw "BridgeTests.exe did not finish within $timeoutSeconds s"
     }
     $process.WaitForExit()
@@ -51,7 +48,7 @@ try {
     try { $held = $lock.WaitOne(900000) } catch [Threading.AbandonedMutexException] { $held = $true }
     if (-not $held) { throw 'Another run of the bridge tests has held the machine-wide lock for 15 minutes' }
 
-    $result = Invoke-Test $Scenarios $(if ($env:WSU_TEST_TIMEOUT) { [int]$env:WSU_TEST_TIMEOUT } else { 300 })
+    $result = Invoke-Test $Scenarios 300
     Write-Host $result.Out
     if ($result.Err) { Write-Host $result.Err }
     $failed = $result.Code -ne 0
