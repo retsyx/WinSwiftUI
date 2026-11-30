@@ -198,8 +198,23 @@ void end_layer(std::shared_ptr<Layer> const &layer, bool later)
     }
 }
 
+void begin_layer_steps(std::shared_ptr<Layer> const &layer, const char *&step);
+
 /// Shows the layer's content in its window.
 void begin_layer(std::shared_ptr<Layer> const &layer)
+{
+    const char *step = "start";
+    try
+    {
+        begin_layer_steps(layer, step);
+    }
+    catch (hresult_error const &error)
+    {
+        throw hresult_error(error.code(), hstring(widen(step) + L": " + std::wstring(error.message())));
+    }
+}
+
+void begin_layer_steps(std::shared_ptr<Layer> const &layer, const char *&step)
 {
     Window *window = layer->window;
     if (!window->layers) window->layers = std::make_shared<WindowLayers>();
@@ -222,11 +237,14 @@ void begin_layer(std::shared_ptr<Layer> const &layer)
             BorderThickness="1" CornerRadius="8"/>)")
                              .as<muxc::Border>();
     }
+    step = "surface";
     layer->surface.UseLayoutRounding(false);
     auto host = layer->content->host;
     host.HorizontalAlignment(mux::HorizontalAlignment::Left);
     host.VerticalAlignment(mux::VerticalAlignment::Top);
+    step = "child";
     layer->surface.Child(host);
+    step = "append";
     if (sheet)
     {
         layer->smoke.Children().Append(layer->surface);
@@ -241,6 +259,7 @@ void begin_layer(std::shared_ptr<Layer> const &layer)
         window->layers->popovers.push_back(layer);
     }
     layer->content->layer_window = window;
+    step = "place";
     place(*layer);
     g_layers.push_back(layer);
 }
@@ -373,7 +392,24 @@ extern "C" WSU_API WSUStatus wsu_popover_show(WSUElement content_handle, WSUSize
         layer->edge = preferred_edge;
         layer->dismissed = dismissed;
         layer->context = context;
-        begin_layer(layer);
+        try
+        {
+            begin_layer(layer);
+        }
+        catch (...)
+        {
+            // Leave nothing half shown.
+            if (layer->surface) layer->surface.Child(nullptr);
+            content->layer_window = nullptr;
+            content->layer_origin = {};
+            if (window->layers)
+            {
+                auto &popovers = window->layers->popovers;
+                popovers.erase(std::remove(popovers.begin(), popovers.end(), layer), popovers.end());
+            }
+            g_layers.erase(std::remove(g_layers.begin(), g_layers.end(), layer), g_layers.end());
+            throw;
+        }
         return 0;
     });
 }

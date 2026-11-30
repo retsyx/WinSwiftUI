@@ -201,6 +201,12 @@ void present(std::shared_ptr<Alert> const &alert, Window *window, mux::XamlRoot 
     if (alert->accessory)
     {
         auto host = alert->accessory->host;
+        // A dialog that could not be shown may still hold it.
+        if (auto panel = host.Parent().try_as<muxc::Panel>())
+        {
+            uint32_t index = 0;
+            if (panel.Children().IndexOf(host, index)) panel.Children().RemoveAt(index);
+        }
         host.Width(alert->accessory_size.width);
         host.Height(alert->accessory_size.height);
         host.HorizontalAlignment(mux::HorizontalAlignment::Left);
@@ -348,6 +354,9 @@ void show_alert_now(std::shared_ptr<Alert> const &alert)
     own.Activate();
 }
 
+/// Timers waiting to fire: a timer nothing holds never fires.
+std::vector<mud::DispatcherQueueTimer> g_timers;
+
 /// Runs `function` on the UI thread after `milliseconds`.
 void run_later(int milliseconds, std::function<void()> function)
 {
@@ -356,9 +365,11 @@ void run_later(int milliseconds, std::function<void()> function)
     timer.IsRepeating(false);
     timer.Tick([function = std::move(function)](mud::DispatcherQueueTimer const &t, auto &&) {
         t.Stop();
+        g_timers.erase(std::remove(g_timers.begin(), g_timers.end(), t), g_timers.end());
         function();
         loop_activity();
     });
+    g_timers.push_back(timer);
     timer.Start();
 }
 
