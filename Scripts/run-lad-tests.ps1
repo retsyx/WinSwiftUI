@@ -192,6 +192,15 @@ for ($index = 0; $index -lt $Jobs; $index++) {
     $workers += [pscustomobject]@{ Link = $link; Preferences = (Join-Path $realLocal ((Split-Path -Leaf $link) + '.plist')); Running = $null }
 }
 
+# Windows PowerShell's Remove-Item cannot delete a path longer than 260
+# characters, and LAD's design packages make such paths. .NET can, given the
+# long-path prefix. Only this run's own folder, or one inside it, is removed.
+function Remove-Tree([string]$path) {
+    if (-not $path -or -not $path.StartsWith($runRoot, [StringComparison]::OrdinalIgnoreCase)) { return }
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    try { [IO.Directory]::Delete('\\?\' + $path, $true) } catch { }
+}
+
 function Start-Test($worker, [string]$name, [int]$number) {
     $box = Join-Path $runRoot "$number"
     foreach ($sub in '', 't', 'AppData\Local', 'AppData\Roaming', 'Documents', 'Desktop', 'Downloads') {
@@ -241,7 +250,8 @@ function Complete-Test($worker, [bool]$timedOut) {
         Remove-Item -LiteralPath $worker.Preferences -Force
     }
     for ($attempt = 0; $attempt -lt 5 -and (Test-Path -LiteralPath $run.Box); $attempt++) {
-        try { Remove-Item -LiteralPath $run.Box -Recurse -Force -ErrorAction Stop } catch { Start-Sleep -Milliseconds 200 }
+        Remove-Tree $run.Box
+        if (Test-Path -LiteralPath $run.Box) { Start-Sleep -Milliseconds 200 }
     }
 
     $text = if (Test-Path -LiteralPath $run.Output) { [IO.File]::ReadAllText($run.Output) } else { '' }
@@ -320,7 +330,8 @@ try {
         if (Test-Path -LiteralPath $worker.Preferences) { Remove-Item -LiteralPath $worker.Preferences -Force }
         if (Test-Path -LiteralPath $worker.Link) { Remove-Item -LiteralPath $worker.Link -Force }
     }
-    if (Test-Path -LiteralPath $runRoot) { Remove-Item -LiteralPath $runRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Tree $runRoot
+    if (Test-Path -LiteralPath $runRoot) { "could not remove the sandbox folder $runRoot" }
 }
 $elapsed = (Get-Date) - $startedAt
 
