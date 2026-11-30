@@ -606,6 +606,24 @@ internal enum Sandbox {
             }
         }
 
+        /// Lets go of the launch the way the system does when the app is
+        /// killed: the app's handles close, and nothing else happens. The job
+        /// then kills the child. The launch's entries and its note stay
+        /// behind, for the next launch to take away. For tests, which cannot
+        /// kill the process they run in.
+        func abandon() {
+            lock.lock()
+            let already = ended
+            ended = true
+            lock.unlock()
+            guard !already else { return }
+            if let job { CloseHandle(job) }
+            job = nil
+            if let marker { CloseHandle(marker) }
+            marker = nil
+            granted = []
+        }
+
         /// Ends the launch: whatever is still in the job is killed, and the
         /// entries added for this launch are taken away. Safe to call twice.
         func end() {

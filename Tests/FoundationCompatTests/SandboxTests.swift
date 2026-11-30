@@ -295,12 +295,67 @@ final class SandboxTests: XCTestCase {
         CloseHandle(handle)
         XCTAssertTrue(Probe.accessList(Probe.windows(writable))?.contains(dead.text) == true)
 
+        // The same entry on a folder the profile does not name, with everything in it.
+        let outsideBefore = Probe.accessList(Probe.windows(outside))
+        for (item, flags) in [(Probe.windows(outside), AccessList.subtree), (path(outside, "secret.txt"), UInt8(0))] {
+            let handle = try XCTUnwrap(AccessList.open(item))
+            XCTAssertEqual(AccessList.edit(handle, removing: { _ in false }, adding: (dead, AccessList.modify, flags)), 0)
+            CloseHandle(handle)
+        }
+
         // A later launch does not hold that capability, so the entry lets it
-        // into nothing; here it is given the folder anyway, and sweeps.
-        let (report, _) = try sandboxed(["--write=\(path(writable, "new.txt"))"])
-        XCTAssertEqual(report.outcome("write", "new.txt"), "ok")
+        // into nothing.
+        let (report, _) = try sandboxed([
+            "--write=\(path(writable, "new.txt"))", "--read=\(path(outside, "secret.txt"))", "--write=\(path(outside, "new.txt"))",
+        ])
         XCTAssertFalse(report.capabilities.contains(dead.text))
+        XCTAssertEqual(report.outcome("read", "outside\\secret.txt"), "error 5")
+        XCTAssertEqual(report.outcome("write", "outside\\new.txt"), "error 5")
+        // The folder the launch was given it could use, and the dead entry
+        // went from it when the launch's own did.
+        XCTAssertEqual(report.outcome("write", "out\\new.txt"), "ok")
         XCTAssertEqual(Probe.accessList(Probe.windows(writable)), before)
+
+        Sandbox.removeStaleEntries(at: Probe.windows(outside))
+        XCTAssertEqual(Probe.accessList(Probe.windows(outside)), outsideBefore)
+    }
+
+    func testWhenTheAppIsKilledTheChildDiesAndTheNextLaunchCleansUp() throws {
+        let items = [Probe.windows(writable), path(writable, "private.txt")]
+        let before = items.map(Probe.accessList)
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = sandboxArguments(["--sleep=120000"])
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let session = try XCTUnwrap(process.session)
+        let launch = session.launch.text
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertTrue(process.isRunning)
+
+        // What the system does when the app is killed: it closes the app's
+        // handles, the job's among them, and runs nothing of the app's.
+        let abandoned = Date()
+        session.abandon()
+
+        // The job was told to kill its processes when its last handle closes.
+        process.waitUntilExit()
+        XCTAssertLessThan(Date().timeIntervalSince(abandoned), 30, "the child outlived the job's last handle")
+
+        // Nothing took the launch's entries away, and its note is there.
+        for item in items {
+            XCTAssertTrue(Probe.accessList(item)?.contains(launch) == true, "\(item) lost the entry though nothing ran to take it away")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path).count, 1)
+
+        // The app's next sandboxed launch, of anything, takes them away.
+        let (report, _) = try sandboxed([])
+        XCTAssertFalse(report.capabilities.contains(launch))
+        XCTAssertEqual(items.map(Probe.accessList), before)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path), [])
     }
 
     func testTheNextLaunchTakesAwayWhatAKilledLaunchLeftAnywhere() throws {
