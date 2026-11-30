@@ -105,6 +105,40 @@ final class ScrollViewTests: XCTestCase {
         XCTAssertEqual(scrollView.contentOffset.y, 60)
     }
 
+    func testLazyStackOfIdentifiedRowsScrolledToTheCentre() {
+        // As LAD's revision picker builds it.
+        let captured = Captured()
+        let host = layoutViewsHost(ScrollViewReader { proxy in
+            let _ = (captured.scrollProxy = proxy)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(0..<10) { index in Text("row\(index)").id("r\(index)") }
+                }
+            }
+        }, width: 100, height: 100)
+        // The lazy stack fills the 100 width: rows 20 high, 22 apart, 218 in all.
+        XCTAssertEqual(host.layoutFrame(ofText: "row0"), layoutRect(0, 0, 40, 20))
+        // Row 7 is 154 into the content; its centre (164) goes to the viewport's (50).
+        captured.scrollProxy?.scrollTo("r7", anchor: .center)
+        host.update()
+        XCTAssertEqual(host.layoutFrame(ofText: "row7"), layoutRect(0, 40, 40, 20))
+    }
+
+    func testViewThatFitsFallsBackToAScrollView() {
+        // As LAD's error banner builds it: the text if it fits, else the text in a scroll view.
+        let long = String(repeating: "e", count: 30)
+        let view = ViewThatFits(in: .vertical) {
+            Text(long)
+            ScrollView { Text(long) }
+        }
+        // 30 characters in 100 wrap to three lines, 60 high.
+        let roomy = layoutViewsHost(view, width: 100, height: 100)
+        XCTAssertEqual(roomy.layoutFrames(named: "Text(\(long))"), [layoutRect(0, 20, 100, 60), .zero])
+        let cramped = layoutViewsHost(view, width: 100, height: 40)
+        XCTAssertEqual(cramped.layoutFrames(named: "ScrollView"), [layoutRect(0, 0, 100, 40)])
+        XCTAssertEqual(cramped.layoutFrames(named: "Text(\(long))"), [.zero, layoutRect(0, 0, 100, 60)])
+    }
+
     func testScrollRequestDoesNotRemakeTheReadersContent() {
         let captured = Captured()
         let host = layoutViewsHost(ScrollViewReader { proxy in
