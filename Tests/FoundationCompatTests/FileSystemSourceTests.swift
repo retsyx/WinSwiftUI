@@ -67,8 +67,9 @@ final class FileSystemSourceTests: XCTestCase {
         XCTAssertEqual(source.mask, [.write])
 
         let recorder = Recorder()
-        weak let weakSource = source
-        source.setEventHandler { recorder.record(weakSource?.data ?? []) }
+        // Inside the handler the source reports what it is delivering. (The
+        // handler holds the source until cancellation drops the handler.)
+        source.setEventHandler { recorder.record(source.data) }
         let cancelled = expectation(description: "the cancel handler ran")
         // As Mac code does: the watcher closes its descriptor when its cancellation completes.
         source.setCancelHandler {

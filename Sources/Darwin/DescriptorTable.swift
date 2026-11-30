@@ -113,6 +113,9 @@ internal final class OpenFile: @unchecked Sendable {
         /// `FileHandle`, which is held weakly. When it has gone, or says it
         /// no longer has this handle open, the entry is dead.
         case lender(Lender)
+        /// Nobody, as far as this entry is concerned: the entry has been
+        /// taken out of the table and its handle is another owner's business.
+        case released
     }
 
     struct Lender {
@@ -323,15 +326,37 @@ internal final class DescriptorTable: @unchecked Sendable {
         return found
     }
 
-    /// Makes the entry borrowed from `lender`, which from now on closes the
-    /// handle. Returns false if the descriptor names no live entry over `handle`.
-    func lend(_ descriptor: Int32, handle: HANDLE, to lender: OpenFile.Lender) -> Bool {
-        lock.withLock {
+    /// Points a descriptor at `replacement`, another handle on the same open
+    /// file, which `lender` owns. The handle the descriptor had is the
+    /// caller's to have closed: the table forgets it without closing it.
+    /// Everything else about the descriptor stays: its flags, its lock, its
+    /// number. Returns false, changing nothing, unless the descriptor names
+    /// a live entry over `handle` that the table owns.
+    func rebind(_ descriptor: Int32, from handle: HANDLE, to replacement: HANDLE, lender: OpenFile.Lender) -> Bool {
+        let previous: OpenFile? = lock.withLock {
             guard descriptor >= 0, descriptor < entries.count, let file = entries[Int(descriptor)],
-                  file.handle == handle, liveness(of: file).alive
-            else { return false }
-            file.owner = .lender(lender)
-            return true
+                  file.handle == handle, case .table = file.owner
+            else { return nil }
+            let renewed = OpenFile(
+                handle: replacement, kind: file.kind, access: file.access, description: file.description,
+                owner: .lender(lender), closeOnExec: file.closeOnExec, fifo: file.fifo)
+            // Each entry tells the FIFO when it goes; there are two for a moment.
+            file.fifo?.descriptorAdded()
+            file.fifo?.rebound(from: handle, to: replacement)
+            _ = vacate(Int(descriptor))
+            file.owner = .released
+            entries[Int(descriptor)] = renewed
+            descriptors[Self.key(replacement)] = descriptor
+            return file
+        }
+        return previous != nil
+    }
+
+    /// Whether the table owns the handle of a live entry.
+    func owns(_ file: OpenFile) -> Bool {
+        lock.withLock {
+            if case .table = file.owner { return true }
+            return false
         }
     }
 
@@ -359,9 +384,12 @@ internal final class DescriptorTable: @unchecked Sendable {
 // as the raw pointer it is, so that callers need not agree on a spelling.
 
 /// The Win32 handle behind a descriptor, or nil with `errno` set to `EBADF`.
-/// The descriptor still owns the handle.
-public func _wsuHandle(forDescriptor descriptor: Int32) -> UnsafeMutableRawPointer? {
-    DescriptorTable.shared.find(descriptor)?.file.handle
+/// `isOwned` says whether closing the descriptor closes the handle; if not,
+/// the handle is borrowed from a file handle or is one of the process's
+/// standard handles. Either way the handle stays where it is.
+public func _wsuHandle(forDescriptor descriptor: Int32) -> (handle: UnsafeMutableRawPointer, isOwned: Bool)? {
+    guard let reference = DescriptorTable.shared.find(descriptor) else { return nil }
+    return (reference.file.handle, DescriptorTable.shared.owns(reference.file))
 }
 
 /// The descriptor for a Win32 handle that `lender` owns.
@@ -384,16 +412,21 @@ public func _wsuDescriptor(
     return DescriptorTable.shared.insert(file)
 }
 
-/// Hands the handle behind a descriptor over to `lender`, which closes it
-/// from now on. The descriptor stays usable for as long as `lender` lives and
-/// `stillLends` answers true. Returns false if the descriptor does not name
-/// `handle` any more.
+/// Hands the open file behind a descriptor over to `lender`.
+///
+/// `replacement` is another handle on the same open file, which `lender`
+/// owns and closes. The descriptor is pointed at it and from now on borrows
+/// it: it stays usable for as long as `lender` lives and `stillLends` answers
+/// true. `handle`, which the descriptor owned until now, must have been
+/// closed by the caller, or be closed by it; the table does not close it.
+/// Returns false, changing nothing, if the descriptor no longer owns `handle`.
 @discardableResult
-public func _wsuLend(
-    descriptor: Int32, handle: UnsafeMutableRawPointer, to lender: AnyObject,
-    stillLends: @escaping @Sendable (AnyObject) -> Bool
+public func _wsuRebind(
+    descriptor: Int32, from handle: UnsafeMutableRawPointer, to replacement: UnsafeMutableRawPointer,
+    lentBy lender: AnyObject, stillLends: @escaping @Sendable (AnyObject) -> Bool
 ) -> Bool {
-    DescriptorTable.shared.lend(descriptor, handle: handle, to: OpenFile.Lender(object: lender, stillLends: stillLends))
+    DescriptorTable.shared.rebind(
+        descriptor, from: handle, to: replacement, lender: OpenFile.Lender(object: lender, stillLends: stillLends))
 }
 
 /// A new handle on the directory a descriptor names, for the caller to read

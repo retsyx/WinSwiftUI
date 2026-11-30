@@ -15,12 +15,13 @@ import WinSDK
 // - A handle Foundation made (`Pipe`, `FileHandle(forReadingFrom:)`) lends
 //   its Win32 handle to a descriptor. Closing the descriptor leaves the file
 //   open; when the file handle closes or goes, the descriptor is dead.
-// - `FileHandle(fileDescriptor:closeOnDealloc: true)` takes the Win32 handle
-//   over from the descriptor's entry, which then borrows it in the same way.
-// - `FileHandle(fileDescriptor:closeOnDealloc: false)` uses the handle and
-//   owns nothing; the descriptor closes it.
-// In no case are there two handles on the file or two owners of one handle,
-// so a pipe closes when its owner closes it and the other end sees that.
+// - `FileHandle(fileDescriptor:closeOnDealloc: true)` takes the file over
+//   from the descriptor's entry, which from then on borrows the file
+//   handle's Win32 handle in the same way.
+// - `FileHandle(fileDescriptor:closeOnDealloc: false)` gets a handle of its
+//   own on the same open file, and the descriptor keeps its own.
+// In the first two cases there is one handle on the file and one owner of
+// it, so a pipe closes when its owner closes it and the other end sees that.
 
 /// The descriptor of a file handle. Not Apple API: the standard overlay
 /// forwards the app's `FileHandle.fileDescriptor` here.
@@ -34,6 +35,8 @@ public func _wsuFileDescriptor(of fileHandle: FileHandle) -> Int32 {
         WSUDarwin.errno = WSUDarwin.EBADF
         return -1
     }
+    // A file handle made over a descriptor without taking it over reports that descriptor.
+    if let made = Borrowers.descriptor(of: fileHandle) { return made }
     return _wsuDescriptor(forHandle: handle, lentBy: fileHandle, stillLends: lending(handle))
 }
 
@@ -54,93 +57,102 @@ extension FileHandle {
     ///
     /// With `closeOnDealloc` the file handle takes over the file: it closes
     /// it, and the descriptor works for as long as the file handle has it
-    /// open. Without, the descriptor keeps the file and the file handle must
-    /// not outlive it. A descriptor that is not open gives a file handle that
-    /// is not open either.
+    /// open. Without, the file handle has the same open file under a handle
+    /// of its own, and the descriptor stays the caller's to close. A
+    /// descriptor that is not open gives a file handle that is not open.
+    ///
+    /// How it is done. Windows Foundation has one way to make a file handle
+    /// that does not open a file itself, `init(fileDescriptor:closeOnDealloc:)`
+    /// on a descriptor of the C runtime. With `closeOnDealloc: true` that
+    /// initializer duplicates the descriptor's handle, keeps the duplicate
+    /// and closes the descriptor, and with it the original handle. So the
+    /// Win32 handle is wrapped in a C runtime descriptor that lives for the
+    /// length of that call, and what comes out is a file handle that owns a
+    /// handle of its own, with nothing left behind in the C runtime's table.
+    /// - Taking the file over: the entry's own handle goes in and is closed
+    ///   by that call, and the entry is pointed at the file handle's handle.
+    ///   One handle before, one after.
+    /// - Otherwise: a duplicate goes in, and the entry is not touched.
+    ///
+    /// Foundation's `closeOnDealloc: false` is not used at all: on Windows
+    /// it closes the handle when the file handle goes all the same, and
+    /// leaves the C runtime descriptor behind.
     public convenience init(_wsuFileDescriptor descriptor: Int32, closeOnDealloc: Bool) {
-        guard let handle = _wsuHandle(forDescriptor: descriptor) else {
-            self.init(fileDescriptor: FileHandleStorage.noDescriptor, closeOnDealloc: false)
+        guard let entry = _wsuHandle(forDescriptor: descriptor) else {
+            self.init(fileDescriptor: FileHandle.noDescriptor, closeOnDealloc: false)
             return
         }
-        if FileHandleStorage.useRuntimeDescriptor || FileHandleStorage.handleOffset == nil {
-            let transient = _open_osfhandle(Int(bitPattern: handle), _O_BINARY)
-            guard transient >= 0 else {
-                self.init(fileDescriptor: FileHandleStorage.noDescriptor, closeOnDealloc: false)
-                return
-            }
-            self.init(fileDescriptor: transient, closeOnDealloc: closeOnDealloc)
-            FileHandleStorage.release(runtimeDescriptor: transient, keeping: handle)
-        } else {
-            self.init(fileDescriptor: FileHandleStorage.noDescriptor, closeOnDealloc: closeOnDealloc)
-            FileHandleStorage.setHandle(of: self, to: handle)
+        // Only a handle the descriptor owns can be handed over. One that is
+        // borrowed, from another file handle or from the process's standard
+        // handles, stays with its owner.
+        let takesOver = closeOnDealloc && entry.isOwned
+        var given: HANDLE? = entry.handle
+        if !takesOver {
+            let process = GetCurrentProcess()
+            given = nil
+            DuplicateHandle(process, entry.handle, process, &given, 0, false, DWORD(DUPLICATE_SAME_ACCESS))
         }
-        precondition(_handle == handle, "FileHandle(fileDescriptor:) could not be given the descriptor's Win32 handle")
-        if closeOnDealloc { _wsuLend(descriptor: descriptor, handle: handle, to: self, stillLends: lending(handle)) }
+        let transient = given.map { _open_osfhandle(Int(bitPattern: $0), _O_BINARY) } ?? -1
+        guard let given, transient >= 0 else {
+            if !takesOver, let given { CloseHandle(given) }
+            self.init(fileDescriptor: FileHandle.noDescriptor, closeOnDealloc: false)
+            return
+        }
+
+        self.init(fileDescriptor: transient, closeOnDealloc: true)
+        // If Foundation ever keeps the handle it is given, the C runtime
+        // descriptor is still open and owns that handle too, and nothing
+        // here can undo that. Stop where the cause is plain.
+        precondition(
+            _handle != given && _handle != INVALID_HANDLE_VALUE,
+            "Foundation's FileHandle(fileDescriptor:closeOnDealloc:) no longer duplicates the descriptor's handle; see FileHandleDescriptor.swift")
+
+        if takesOver {
+            _wsuRebind(descriptor: descriptor, from: entry.handle, to: _handle, lentBy: self, stillLends: lending(_handle))
+        } else {
+            Borrowers.remember(self, madeFrom: descriptor)
+        }
     }
+
+    /// What the C runtime reports for a standard stream that has no
+    /// descriptor. Foundation makes a file handle with no open file from it,
+    /// and the C runtime answers it quietly.
+    private static let noDescriptor: Int32 = -2
 }
 
-/// How a `FileHandle` is made over a Win32 handle that already exists.
-///
-/// Windows Foundation has no public way to do that. Its only initializer
-/// that does not open a file itself is `init(fileDescriptor:closeOnDealloc:)`,
-/// which reads the handle out of a C runtime descriptor, and its `_handle`
-/// property can be read from outside and not set. Two ways round it are here.
-///
-/// The one used: make the file handle from the C runtime's "no descriptor"
-/// value, which gives one whose handle is invalid and touches no descriptor,
-/// then store the real handle into the object's `_handle` field directly. The
-/// field's place in the object is not assumed: it is found once, by writing a
-/// marker to a candidate place in a scratch file handle and asking the public
-/// getter whether it reads the marker back.
-///
-/// The fallback, if the field is ever not found (Foundation's layout
-/// changed): wrap the handle in a C runtime descriptor for the length of the
-/// initializer and release the descriptor afterwards without closing the
-/// handle. The C runtime has no call for that, so the handle is protected
-/// from closing while the descriptor is closed. The descriptor's slot is
-/// freed, which is the point: Foundation never closes it, and leaving it
-/// would use up the C runtime's table. The cost is that a debugger attached
-/// to the process reports the refused close as an exception each time.
-internal enum FileHandleStorage {
-    /// What the C runtime reports for a standard stream that has no
-    /// descriptor. `_get_osfhandle` answers it quietly with "no handle".
-    static let noDescriptor: Int32 = -2
-
-    /// Makes the initializer take the fallback. For tests.
-    nonisolated(unsafe) static var useRuntimeDescriptor = false
-
-    /// The byte offset of `_handle` in a `FileHandle`, or nil if it was not found.
-    static let handleOffset: Int? = {
-        let scratch = FileHandle(fileDescriptor: noDescriptor, closeOnDealloc: false)
-        guard scratch._handle == INVALID_HANDLE_VALUE else { return nil }
-        let object = Unmanaged.passUnretained(scratch).toOpaque()
-        // No handle has this value: handles are multiples of four.
-        let marker = UnsafeMutableRawPointer(bitPattern: 0x5753_5546)!
-        let word = MemoryLayout<UInt>.size
-        // The object's header takes two words. `_handle` is the class's
-        // first stored property, so it is looked for in the two words after;
-        // every file handle is larger than that.
-        for offset in [2 * word, 3 * word] where object.load(fromByteOffset: offset, as: UInt.self) == UInt.max {
-            object.storeBytes(of: marker, toByteOffset: offset, as: UnsafeMutableRawPointer.self)
-            let found = scratch._handle == marker
-            object.storeBytes(of: UInt.max, toByteOffset: offset, as: UInt.self)
-            if found { return offset }
-        }
-        return nil
-    }()
-
-    static func setHandle(of fileHandle: FileHandle, to handle: HANDLE) {
-        guard let handleOffset else { return }
-        Unmanaged.passUnretained(fileHandle).toOpaque().storeBytes(of: handle, toByteOffset: handleOffset, as: HANDLE.self)
+/// File handles made over a descriptor that they did not take over, so that
+/// `fileDescriptor` can report the descriptor they were made from.
+private enum Borrowers {
+    private struct Entry {
+        weak var fileHandle: FileHandle?
+        var handle: UInt
+        var descriptor: Int32
     }
 
-    /// Frees a C runtime descriptor's slot and leaves its Win32 handle open.
-    static func release(runtimeDescriptor: Int32, keeping handle: HANDLE) {
-        let protect = DWORD(HANDLE_FLAG_PROTECT_FROM_CLOSE)
-        guard SetHandleInformation(handle, protect, protect) else { return }
-        // The C runtime's attempt to close the handle is refused, and it
-        // frees the slot all the same.
-        _close(runtimeDescriptor)
-        SetHandleInformation(handle, protect, 0)
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var entries: [ObjectIdentifier: Entry] = [:]
+
+    static func remember(_ fileHandle: FileHandle, madeFrom descriptor: Int32) {
+        lock.withLock {
+            // File handles that have gone, or have closed their file, are dropped on the way.
+            entries = entries.filter { _, entry in
+                guard let live = entry.fileHandle else { return false }
+                return UInt(bitPattern: live._handle) == entry.handle
+            }
+            entries[ObjectIdentifier(fileHandle)] = Entry(
+                fileHandle: fileHandle, handle: UInt(bitPattern: fileHandle._handle), descriptor: descriptor)
+        }
+    }
+
+    /// The descriptor `fileHandle` was made from, while that descriptor is open.
+    static func descriptor(of fileHandle: FileHandle) -> Int32? {
+        let found: Int32? = lock.withLock {
+            guard let entry = entries[ObjectIdentifier(fileHandle)], entry.fileHandle === fileHandle,
+                  entry.handle == UInt(bitPattern: fileHandle._handle)
+            else { return nil }
+            return entry.descriptor
+        }
+        guard let found, _wsuHandle(forDescriptor: found) != nil else { return nil }
+        return found
     }
 }

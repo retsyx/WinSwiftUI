@@ -1,4 +1,4 @@
-@testable import FoundationCompat
+import FoundationCompat
 import WinSDK
 import WSUDarwin
 import XCTest
@@ -30,7 +30,6 @@ final class FileHandleDescriptorTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        FileHandleStorage.useRuntimeDescriptor = false
         XCTAssertEqual(_wsuOpenDescriptorCount(), openAtStart, "the test left descriptors open")
         try? FileManager.default.removeItem(at: folder)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
@@ -217,15 +216,6 @@ final class FileHandleDescriptorTests: XCTestCase {
     }
 
     func testTenThousandOwningFileHandlesExhaustNothing() throws {
-        XCTAssertNotNil(FileHandleStorage.handleOffset, "the place of FileHandle's handle was not found; the fallback is in use")
-        try openAndRelease(10_000)
-    }
-
-    /// The same through the fallback, which wraps the handle in a C runtime
-    /// descriptor for a moment. Its slot must come back each time: the C
-    /// runtime has 8,192 at most.
-    func testTenThousandOwningFileHandlesExhaustNothingThroughTheFallback() throws {
-        FileHandleStorage.useRuntimeDescriptor = true
         try openAndRelease(10_000)
     }
 
@@ -235,14 +225,47 @@ final class FileHandleDescriptorTests: XCTestCase {
             let handle = FileHandle(_wsuFileDescriptor: descriptor, closeOnDealloc: false)
             try handle.write(contentsOf: Data("abc".utf8))
             XCTAssertEqual(_wsuFileDescriptor(of: handle), descriptor)
+            // The two share the open file and its position.
+            XCTAssertEqual(WSUDarwin.write(descriptor, "def", 3), 3)
+            try handle.write(contentsOf: Data("ghi".utf8))
         }
         // The file handle has gone; the descriptor has not.
         XCTAssertEqual(fcntl(descriptor, F_GETFD), FD_CLOEXEC)
-        XCTAssertEqual(WSUDarwin.write(descriptor, "def", 3), 3)
+        XCTAssertEqual(WSUDarwin.write(descriptor, "jkl", 3), 3)
         XCTAssertFalse(nothingHasOpen("kept"))
+
+        // Closed by hand, the file handle still leaves the descriptor alone.
+        let closing = FileHandle(_wsuFileDescriptor: descriptor, closeOnDealloc: false)
+        try closing.close()
+        XCTAssertEqual(_wsuFileDescriptor(of: closing), -1)
+        XCTAssertEqual(WSUDarwin.write(descriptor, "mno", 3), 3)
+
         XCTAssertEqual(WSUDarwin.close(descriptor), 0)
         XCTAssertTrue(nothingHasOpen("kept"))
-        XCTAssertEqual(try String(contentsOfFile: path("kept"), encoding: .utf8), "abcdef")
+        XCTAssertEqual(try String(contentsOfFile: path("kept"), encoding: .utf8), "abcdefghijklmno")
+    }
+
+    /// A descriptor that is itself borrowed has nothing to hand over: a file
+    /// handle made over it, owning or not, leaves the real owner's file open.
+    func testFileHandleOverABorrowedDescriptorDoesNotCloseItsOwnersFile() throws {
+        let pipe = Pipe()
+        let writing = _wsuFileDescriptor(of: pipe.fileHandleForWriting)
+        do {
+            let extra = FileHandle(_wsuFileDescriptor: writing, closeOnDealloc: true)
+            try extra.write(contentsOf: Data("x".utf8))
+            XCTAssertEqual(_wsuFileDescriptor(of: extra), writing)
+        }
+        XCTAssertEqual(fcntl(writing, F_GETFL), WSUDarwin.O_WRONLY)
+        try pipe.fileHandleForWriting.write(contentsOf: Data("y".utf8))
+        XCTAssertEqual(try pipe.fileHandleForReading.read(upToCount: 2), Data("xy".utf8))
+
+        // Standard output is still there after a file handle over descriptor 1 has gone.
+        if FileHandle.standardOutput._handle != INVALID_HANDLE_VALUE {
+            do { _ = FileHandle(_wsuFileDescriptor: 1, closeOnDealloc: true) }
+            var flags: DWORD = 0
+            XCTAssertTrue(GetHandleInformation(FileHandle.standardOutput._handle, &flags))
+            XCTAssertEqual(fcntl(1, F_GETFD), 0)
+        }
     }
 
     /// A build folder's lease, as Mac code keeps it: a locked file held by a
@@ -314,7 +337,7 @@ final class FileHandleDescriptorTests: XCTestCase {
                 XCTFail("write failed with errno \(WSUDarwin.errno)")
                 break
             } else {
-                var entry = pollfd(fd: inputFD, events: Int16(POLLOUT | POLLHUP | POLLERR), revents: 0)
+                var entry = WSUDarwin.pollfd(fd: inputFD, events: Int16(WSUDarwin.POLLOUT | WSUDarwin.POLLHUP | WSUDarwin.POLLERR), revents: 0)
                 _ = poll(&entry, 1, 1_000)
             }
         }
@@ -328,7 +351,7 @@ final class FileHandleDescriptorTests: XCTestCase {
                 XCTFail("the child never saw the end of its input")
                 break
             }
-            var entry = pollfd(fd: outputFD, events: Int16(POLLIN | POLLHUP | POLLERR), revents: 0)
+            var entry = WSUDarwin.pollfd(fd: outputFD, events: Int16(WSUDarwin.POLLIN | WSUDarwin.POLLHUP | WSUDarwin.POLLERR), revents: 0)
             guard poll(&entry, 1, 1_000) > 0 else { continue }
             while true {
                 let count = WSUDarwin.read(outputFD, &buffer, buffer.count)
