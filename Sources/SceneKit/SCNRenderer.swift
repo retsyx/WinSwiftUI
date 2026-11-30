@@ -1,7 +1,9 @@
 // Rendering a scene, and finding what a point or a segment hits in it.
 //
-// The renderer's settings are stored. Drawing, resource preparation and hit
-// testing trap with their names until the renderer exists.
+// The renderer's settings are stored, and its geometric queries work on the
+// CPU: projecting and unprojecting points, the frustum queries and hit
+// testing (SCNProjection.swift, SCNHitTesting.swift). Drawing and resource
+// preparation trap with their names until the renderer exists.
 
 import ShimSupport
 
@@ -287,25 +289,96 @@ open class SCNRenderer: NSObject, SCNSceneRenderer {
         }
     }
 
+    // MARK: Viewport
+
+    private let viewportLock = NSLock()
+    private var lastViewport = CGRect.zero
+
+    /// The viewport of the last frame: the rectangle given to
+    /// `render(withViewport:commandBuffer:passDescriptor:)` or
+    /// `render(atTime:viewport:commandBuffer:passDescriptor:)`, or the bounds
+    /// of the image `snapshot(atTime:with:antialiasingMode:)` made. Zero
+    /// before the first frame.
+    ///
+    /// A renderer has no view, so this is where projectPoint, unprojectPoint,
+    /// hitTest and the frustum queries take the size of the image from, as
+    /// SceneKit's renderer does. Before the first frame the viewport has no
+    /// area: points project onto its origin, unprojected points are not
+    /// finite, hit tests find nothing, and the frustum queries take the view
+    /// to be square.
+    open var currentViewport: CGRect { viewportLock.withLock { lastViewport } }
+
+    /// Records the viewport of a frame. Rendering and snapshots call this
+    /// before they draw.
+    func _setCurrentViewport(_ viewport: CGRect) {
+        viewportLock.withLock { lastViewport = viewport }
+    }
+
     // MARK: Queries
+    //
+    // The queries read the scene under SCNTransaction's lock, the one a render
+    // thread holds while it reads the scene, and change nothing in it.
 
+    /// The point of view as it is now, in the current viewport.
+    func _viewpoint(of pointOfView: SCNNode?, fitsDepthToScene: Bool) -> SceneViewpoint {
+        SceneViewpoint(pointOfView: pointOfView, scene: scene, viewport: currentViewport,
+                       fitsDepthToScene: fitsDepthToScene)
+    }
+
+    /// What the point of the image shows, from the point of view through the
+    /// current viewport (see `currentViewport`). `point` is in the viewport's
+    /// coordinates, origin at the bottom left. The options are SceneKit's; see
+    /// SCNHitTesting.swift for what Apple leaves open.
     open func hitTest(_ point: CGPoint, options: [SCNHitTestOption: Any]? = nil) -> [SCNHitTestResult] {
-        unimplemented()
+        var native: [String: Any] = [:]
+        for (key, value) in options ?? [:] { native[key.rawValue] = value }
+        let parsed = HitTestOptions(native)
+        SCNTransaction.lock()
+        defer { SCNTransaction.unlock() }
+        guard let root = parsed.rootNode ?? scene?.rootNode else { return [] }
+        let ray = _viewpoint(of: pointOfView, fitsDepthToScene: true).pickRay(through: point,
+                                                                             clipToZRange: parsed.clipToZRange)
+        return SceneHitTest.results(ray: ray, root: root, options: parsed)
     }
 
+    /// Whether the box around the node and everything below it is at least
+    /// partly inside the view volume of `pointOfView`'s camera, between its
+    /// own `zNear` and `zFar`, with the current viewport's proportions. A
+    /// node with no geometry at or below it is not inside. Hidden nodes and
+    /// categories are not considered: this is a question of geometry only.
     open func isNode(_ node: SCNNode, insideFrustumOf pointOfView: SCNNode) -> Bool {
-        unimplemented()
+        SCNTransaction.lock()
+        defer { SCNTransaction.unlock() }
+        guard let box = node._measuredBounds() else { return false }
+        return _viewpoint(of: pointOfView, fitsDepthToScene: false)
+            .mayContain(box, worldTransform: SceneProjection.double(node.simdWorldTransform))
     }
 
+    /// The nodes of the scene that `pointOfView`'s camera would draw, parent
+    /// before children: those with geometry that is at least partly inside
+    /// its view volume (between its own `zNear` and `zFar`), that share a
+    /// category bit with the camera, and that are not hidden or below a
+    /// hidden node.
     open func nodesInsideFrustum(of pointOfView: SCNNode) -> [SCNNode] {
-        unimplemented()
+        SCNTransaction.lock()
+        defer { SCNTransaction.unlock() }
+        guard let scene else { return [] }
+        return _viewpoint(of: pointOfView, fitsDepthToScene: false).visibleNodes(in: scene).map(\.node)
     }
 
+    /// A scene point in the current viewport's coordinates, origin at the
+    /// bottom left, with z = 0 on the near clipping plane and 1 on the far one.
     open func projectPoint(_ point: SCNVector3) -> SCNVector3 {
-        unimplemented()
+        SCNTransaction.lock()
+        defer { SCNTransaction.unlock() }
+        return SCNVector3(_viewpoint(of: pointOfView, fitsDepthToScene: true).project(SIMD3<Double>(point)))
     }
 
+    /// The scene point for a point of the current viewport and a depth in
+    /// `z`, the inverse of `projectPoint(_:)`.
     open func unprojectPoint(_ point: SCNVector3) -> SCNVector3 {
-        unimplemented()
+        SCNTransaction.lock()
+        defer { SCNTransaction.unlock() }
+        return SCNVector3(_viewpoint(of: pointOfView, fitsDepthToScene: true).unproject(SIMD3<Double>(point)))
     }
 }

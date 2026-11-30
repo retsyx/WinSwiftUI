@@ -359,12 +359,24 @@ open class SCNNode: NSObject, NSCopying, SCNBoundingVolume {
 
     // MARK: Hit testing
 
-    /// The geometry below this node that the segment between two points, in
-    /// this node's coordinates, passes through. The keys of `options` are the
-    /// raw values of SCNHitTestOption.
+    /// The geometry of this node and the nodes below it that the segment
+    /// between two points, in this node's coordinates, passes through. The
+    /// keys of `options` are the raw values of SCNHitTestOption; `rootNode`
+    /// searches below another node instead, with the segment still in this
+    /// node's coordinates, and `clipToZRange` has no camera to act on. Lines
+    /// and points are hit within a thousandth of the segment's length. See
+    /// SCNHitTesting.swift for the rest of what Apple leaves open.
     open func hitTestWithSegment(from pointA: SCNVector3, to pointB: SCNVector3,
                                  options: [String: Any]? = nil) -> [SCNHitTestResult] {
-        unimplemented()
+        let parsed = HitTestOptions(options)
+        SCNTransaction.lock()
+        defer { SCNTransaction.unlock() }
+        let world = SceneProjection.double(simdWorldTransform)
+        let a = SceneProjection.transform(world, SIMD3<Double>(pointA))
+        let b = SceneProjection.transform(world, SIMD3<Double>(pointB))
+        let ray = SceneRay(origin: a, direction: b - a, tMin: 0, tMax: 1,
+                           toleranceBase: simd_distance(a, b) / 1000, toleranceSlope: 0)
+        return SceneHitTest.results(ray: ray, root: parsed.rootNode ?? self, options: parsed)
     }
 
     // MARK: Presentation
@@ -501,9 +513,50 @@ open class SCNNode: NSObject, NSCopying, SCNBoundingVolume {
         set { assignedBoundingBox = newValue }
     }
 
-    /// The smallest sphere that SceneKit finds to hold the node's geometry
-    /// and everything below the node.
-    open var boundingSphere: (center: SCNVector3, radius: Float) { unimplemented() }
+    /// A sphere that holds the node's geometry and everything below the node,
+    /// in the node's coordinates: the geometry's sphere and each child's,
+    /// moved by the child's transform (and grown by its largest scale),
+    /// joined into the smallest sphere that holds them all. With an assigned
+    /// bounding box, the sphere through its corners. Without any geometry,
+    /// a zero sphere.
+    open var boundingSphere: (center: SCNVector3, radius: Float) {
+        guard let sphere = measuredSphere() else { return (SCNVector3Zero, 0) }
+        return (SCNVector3(sphere.center), sphere.radius)
+    }
+
+    private func measuredSphere() -> (center: SIMD3<Float>, radius: Float)? {
+        if let assignedBoundingBox {
+            let box = (min: SIMD3<Float>(assignedBoundingBox.min), max: SIMD3<Float>(assignedBoundingBox.max))
+            return ((box.min + box.max) / 2, simd_distance(box.min, box.max) / 2)
+        }
+        var result = geometry.flatMap { $0._measuredBounds() == nil ? nil : $0._measuredSphere() }
+        for child in childNodes {
+            guard let sphere = child.measuredSphere() else { continue }
+            let m = child.matrix
+            let moved = m * SIMD4(sphere.center, 1)
+            let scale = max(simd_length(SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z)),
+                            simd_length(SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z)),
+                            simd_length(SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z)))
+            let placed = (center: SIMD3(moved.x, moved.y, moved.z), radius: sphere.radius * scale)
+            result = result.map { Self.join($0, placed) } ?? placed
+        }
+        return result
+    }
+
+    /// The smallest sphere that holds two spheres.
+    private static func join(_ a: (center: SIMD3<Float>, radius: Float),
+                             _ b: (center: SIMD3<Float>, radius: Float)) -> (center: SIMD3<Float>, radius: Float) {
+        let distance = simd_distance(a.center, b.center)
+        if distance + b.radius <= a.radius { return a }
+        if distance + a.radius <= b.radius { return b }
+        let radius = (distance + a.radius + b.radius) / 2
+        let center = a.center + (b.center - a.center) * ((radius - a.radius) / distance)
+        return (center, radius)
+    }
+
+    /// The node's box in its own coordinates, or nil when there is no
+    /// geometry at or below the node.
+    func _measuredBounds() -> (min: SIMD3<Float>, max: SIMD3<Float>)? { measuredBounds() }
 
     /// The node's box in its own coordinates, or nil when there is no
     /// geometry at or below the node.

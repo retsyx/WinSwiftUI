@@ -111,7 +111,7 @@ extension SCNGeometryElement {
         if data.isEmpty { return positions.map { UInt32(truncatingIfNeeded: $0) } }
         let width = bytesPerIndex
         guard width == 1 || width == 2 || width == 4 || width == 8 else {
-            unimplemented("SCNGeometryElement with \(width)-byte indices")
+            unimplemented("SCNGeometryElement with indices that are not 1, 2, 4 or 8 bytes wide")
         }
         let end = min(positions.upperBound, data.count / width)
         guard positions.lowerBound < end else { return [] }
