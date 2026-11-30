@@ -32,8 +32,8 @@ struct Lexer {
     private var atLineStart = true
 
     init(_ source: String) {
-        // Normalise line endings so that a CRLF fixture reports the same lines.
-        characters = Array(source.replacingOccurrences(of: "\r\n", with: "\n"))
+        // Swift reads CR LF as one character; make every line ending a plain LF.
+        characters = source.map { $0.isNewline ? "\n" : $0 }
     }
 
     static func tokenize(_ source: String) throws -> [Token] {

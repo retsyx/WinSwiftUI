@@ -11,6 +11,32 @@ public struct SourceLocation: Hashable, Sendable, CustomStringConvertible {
     public var description: String { "\(line):\(column)" }
 }
 
+extension StringProtocol {
+    /// Without leading and trailing spaces and tabs.
+    var trimmingBlanks: String {
+        var slice = self[...]
+        while let first = slice.first, first == " " || first == "\t" { slice = slice.dropFirst() }
+        while let last = slice.last, last == " " || last == "\t" { slice = slice.dropLast() }
+        return String(slice)
+    }
+
+    /// Split at line endings of either kind, keeping empty lines.
+    var sourceLines: [String] {
+        var lines: [String] = []
+        var current = ""
+        for character in self {
+            if character.isNewline {
+                lines.append(current)
+                current = ""
+            } else {
+                current.append(character)
+            }
+        }
+        lines.append(current)
+        return lines
+    }
+}
+
 /// The only error the translator throws. Every rejection names what was not
 /// understood and where; nothing unknown is ever passed through to HLSL.
 public struct TranslationError: Error, Equatable, Sendable, CustomStringConvertible {
