@@ -522,6 +522,15 @@ extension NSControlTextEditingDelegate {
         }
     }
 
+    /// A button's value is its state, as a number.
+    open override var objectValue: Any? {
+        get { NSNumber(value: state.rawValue) }
+        set {
+            let raw = (newValue as? NSNumber)?.intValue ?? (newValue as? String).flatMap { Int($0) } ?? 0
+            state = NSControl.StateValue(raw)
+        }
+    }
+
     /// Advances the state as a click does. Apple's order is on, off, mixed,
     /// on: a button that allows the mixed state goes from off to mixed.
     open func setNextState() {
@@ -707,10 +716,34 @@ extension NSControlTextEditingDelegate {
         didSet { if textColor !== oldValue { _controlContentDidChange() } }
     }
 
-    /// The platform's field draws its own background, and a label none:
-    /// these are kept.
-    open var backgroundColor: NSColor? = .textBackgroundColor
-    open var drawsBackground: Bool = true
+    /// A bezeled field's background is the platform's; a field without a
+    /// bezel, or a label, draws this one behind its text.
+    open var backgroundColor: NSColor? = .textBackgroundColor {
+        didSet { if backgroundColor !== oldValue { needsDisplay = true } }
+    }
+
+    open var drawsBackground: Bool = true {
+        didSet { if drawsBackground != oldValue { needsDisplay = true } }
+    }
+
+    open override func draw(_ dirtyRect: NSRect) {
+        guard drawsBackground, !isBezeled, let backgroundColor else { return }
+        backgroundColor.setFill()
+        NSBezierPath.fill(bounds)
+    }
+
+    /// The value with the field's font and colour where it has none of its
+    /// own. A field shows the font and colour of an attributed value's
+    /// start; a label shows all of its attributes.
+    open override var attributedStringValue: NSAttributedString {
+        get {
+            if let attributed = objectValue as? NSAttributedString { return attributed }
+            var attributes: [NSAttributedString.Key: Any] = [.font: _shownFont]
+            if let textColor { attributes[.foregroundColor] = textColor }
+            return NSAttributedString(string: stringValue, attributes: attributes)
+        }
+        set { objectValue = newValue }
+    }
     open var isBordered: Bool = false {
         didSet { if isBordered != oldValue { _controlContentDidChange() } }
     }
@@ -785,15 +818,18 @@ extension NSControlTextEditingDelegate {
     override func _pushState(to element: any PlatformElement) {
         super._pushState(to: element)
         if let label = element as? any PlatformTextElement {
-            let layout = _labelLayout
+            let layout = _labelLayout(coloured: true)
             label.setText(layout.runs, options: layout.options)
             if label.isSelectable != isSelectable { label.isSelectable = isSelectable }
         } else if let field = element as? any PlatformField {
             if field.text != stringValue { field.text = stringValue }
             let placeholder = placeholderString ?? placeholderAttributedString?.string ?? ""
             if field.placeholder != placeholder { field.placeholder = placeholder }
-            if font != nil || textColor !== NSColor.controlTextColor {
-                field.setFont(_shownFont._platformFont, color: (textColor ?? .controlTextColor)._platformColor)
+            let start = (objectValue as? NSAttributedString).flatMap { $0.length > 0 ? $0.attributes(at: 0, effectiveRange: nil) : nil }
+            let shownFont = start?[.font] as? NSFont ?? font
+            let shownColor = start?[.foregroundColor] as? NSColor ?? textColor
+            if shownFont != nil || shownColor !== NSColor.controlTextColor {
+                field.setFont((shownFont ?? _shownFont)._platformFont, color: (shownColor ?? .controlTextColor)._platformColor)
             }
             if field.isEditable != isEditable { field.isEditable = isEditable }
             let plain = !isBezeled && !isBordered
@@ -805,15 +841,18 @@ extension NSControlTextEditingDelegate {
 
     /// The label's text as the platform lays it out. An attributed value
     /// keeps its attributes; a plain one takes the field's font and colour.
-    var _labelLayout: _NSTextLayout {
-        var layout: _NSTextLayout
+    /// Measuring needs no colour, which is then left out, not resolved.
+    func _labelLayout(coloured: Bool) -> _NSTextLayout {
+        let text: NSMutableAttributedString
         if let attributed = objectValue as? NSAttributedString {
-            layout = _NSTextLayout(attributed)
+            text = NSMutableAttributedString(attributedString: attributed)
         } else {
-            layout = _NSTextLayout(NSAttributedString(string: stringValue, attributes: [
+            text = NSMutableAttributedString(string: stringValue, attributes: [
                 .font: _shownFont, .foregroundColor: textColor ?? NSColor.labelColor,
-            ]))
+            ])
         }
+        if !coloured { text.removeAttribute(.foregroundColor, range: NSRange(location: 0, length: text.length)) }
+        var layout = _NSTextLayout(text)
         layout.options.alignment = _NSControlMapping.alignment(alignment)
         layout.options.truncation = _NSControlMapping.truncation(lineBreakMode)
         layout.options.lineLimit = _lineLimit
@@ -832,7 +871,7 @@ extension NSControlTextEditingDelegate {
     }
 
     private func _measureLabel(width: CGFloat, height: CGFloat) -> NSSize {
-        let layout = _labelLayout
+        let layout = _labelLayout(coloured: false)
         let size = Platform.current.measureText(layout.runs, options: layout.options, proposed: CGSize(width: width, height: height))
         return NSSize(width: size.width, height: size.height)
     }

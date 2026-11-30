@@ -124,6 +124,10 @@ final class ControlTests: XCTestCase {
             let window = makeShownWindow()
             let box = NSButton(checkboxWithTitle: "For 3D printing", target: target, action: "clicked:")
             box.state = .on
+            XCTAssertEqual(box.integerValue, 1, "a button's value is its state")
+            box.integerValue = 0
+            XCTAssertEqual(box.state, .off)
+            box.state = .on
             box.frame = rect(0, 0, 200, 32)
             window.contentView?.addSubview(box)
             let control: HeadlessControl = shown(box)
@@ -327,6 +331,14 @@ final class ControlTests: XCTestCase {
             let secureField: HeadlessField = shown(secure)
             XCTAssertEqual(secureField.controlKind, .secureField)
             XCTAssertEqual(secureField.text, "secret")
+
+            // An attributed value shows its first font and colour in a field.
+            secure.attributedStringValue = NSAttributedString(string: "big", attributes: [
+                .font: NSFont.systemFont(ofSize: 20), .foregroundColor: NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1),
+            ])
+            XCTAssertEqual(secureField.text, "big")
+            XCTAssertEqual(secureField.font?.size, 20)
+            XCTAssertEqual(secureField.textColor, PlatformColor(red: 0, green: 1, blue: 0))
         }
     }
 

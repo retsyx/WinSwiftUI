@@ -101,6 +101,8 @@ final class TextViewTests: XCTestCase {
             XCTAssertEqual(editor.textColor, PlatformColor(red: 0, green: 0, blue: 1))
             XCTAssertEqual(recorder.log, ["selection(1,3)"])
             XCTAssertEqual(text.typingAttributes[.font] as? NSFont, .systemFont(ofSize: 15))
+            XCTAssertEqual(text.textStorage?.attribute(.font, at: 4, effectiveRange: nil) as? NSFont, .systemFont(ofSize: 15),
+                           "the storage holds the text in the view's font")
 
             // The platform measures the text for sizing: one line of 15 points.
             text.isHorizontallyResizable = false
@@ -217,6 +219,26 @@ final class TextViewTests: XCTestCase {
             text.isEditable = false
             XCTAssertFalse(text.validateUserInterfaceItem(Item(Selector("paste:"))))
             XCTAssertFalse(text.hasMarkedText())
+        }
+    }
+
+    func testTheLayoutManagerMeasuresWithThePlatform() {
+        onMainActor {
+            installHeadlessPlatform()
+            let storage = NSTextStorage(string: "one two three", attributes: [.font: NSFont.systemFont(ofSize: 10)])
+            let container = NSTextContainer(size: CGSize(width: 50, height: CGFloat.greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            let layout = NSLayoutManager()
+            layout.addTextContainer(container)
+            storage.addLayoutManager(layout)
+            layout.ensureLayout(for: container)
+            XCTAssertEqual(layout.numberOfGlyphs, 13)
+            // Six points a character, so eight to a line of 50: two lines of 12.
+            XCTAssertEqual(layout.usedRect(for: container), rect(0, 0, 48, 24))
+            XCTAssertEqual(layout.glyphRange(forCharacterRange: NSRange(location: 9, length: 9), actualCharacterRange: nil),
+                           NSRange(location: 9, length: 4))
+            XCTAssertEqual(layout.lineFragmentUsedRect(forGlyphAt: 9, effectiveRange: nil), rect(0, 12, 48, 12))
+            XCTAssertEqual(layout.lineFragmentUsedRect(forGlyphAt: 1, effectiveRange: nil), rect(0, 0, 18, 12))
         }
     }
 

@@ -278,6 +278,7 @@ extension NSTextDelegate {
         }
         guard _beginEditingIfNeeded(), shouldChangeText(in: range, replacementString: text) else { return }
         _storage.replaceCharacters(in: range, with: text)
+        _restyleStorage()
         if let field = _editorField {
             // As typing: the platform records it in its own undo history.
             field.selection = range
@@ -552,11 +553,27 @@ extension NSTextDelegate {
     }
 
     open override var font: NSFont? {
-        didSet { if font !== oldValue { _pushEditorState() } }
+        didSet {
+            guard font !== oldValue else { return }
+            _restyleStorage()
+            _pushEditorState()
+        }
     }
 
     open override var textColor: NSColor? {
-        didSet { if textColor !== oldValue { _pushEditorState() } }
+        didSet {
+            guard textColor !== oldValue else { return }
+            _restyleStorage()
+            _pushEditorState()
+        }
+    }
+
+    /// The text storage holds the text in the view's one font and colour.
+    func _restyleStorage() {
+        guard _storage.length > 0 else { return }
+        var attributes: [NSAttributedString.Key: Any] = [.font: _shownFont]
+        if let textColor { attributes[.foregroundColor] = textColor }
+        _storage.setAttributes(attributes, range: NSRange(location: 0, length: _storage.length))
     }
 
     open override var alignment: NSTextAlignment {
@@ -581,6 +598,7 @@ extension NSTextDelegate {
     /// The text changed other than by the user: the editor shows it, the
     /// selection stays within it, and nobody is told.
     func _textDidChangeByProgram() {
+        _restyleStorage()
         if let field = _editorField, field.text != _storage.string { field.text = _storage.string }
         setSelectedRange(selectedRange())
     }
@@ -654,6 +672,7 @@ extension NSTextDelegate {
             return
         }
         _storage.replaceCharacters(in: change.range, with: change.replacement)
+        _restyleStorage()
         didChangeText()
         if let field = _editorField { _userSelected(field.selection) }
     }

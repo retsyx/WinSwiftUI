@@ -311,7 +311,6 @@ open class NSLayoutManager: NSObject {
     /// found by measuring the text up to the end of the glyph's word: its
     /// bottom is that text's height, and it is one line of the glyph's font
     /// high. The effective range is the glyph alone.
-    @preconcurrency @MainActor
     open func lineFragmentRect(forGlyphAt glyphIndex: Int, effectiveRange effectiveGlyphRange: NSRangePointer?) -> NSRect {
         guard let container = _textContainers.first else { return .zero }
         let used = lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: effectiveGlyphRange)
@@ -320,7 +319,6 @@ open class NSLayoutManager: NSObject {
     }
 
     /// The part of a glyph's line its text takes; see `lineFragmentRect`.
-    @preconcurrency @MainActor
     open func lineFragmentUsedRect(forGlyphAt glyphIndex: Int, effectiveRange effectiveGlyphRange: NSRangePointer?) -> NSRect {
         guard let container = _textContainers.first, let storage = _textStorage, storage.length > 0 else { return .zero }
         let index = min(max(0, glyphIndex), storage.length - 1)
@@ -338,18 +336,23 @@ open class NSLayoutManager: NSObject {
 
     /// The width lines wrap at: the container's, or its text view's when it
     /// tracks it, less the padding; unlimited for a container that is.
-    @preconcurrency @MainActor
     func _lineWidth(in container: NSTextContainer) -> CGFloat {
         var width = container.size.width
-        if container.widthTracksTextView, let textView = container.textView {
-            width = textView.bounds.width - 2 * textView.textContainerInset.width
+        if container.widthTracksTextView, let tracked: CGFloat = _onMain({
+            container.textView.map { $0.bounds.width - 2 * $0.textContainerInset.width }
+        }) {
+            width = tracked
         }
         guard width < CGFloat.greatestFiniteMagnitude / 2 else { return .infinity }
         return max(0, width - 2 * container.lineFragmentPadding)
     }
 
+    /// The size of text laid out at a width. Colour does not change the
+    /// size, so it is left out rather than resolved.
     private func _measure(_ text: NSAttributedString, width: CGFloat) -> CGSize {
-        _NSTextLayout(text).size(proposed: CGSize(width: width, height: .infinity))
+        let uncoloured = NSMutableAttributedString(attributedString: text)
+        uncoloured.removeAttribute(.foregroundColor, range: NSRange(location: 0, length: uncoloured.length))
+        return _NSTextLayout(uncoloured).size(proposed: CGSize(width: width, height: .infinity))
     }
 
     private func _clamped(_ range: NSRange) -> NSRange {
