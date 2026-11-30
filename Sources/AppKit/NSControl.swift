@@ -1,4 +1,5 @@
 import ShimSupport
+import WSUPlatform
 
 /// Holds the display settings a control shares with its cell.
 ///
@@ -107,14 +108,114 @@ import ShimSupport
     }
 
     open var isEnabled: Bool = true {
-        didSet { if isEnabled != oldValue { needsDisplay = true } }
+        didSet {
+            guard isEnabled != oldValue else { return }
+            needsDisplay = true
+            _shownElement?.isEnabled = isEnabled
+        }
     }
 
     open var isHighlighted: Bool = false
     open var isContinuous: Bool = false
-    open var controlSize: ControlSize = .regular
+    open var controlSize: ControlSize = .regular {
+        didSet { if controlSize != oldValue { _controlContentDidChange() } }
+    }
     open var refusesFirstResponder: Bool = false
     open var ignoresMultiClick: Bool = false
+
+    // MARK: The platform element
+
+    /// What shows the control while it is in a window: a platform control
+    /// or field, or a text element for a label. Nil out of a window, and
+    /// for a control that draws itself.
+    var _shownElement: (any PlatformElement)?
+
+    /// Makes the element that shows the control. The base class shows
+    /// nothing of its own: a control that is not one of AppKit's draws
+    /// itself in `draw(_:)`.
+    func _makeShownElement() -> (any PlatformElement)? { nil }
+
+    /// Pushes the control's state to an element that shows it: the shown
+    /// element, or one made only to measure. Subclasses add their state.
+    func _pushState(to element: any PlatformElement) {
+        if element.isEnabled != isEnabled { element.isEnabled = isEnabled }
+        if let control = element as? any PlatformControl {
+            let size = _NSControlMapping.controlSize(controlSize)
+            if control.controlSize != size { control.controlSize = size }
+        }
+    }
+
+    /// Gives the shown element the handlers that report the user's
+    /// actions. Subclasses add theirs.
+    func _installHandlers(on element: any PlatformElement) {
+        if element is any PlatformControl { _installFocusFeedback(on: element) }
+    }
+
+    /// Something the control shows changed: the element shows it, and the
+    /// control's size may have changed with it.
+    func _controlContentDidChange() {
+        if let element = _shownElement { _pushState(to: element) }
+        invalidateIntrinsicContentSize()
+    }
+
+    override func _elementDidAttach() {
+        super._elementDidAttach()
+        _showElement()
+    }
+
+    override func _elementWillDetach() {
+        _releaseShownElement()
+        super._elementWillDetach()
+    }
+
+    override var _focusElement: (any PlatformElement)? { _shownElement ?? _element }
+
+    private func _showElement() {
+        guard _element != nil, _shownElement == nil, let element = _makeShownElement() else { return }
+        _shownElement = element
+        _pushState(to: element)
+        _installHandlers(on: element)
+        _hostedElement = element
+    }
+
+    private func _releaseShownElement() {
+        guard let element = _shownElement else { return }
+        element.input = InputHandlers()
+        if let control = element as? any PlatformControl { control.handlers = ControlHandlers() }
+        _shownElement = nil
+        if _hostedElement === element { _hostedElement = nil }
+    }
+
+    /// The kind of element that shows the control changed (a button's type,
+    /// a text field that became or stopped being a label): a new element
+    /// replaces the old, and takes the keyboard focus if the old had it.
+    func _shownElementKindChanged() {
+        invalidateIntrinsicContentSize()
+        guard let old = _shownElement else { return }
+        let hadFocus = _firstResponderIsShown(by: old)
+        _releaseShownElement()
+        _showElement()
+        if hadFocus { window?._syncPlatformFocus() }
+    }
+
+    /// The size the platform measures the control at for a proposal, where
+    /// an infinite dimension is unconstrained: by its shown element, or by
+    /// one made for the measurement. Nil for a control that shows no
+    /// platform control.
+    func _measuredSize(_ proposed: CGSize) -> CGSize? {
+        if let control = _shownElement as? any PlatformControl { return control.measure(proposed) }
+        guard _shownElement == nil, let control = _makeShownElement() as? any PlatformControl else { return nil }
+        _pushState(to: control)
+        return control.measure(proposed)
+    }
+
+    /// The platform's measurement of the control with nothing proposed.
+    open override var intrinsicContentSize: NSSize {
+        guard let size = _measuredSize(CGSize(width: CGFloat.infinity, height: CGFloat.infinity)) else {
+            return super.intrinsicContentSize
+        }
+        return NSSize(width: size.width, height: size.height)
+    }
 
     /// Sends `action` to `target`, or along the responder chain when the
     /// target is nil. Returns whether an object received it.
@@ -146,6 +247,7 @@ import ShimSupport
         get {
             switch objectValue {
             case let string as String: return string
+            case let attributed as NSAttributedString: return attributed.string
             case let value?: return "\(value)"
             case nil: return ""
             }
@@ -196,8 +298,13 @@ import ShimSupport
 
     // MARK: Text
 
-    open var font: NSFont?
-    open var alignment: NSTextAlignment = .natural
+    open var font: NSFont? {
+        didSet { if font !== oldValue { _controlContentDidChange() } }
+    }
+
+    open var alignment: NSTextAlignment = .natural {
+        didSet { if alignment != oldValue { _controlContentDidChange() } }
+    }
     open var baseWritingDirection: NSWritingDirection = .natural
     open var formatter: Formatter?
     open var allowsExpansionToolTips: Bool = false
@@ -207,6 +314,7 @@ import ShimSupport
         set {
             _lineBreakMode = newValue
             cell?.lineBreakMode = newValue
+            _controlContentDidChange()
         }
     }
 
@@ -215,6 +323,7 @@ import ShimSupport
         set {
             _usesSingleLineMode = newValue
             cell?.usesSingleLineMode = newValue
+            _controlContentDidChange()
         }
     }
 
@@ -231,8 +340,19 @@ import ShimSupport
     open func select(withFrame rect: NSRect, editor textObj: NSText, delegate: Any?, start selStart: Int, length selLength: Int) { unimplemented() }
     open func endEditing(_ textObj: NSText) { unimplemented() }
 
-    open func sizeToFit() { unimplemented() }
-    open func sizeThatFits(_ size: NSSize) -> NSSize { unimplemented() }
+    /// Makes the control the size that fits its content.
+    open func sizeToFit() {
+        setFrameSize(sizeThatFits(.zero))
+    }
+
+    /// The size the platform measures the control at within `size`, where a
+    /// dimension of zero or less is unconstrained. A control that shows no
+    /// platform control has no content to measure, and its size fits.
+    open func sizeThatFits(_ size: NSSize) -> NSSize {
+        let proposed = CGSize(width: size.width > 0 ? size.width : .infinity, height: size.height > 0 ? size.height : .infinity)
+        guard let measured = _measuredSize(proposed) else { return frame.size }
+        return NSSize(width: measured.width, height: measured.height)
+    }
 }
 
 /// Receives a control's text-editing notifications and commands.
@@ -333,7 +453,10 @@ extension NSControlTextEditingDelegate {
     }
 
     open var title: String = "" {
-        didSet { needsDisplay = true }
+        didSet {
+            needsDisplay = true
+            if title != oldValue { _controlContentDidChange() }
+        }
     }
 
     open var alternateTitle: String = ""
@@ -347,40 +470,74 @@ extension NSControlTextEditingDelegate {
 
     private var _attributedTitle: NSAttributedString?
 
-    open var image: NSImage?
+    open var image: NSImage? {
+        didSet { if image !== oldValue { _controlContentDidChange() } }
+    }
+
     open var alternateImage: NSImage?
-    open var imagePosition: NSControl.ImagePosition = .noImage
+    open var imagePosition: NSControl.ImagePosition = .noImage {
+        didSet { if imagePosition != oldValue { _controlContentDidChange() } }
+    }
+
     open var imageScaling: NSImageScaling = .scaleProportionallyDown
     open var imageHugsTitle: Bool = false
+    /// Every bezel style is the platform's button; see `_prominence`.
     open var bezelStyle: BezelStyle = .automatic
+    /// The platform's buttons take no tint; the colours are kept.
     open var bezelColor: NSColor?
     open var contentTintColor: NSColor?
-    open var isBordered: Bool = true
+    open var isBordered: Bool = true {
+        didSet { if isBordered != oldValue { _controlContentDidChange() } }
+    }
+
     open var isTransparent: Bool = false
     open var showsBorderOnlyWhileMouseInside: Bool = false
-    open var hasDestructiveAction: Bool = false
+    open var hasDestructiveAction: Bool = false {
+        didSet { if hasDestructiveAction != oldValue { _controlContentDidChange() } }
+    }
+
     open var allowsMixedState: Bool = false
-    open var keyEquivalent: String = ""
+    open var keyEquivalent: String = "" {
+        didSet { if keyEquivalent != oldValue { _controlContentDidChange() } }
+    }
+
     open var keyEquivalentModifierMask: NSEvent.ModifierFlags = []
     open var sound: NSSound?
 
     public private(set) var _buttonType: ButtonType = .momentaryPushIn
 
-    open func setButtonType(_ type: ButtonType) { _buttonType = type }
+    open func setButtonType(_ type: ButtonType) {
+        let oldKind = _platformKind
+        _buttonType = type
+        if _platformKind != oldKind { _shownElementKindChanged() } else { _controlContentDidChange() }
+    }
 
     open var state: NSControl.StateValue = .off {
         didSet {
             if state == .mixed, !allowsMixedState { state = .on }
-            if state != oldValue { needsDisplay = true }
+            if state != oldValue {
+                needsDisplay = true
+                if let element = _shownElement { _pushState(to: element) }
+            }
         }
     }
 
-    /// Advances the state as a click does: off, on, and mixed if allowed.
+    /// A button's value is its state, as a number.
+    open override var objectValue: Any? {
+        get { NSNumber(value: state.rawValue) }
+        set {
+            let raw = (newValue as? NSNumber)?.intValue ?? (newValue as? String).flatMap { Int($0) } ?? 0
+            state = NSControl.StateValue(raw)
+        }
+    }
+
+    /// Advances the state as a click does. Apple's order is on, off, mixed,
+    /// on: a button that allows the mixed state goes from off to mixed.
     open func setNextState() {
         switch state {
-        case .off: state = .on
-        case .on: state = allowsMixedState ? .mixed : .off
-        default: state = .off
+        case .on: state = .off
+        case .off: state = allowsMixedState ? .mixed : .on
+        default: state = .on
         }
     }
 
@@ -388,17 +545,118 @@ extension NSControlTextEditingDelegate {
     /// state, and every button sends its action.
     open override func performClick(_ sender: Any?) {
         guard isEnabled else { return }
-        switch _buttonType {
-        case .switch, .toggle, .pushOnPushOff, .onOff: setNextState()
-        case .radio: state = .on
-        default: break
-        }
+        _advanceStateForClick()
         sendAction(action, to: target)
     }
 
     open func highlight(_ flag: Bool) { isHighlighted = flag }
 
     open func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool { true }
+
+    // MARK: Showing the button
+
+    /// A check box or a radio button is the platform's check box (the
+    /// platform has no radio button); every other type is its button.
+    var _platformKind: ControlKind {
+        switch _buttonType {
+        case .switch, .radio: return .checkBox
+        default: return .button
+        }
+    }
+
+    /// How the platform's button stands out: not at all without a border,
+    /// in the accent colour as a window's default button (the one whose key
+    /// equivalent is Return), in red with a destructive action. Bezel styles
+    /// make no difference: the platform has one button.
+    var _prominence: ControlProminence {
+        if !isBordered { return .borderless }
+        if keyEquivalent == "\r" { return .prominent }
+        if hasDestructiveAction { return .destructive }
+        return .standard
+    }
+
+    /// Whether the button's state is shown, as a check box's.
+    var _showsState: Bool { _platformKind == .checkBox }
+
+    override func _makeShownElement() -> (any PlatformElement)? {
+        Platform.current.makeControl(_platformKind)
+    }
+
+    /// The title, the image where the image position shows one, and the
+    /// state, which the platform shows as checked or not: a mixed state is
+    /// shown checked, since the platform's check box has no third state.
+    override func _pushState(to element: any PlatformElement) {
+        super._pushState(to: element)
+        guard let control = element as? any PlatformControl else { return }
+        let shownTitle = imagePosition == .imageOnly ? "" : title
+        if control.title != shownTitle { control.title = shownTitle }
+        let shownImage = imagePosition == .noImage ? nil : image?._platformImage()
+        if control.image !== shownImage { control.image = shownImage }
+        if control.prominence != _prominence { control.prominence = _prominence }
+        if _showsState {
+            let value: Double = state == .off ? 0 : 1
+            if control.value != value { control.value = value }
+        }
+    }
+
+    override func _installHandlers(on element: any PlatformElement) {
+        super._installHandlers(on: element)
+        guard let control = element as? any PlatformControl else { return }
+        control.handlers.activated = { [weak self] in self?._userClicked() }
+        control.handlers.valueChanged = { [weak self] _ in self?._userClicked() }
+    }
+
+    /// The user clicked the button: its state advances, the platform is
+    /// shown the state that gives (a check box the user clicks into the
+    /// mixed state, a radio button clicked while on), and then the action
+    /// is sent.
+    func _userClicked() {
+        guard isEnabled else { return }
+        _advanceStateForClick()
+        if let element = _shownElement { _pushState(to: element) }
+        sendAction(action, to: target)
+    }
+
+    func _advanceStateForClick() {
+        switch _buttonType {
+        case .switch, .toggle, .pushOnPushOff, .onOff:
+            setNextState()
+        case .radio:
+            state = .on
+            // Radio buttons with the same superview and action are a group:
+            // turning one on turns the others off.
+            for case let sibling as NSButton in superview?.subviews ?? []
+            where sibling !== self && sibling._buttonType == .radio && sibling.action == action {
+                sibling.state = .off
+            }
+        default:
+            break
+        }
+    }
+
+    /// Every enabled button takes the keyboard focus on Windows, as with
+    /// full keyboard access on a Mac, unless it refuses to.
+    open override var acceptsFirstResponder: Bool { isEnabled && !refusesFirstResponder }
+
+    /// A button whose key equivalent the key is clicks. Return is a
+    /// window's default button and Escape its cancel button. An upper-case
+    /// key equivalent implies Shift.
+    open override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if _matchesKeyEquivalent(event) {
+            performClick(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    func _matchesKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, !keyEquivalent.isEmpty, isEnabled, window != nil, !isHiddenOrHasHiddenAncestor,
+              let characters = event.charactersIgnoringModifiers else { return false }
+        let relevant: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+        var required = keyEquivalentModifierMask.intersection(relevant)
+        if keyEquivalent.lowercased() != keyEquivalent { required.insert(.shift) }
+        return characters.lowercased() == keyEquivalent.lowercased() && event.modifierFlags.intersection(relevant) == required
+    }
 }
 
 /// A view that displays or edits a line or a few lines of text.
@@ -446,27 +704,268 @@ extension NSControlTextEditingDelegate {
     }
 
     open weak var delegate: (any NSTextFieldDelegate)?
-    open var placeholderString: String?
-    open var placeholderAttributedString: NSAttributedString?
-    open var textColor: NSColor? = .controlTextColor
-    open var backgroundColor: NSColor? = .textBackgroundColor
-    open var drawsBackground: Bool = true
-    open var isBordered: Bool = false
-    open var isBezeled: Bool = true
+    open var placeholderString: String? {
+        didSet { _controlContentDidChange() }
+    }
+
+    open var placeholderAttributedString: NSAttributedString? {
+        didSet { _controlContentDidChange() }
+    }
+
+    open var textColor: NSColor? = .controlTextColor {
+        didSet { if textColor !== oldValue { _controlContentDidChange() } }
+    }
+
+    /// A bezeled field's background is the platform's; a field without a
+    /// bezel, or a label, draws this one behind its text.
+    open var backgroundColor: NSColor? = .textBackgroundColor {
+        didSet { if backgroundColor !== oldValue { needsDisplay = true } }
+    }
+
+    open var drawsBackground: Bool = true {
+        didSet { if drawsBackground != oldValue { needsDisplay = true } }
+    }
+
+    open override func draw(_ dirtyRect: NSRect) {
+        guard drawsBackground, !isBezeled, let backgroundColor else { return }
+        backgroundColor.setFill()
+        NSBezierPath.fill(bounds)
+    }
+
+    /// The value with the field's font and colour where it has none of its
+    /// own. A field shows the font and colour of an attributed value's
+    /// start; a label shows all of its attributes.
+    open override var attributedStringValue: NSAttributedString {
+        get {
+            if let attributed = objectValue as? NSAttributedString { return attributed }
+            var attributes: [NSAttributedString.Key: Any] = [.font: _shownFont]
+            if let textColor { attributes[.foregroundColor] = textColor }
+            return NSAttributedString(string: stringValue, attributes: attributes)
+        }
+        set { objectValue = newValue }
+    }
+    open var isBordered: Bool = false {
+        didSet { if isBordered != oldValue { _controlContentDidChange() } }
+    }
+
+    open var isBezeled: Bool = true {
+        didSet { if isBezeled != oldValue { _appearanceDidChange(wasLabel: !isEditable && !oldValue) } }
+    }
+
     open var bezelStyle: BezelStyle = .squareBezel
-    open var isEditable: Bool = true
-    open var isSelectable: Bool = true
+    open var isEditable: Bool = true {
+        didSet { if isEditable != oldValue { _appearanceDidChange(wasLabel: !oldValue && !isBezeled) } }
+    }
+
+    open var isSelectable: Bool = true {
+        didSet { if isSelectable != oldValue { _controlContentDidChange() } }
+    }
+
     open var allowsEditingTextAttributes: Bool = false
     open var importsGraphics: Bool = false
-    open var preferredMaxLayoutWidth: CGFloat = 0
-    open var maximumNumberOfLines: Int = 0
+    open var preferredMaxLayoutWidth: CGFloat = 0 {
+        didSet { if preferredMaxLayoutWidth != oldValue { invalidateIntrinsicContentSize() } }
+    }
+
+    open var maximumNumberOfLines: Int = 0 {
+        didSet { if maximumNumberOfLines != oldValue { _controlContentDidChange() } }
+    }
+
     open var allowsDefaultTighteningForTruncation: Bool = false
     open var isAutomaticTextCompletionEnabled: Bool = true
 
-    open override var acceptsFirstResponder: Bool { isEditable || isSelectable }
+    open override var acceptsFirstResponder: Bool {
+        isEnabled && !refusesFirstResponder && (isEditable || isSelectable)
+    }
 
-    /// Begins editing and selects all of the field's text.
-    open func selectText(_ sender: Any?) { unimplemented() }
+    /// The value, which the field shows. Set while the field is being
+    /// edited, it replaces the text being edited.
+    open override var objectValue: Any? {
+        didSet {
+            if !_takingValueFromEditor { _fieldEditor?._controlTextChanged(stringValue) }
+            _controlContentDidChange()
+        }
+    }
+
+    // MARK: Showing the field
+
+    /// A label (not editable, without a bezel) is a text element; any other
+    /// text field is the platform's field.
+    var _isLabel: Bool { !isEditable && !isBezeled }
+
+    var _fieldKind: ControlKind { .textField }
+
+    /// The platform field that shows the field, while it is in a window.
+    var _field: (any PlatformField)? { _shownElement as? any PlatformField }
+
+    /// The font the text is shown in: the field's, or the system font for
+    /// its control size.
+    var _shownFont: NSFont { font ?? _NSControlMapping.defaultFont(for: controlSize) }
+
+    private func _appearanceDidChange(wasLabel: Bool) {
+        if wasLabel != _isLabel { _shownElementKindChanged() } else { _controlContentDidChange() }
+    }
+
+    override func _makeShownElement() -> (any PlatformElement)? {
+        _isLabel ? Platform.current.makeText() : Platform.current.makeField(_fieldKind)
+    }
+
+    /// A label shows its value with its font, colour, alignment and line
+    /// breaking. A field shows its text and placeholder, and its font and
+    /// colour when either was set (otherwise the platform's own); it is
+    /// plain, with no bezel or background of the platform's, when it has
+    /// neither bezel nor border.
+    override func _pushState(to element: any PlatformElement) {
+        super._pushState(to: element)
+        if let label = element as? any PlatformTextElement {
+            let layout = _labelLayout(coloured: true)
+            label.setText(layout.runs, options: layout.options)
+            if label.isSelectable != isSelectable { label.isSelectable = isSelectable }
+        } else if let field = element as? any PlatformField {
+            if field.text != stringValue { field.text = stringValue }
+            let placeholder = placeholderString ?? placeholderAttributedString?.string ?? ""
+            if field.placeholder != placeholder { field.placeholder = placeholder }
+            let start = (objectValue as? NSAttributedString).flatMap { $0.length > 0 ? $0.attributes(at: 0, effectiveRange: nil) : nil }
+            let shownFont = start?[.font] as? NSFont ?? font
+            let shownColor = start?[.foregroundColor] as? NSColor ?? textColor
+            if shownFont != nil || shownColor !== NSColor.controlTextColor {
+                field.setFont((shownFont ?? _shownFont)._platformFont, color: (shownColor ?? .controlTextColor)._platformColor)
+            }
+            if field.isEditable != isEditable { field.isEditable = isEditable }
+            let plain = !isBezeled && !isBordered
+            if field.isPlain != plain { field.isPlain = plain }
+            let alignment = _NSControlMapping.alignment(self.alignment)
+            if field.alignment != alignment { field.alignment = alignment }
+        }
+    }
+
+    /// The label's text as the platform lays it out. An attributed value
+    /// keeps its attributes; a plain one takes the field's font and colour.
+    /// Measuring needs no colour, which is then left out, not resolved.
+    func _labelLayout(coloured: Bool) -> _NSTextLayout {
+        let text: NSMutableAttributedString
+        if let attributed = objectValue as? NSAttributedString {
+            text = NSMutableAttributedString(attributedString: attributed)
+        } else {
+            text = NSMutableAttributedString(string: stringValue, attributes: [
+                .font: _shownFont, .foregroundColor: textColor ?? NSColor.labelColor,
+            ])
+        }
+        if !coloured { text.removeAttribute(.foregroundColor, range: NSRange(location: 0, length: text.length)) }
+        var layout = _NSTextLayout(text)
+        layout.options.alignment = _NSControlMapping.alignment(alignment)
+        layout.options.truncation = _NSControlMapping.truncation(lineBreakMode)
+        layout.options.lineLimit = _lineLimit
+        return layout
+    }
+
+    /// One line in single-line mode or when the text does not wrap;
+    /// otherwise the maximum number of lines, if there is one.
+    var _lineLimit: Int? {
+        if usesSingleLineMode { return 1 }
+        switch lineBreakMode {
+        case .byWordWrapping, .byCharWrapping: return maximumNumberOfLines > 0 ? maximumNumberOfLines : nil
+        case .byClipping, .byTruncatingHead, .byTruncatingTail, .byTruncatingMiddle:
+            return maximumNumberOfLines > 1 ? maximumNumberOfLines : 1
+        }
+    }
+
+    private func _measureLabel(width: CGFloat, height: CGFloat) -> NSSize {
+        let layout = _labelLayout(coloured: false)
+        let size = Platform.current.measureText(layout.runs, options: layout.options, proposed: CGSize(width: width, height: height))
+        return NSSize(width: size.width, height: size.height)
+    }
+
+    /// A label's text measured by the platform, wrapped at the preferred
+    /// maximum width if it has one. An editable field has no width of its
+    /// own, and the platform's height.
+    open override var intrinsicContentSize: NSSize {
+        if _isLabel {
+            let wraps = _lineLimit != 1 && preferredMaxLayoutWidth > 0
+            return _measureLabel(width: wraps ? preferredMaxLayoutWidth : .infinity, height: .infinity)
+        }
+        let measured = _measuredSize(CGSize(width: CGFloat.infinity, height: CGFloat.infinity))
+        return NSSize(width: NSView.noIntrinsicMetric, height: measured?.height ?? NSView.noIntrinsicMetric)
+    }
+
+    open override func sizeThatFits(_ size: NSSize) -> NSSize {
+        guard _isLabel else { return super.sizeThatFits(size) }
+        return _measureLabel(width: size.width > 0 ? size.width : .infinity, height: size.height > 0 ? size.height : .infinity)
+    }
+
+    // MARK: Editing
+
+    /// The text view that edits the field's text while the field is first
+    /// responder. AppKit shares one per window; here each field has its own,
+    /// made when it is first needed.
+    var _fieldEditor: _NSFieldEditor?
+
+    /// Set while the field takes its value from its field editor, so that
+    /// the value is not given back to the editor.
+    var _takingValueFromEditor = false
+
+    func _ensureFieldEditor() -> _NSFieldEditor {
+        if let editor = _fieldEditor { return editor }
+        let editor = _NSFieldEditor(control: self)
+        _fieldEditor = editor
+        return editor
+    }
+
+    /// The field editor's text is the field's value.
+    func _takeValueFromEditor(_ text: String) {
+        guard stringValue != text || !(objectValue is String) else { return }
+        _takingValueFromEditor = true
+        objectValue = text
+        _takingValueFromEditor = false
+    }
+
+    /// The field editor, while the field is being edited.
+    open override func currentEditor() -> NSText? {
+        guard let editor = _fieldEditor, window?.firstResponder === editor else { return nil }
+        return editor
+    }
+
+    /// An editable or selectable field that becomes first responder passes
+    /// the role to its field editor, as AppKit's does, which then holds the
+    /// field's text. It selects all of it, unless the user focused the
+    /// field, whose selection is the one the click made.
+    open override func becomeFirstResponder() -> Bool {
+        guard let window, let field = _field else { return super.becomeFirstResponder() }
+        let editor = _ensureFieldEditor()
+        editor._beginSession(with: field, selectingAll: !NSView._focusArrivesFromPlatform)
+        if editor.superview !== self { addSubview(editor) }
+        editor.frame = bounds
+        window.makeFirstResponder(editor)
+        return true
+    }
+
+    /// Makes the field first responder and selects all of its text. Out of
+    /// a window, it does nothing, as in AppKit.
+    open func selectText(_ sender: Any?) {
+        guard let window, acceptsFirstResponder else { return }
+        if let editor = _fieldEditor, window.firstResponder === editor {
+            editor.selectAll(nil)
+        } else {
+            window.makeFirstResponder(self)
+        }
+    }
+
+    override func _installHandlers(on element: any PlatformElement) {
+        super._installHandlers(on: element)
+        guard let field = element as? any PlatformField else { return }
+        field.handlers.editingChanged = { [weak self] began in self?._ensureFieldEditor()._userEditingChanged(began) }
+        field.handlers.textChanged = { [weak self] text in self?._ensureFieldEditor()._userChangedText(text) }
+        field.handlers.selectionChanged = { [weak self] range in self?._fieldEditor?._userSelected(range) }
+        field.handlers.command = { [weak self] key in self?._ensureFieldEditor()._platformCommand(key) ?? false }
+        field.handlers.activated = { [weak self] in self?._userPressedReturn() }
+    }
+
+    /// The user pressed Return and the field let it end the editing: the
+    /// end is announced, then the action sent.
+    func _userPressedReturn() {
+        _fieldEditor?._endSession(movement: _NSTextMovement.return)
+        sendAction(action, to: target)
+    }
 
     open func textShouldBeginEditing(_ textObject: NSText) -> Bool {
         delegate?.control(self, textShouldBeginEditing: textObject) ?? true
@@ -489,14 +988,23 @@ extension NSControlTextEditingDelegate {
     }
 
     /// Reposts a field editor's notification as the control's own, with the
-    /// editor in the user info, and tells the delegate.
+    /// editor in the user info and how the editing ended, if it says, and
+    /// tells the delegate.
     private func _relay(_ name: NSNotification.Name, from notification: Notification, _ tellDelegate: (any NSTextFieldDelegate, Notification) -> Void) {
         var userInfo: [AnyHashable: Any] = [:]
         if let editor = notification.object { userInfo["NSFieldEditor"] = editor }
+        if let movement = notification.userInfo?[_NSTextMovement.key] { userInfo[_NSTextMovement.key] = movement }
         let relayed = Notification(name: name, object: self, userInfo: userInfo)
         if let delegate { tellDelegate(delegate, relayed) }
         NotificationCenter.default.post(relayed)
     }
+}
+
+/// A text field whose text is not shown: the platform's password field.
+@preconcurrency @MainActor open class NSSecureTextField: NSTextField {
+    override var _fieldKind: ControlKind { .secureField }
+    /// A secure field is never shown as a label, which would show its text.
+    override var _isLabel: Bool { false }
 }
 
 /// The delegate of a text field.
@@ -526,8 +1034,15 @@ extension NSControlTextEditingDelegate {
         }
     }
 
-    open var imageScaling: NSImageScaling = .scaleProportionallyDown
-    open var imageAlignment: NSImageAlignment = .alignCenter
+    open var imageScaling: NSImageScaling = .scaleProportionallyDown {
+        didSet { if imageScaling != oldValue { needsDisplay = true } }
+    }
+
+    open var imageAlignment: NSImageAlignment = .alignCenter {
+        didSet { if imageAlignment != oldValue { needsDisplay = true } }
+    }
+
+    /// The platform draws no frames around images; the style is kept.
     open var imageFrameStyle: FrameStyle = .none
     open var isEditable: Bool = false
     open var animates: Bool = true
@@ -536,6 +1051,45 @@ extension NSControlTextEditingDelegate {
 
     open override var intrinsicContentSize: NSSize {
         image?.size ?? NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    /// Draws the image, scaled and placed as the view says. It is drawn
+    /// rather than shown by a platform element so that clicks on it reach
+    /// the view, as an image view's subclasses expect.
+    open override func draw(_ dirtyRect: NSRect) {
+        guard let image else { return }
+        image.draw(in: _imageRect(for: image.size))
+    }
+
+    /// Where an image of a size goes in the view.
+    func _imageRect(for size: NSSize) -> NSRect {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        var drawn = size
+        switch imageScaling {
+        case .scaleAxesIndependently:
+            return bounds
+        case .scaleNone:
+            break
+        case .scaleProportionallyDown:
+            let scale = min(1, bounds.width / size.width, bounds.height / size.height)
+            drawn = NSSize(width: size.width * scale, height: size.height * scale)
+        case .scaleProportionallyUpOrDown:
+            let scale = min(bounds.width / size.width, bounds.height / size.height)
+            drawn = NSSize(width: size.width * scale, height: size.height * scale)
+        }
+        let x: CGFloat
+        switch imageAlignment {
+        case .alignLeft, .alignTopLeft, .alignBottomLeft: x = bounds.minX
+        case .alignRight, .alignTopRight, .alignBottomRight: x = bounds.maxX - drawn.width
+        case .alignCenter, .alignTop, .alignBottom: x = bounds.midX - drawn.width / 2
+        }
+        let y: CGFloat
+        switch imageAlignment {
+        case .alignTop, .alignTopLeft, .alignTopRight: y = isFlipped ? bounds.minY : bounds.maxY - drawn.height
+        case .alignBottom, .alignBottomLeft, .alignBottomRight: y = isFlipped ? bounds.maxY - drawn.height : bounds.minY
+        case .alignCenter, .alignLeft, .alignRight: y = bounds.midY - drawn.height / 2
+        }
+        return NSRect(x: x, y: y, width: drawn.width, height: drawn.height)
     }
 }
 

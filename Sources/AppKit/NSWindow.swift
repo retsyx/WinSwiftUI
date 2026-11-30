@@ -771,7 +771,9 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         // Apple documents that when the new responder refuses, the window
         // becomes first responder and the result is still true: only a
         // refusal to resign makes it false.
-        if target.becomeFirstResponder() { _firstResponder = target }
+        // A responder that hands the role on as it takes it (a text field
+        // to its field editor) has made the other first responder already.
+        if target.becomeFirstResponder(), _firstResponder == nil { _firstResponder = target }
         return true
     }
 
@@ -798,9 +800,24 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         let view = _firstResponder as? NSView
         if let old = _focusedView, old !== view { old._element?.isFocusable = false }
         _focusedView = view
-        let element = view?._element ?? platformWindow.root
+        let element = view?._focusElement ?? platformWindow.root
         element.isFocusable = true
         element.focus()
+    }
+
+    /// The platform's keyboard focus left `view`'s control for another
+    /// element of the window that no responder took it for, such as a
+    /// SwiftUI control. The first responder, if it is `view` or inside it,
+    /// resigns and the window takes the role, leaving the focus where the
+    /// user put it; a first responder that refuses gets the focus back.
+    func _platformFocusMovedAway(from view: NSView) {
+        guard let responder = _firstResponder as? NSView, responder.isDescendant(of: view) else { return }
+        guard responder.resignFirstResponder() else {
+            _syncPlatformFocus()
+            return
+        }
+        if _firstResponder === responder { _firstResponder = nil }
+        if _focusedView === responder { _focusedView = nil }
     }
 
     /// The shared text object that edits a field's text.
