@@ -74,11 +74,28 @@ internal protocol _NodeLinkedProperty {
 @MainActor
 internal func _linkProperties(of value: Any, to node: _ViewNode, slots: inout [Any?]) {
     var index = 0
+    _linkProperties(of: value, to: node, slots: &slots, index: &index)
+}
+
+@MainActor
+private func _linkProperties(of value: Any, to node: _ViewNode, slots: inout [Any?], index: inout Int) {
     for child in Mirror(reflecting: value).children {
-        guard let property = child.value as? any _NodeLinkedProperty else { continue }
-        if index == slots.count { slots.append(nil) }
-        property._link(to: node, storage: &slots[index])
-        index += 1
+        if let property = child.value as? any _NodeLinkedProperty {
+            if index == slots.count { slots.append(nil) }
+            property._link(to: node, storage: &slots[index])
+            index += 1
+        } else if var property = child.value as? any DynamicProperty {
+            // An app's own dynamic property: the wrappers inside it keep
+            // their storage in this node as well, after which it is told
+            // that `body` is about to run. Reflection reads a copy, so
+            // `update()` runs on a copy. What it does through the wrappers
+            // (setting state, reading the environment) is shared with the
+            // original, because wrappers hold their storage by reference;
+            // a change it makes to a plain stored property of its own is not
+            // seen by `body`.
+            _linkProperties(of: property, to: node, slots: &slots, index: &index)
+            property.update()
+        }
     }
 }
 

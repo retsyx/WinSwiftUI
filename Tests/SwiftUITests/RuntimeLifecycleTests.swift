@@ -329,18 +329,12 @@ final class RuntimeLifecycleTests: XCTestCase {
         XCTAssertEqual(log.take(), ["3->4"])
     }
 
-    // MARK: A core issue
+    // MARK: The core
 
-    /// Fails against the core as it is: a node's `didMount` that changes the
-    /// state of an ancestor still in its first update is lost, because the
-    /// ancestor is not yet marked mounted and `invalidate()` ignores it. The
-    /// state's storage holds the new value, but the ancestor's body is never
-    /// evaluated again, so the screen shows the old one. `onAppear` works
-    /// around this by running its action from `treeDidUpdate`. Skipped unless
-    /// WSU_SHOW_CORE_ISSUES is set, so that the suite stays green.
-    func testCoreKeepsAnInvalidationMadeDuringTheFirstUpdate() throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["WSU_SHOW_CORE_ISSUES"] != nil,
-                          "documents a core issue reported by package 3.6")
+    /// A node's `didMount` that changes the state of an ancestor still in
+    /// its first update: the ancestor is updated again. (`onAppear` itself
+    /// runs its action later, from `treeDidUpdate`.)
+    func testCoreKeepsAnInvalidationMadeDuringTheFirstUpdate() {
         struct Parent: View {
             @State private var text = "before"
             var body: some View {
@@ -354,30 +348,31 @@ final class RuntimeLifecycleTests: XCTestCase {
         XCTAssertEqual(host.dataFlowTexts, ["after"])
     }
 
-    /// Fails against the core as it is: `_linkProperties` links only the
-    /// wrappers stored directly in a view, so a `@State` inside an app's own
-    /// `DynamicProperty` keeps no storage in the node and refreshes nothing,
-    /// and `DynamicProperty.update()` is never called. LAD has no such
-    /// property; other apps will. Skipped unless WSU_SHOW_CORE_ISSUES is set.
-    func testCoreLinksStateInsideACustomDynamicProperty() throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["WSU_SHOW_CORE_ISSUES"] != nil,
-                          "documents a core issue reported by package 3.6")
+    /// A `@State` inside an app's own `DynamicProperty` keeps its storage
+    /// in the node and refreshes the view, and the property's `update()` is
+    /// called before `body`.
+    func testCoreLinksStateInsideACustomDynamicProperty() {
+        final class Calls { var count = 0 }
         struct Tally: DynamicProperty {
             @State var count = 0
+            let calls: Calls
+            mutating func update() { calls.count += 1 }
         }
         struct Holder: View {
-            var tally = Tally()
+            var tally: Tally
             let capture: DataFlowCapture<Int>
             var body: some View {
                 capture.binding = tally.$count
                 return Text("n\(tally.count)")
             }
         }
-        let capture = DataFlowCapture<Int>()
-        let host = dataFlowShow(Holder(capture: capture))
+        let capture = DataFlowCapture<Int>(), calls = Calls()
+        let host = dataFlowShow(Holder(tally: Tally(calls: calls), capture: capture))
+        XCTAssertEqual(calls.count, 1)
         capture.binding?.wrappedValue = 2
         host.update()
         XCTAssertEqual(host.dataFlowTexts, ["n2"])
+        XCTAssertEqual(calls.count, 2)
     }
 }
 

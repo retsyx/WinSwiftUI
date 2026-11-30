@@ -193,8 +193,11 @@ internal class _ViewNode: _LayoutItem {
         node.parent = self
         node.host = host
         node.depth = depth + 1
-        node.apply(view, environment: environment)
+        // Mounted before its first update, so that state changed while the
+        // tree under it is being built (by a descendant's `didMount`, say)
+        // marks it for another update instead of being dropped.
         node.isMounted = true
+        node.apply(view, environment: environment)
         node.didMount()
         return node
     }
