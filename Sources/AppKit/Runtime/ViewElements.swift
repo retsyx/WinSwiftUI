@@ -31,6 +31,7 @@ extension NSView {
         _syncDropTarget()
         if layer != nil { _attachLayer() }
         _syncHostedElement()
+        _elementDidAttach()
         parent._insertElement(ofSubview: self)
         _needsDisplay = true
         _trackingAreasNeedUpdate = true
@@ -44,6 +45,7 @@ extension NSView {
     func _detachSubtreeFromPlatform() {
         guard let element = _element else { return }
         for view in _subviews { view._detachSubtreeFromPlatform() }
+        _elementWillDetach()
         _hostedElement?.removeFromParent()
         _canvas?.removeFromParent()
         _canvas = nil

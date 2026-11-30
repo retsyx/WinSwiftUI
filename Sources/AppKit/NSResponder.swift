@@ -94,9 +94,11 @@ import ShimSupport
     /// Whether this responder handled a key equivalent. The default does not.
     open func performKeyEquivalent(with event: NSEvent) -> Bool { false }
 
-    /// Hands key events to the input system, which calls back with
-    /// `insertText(_:)` or `doCommand(by:)`.
-    open func interpretKeyEvents(_ eventArray: [NSEvent]) { unimplemented() }
+    /// Hands key events to the key bindings, which call back with
+    /// `insertText(_:)` or `doCommand(by:)`. See Controls/KeyBindings.swift.
+    open func interpretKeyEvents(_ eventArray: [NSEvent]) {
+        for event in eventArray { _NSKeyBindings.interpret(event, for: self) }
+    }
 
     open func flushBufferedKeyEvents() {}
 
@@ -122,10 +124,16 @@ import ShimSupport
 
     open func insertText(_ insertString: Any) { nextResponder?.insertText(insertString) }
 
-    /// Passes a key-binding command to the next responder, or beeps at the end
-    /// of the chain.
+    /// Performs a key-binding command: this responder's method for it, if it
+    /// has one, else the next responder's; at the end of the chain, a beep.
     open func doCommand(by selector: Selector) {
-        if let next = nextResponder { next.doCommand(by: selector) } else { NSSound.beep() }
+        if _objcResponds(self, to: selector) {
+            _objcSend(self, selector, [nil])
+        } else if let next = nextResponder {
+            next.doCommand(by: selector)
+        } else {
+            NSSound.beep()
+        }
     }
 
     open func insertNewline(_ sender: Any?) { nextResponder?.insertNewline(sender) }

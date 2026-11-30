@@ -771,7 +771,9 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         // Apple documents that when the new responder refuses, the window
         // becomes first responder and the result is still true: only a
         // refusal to resign makes it false.
-        if target.becomeFirstResponder() { _firstResponder = target }
+        // A responder that hands the role on as it takes it (a text field
+        // to its field editor) has made the other first responder already.
+        if target.becomeFirstResponder(), _firstResponder == nil { _firstResponder = target }
         return true
     }
 
@@ -798,7 +800,7 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         let view = _firstResponder as? NSView
         if let old = _focusedView, old !== view { old._element?.isFocusable = false }
         _focusedView = view
-        let element = view?._element ?? platformWindow.root
+        let element = view?._focusElement ?? platformWindow.root
         element.isFocusable = true
         element.focus()
     }

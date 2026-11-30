@@ -744,6 +744,18 @@ import WSUPlatform
     /// views that stand in for the title bar are not: the platform draws it.
     var _ownsPlatformElement: Bool { true }
 
+    /// Called when the view's element has been made and shows the view's
+    /// own state, before the subviews get theirs. A view that shows a
+    /// platform control, field or scroll element makes it here.
+    func _elementDidAttach() {}
+
+    /// Called before the view's element is released, after the subviews'.
+    func _elementWillDetach() {}
+
+    /// The element that holds the platform's keyboard focus while the view
+    /// is first responder: its own, or the control it shows.
+    var _focusElement: (any PlatformElement)? { _element }
+
     /// The coordinate space the view's subviews are placed in, and the size
     /// of its element.
     var _elementSpace: _NSGeometry.ViewSpace {

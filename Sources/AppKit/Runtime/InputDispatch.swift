@@ -35,6 +35,9 @@ struct _NSWindowInputState {
     /// was made from, waiting for the root element's key handler.
     var parkedKeyEvent: NSEvent?
     var parkedPlatformKey: KeyEvent?
+    /// A key a native control's command handler delivered to its view,
+    /// which the root's key handler is not to deliver again.
+    var keyDeliveredByControl: KeyEvent?
     /// Whether a view received the event being dispatched.
     var delivered = false
     var cursorIsFromRect = false
@@ -267,6 +270,7 @@ extension NSWindow {
         let event = _keyEvent(from: key, isDown: isDown)
         _input.parkedKeyEvent = nil
         _input.parkedPlatformKey = nil
+        _input.keyDeliveredByControl = nil
         _input.isPreviewingKey = true
         NSApplication.shared.sendEvent(event)
         _input.isPreviewingKey = false
@@ -279,6 +283,12 @@ extension NSWindow {
     /// The second stage: the key that nothing native took goes to the first
     /// responder. True unless it travelled the whole responder chain.
     private func _keyFromRoot(_ key: KeyEvent, isDown: Bool) -> Bool {
+        if isDown, _input.keyDeliveredByControl == key {
+            // A control's view had it, and let the control and the platform
+            // have it after.
+            _input.keyDeliveredByControl = nil
+            return false
+        }
         let application = NSApplication.shared
         application._eventWentUnhandled = false
         if let parked = _input.parkedKeyEvent, _input.parkedPlatformKey == key {
@@ -298,6 +308,28 @@ extension NSWindow {
     private func _deliverKey(_ event: NSEvent) {
         let responder = firstResponder ?? self
         if event.type == .keyDown { responder.keyDown(with: event) } else { responder.keyUp(with: event) }
+    }
+
+    /// A native control offers its view a key before its own editing (see
+    /// `ControlHandlers.command`): the key goes to `responder`'s
+    /// `keyDown(with:)` as the event the preview stage made, if it parked
+    /// one. If the control then leaves the key unhandled, the root's key
+    /// handler does not deliver it a second time.
+    func _deliverKeyFromControl(_ key: KeyEvent, to responder: NSResponder) {
+        let event: NSEvent
+        if let parked = _input.parkedKeyEvent, _input.parkedPlatformKey == key {
+            event = parked
+        } else {
+            event = _keyEvent(from: key, isDown: true)
+        }
+        _input.parkedKeyEvent = nil
+        _input.parkedPlatformKey = nil
+        _input.keyDeliveredByControl = key
+        let application = NSApplication.shared
+        let outer = application._currentEvent
+        application._currentEvent = event
+        defer { application._currentEvent = outer }
+        responder.keyDown(with: event)
     }
 
     private func _modifiersChanged(_ modifiers: Modifiers) {

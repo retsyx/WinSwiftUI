@@ -238,14 +238,16 @@ extension NSSplitView {
         var offset = _offset(ofPosition: constrained)
         var collapsing: NSView?
         if offset < lower {
-            if lower > floor, offset < (floor + lower) / 2, delegate?.splitView(self, canCollapseSubview: before) == true {
+            let farEnough = (lower > floor) && (offset < (floor + lower) / 2)
+            if farEnough, delegate?.splitView(self, canCollapseSubview: before) == true {
                 offset = floor
                 collapsing = before
             } else {
                 offset = lower
             }
         } else if offset > upper {
-            if upper < ceiling, offset > (ceiling + upper) / 2, delegate?.splitView(self, canCollapseSubview: after) == true {
+            let farEnough = (upper < ceiling) && (offset > (ceiling + upper) / 2)
+            if farEnough, delegate?.splitView(self, canCollapseSubview: after) == true {
                 offset = ceiling
                 collapsing = after
             } else {
