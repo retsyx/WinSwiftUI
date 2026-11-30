@@ -31,6 +31,9 @@ if (Test-Path $hlsl) { Remove-Item -Recurse -Force $hlsl }
 if ($LASTEXITCODE -ne 0) { throw 'translating shaderSource.metal failed' }
 & $translator (Join-Path $fixtures 'runtime\probes.metal') --out (Join-Path $hlsl 'probes') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'translating probes.metal failed' }
+& $translator --scenekit --geometry (Join-Path $fixtures 'modifiers\recessed-depth.geometry.metal') `
+    --fragment (Join-Path $fixtures 'modifiers\translucent.fragment.metal') --out (Join-Path $hlsl 'scenekit') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'splicing and translating the SceneKit modifiers failed' }
 
 & (Join-Path $here 'build.ps1')
 $arguments = @($hlsl)

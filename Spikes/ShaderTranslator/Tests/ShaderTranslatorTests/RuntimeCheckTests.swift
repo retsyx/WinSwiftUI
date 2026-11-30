@@ -54,6 +54,13 @@ final class RuntimeCheckTests: XCTestCase {
         try? FileManager.default.removeItem(at: hlsl)
         try write(ShaderTranslator.translate(Fixtures.text("shaderSource.metal")), to: hlsl.appendingPathComponent("corpus"))
         try write(ShaderTranslator.translate(Fixtures.text("runtime/probes.metal")), to: hlsl.appendingPathComponent("probes"))
+        let program = try SceneKitShaderHost.translate(modifiers: [
+            .geometry: Fixtures.modifier("recessed-depth.geometry"), .fragment: Fixtures.modifier("translucent.fragment"),
+        ])
+        // The harness fills the argument buffer by these offsets.
+        XCTAssertEqual(program.argumentsLayout?.members.map(\.name), ["cadDepthRecess", "cadOpacity"])
+        XCTAssertEqual(program.argumentsLayout?.members.map(\.offset), [0, 4])
+        try write(ShaderLibrary(entryPoints: [program.vertex, program.fragment], structLayouts: [:]), to: hlsl.appendingPathComponent("scenekit"))
 
         let build = try run(powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", Self.harness.appendingPathComponent("build.ps1").path])
         XCTAssertEqual(build.status, 0, "building the harness failed:\n\(build.output)")
@@ -70,8 +77,9 @@ final class RuntimeCheckTests: XCTestCase {
         XCTAssertTrue(lines.contains { $0.hasPrefix("PASS  placement: three points land on") })
         XCTAssertTrue(lines.contains { $0.hasPrefix("PASS  layout: float3 b at 16") })
         XCTAssertTrue(lines.contains { $0.hasPrefix("PASS  pass: cad_quad + cad_contour") })
+        XCTAssertTrue(lines.contains { $0.hasPrefix("PASS  scenekit: recessed-depth geometry modifier") })
         let passed = lines.filter { $0.hasPrefix("PASS") }.count
-        XCTAssertGreaterThanOrEqual(passed, 39)
+        XCTAssertEqual(passed, 43)
         XCTAssertTrue(lines.contains("\(passed) of \(passed) checks passed"), "summary line missing or inconsistent")
     }
 }

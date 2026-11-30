@@ -865,6 +865,159 @@ static void checkHighlightPasses() {
            format("%d highlighted pixels", highlighted) + (mismatches == 0 ? "" : format(", %d mismatches, ", mismatches) + firstMismatch));
 }
 
+// MARK: Check 8: a SceneKit-style pass with spliced shader modifiers
+
+// The host shader of SceneKitShaderHost.swift with two of LAD's modifiers
+// spliced in: CADTranslucency's recessed-depth geometry modifier and
+// CADSceneView's translucent fragment modifier. One triangle, with vertex
+// attributes through an input layout, three constant buffers and a depth target.
+static void checkSceneKitPass() {
+    Pipeline pipeline = makePipeline("scenekit\\scn_vertex.hlsl", "scenekit\\scn_fragment.hlsl");
+
+    struct Vertex {
+        float position[3];
+        float normal[3];
+        float tangent[4];
+        float color[4];
+        float texcoords[4][2];
+    };
+    static_assert(sizeof(Vertex) == 88, "Vertex is 88 bytes");
+    const D3D11_INPUT_ELEMENT_DESC elements[] = {
+        { "ATTRIBUTE", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "ATTRIBUTE", 1, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "ATTRIBUTE", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "ATTRIBUTE", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "ATTRIBUTE", 4, DXGI_FORMAT_R32G32_FLOAT, 0, 56, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "ATTRIBUTE", 5, DXGI_FORMAT_R32G32_FLOAT, 0, 64, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "ATTRIBUTE", 6, DXGI_FORMAT_R32G32_FLOAT, 0, 72, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "ATTRIBUTE", 7, DXGI_FORMAT_R32G32_FLOAT, 0, 80, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+    };
+    ComPtr<ID3D11InputLayout> inputLayout;
+    must(g_device->CreateInputLayout(elements, 8, pipeline.vertexCode->GetBufferPointer(), pipeline.vertexCode->GetBufferSize(), &inputLayout),
+         "CreateInputLayout");
+
+    // A triangle two units in front of the camera, facing it, in one flat colour.
+    Vertex vertices[3] = {};
+    const float corners[3][3] = { { -1, -1, -2 }, { 1, -1, -2 }, { 0, 1, -2 } };
+    for (int i = 0; i < 3; ++i) {
+        memcpy(vertices[i].position, corners[i], 12);
+        vertices[i].normal[2] = 1.0f;
+        vertices[i].tangent[0] = 1.0f;
+        vertices[i].tangent[3] = 1.0f;
+        const float color[4] = { 0.2f, 0.4f, 0.6f, 1.0f };
+        memcpy(vertices[i].color, color, 16);
+    }
+    D3D11_BUFFER_DESC vertexDescription = {};
+    vertexDescription.ByteWidth = sizeof(vertices);
+    vertexDescription.Usage = D3D11_USAGE_IMMUTABLE;
+    vertexDescription.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vertexData = { vertices, 0, 0 };
+    ComPtr<ID3D11Buffer> vertexBuffer;
+    must(g_device->CreateBuffer(&vertexDescription, &vertexData, &vertexBuffer), "CreateBuffer(vertex)");
+
+    // Model and view are the identity. The projection is orthographic with depth = -z / 10,
+    // column-major: its third column is (0, 0, -0.1, 0). projection[3][3] is 1, which is how
+    // LAD's modifier tells orthographic from perspective.
+    Mat4 identity, projection, inverseProjection;
+    for (int i = 0; i < 4; ++i) identity.c[i][i] = projection.c[i][i] = inverseProjection.c[i][i] = 1.0f;
+    projection.c[2][2] = -0.1f;
+    inverseProjection.c[2][2] = -10.0f;
+
+    // SCNSceneBuffer, 352 bytes: four matrices, then ambient at 256, fog colour 272, fog parameters 288,
+    // inverseResolution 304, viewportSize 320, times 336.
+    float frame[88] = {};
+    memcpy(frame + 0, identity.c, 64);
+    memcpy(frame + 16, identity.c, 64);
+    memcpy(frame + 32, projection.c, 64);
+    memcpy(frame + 48, projection.c, 64);
+    const float ambient[4] = { 0.25f, 0.25f, 0.25f, 1.0f };
+    memcpy(frame + 64, ambient, 16);
+    const UINT size = 33;   // odd, so that the centre pixel's centre is exactly NDC (0, 0)
+    frame[76] = 1.0f / size;
+    frame[77] = 1.0f / size;
+    frame[80] = static_cast<float>(size);
+    frame[81] = static_cast<float>(size);
+
+    // SCNNodeBuffer, 512 bytes: seven matrices, then two float2x3 bounding boxes.
+    float node[128] = {};
+    for (int i = 0; i < 5; ++i) memcpy(node + i * 16, identity.c, 64);
+    memcpy(node + 80, projection.c, 64);            // modelViewProjectionTransform
+    memcpy(node + 96, inverseProjection.c, 64);     // inverseModelViewProjectionTransform
+
+    Target target = makeTarget(size, size, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    D3D11_TEXTURE2D_DESC depthDescription = {};
+    depthDescription.Width = size;
+    depthDescription.Height = size;
+    depthDescription.MipLevels = 1;
+    depthDescription.ArraySize = 1;
+    depthDescription.Format = DXGI_FORMAT_D32_FLOAT;
+    depthDescription.SampleDesc.Count = 1;
+    depthDescription.Usage = D3D11_USAGE_DEFAULT;
+    depthDescription.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    ComPtr<ID3D11Texture2D> depthTexture;
+    ComPtr<ID3D11DepthStencilView> depthView;
+    must(g_device->CreateTexture2D(&depthDescription, nullptr, &depthTexture), "CreateTexture2D(depth)");
+    must(g_device->CreateDepthStencilView(depthTexture.Get(), nullptr, &depthView), "CreateDepthStencilView");
+
+    // Draws with the given modifier arguments and returns the centre pixel's colour and depth.
+    auto draw = [&](float depthRecess, float opacity, float* colorOut, float* cornerOut) {
+        // scn_modifier_arguments: cadDepthRecess at 0 (geometry modifier), cadOpacity at 4 (fragment modifier).
+        const float arguments[2] = { depthRecess, opacity };
+        ComPtr<ID3D11Buffer> argumentBuffer = makeConstantBuffer(arguments, sizeof(arguments));
+        ComPtr<ID3D11Buffer> frameBuffer = makeConstantBuffer(frame, sizeof(frame));
+        ComPtr<ID3D11Buffer> nodeBuffer = makeConstantBuffer(node, sizeof(node));
+        beginPass(target, pipeline, -1.0f, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ID3D11RenderTargetView* view = target.view.Get();
+        g_context->OMSetRenderTargets(1, &view, depthView.Get());
+        g_context->ClearDepthStencilView(depthView.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+        g_context->IASetInputLayout(inputLayout.Get());
+        ID3D11Buffer* rawVertexBuffer = vertexBuffer.Get();
+        UINT stride = sizeof(Vertex), offset = 0;
+        g_context->IASetVertexBuffers(0, 1, &rawVertexBuffer, &stride, &offset);
+        for (UINT slot = 0; slot < 3; ++slot) {
+            const ComPtr<ID3D11Buffer>& buffer = slot == 0 ? frameBuffer : slot == 1 ? nodeBuffer : argumentBuffer;
+            setVertexConstants(slot, buffer);
+            setPixelConstants(slot, buffer);
+        }
+        g_context->Draw(3, 0);
+
+        std::vector<float> pixels = readBack<float>(target);
+        memcpy(colorOut, &pixels[(16 * size + 16) * 4], 16);
+        memcpy(cornerOut, &pixels[0], 16);
+        D3D11_TEXTURE2D_DESC stagingDescription = depthDescription;
+        stagingDescription.Usage = D3D11_USAGE_STAGING;
+        stagingDescription.BindFlags = 0;
+        stagingDescription.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> staging;
+        must(g_device->CreateTexture2D(&stagingDescription, nullptr, &staging), "CreateTexture2D(depth staging)");
+        g_context->CopyResource(staging.Get(), depthTexture.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        must(g_context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "Map(depth)");
+        float depth = 0;
+        memcpy(&depth, static_cast<const uint8_t*>(mapped.pData) + 16 * mapped.RowPitch + 16 * 4, 4);
+        g_context->Unmap(staging.Get(), 0);
+        return depth;
+    };
+
+    // At the centre the surface faces the camera head on, so the stub lighting gives
+    // diffuse * (ambient + 1) = (0.2, 0.4, 0.6) * 1.25 = (0.25, 0.5, 0.75) with alpha 1.
+    // The translucent modifier multiplies the whole colour by cadOpacity = 0.5.
+    float color[4], corner[4];
+    float depth = draw(0.5f, 0.5f, color, corner);
+    Vec4 expectedColor = { 0.125f, 0.25f, 0.375f, 0.5f };
+    Vec4 clearColor = { -1, -1, -1, -1 };
+    report(close(color, expectedColor, 1.0e-5f), "scenekit: translucent fragment modifier scales the lit colour by cadOpacity", describe(color, expectedColor));
+    report(close(corner, clearColor, 0.0f), "scenekit: pixels outside the triangle keep the clear colour", describe(corner, clearColor));
+    // The geometry modifier pushes the vertex 0.5 further from the eye in view space: z = -2.5, depth 0.25.
+    report(close(depth, 0.25f, 1.0e-6f), "scenekit: recessed-depth geometry modifier moves depth from 0.2 to 0.25", format("got %.9g", depth));
+    // And with no recess and full opacity the same shader gives the unmodified surface.
+    depth = draw(0.0f, 1.0f, color, corner);
+    Vec4 opaqueColor = { 0.25f, 0.5f, 0.75f, 1.0f };
+    report(close(color, opaqueColor, 1.0e-5f) && close(depth, 0.2f, 1.0e-6f),
+           "scenekit: with cadDepthRecess 0 and cadOpacity 1 the surface is unmodified at depth 0.2",
+           describe(color, opaqueColor) + format(", depth %.9g", depth));
+}
+
 // MARK: Main
 
 int main(int argc, char** argv) {
@@ -903,6 +1056,7 @@ int main(int argc, char** argv) {
     checkStagePlumbing();
     checkContourPass();
     checkHighlightPasses();
+    checkSceneKitPass();
 
     printf("%d of %d checks passed\n", g_checks - g_failures, g_checks);
     return g_failures;
