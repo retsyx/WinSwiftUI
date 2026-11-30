@@ -1,10 +1,16 @@
 import Dispatch
 import ShimSupport
+import WinSDK
 
 // `DispatchSource.makeFileSystemObjectSource`, which Dispatch has only on
 // Apple platforms. (`DispatchSource.FileSystemEvent` it has everywhere.)
-// Handlers, cancellation and the suspend count work here; watching the file
-// system itself is phase 2.2, so activating a source calls `unimplemented()`.
+//
+// What is provided is what Docs/darwin-descriptors.md asks for: a source on
+// a directory descriptor delivers `.write` when the directory's contents
+// change, which is when an entry is created, removed or renamed in it. The
+// system's directory change notifications do the watching. A source on a
+// file, or one that asks only for other events, has nothing behind it yet
+// and says so when it is started.
 
 extension DispatchSource {
     /// Creates a source that reports changes to the file or directory open
@@ -104,7 +110,15 @@ private final class FileSystemObjectSource: DispatchSourceFileSystemObject, @unc
     /// A source is created suspended; it is active when this reaches zero.
     private var suspendCount = 1
     private var cancelled = false
+    /// The directory watch, from the first time the source becomes active.
+    private var watch: DirectoryWatch?
+    private var started = false
+    /// Events seen and not yet handed to the event handler.
     private var pending: UInt = 0
+    /// Events being handed to the event handler now: what `data` reports.
+    private var delivering: UInt = 0
+    /// A delivery is already on its way to the queue.
+    private var scheduled = false
 
     init(fileDescriptor: Int32, eventMask: DispatchSource.FileSystemEvent, queue: DispatchQueue?) {
         descriptor = fileDescriptor
@@ -112,9 +126,14 @@ private final class FileSystemObjectSource: DispatchSourceFileSystemObject, @unc
         self.queue = queue ?? .global()
     }
 
+    /// A source let go of without being cancelled stops watching all the same.
+    deinit {
+        watch?.stop(then: nil)
+    }
+
     var handle: UInt { UInt(truncatingIfNeeded: descriptor) }
     var mask: UInt { events.rawValue }
-    var data: UInt { lock.withLock { pending } }
+    var data: UInt { lock.withLock { delivering } }
     var isCancelled: Bool { lock.withLock { cancelled } }
 
     func setEventHandler(qos: DispatchQoS, flags: DispatchWorkItemFlags, handler: DispatchSourceHandler?) {
@@ -142,28 +161,224 @@ private final class FileSystemObjectSource: DispatchSourceFileSystemObject, @unc
     }
 
     func resume() {
-        let becameActive: Bool = lock.withLock {
-            guard suspendCount > 0 else { return false }
-            suspendCount -= 1
-            return suspendCount == 0 && !cancelled
+        enum Step {
+            case nothing
+            case start
+            case deliver
         }
-        // Watching the object for changes is not implemented yet.
-        if becameActive { unimplemented() }
+        let step: Step = lock.withLock {
+            guard suspendCount > 0 else { return .nothing }
+            suspendCount -= 1
+            guard suspendCount == 0, !cancelled else { return .nothing }
+            if !started {
+                started = true
+                return .start
+            }
+            // Events that arrived while the source was suspended are delivered now.
+            guard pending != 0, !scheduled else { return .nothing }
+            scheduled = true
+            return .deliver
+        }
+        switch step {
+        case .nothing: break
+        case .start: startWatching()
+        case .deliver: queue.async { [weak self] in self?.deliver() }
+        }
     }
 
     func suspend() {
         lock.withLock { suspendCount += 1 }
     }
 
-    /// Stops the source and runs the cancel handler once, on the source's queue.
+    /// Stops the watch, then runs the cancel handler once on the source's queue.
     func cancel() {
-        let handler: (() -> Void)? = lock.withLock {
-            guard !cancelled else { return nil }
+        let (handler, watch): ((() -> Void)?, DirectoryWatch?) = lock.withLock {
+            guard !cancelled else { return (nil, nil) }
             cancelled = true
             eventHandler = nil
-            defer { cancelHandler = nil }
-            return cancelHandler
+            defer {
+                cancelHandler = nil
+                self.watch = nil
+            }
+            return (cancelHandler, self.watch)
         }
-        if let handler { queue.async(execute: handler) }
+        let queue = queue
+        let run = handler.map(Block.init)
+        if let watch {
+            // The handler runs once the watch has let go of the directory,
+            // so that it may close the descriptor, as Mac code does there.
+            watch.stop(then: run.map { run in { queue.async { run.call() } } })
+        } else if let run {
+            queue.async { run.call() }
+        }
+    }
+
+    private func startWatching() {
+        guard events.contains(.write) else {
+            unimplemented("DispatchSource.makeFileSystemObjectSource for events other than .write")
+        }
+        guard let directory = _wsuOpenForChangeNotification(descriptor: descriptor) else {
+            if WSUDarwin.errno == WSUDarwin.ENOTDIR {
+                unimplemented("DispatchSource.makeFileSystemObjectSource on a descriptor that is not a directory")
+            }
+            // The descriptor is not open: there is nothing to watch, and as
+            // on Darwin the source simply never fires.
+            return
+        }
+        let watch = DirectoryWatch(directory: directory) { [weak self] in self?.noteChange() }
+        // `start` returns once the system is recording changes, so nothing
+        // that happens after `resume()` returns is missed.
+        watch.start()
+        let (registration, orphaned): ((() -> Void)?, Bool) = lock.withLock {
+            defer { registrationHandler = nil }
+            // Cancelled while the watch was starting: nobody will stop it but this.
+            guard !cancelled else { return (nil, true) }
+            self.watch = watch
+            return (registrationHandler, false)
+        }
+        if orphaned { watch.stop(then: nil) }
+        if let run = registration.map(Block.init) { queue.async { run.call() } }
+    }
+
+    /// The directory's contents changed. Called on the watch's thread.
+    private func noteChange() {
+        let schedule: Bool = lock.withLock {
+            guard !cancelled else { return false }
+            pending |= DispatchSource.FileSystemEvent.write.rawValue
+            guard suspendCount == 0, !scheduled else { return false }
+            scheduled = true
+            return true
+        }
+        if schedule { queue.async { [weak self] in self?.deliver() } }
+    }
+
+    /// Runs the event handler with everything seen since it last ran.
+    private func deliver() {
+        let handler: (() -> Void)? = lock.withLock {
+            scheduled = false
+            guard !cancelled, suspendCount == 0, pending != 0 else { return nil }
+            delivering = pending
+            pending = 0
+            return eventHandler
+        }
+        handler?()
+        lock.withLock { delivering = 0 }
+    }
+}
+
+/// A handler the app supplied, which runs on the queue the app named.
+private struct Block: @unchecked Sendable {
+    let call: () -> Void
+}
+
+/// Watches one directory for entries being created, removed or renamed.
+///
+/// It owns a handle of its own on the directory, opened for overlapped
+/// reads, and a thread that waits for either a change or the order to stop.
+/// A descriptor's own handle would not do: it is opened for one blocking call
+/// at a time, and a pending wait on it would hold up every other call on the
+/// descriptor.
+private final class DirectoryWatch: @unchecked Sendable {
+    private let directory: HANDLE
+    private let stopEvent: HANDLE
+    private let changed: @Sendable () -> Void
+    private let watching = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var whenStopped: (@Sendable () -> Void)?
+    private var stopped = false
+
+    /// Takes ownership of `directory`.
+    init(directory: HANDLE, changed: @escaping @Sendable () -> Void) {
+        self.directory = directory
+        self.changed = changed
+        stopEvent = CreateEventW(nil, true, false, nil)
+    }
+
+    deinit {
+        CloseHandle(stopEvent)
+    }
+
+    /// Starts the thread and waits until the first request for changes is
+    /// with the system, from which point the system records them.
+    func start() {
+        // The thread keeps this object alive until it has finished.
+        Thread.detachNewThread { [self] in run() }
+        watching.wait()
+    }
+
+    /// Stops watching. `completion` runs on the watch's thread once the
+    /// directory's handle is closed.
+    func stop(then completion: (@Sendable () -> Void)?) {
+        let alreadyStopped: Bool = lock.withLock {
+            if stopped { return true }
+            if let earlier = whenStopped, let completion {
+                whenStopped = { earlier(); completion() }
+            } else if let completion {
+                whenStopped = completion
+            }
+            return false
+        }
+        if alreadyStopped {
+            completion?()
+        } else {
+            SetEvent(stopEvent)
+        }
+    }
+
+    private func run() {
+        let bufferSize = 16_384
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: bufferSize, alignment: MemoryLayout<DWORD>.alignment)
+        // The system writes to this structure until the request completes,
+        // so it has to stay where it is.
+        let overlapped = UnsafeMutablePointer<OVERLAPPED>.allocate(capacity: 1)
+        let completed: HANDLE = CreateEventW(nil, true, false, nil)
+        defer {
+            CloseHandle(directory)
+            CloseHandle(completed)
+            buffer.deallocate()
+            overlapped.deallocate()
+            let completion: (@Sendable () -> Void)? = lock.withLock {
+                stopped = true
+                defer { whenStopped = nil }
+                return whenStopped
+            }
+            completion?()
+        }
+
+        // Entries created, removed and renamed: what changes a directory's
+        // contents, and so what `.write` means for a directory on Darwin.
+        let filter = DWORD(FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME)
+        var announced = false
+        var usable = true
+        while usable {
+            overlapped.initialize(to: OVERLAPPED())
+            overlapped.pointee.hEvent = completed
+            ResetEvent(completed)
+            let requested = ReadDirectoryChangesW(directory, buffer, DWORD(bufferSize), false, filter, nil, overlapped, nil)
+            if !announced {
+                announced = true
+                watching.signal()
+            }
+            // A directory that has been removed can no longer be watched.
+            guard requested else { break }
+
+            var handles: [HANDLE?] = [completed, stopEvent]
+            let signalled = WaitForMultipleObjects(2, &handles, false, INFINITE)
+            var transferred: DWORD = 0
+            if signalled == WAIT_OBJECT_0 {
+                // Which entries changed does not matter, only that some did.
+                // That includes the case where more changed than the buffer
+                // holds, which the system reports as success with no data.
+                usable = GetOverlappedResult(directory, overlapped, &transferred, false)
+                if usable { changed() }
+            } else {
+                CancelIoEx(directory, overlapped)
+                // The buffer must not be freed while the request is live.
+                GetOverlappedResult(directory, overlapped, &transferred, true)
+                return
+            }
+        }
+        if !announced { watching.signal() }
+        WaitForSingleObject(stopEvent, INFINITE)
     }
 }
