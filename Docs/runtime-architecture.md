@@ -97,6 +97,14 @@ Everything in steps 1 and 2 except leaf measurement. The runtime reaches the pla
 
 `App.main()` collects the app's scenes and commands, starts the AppKit application, and creates windows as shim `NSWindow` objects with `NSHostingView` content. Commands become the window's menu bar. `openWindow`, `@SceneStorage`, `onOpenURL` and focused values are implemented in this layer on top of AppKit windows.
 
+As built (`Sources/SwiftUI/Scenes`):
+
+- **Windows.** A scene's window takes its first size from the scene or, failing that, from its content; its title, colour scheme and smallest size follow what the content asks for after every pass. The content is measured before the window exists, so everything measurable must be measurable out of a window.
+- **Menu bar.** Windows has a menu bar per window, not per application, so each window gets its own, built from its scene's commands (`CommandsRuntime.swift`) inside the standard menus as Windows arranges them (`StandardMenus.swift`): File, Edit, View, the app's own menus, Window, Help. Commands are evaluated like views, in a host of the window's own that is never laid out, with the window's environment and the focused values of the window's content. AppKit shows it through `NSWindow._menuBar` while the app has set no `NSApp.mainMenu`.
+- **Keyboard shortcuts.** The hosting view is offered every key as a key equivalent and performs the button whose shortcut it is, asking what the content presents first; a sheet keeps keys from what is under it.
+- **Opened URLs.** A window that is open takes a URL only if its content claims it with `handlesExternalEvents(preferring:allowing:)`; otherwise the URL opens a new window of the scene whose `handlesExternalEvents(matching:)` covers it. Its `onOpenURL` actions then run. What no scene takes goes to the app delegate.
+- **Started again while running.** The second launch hands over to the first, which comes forward, and opens a window as at launch if it has none.
+
 ## AppKit runtime
 
 - `NSApplication.run()` starts the bridge's loop and does not return. The bridge's callbacks become delegate calls.

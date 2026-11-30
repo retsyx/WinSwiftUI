@@ -12,6 +12,7 @@ final class _NSApplicationPlatformDelegate: PlatformApplicationDelegate {
     func applicationShouldTerminate() -> Bool { NSApplication.shared._platformShouldTerminate() }
     func applicationWillTerminate() { NSApplication.shared._platformWillTerminate() }
     func application(open urls: [URL]) { NSApplication.shared._platformOpen(urls) }
+    func applicationDidReopen() { NSApplication.shared._platformDidReopen() }
     func applicationAppearanceDidChange() { NSApplication.shared._effectiveAppearanceDidChange() }
     func applicationWillWait() { NSApplication.shared._platformWillWait() }
 }
@@ -38,8 +39,33 @@ extension NSApplication {
         finishLaunching()
     }
 
+    /// The application is asked to open URLs: files chosen in Explorer, or
+    /// what another launch of the application was given. A scene layer takes
+    /// what its scenes handle; the delegate gets the rest.
     func _platformOpen(_ urls: [URL]) {
-        delegate?.application(self, open: urls)
+        let remaining = NSApplication._sceneOpenURLs?(urls) ?? urls
+        if !remaining.isEmpty { delegate?.application(self, open: remaining) }
+    }
+
+    /// The user started the application again while it runs, with nothing
+    /// to open: what a click on a running application's Dock icon is on
+    /// macOS. The delegate is asked whether the application does the usual
+    /// thing, which is to come forward: its front window if it has one on
+    /// screen, and otherwise a minimized one, restored. A scene layer then
+    /// has its turn, to open a window when there is none.
+    func _platformDidReopen() {
+        let ordinary = windows.filter { !($0 is NSPanel) }
+        let hasVisibleWindows = ordinary.contains { $0.isVisible && !$0.isMiniaturized }
+        if let delegate, !delegate.applicationShouldHandleReopen(self, hasVisibleWindows: hasVisibleWindows) { return }
+        if hasVisibleWindows {
+            activate(ignoringOtherApps: true)
+            let front = keyWindow ?? mainWindow ?? ordinary.first { $0.isVisible && !$0.isMiniaturized }
+            front?.makeKeyAndOrderFront(nil)
+        } else if let minimized = ordinary.first(where: { $0.isMiniaturized }) {
+            minimized.deminiaturize(nil)
+            minimized.makeKeyAndOrderFront(nil)
+        }
+        NSApplication._sceneReopen?(hasVisibleWindows)
     }
 
     /// One turn of the loop is over and it is about to wait: run-loop

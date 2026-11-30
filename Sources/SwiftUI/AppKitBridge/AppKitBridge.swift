@@ -20,11 +20,10 @@ extension Color {
 }
 
 extension NSColor {
-    /// An AppKit colour from a SwiftUI colour.
+    /// An AppKit colour from a SwiftUI colour. A colour that follows the
+    /// appearance stays dynamic; see `Color._nsColor`.
     public convenience init(_ color: Color) {
-        // Needs NSColor's component initialisers and system colours, which
-        // AppKit (package 1.5C) declares.
-        unimplemented()
+        self.init(_copying: color._nsColor)
     }
 }
 
