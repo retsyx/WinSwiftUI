@@ -79,7 +79,7 @@ final class RuntimeCheckTests: XCTestCase {
         XCTAssertTrue(lines.contains { $0.hasPrefix("PASS  pass: cad_quad + cad_contour") })
         XCTAssertTrue(lines.contains { $0.hasPrefix("PASS  scenekit: recessed-depth geometry modifier") })
         let passed = lines.filter { $0.hasPrefix("PASS") }.count
-        XCTAssertEqual(passed, 46)
+        XCTAssertEqual(passed, 47)
         XCTAssertTrue(lines.contains("\(passed) of \(passed) checks passed"), "summary line missing or inconsistent")
     }
 }

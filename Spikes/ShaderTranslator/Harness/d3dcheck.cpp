@@ -719,6 +719,17 @@ static void checkContourPass() {
         }
     report(mismatches == 0, "pass: cad_quad + cad_contour matches the reference on all 256 pixels",
            mismatches == 0 ? "" : format("%d mismatches, ", mismatches) + firstMismatch);
+
+    // Not a check of the translator but a fact the Metal layer must handle. cad_quad's strip is
+    // counter-clockwise. Direct3D's default rasterizer state culls it; Metal's default is no culling.
+    drawQuadPass(target, pipeline, rect, 1.0f);
+    g_context->RSSetState(nullptr);
+    setPixelResource(0, maskTexture);
+    setPixelConstants(0, makeConstantBuffer(region, sizeof(region)));
+    g_context->Draw(4, 0);
+    pixels = readBack<uint8_t>(target);
+    bool untouched = std::all_of(pixels.begin(), pixels.end(), [](uint8_t value) { return value == 255; });
+    report(untouched, "difference: under Direct3D's default rasterizer state cad_quad is culled and draws nothing");
 }
 
 static float highlightScale(const HighlightUniforms& u) {
