@@ -156,15 +156,15 @@ internal class _DismissTarget {
 }
 
 /// An action that dismisses the presentation or closes the window a view is in.
-@MainActor @preconcurrency
 public struct DismissAction {
     internal let _target: _DismissTarget
 
-    nonisolated internal init(_target: _DismissTarget = _DismissTarget()) {
+    internal init(_target: _DismissTarget = _DismissTarget()) {
         self._target = _target
     }
 
     /// Dismisses the presentation, if the view is in one.
+    @MainActor @preconcurrency
     public func callAsFunction() {
         _target.dismiss()
     }

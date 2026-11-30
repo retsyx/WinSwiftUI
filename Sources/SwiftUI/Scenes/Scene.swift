@@ -364,55 +364,60 @@ internal class _WindowOpener {
 }
 
 /// An action that opens a window of one of the app's scenes.
-@MainActor @preconcurrency
 public struct OpenWindowAction {
     internal let _opener: _WindowOpener
 
-    nonisolated internal init(_opener: _WindowOpener = _WindowOpener()) {
+    internal init(_opener: _WindowOpener = _WindowOpener()) {
         self._opener = _opener
     }
 
     /// Opens a window of the scene that presents values of `value`'s type.
+    @MainActor @preconcurrency
     public func callAsFunction<D: Codable & Hashable>(value: D) {
         _opener.open(id: nil, value: value)
     }
 
     /// Opens a window of the scene with the given ID.
+    @MainActor @preconcurrency
     public func callAsFunction(id: String) {
         _opener.open(id: id, value: nil)
     }
 
     /// Opens a window of the scene with the given ID, presenting a value.
+    @MainActor @preconcurrency
     public func callAsFunction<D: Codable & Hashable>(id: String, value: D) {
         _opener.open(id: id, value: value)
     }
 }
 
 /// An action that closes a window of one of the app's scenes.
-@MainActor @preconcurrency
 public struct DismissWindowAction {
     internal let _opener: _WindowOpener
 
-    nonisolated internal init(_opener: _WindowOpener = _WindowOpener()) {
+    internal init(_opener: _WindowOpener = _WindowOpener()) {
         self._opener = _opener
     }
 
     /// Closes the window the action was read in.
+    @MainActor @preconcurrency
     public func callAsFunction() {
         _opener.dismiss(id: nil, value: nil)
     }
 
     /// Closes the window of the scene with the given ID.
+    @MainActor @preconcurrency
     public func callAsFunction(id: String) {
         _opener.dismiss(id: id, value: nil)
     }
 
     /// Closes the window presenting a value.
+    @MainActor @preconcurrency
     public func callAsFunction<D: Codable & Hashable>(value: D) {
         _opener.dismiss(id: nil, value: value)
     }
 
     /// Closes the window of the scene with the given ID that presents a value.
+    @MainActor @preconcurrency
     public func callAsFunction<D: Codable & Hashable>(id: String, value: D) {
         _opener.dismiss(id: id, value: value)
     }

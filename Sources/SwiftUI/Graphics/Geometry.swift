@@ -173,7 +173,7 @@ public protocol AlignmentID {
 }
 
 /// An alignment position along the horizontal axis.
-public struct HorizontalAlignment: Equatable, Sendable {
+public struct HorizontalAlignment: Equatable, @unchecked Sendable {
     internal let _id: any AlignmentID.Type
 
     /// Makes an alignment guide with a custom identity.
@@ -199,7 +199,7 @@ public struct HorizontalAlignment: Equatable, Sendable {
 }
 
 /// An alignment position along the vertical axis.
-public struct VerticalAlignment: Equatable, Sendable {
+public struct VerticalAlignment: Equatable, @unchecked Sendable {
     internal let _id: any AlignmentID.Type
 
     /// Makes an alignment guide with a custom identity.

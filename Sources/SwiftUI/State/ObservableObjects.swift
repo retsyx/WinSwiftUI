@@ -133,6 +133,13 @@ public struct Bindable<Value> {
     }
 
     public var projectedValue: Bindable<Value> { self }
+
+    /// Declared here so that a `@Bindable` property takes part in its type's
+    /// memberwise initializer; the usable initializer is the constrained one.
+    @available(*, unavailable, message: "The wrapped value must be an object that conforms to Observable")
+    public init(wrappedValue: Value) {
+        fatalError("Bindable requires an Observable object")
+    }
 }
 
 extension Bindable where Value: AnyObject {
