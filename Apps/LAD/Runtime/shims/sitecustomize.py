@@ -1,0 +1,91 @@
+"""Makes this Python what LAD expects of the one in its macOS payload.
+
+Python imports this file at every start, also under -I, because it is in the
+payload's site-packages, which a venv made with --system-site-packages sees
+too. It does three things, each small, and changes no file of the standard
+library.
+
+1. `python -m venv` makes <env>\\bin, not <env>\\Scripts.
+   LAD's installer makes a venv and then uses <env>/bin/python. The venv module
+   asks sysconfig's "venv" scheme where executables go, so that scheme's
+   `scripts` entry is changed, and nothing else. Inside such a venv, sysconfig
+   then also reports <env>\\bin, which is the truth.
+
+2. Standard input, output and error are UTF-8.
+   Python on macOS reads and writes them as UTF-8, and LAD's Swift side and the
+   agents' MCP clients decode them so. Python 3.14 on Windows uses the ANSI code
+   page for them when they are pipes or files. The default encoding of open()
+   cannot be changed from here: for that, whoever starts the worker sets
+   PYTHONUTF8=1 (see README.md).
+
+3. LAD's agent server gets the macOS names it is written against.
+   Engine/agent_server.py uses os.O_DIRECTORY, os.O_NOFOLLOW, os.O_CLOEXEC,
+   os.O_NONBLOCK, select.kqueue and select.kevent, and passes directory
+   descriptors to os.open, os.replace and os.unlink. lad_agent_posix implements
+   them for Windows. Two rules keep the rest of the runtime as Windows Python is:
+     * The names exist only for code in a file named agent_server.py. Other
+       code that asks whether Python has O_NOFOLLOW or kqueue (tempfile and
+       selectors do) is told that it has not, which is what it is built for.
+     * os.open, os.replace and os.unlink go to lad_agent_posix only when given
+       a directory descriptor or one of those flags, both of which Windows
+       Python refuses. Every call it accepts today is passed on untouched.
+"""
+import os
+import select
+import sys
+import sysconfig
+
+# 1. The directory of a venv's executables.
+sysconfig._INSTALL_SCHEMES["venv"] = {**sysconfig._INSTALL_SCHEMES["nt_venv"], "scripts": "{base}/bin"}
+
+# 2. UTF-8 standard streams, unless whoever started Python chose an encoding. A console is UTF-8 already.
+if not sys.flags.utf8_mode and (sys.flags.ignore_environment or "PYTHONIOENCODING" not in os.environ):
+    for _stream in (sys.stdin, sys.stdout, sys.stderr):
+        if _stream is not None and hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8")
+
+# 3. The agent server's names.
+_POSIX_FLAGS = 0x03000000   # lad_agent_posix.O_DIRECTORY | O_NOFOLLOW; no flag of the C runtime uses these bits
+
+
+def _for_agent_server(module, names):
+    def __getattr__(name):
+        if name in names and os.path.basename(sys._getframe(1).f_code.co_filename) == "agent_server.py":
+            import lad_agent_posix
+            return getattr(lad_agent_posix, name)
+        raise AttributeError(f"module {module.__name__!r} has no attribute {name!r}")
+    module.__getattr__ = __getattr__
+
+
+_for_agent_server(os, {"O_DIRECTORY", "O_NOFOLLOW", "O_CLOEXEC", "O_NONBLOCK"})
+_for_agent_server(select, {"kqueue", "kevent", "KQ_FILTER_VNODE", "KQ_FILTER_PROC", "KQ_EV_ADD", "KQ_EV_DELETE",
+                           "KQ_EV_ONESHOT", "KQ_EV_CLEAR", "KQ_NOTE_WRITE", "KQ_NOTE_EXIT"})
+
+_open, _replace, _unlink = os.open, os.replace, os.unlink
+
+
+def open(path, flags, mode=0o777, *, dir_fd=None):
+    if dir_fd is None and not flags & _POSIX_FLAGS:
+        return _open(path, flags, mode)
+    import lad_agent_posix
+    return lad_agent_posix.open(path, flags, mode, dir_fd=dir_fd)
+
+
+def replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+    if src_dir_fd is None and dst_dir_fd is None:
+        return _replace(src, dst)
+    import lad_agent_posix
+    return lad_agent_posix.replace(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+
+def unlink(path, *, dir_fd=None):
+    if dir_fd is None:
+        return _unlink(path)
+    import lad_agent_posix
+    return lad_agent_posix.unlink(path, dir_fd=dir_fd)
+
+
+for _function, _original in ((open, _open), (replace, _replace), (unlink, _unlink)):
+    _function.__module__, _function.__qualname__, _function.__doc__ = "os", _function.__name__, _original.__doc__
+os.open, os.replace, os.unlink = open, replace, unlink
+del open, replace, unlink
