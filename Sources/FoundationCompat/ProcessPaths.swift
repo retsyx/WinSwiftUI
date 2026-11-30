@@ -144,3 +144,13 @@ extension ProcessInfo {
         return environment
     }
 }
+
+extension URL {
+    /// Foundation's `appendingPathComponent(_:)`, for an adapter's pin of that
+    /// member to forward to: inside an app module the pin would find itself.
+    ///
+    /// Not Apple API.
+    public func _wsuAppendingPathComponent(_ pathComponent: String) -> URL {
+        appendingPathComponent(pathComponent)
+    }
+}

@@ -124,7 +124,7 @@ final class ProcessTests: XCTestCase {
         for (signal, end) in [
             (Int32(15), { (process: FoundationCompat.Process) in process.terminate() }),
             (Int32(2), { (process: FoundationCompat.Process) in process.interrupt() }),
-            (Int32(9), { (process: FoundationCompat.Process) in XCTAssertEqual(WSUDarwin.kill(process.processIdentifier, SIGKILL), 0) }),
+            (Int32(9), { (process: FoundationCompat.Process) in XCTAssertEqual(WSUDarwin.kill(process.processIdentifier, WSUDarwin.SIGKILL), 0) }),
         ] {
             let process = FoundationCompat.Process()
             process.executableURL = probe
@@ -221,7 +221,7 @@ final class ProcessTests: XCTestCase {
         refused.executableURL = script
         XCTAssertThrowsError(try refused.run()) { error in
             XCTAssertEqual((error as NSError).domain, NSPOSIXErrorDomain)
-            XCTAssertEqual((error as NSError).code, Int(EACCES))
+            XCTAssertEqual((error as NSError).code, Int(WSUDarwin.EACCES))
         }
 
         try FileManager.default._wsuSetAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
@@ -265,18 +265,18 @@ final class ProcessTests: XCTestCase {
 
         /// Whether somebody holds the lock: a second open of the file cannot take it.
         func isLocked() -> Bool {
-            let other = WSUDarwin.open(lease.path, O_RDWR)
+            let other = WSUDarwin.open(lease.path, WSUDarwin.O_RDWR)
             XCTAssertGreaterThanOrEqual(other, 0)
             defer { XCTAssertEqual(WSUDarwin.close(other), 0) }
             if WSUDarwin.flock(other, LOCK_EX | LOCK_NB) == 0 {
                 XCTAssertEqual(WSUDarwin.flock(other, LOCK_UN), 0)
                 return false
             }
-            XCTAssertEqual(WSUDarwin.errno, EWOULDBLOCK)
+            XCTAssertEqual(WSUDarwin.errno, WSUDarwin.EWOULDBLOCK)
             return true
         }
 
-        let descriptor = WSUDarwin.open(lease.path, O_RDWR)
+        let descriptor = WSUDarwin.open(lease.path, WSUDarwin.O_RDWR)
         XCTAssertGreaterThanOrEqual(descriptor, 0)
         XCTAssertEqual(WSUDarwin.flock(descriptor, LOCK_EX | LOCK_NB), 0)
         guard _wsuLockCanBeInherited(descriptor) else {

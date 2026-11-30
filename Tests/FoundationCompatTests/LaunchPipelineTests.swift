@@ -87,7 +87,7 @@ final class LaunchPipelineTests: XCTestCase {
 
     func testAnUnknownSystemPathIsNotThere() {
         for path in ["/bin/sh", "/usr/bin/env", "/usr/bin/unzip", "/opt/homebrew/bin/codex"] {
-            XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve(path, context: context(files: [:])) }, ENOENT, path)
+            XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve(path, context: context(files: [:])) }, WSUDarwin.ENOENT, path)
         }
     }
 
@@ -100,7 +100,7 @@ final class LaunchPipelineTests: XCTestCase {
         // An entry whose target is missing is as good as no entry.
         XCTAssertEqual(
             failureCode { _ = try ProcessLaunch.resolve("/usr/bin/python3", context: self.context(files: files, configured: configured)) },
-            ENOENT)
+            WSUDarwin.ENOENT)
         XCTAssertEqual(ProcessLaunch.configuredVirtualExecutables(nil), [:])
     }
 
@@ -111,14 +111,14 @@ final class LaunchPipelineTests: XCTestCase {
         for written in ["C:/venv/bin/python", "/c/venv/bin/python", "C:\\venv\\bin\\python", "/C:/venv/bin/python"] {
             XCTAssertEqual(try ProcessLaunch.resolve(written, context: context(files: files)).program, "C:\\venv\\bin\\python.exe", written)
         }
-        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/venv/bin/ruby", context: self.context(files: files)) }, ENOENT)
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/venv/bin/ruby", context: self.context(files: files)) }, WSUDarwin.ENOENT)
         // A name with an extension is taken as written.
-        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/venv/bin/python.sh", context: self.context(files: files)) }, ENOENT)
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/venv/bin/python.sh", context: self.context(files: files)) }, WSUDarwin.ENOENT)
     }
 
     func testAFileThatIsNeitherProgramNorScriptDoesNotRun() {
         let files = ["C:\\x\\notes": Array("plain text".utf8)]
-        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/notes", context: self.context(files: files)) }, ENOEXEC)
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/notes", context: self.context(files: files)) }, WSUDarwin.ENOEXEC)
     }
 
     func testAScriptRunsThroughTheInterpreterItNames() throws {
@@ -139,7 +139,7 @@ final class LaunchPipelineTests: XCTestCase {
             try ProcessLaunch.resolve("C:/x/direct", context: context(files: files)),
             ProcessLaunch.Resolution(program: "C:\\Python\\python.exe", leadingArguments: ["C:\\x\\direct"]))
         // Without something standing for /bin/sh there is nothing to run it.
-        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/codex", context: self.context(files: files)) }, ENOENT)
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/codex", context: self.context(files: files)) }, WSUDarwin.ENOENT)
     }
 
     func testEnvLooksTheInterpreterUpInThePath() throws {
@@ -149,14 +149,14 @@ final class LaunchPipelineTests: XCTestCase {
         XCTAssertEqual(
             try ProcessLaunch.resolve("C:/x/tool", context: context(files: files, search: ["C:\\empty", "C:\\node"])),
             ProcessLaunch.Resolution(program: "C:\\node\\node.exe", leadingArguments: ["C:\\x\\tool"]))
-        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/tool", context: self.context(files: files, search: ["C:\\empty"])) }, ENOENT)
-        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/other", context: self.context(files: files, search: ["C:\\node"])) }, ENOEXEC)
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/tool", context: self.context(files: files, search: ["C:\\empty"])) }, WSUDarwin.ENOENT)
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/other", context: self.context(files: files, search: ["C:\\node"])) }, WSUDarwin.ENOEXEC)
     }
 
     func testAScriptWithoutAnExecuteBitDoesNotRun() {
         let files: [String: [UInt8]] = ["C:\\x\\codex": script("#!/bin/sh"), "C:\\Git\\sh.exe": program]
         let blocked = context(files: files, configured: ["/bin/sh": "C:\\Git\\sh.exe"], withoutExecuteBit: ["C:\\x\\codex"])
-        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/codex", context: blocked) }, EACCES)
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/codex", context: blocked) }, WSUDarwin.EACCES)
     }
 
     func testInterpreterLine() {

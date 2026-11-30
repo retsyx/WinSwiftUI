@@ -297,8 +297,8 @@ final class SandboxTests: XCTestCase {
             // As LAD does: a non-blocking open, tried again until the reader is there.
             var descriptor: Int32 = -1
             for _ in 0..<1000 {
-                descriptor = WSUDarwin.open(fifo, O_WRONLY | O_NONBLOCK)
-                if descriptor >= 0 || WSUDarwin.errno != ENXIO { break }
+                descriptor = WSUDarwin.open(fifo, WSUDarwin.O_WRONLY | O_NONBLOCK)
+                if descriptor >= 0 || WSUDarwin.errno != WSUDarwin.ENXIO { break }
                 Thread.sleep(forTimeInterval: 0.01)
             }
             XCTAssertGreaterThanOrEqual(descriptor, 0, "errno \(WSUDarwin.errno)")
@@ -414,7 +414,7 @@ final class SandboxTests: XCTestCase {
         let fifo = writable.appendingPathComponent("start").path
         XCTAssertEqual(WSUDarwin.mkfifo(fifo, 0o600), 0)
         let lease = writable.appendingPathComponent("lease").path
-        let descriptor = WSUDarwin.open(lease, O_RDWR | O_CREAT, 0o600)
+        let descriptor = WSUDarwin.open(lease, WSUDarwin.O_RDWR | WSUDarwin.O_CREAT, 0o600)
         XCTAssertGreaterThanOrEqual(descriptor, 0)
         XCTAssertEqual(WSUDarwin.flock(descriptor, LOCK_EX | LOCK_NB), 0)
         defer { XCTAssertEqual(WSUDarwin.close(descriptor), 0) }
@@ -451,8 +451,8 @@ final class SandboxTests: XCTestCase {
 
         var writer: Int32 = -1
         for _ in 0..<3000 where process.isRunning {
-            writer = WSUDarwin.open(fifo, O_WRONLY | O_NONBLOCK)
-            if writer >= 0 || WSUDarwin.errno != ENXIO { break }
+            writer = WSUDarwin.open(fifo, WSUDarwin.O_WRONLY | O_NONBLOCK)
+            if writer >= 0 || WSUDarwin.errno != WSUDarwin.ENXIO { break }
             Thread.sleep(forTimeInterval: 0.01)
         }
         let log = { (try? String(contentsOf: errors, encoding: .utf8)) ?? "" }
