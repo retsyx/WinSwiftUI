@@ -100,7 +100,9 @@ public final class _MTLDrawableStore: @unchecked Sendable {
     public func configure(_ wanted: Configuration) -> Bool {
         condition.lock()
         defer { condition.unlock() }
-        guard wanted != configuration else { return false }
+        // The same settings change nothing, unless making the swap chain
+        // failed the last time: then it is tried again.
+        guard wanted != configuration || (wanted.swapChain && chain == nil) else { return false }
         let previous = configuration
         configuration = wanted
         let rebuild = previous == nil || previous!.swapChain != wanted.swapChain || previous!.pixelFormat != wanted.pixelFormat
@@ -231,8 +233,15 @@ public final class _MTLDrawableStore: @unchecked Sendable {
         description.AlphaMode = configuration.opaque ? DXGI_ALPHA_MODE_IGNORE : DXGI_ALPHA_MODE_PREMULTIPLIED
         description.Flags = 0
         let unknown = d3d.raw.assumingMemoryBound(to: IUnknown.self)
-        let made: ComPtr<IDXGISwapChain1> = comMake("IDXGIFactory2::CreateSwapChainForComposition") {
-            factory.call.CreateSwapChainForComposition(factory.pointer, unknown, &description, nil, $0)
+        let made: ComPtr<IDXGISwapChain1>
+        do {
+            made = try comCreate("IDXGIFactory2::CreateSwapChainForComposition") {
+                factory.call.CreateSwapChainForComposition(factory.pointer, unknown, &description, nil, $0)
+            }
+        } catch {
+            // The layer then has no drawable to give, as when a display sleeps.
+            FileHandle.standardError.write(Data("WSUMetal: \(error)\n".utf8))
+            return
         }
         chain = made
         chainSize = (configuration.width, configuration.height)
