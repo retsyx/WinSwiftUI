@@ -9,9 +9,10 @@
 // second function of the same name beside it. What can be pinned is the one
 // Foundation call it makes with that path: inside the LAD module, appending
 // exactly that component appends the Windows folder's name instead, when
-// that is what the extension folder holds. Every other use of `appendingPathComponent(_:)` in LAD goes to Foundation's
-// unchanged. The `.exe` is found by the general layer's rule for a program
-// named without its extension (Docs/process-and-sandbox.md).
+// that is what the extension folder holds. Every other use of
+// `appendingPathComponent(_:)` in LAD goes to Foundation's unchanged. The
+// `.exe` is found by the general layer's rule for a program named without
+// its extension (Docs/process-and-sandbox.md).
 //
 // The other places LAD looks for the agents need no pin; what a Windows
 // installation looks like for each is in Docs/process-and-sandbox.md,
@@ -21,6 +22,14 @@ import Foundation
 import FoundationCompat
 
 extension URL {
+    // Disfavoured for the sake of LAD's tests. Inside the LAD module this
+    // member is the only candidate, because a module's own declaration hides
+    // an imported one, so the attribute changes nothing there. The tests
+    // reach the module with `@testable import`, which shows them this member
+    // beside Foundation's; without the attribute every
+    // `appendingPathComponent` in the tests would be ambiguous, and with it
+    // Foundation's wins there.
+    @_disfavoredOverload
     func appendingPathComponent(_ pathComponent: String) -> URL {
         guard pathComponent == "bin/macos-aarch64/codex" else { return _wsuAppendingPathComponent(pathComponent) }
         #if arch(arm64)
