@@ -55,6 +55,10 @@ internal protocol _FocusBinding: _ViewNode {
 /// `focusedSceneValue`, `focusedObject` and `focusedSceneObject`.
 @MainActor
 internal protocol _FocusedValuePublisher: _ViewNode {
+    /// Whether the node is in the tree: from its first update, before it is
+    /// mounted, so that readers inside it see its values when they are first
+    /// evaluated, until it is unmounted.
+    var isPublishing: Bool { get }
     /// Whether the values are published while the scene has focus, rather
     /// than only while the node or something inside it has focus.
     var publishesForScene: Bool { get }
@@ -134,7 +138,11 @@ internal final class _HostDataFlow {
     func unregister(publisher node: any _FocusedValuePublisher) {
         publishers.removeAll { $0.node == nil || $0.node === node }
         publishersChanged = true
-        if publishers._mounted.isEmpty { updateFocusedValues() }
+        if livePublishers().isEmpty { updateFocusedValues() }
+    }
+
+    private func livePublishers() -> [any _FocusedValuePublisher] {
+        publishers.compactMap { $0.node as? any _FocusedValuePublisher }.filter(\.isPublishing)
     }
 
     /// Makes `node` refresh when the focused values change.
@@ -143,9 +151,11 @@ internal final class _HostDataFlow {
     }
 
     /// Gathers the values again if a publisher changed since they were last
-    /// gathered.
-    func updateFocusedValuesIfNeeded() {
-        if publishersChanged { updateFocusedValues() }
+    /// gathered. A reader calls this before it reads, so that it reads the
+    /// values of the publishers already updated; `sparing` is that reader,
+    /// which needs no refresh for what it is about to read.
+    func updateFocusedValuesIfNeeded(sparing reader: _ViewNode? = nil) {
+        if publishersChanged { updateFocusedValues(sparing: reader) }
     }
 
     /// Gathers the focused values and refreshes the readers if they differ
@@ -155,10 +165,10 @@ internal final class _HostDataFlow {
     /// ancestors from the outermost in, so a nearer view's value wins. Apple
     /// does not say which wins between a scene value and a view value for the
     /// same key; this gives the view value.
-    func updateFocusedValues() {
+    func updateFocusedValues(sparing spared: _ViewNode? = nil) {
         publishersChanged = false
         let focus = focusedNode
-        let live = publishers._mounted.compactMap { $0 as? any _FocusedValuePublisher }
+        let live = livePublishers()
         let scene = live.filter { $0.publishesForScene }
         let view = live.filter { publisher in
             !publisher.publishesForScene && focus.map { _isNode($0, within: publisher) } == true
@@ -181,7 +191,7 @@ internal final class _HostDataFlow {
         currentValues = values
         guard fingerprints != currentFingerprints else { return }
         currentFingerprints = fingerprints
-        for reader in readers._mounted { reader.invalidate() }
+        for reader in readers._mounted where reader !== spared { reader.invalidate() }
         focusedValuesDidChange?()
     }
 

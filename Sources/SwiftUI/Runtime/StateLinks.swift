@@ -307,6 +307,8 @@ extension _FocusedModifier {
 /// `_HostDataFlow.updateFocusedValues()`.
 @MainActor
 internal final class _FocusedValueNode: _ModifierNode<_FocusedValueModifier>, _FocusedValuePublisher {
+    private(set) var isPublishing = false
+
     var publishesForScene: Bool { modifier.scope == .scene }
 
     func publish(into values: inout FocusedValues) {
@@ -314,17 +316,23 @@ internal final class _FocusedValueNode: _ModifierNode<_FocusedValueModifier>, _F
     }
 
     override func modifierDidChange(from previous: _FocusedValueModifier?) {
+        if previous == nil {
+            // Registered before the content is updated, so that a reader
+            // inside it sees these values from its first evaluation.
+            isPublishing = true
+            host?.dataFlow.register(publisher: self)
+        }
         // The value is a closure and cannot be compared here; the host
         // compares what it writes after the update.
         host?.dataFlow.publisherDidChange()
     }
 
     override func didMount() {
-        host?.dataFlow.register(publisher: self)
         host?.observeUpdates(self)
     }
 
     override func willUnmount() {
+        isPublishing = false
         host?.dataFlow.unregister(publisher: self)
     }
 
@@ -340,6 +348,7 @@ extension _FocusedValueModifier {
 extension FocusedValue: _NodeLinkedProperty {
     func _link(to node: _ViewNode, storage: inout Any?) {
         guard let host = node.host else { return }
+        host.dataFlow.updateFocusedValuesIfNeeded(sparing: node)
         _box.values = host.focusedValues
         host.dataFlow.register(reader: node)
     }
@@ -348,6 +357,7 @@ extension FocusedValue: _NodeLinkedProperty {
 extension FocusedBinding: _NodeLinkedProperty {
     func _link(to node: _ViewNode, storage: inout Any?) {
         guard let host = node.host else { return }
+        host.dataFlow.updateFocusedValuesIfNeeded(sparing: node)
         _box.values = host.focusedValues
         host.dataFlow.register(reader: node)
     }
@@ -356,6 +366,7 @@ extension FocusedBinding: _NodeLinkedProperty {
 extension FocusedObject: _NodeLinkedProperty {
     func _link(to node: _ViewNode, storage: inout Any?) {
         guard let host = node.host else { return }
+        host.dataFlow.updateFocusedValuesIfNeeded(sparing: node)
         _box.values = host.focusedValues
         host.dataFlow.register(reader: node)
         // The view also refreshes when the object it shows announces a change.
