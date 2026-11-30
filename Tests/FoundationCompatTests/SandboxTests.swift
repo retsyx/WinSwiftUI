@@ -82,24 +82,18 @@ final class SandboxTests: XCTestCase {
 
     private func path(_ folder: URL, _ name: String) -> String { Probe.windows(folder.appendingPathComponent(name)) }
 
-    func testZZWhichVariablesAnAppContainerNeeds() throws {
-        let real = ProcessInfo.processInfo.environment
-        func value(_ name: String) -> String { real.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value ?? "" }
-        let base = ["PATH": "/usr/bin:/bin", "HOME": writable.path, "TMPDIR": writable.appendingPathComponent("tmp").path]
-        var findings: [String] = []
-        for extra in [[], ["LOCALAPPDATA"], ["APPDATA"], ["USERPROFILE"], ["SystemDrive"], ["windir"], ["ProgramData"], ["LOCALAPPDATA", "APPDATA", "USERPROFILE"], ["ALL"]] {
-            var environment = base
-            if extra == ["ALL"] { environment = real } else { for name in extra { environment[name] = value(name) } }
-            do {
-                let (report, process) = try Probe.run(URL(fileURLWithPath: "/usr/bin/sandbox-exec"), sandboxArguments(["--write=\(path(writable, "w.txt"))", "--read=\(path(readable, "in.txt"))"])) {
-                    $0.currentDirectoryURL = self.writable
-                    $0.environment = environment
-                }
-                findings.append("\(extra): started, status \(process.terminationStatus), write \(report.outcome("write", "w.txt") ?? "?"), read \(report.outcome("read", "in.txt") ?? "?"), TEMP=\(report.environment["TEMP"] ?? "-") LOCALAPPDATA=\(report.environment["LOCALAPPDATA"] ?? "-") caps=\(report.capabilities) done=\(report.finished)")
-            } catch {
-                findings.append("\(extra): \(error.localizedDescription.suffix(60))")
-            }
-        }
+    func testZZEditKeepsTheMark() throws {
+        let item = Probe.windows(writable)
+        var findings = ["before \(Probe.accessList(item) ?? "?")"]
+        let someone = SecurityIdentifier(authority: 15, subAuthorities: [3, 1024, 1, 2, 3, 4, 5, 6, 7, 8])
+        var handle = try XCTUnwrap(AccessList.open(item))
+        findings.append("add \(AccessList.edit(handle, removing: { _ in false }, adding: (someone, AccessList.modify, AccessList.subtree)))")
+        CloseHandle(handle)
+        findings.append("added \(Probe.accessList(item) ?? "?")")
+        handle = try XCTUnwrap(AccessList.open(item))
+        findings.append("remove \(AccessList.edit(handle, removing: { EqualSid($0, someone.pointer) }, adding: nil))")
+        CloseHandle(handle)
+        findings.append("removed \(Probe.accessList(item) ?? "?")")
         XCTFail(findings.joined(separator: " || "))
     }
 
@@ -150,21 +144,27 @@ final class SandboxTests: XCTestCase {
         let (report, _) = try sandboxed(["one", "two words"])
         XCTAssertEqual(Array(report.arguments.dropFirst()), ["one", "two words"])
         XCTAssertEqual(report.arguments.first?.lowercased(), Probe.windows(runtime.appendingPathComponent("probe.exe")).lowercased())
-        XCTAssertEqual(report.environment["TEMP"], path(writable, "tmp"))
+        // What the app set arrives as it was set.
+        XCTAssertEqual(report.environment["TMPDIR"], writable.appendingPathComponent("tmp").path)
+        XCTAssertEqual(report.environment["PATH"]?.lowercased(), ProcessLaunch.systemDirectory(ProcessInfo.processInfo.environment).lowercased())
+        // Windows gives a process in an AppContainer that container's own
+        // folder as LOCALAPPDATA, with TEMP and TMP inside it, whatever the
+        // environment it was created with says.
+        let container = "\\packages\\\(identity.lowercased())\\ac"
+        XCTAssertTrue(report.environment["LOCALAPPDATA"]?.lowercased().hasSuffix(container) == true, report.environment["LOCALAPPDATA"] ?? "")
+        XCTAssertTrue(report.environment["TEMP"]?.lowercased().hasSuffix(container + "\\temp") == true, report.environment["TEMP"] ?? "")
         XCTAssertEqual(report.workingDirectory?.lowercased(), Probe.windows(writable).lowercased())
         XCTAssertNil(report.environment["WSU_VIRTUAL_EXECUTABLES"])
     }
 
     // MARK: No network
 
-    func testTheSandboxedChildHasNoNetwork() throws {
-        // A listener of the test's own, on the loopback address.
+    /// A listener of the test's own, on the loopback address and nowhere else.
+    private func makeLoopbackListener() throws -> (socket: SOCKET, port: String) {
         var data = WSADATA()
         XCTAssertEqual(WSAStartup(0x0202, &data), 0)
-        defer { WSACleanup() }
         let listener = WinSDK.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP.rawValue)
         XCTAssertNotEqual(listener, INVALID_SOCKET)
-        defer { closesocket(listener) }
         var address = sockaddr_in()
         address.sin_family = ADDRESS_FAMILY(AF_INET)
         address.sin_addr.S_un.S_addr = UInt32(0x7F00_0001).bigEndian
@@ -174,8 +174,16 @@ final class SandboxTests: XCTestCase {
                 WinSDK.bind(listener, pointer, length) == 0 && WinSDK.listen(listener, 8) == 0 && getsockname(listener, pointer, &length) == 0
             }
         }
-        XCTAssertTrue(bound, "no listener: \(WSAGetLastError())")
-        let port = String(UInt16(bigEndian: address.sin_port))
+        guard bound else {
+            closesocket(listener)
+            throw ProbeMissing(description: "no listener on the loopback address: \(WSAGetLastError())")
+        }
+        return (listener, String(UInt16(bigEndian: address.sin_port)))
+    }
+
+    func testTheSandboxedChildHasNoNetwork() throws {
+        let (listener, port) = try makeLoopbackListener()
+        defer { closesocket(listener) }
 
         XCTAssertEqual(try unsandboxed(["--connect=\(port)"]).outcome("connect", port), "ok", "the control could not connect")
         let (report, _) = try sandboxed(["--connect=\(port)"])
@@ -476,6 +484,8 @@ final class SandboxTests: XCTestCase {
         let errors = writable.appendingPathComponent("stderr.log")
         XCTAssertTrue(FileManager.default._wsuCreateFile(atPath: errors.path, contents: nil, attributes: [.posixPermissions: 0o600]))
 
+        let (listener, port) = try makeLoopbackListener()
+        defer { closesocket(listener) }
         let interpreter = base.appendingPathComponent("python")
         let parameters = [
             ("RUNTIME", base.path), ("PYTHON_BASE", base.path), ("WORKER", engine.path), ("OUTPUT", writable.path),
@@ -486,7 +496,7 @@ final class SandboxTests: XCTestCase {
         let process = FoundationCompat.Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
         process.arguments = parameters.flatMap { ["-D", "\($0.0)=\($0.1)"] } + ["-f", profile.path, interpreter.path, worker.path]
-            + ["--await-build", fifo, "--output", writable.path, "--outside", outside.appendingPathComponent("secret.txt").path]
+            + ["--await-build", fifo, "--output", writable.path, "--outside", outside.appendingPathComponent("secret.txt").path, "--port", port]
         process.environment = [
             "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "LC_ALL": "C", "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
             "PYTHONUNBUFFERED": "1", "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
@@ -528,7 +538,7 @@ final class SandboxTests: XCTestCase {
         XCTAssertEqual(result["temporary"] as? String, "ok", "a temporary file, which lands in the output folder")
         XCTAssertNotEqual(result["outside"] as? String, "ok", "a file outside the profile was read")
         XCTAssertNotEqual(result["home"] as? String, "ok", "the user's profile was listed")
-        XCTAssertNotEqual(result["network"] as? String, "ok", "a socket was connected")
+        XCTAssertNotEqual(result["network"] as? String, "ok", "a connection was made to a listener outside the sandbox")
         XCTAssertNotEqual(result["child"] as? String, "ok", "a child process was started")
         XCTAssertNotEqual(result["engine"] as? String, "ok", "the engine folder, which is read only, was written to")
     }
@@ -552,16 +562,16 @@ final class SandboxTests: XCTestCase {
         with open(start, "rb") as stream:
             options = json.loads(stream.read(4096))
 
+        port = int(arguments[arguments.index("--port") + 1])
+
         def connect():
-            listener = socket.socket()
-            listener.bind(("127.0.0.1", 0))
-            listener.listen(1)
-            socket.create_connection(listener.getsockname(), timeout=2).close()
+            socket.create_connection(("127.0.0.1", port), timeout=3).close()
 
         def temporary():
             with tempfile.NamedTemporaryFile(dir=None) as file:
                 file.write(b"x")
-                assert os.path.dirname(file.name).lower().startswith(output.lower()), file.name
+                inside = os.path.normcase(os.path.abspath(output))
+                assert os.path.normcase(os.path.abspath(file.name)).startswith(inside), file.name
 
         result = {
             "options": options,

@@ -82,8 +82,13 @@ final class SandboxProfileTests: XCTestCase {
 
     func testTheProfileInLADsCheckout() throws {
         // The package's root is three folders above this file.
+        // A worktree without the submodule names LAD's sources as the LAD
+        // scripts do, with WSU_LAD_UPSTREAM.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let profile = root.appendingPathComponent("Apps/LAD/Upstream/Engine/script.sb")
+        var profile = root.appendingPathComponent("Apps/LAD/Upstream/Engine/script.sb")
+        if let sources = ProcessInfo.processInfo.environment["WSU_LAD_UPSTREAM"] {
+            profile = URL(fileURLWithPath: sources).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Engine/script.sb")
+        }
         guard let text = try? String(contentsOf: profile, encoding: .utf8) else {
             throw XCTSkip("LAD is not checked out at \(profile.path)")
         }
