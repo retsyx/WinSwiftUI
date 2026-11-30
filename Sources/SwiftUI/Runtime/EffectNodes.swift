@@ -1,9 +1,46 @@
 import Foundation
+import WSUPlatform
 
 // Modifiers that record an effect and leave layout alone: opacity, scale,
 // rotation, clipping, the content shape, hit testing and the z-index. Each
-// node keeps its modifier, and with it the value; the drawing and input
-// layers read the values from the nodes once they exist.
+// node keeps its modifier, and with it the value.
+//
+// An effect that changes how its content is drawn or hit owns a container
+// element around the content's elements (`_EffectElementNode`), and sets
+// the effect on that.
+
+/// A node whose effect applies to everything under it, through a container
+/// element that holds the content's elements. The container covers the
+/// frame of the modified view: the union of its content's items.
+@MainActor
+internal protocol _EffectElementNode: _ElementNode {}
+
+extension _EffectElementNode {
+    func makeElement(_ platform: any PlatformServices) -> any PlatformElement {
+        platform.makeContainer()
+    }
+
+    var elementFrame: CGRect? { layoutBounds }
+    var elementHoldsContent: Bool { true }
+}
+
+/// The transform that scales by `scale` about the point `anchor` of a box of
+/// `size`, in the box's own coordinates. The platform applies an element's
+/// transform about its top-left corner, so the anchor is folded in here.
+internal func _scaleTransform(_ scale: CGSize, anchor: UnitPoint, size: CGSize) -> PlatformTransform {
+    let x = anchor.x * size.width, y = anchor.y * size.height
+    return PlatformTransform(a: Double(scale.width), b: 0, c: 0, d: Double(scale.height),
+                             tx: Double(x - x * scale.width), ty: Double(y - y * scale.height))
+}
+
+/// The transform that turns by `angle`, clockwise on screen, about the point
+/// `anchor` of a box of `size`.
+internal func _rotationTransform(_ angle: Angle, anchor: UnitPoint, size: CGSize) -> PlatformTransform {
+    let x = Double(anchor.x * size.width), y = Double(anchor.y * size.height)
+    let cosine = Foundation.cos(angle.radians), sine = Foundation.sin(angle.radians)
+    return PlatformTransform(a: cosine, b: sine, c: -sine, d: cosine,
+                             tx: x - x * cosine + y * sine, ty: y - x * sine - y * cosine)
+}
 
 /// What a drawing effect does to everything under its node.
 internal enum _DrawingEffect {
@@ -23,9 +60,16 @@ internal protocol _DrawingEffectNode: _ViewNode {
 }
 
 @MainActor
-internal final class _OpacityNode: _ModifierNode<_OpacityModifier>, _DrawingEffectNode {
+internal final class _OpacityNode: _ModifierNode<_OpacityModifier>, _DrawingEffectNode, _EffectElementNode {
     var opacity: Double { modifier.opacity }
     var drawingEffect: _DrawingEffect { .opacity(modifier.opacity) }
+    private var pushed: Double?
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        guard pushed != opacity else { return }
+        element.opacity = opacity
+        pushed = opacity
+    }
 }
 
 extension _OpacityModifier {
@@ -33,10 +77,18 @@ extension _OpacityModifier {
 }
 
 @MainActor
-internal final class _ScaleEffectNode: _ModifierNode<_ScaleEffectModifier>, _DrawingEffectNode {
+internal final class _ScaleEffectNode: _ModifierNode<_ScaleEffectModifier>, _DrawingEffectNode, _EffectElementNode {
     var scale: CGSize { modifier.scale }
     var anchor: UnitPoint { modifier.anchor }
     var drawingEffect: _DrawingEffect { .scale(modifier.scale, anchor: modifier.anchor) }
+    private var pushed: PlatformTransform?
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        let transform = _scaleTransform(scale, anchor: anchor, size: size)
+        guard pushed != transform else { return }
+        element.transform = transform
+        pushed = transform
+    }
 }
 
 extension _ScaleEffectModifier {
@@ -44,10 +96,18 @@ extension _ScaleEffectModifier {
 }
 
 @MainActor
-internal final class _RotationEffectNode: _ModifierNode<_RotationEffectModifier>, _DrawingEffectNode {
+internal final class _RotationEffectNode: _ModifierNode<_RotationEffectModifier>, _DrawingEffectNode, _EffectElementNode {
     var angle: Angle { modifier.angle }
     var anchor: UnitPoint { modifier.anchor }
     var drawingEffect: _DrawingEffect { .rotation(modifier.angle, anchor: modifier.anchor) }
+    private var pushed: PlatformTransform?
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        let transform = _rotationTransform(angle, anchor: anchor, size: size)
+        guard pushed != transform else { return }
+        element.transform = transform
+        pushed = transform
+    }
 }
 
 extension _RotationEffectModifier {
@@ -57,10 +117,22 @@ extension _RotationEffectModifier {
 /// The node of `clipShape(_:style:)`, `clipped(antialiased:)` (a rectangle)
 /// and `cornerRadius(_:antialiased:)` (a rounded rectangle).
 @MainActor
-internal final class _ClipNode<ClipShape: Shape>: _ModifierNode<_ClipModifier<ClipShape>>, _DrawingEffectNode {
+internal final class _ClipNode<ClipShape: Shape>: _ModifierNode<_ClipModifier<ClipShape>>, _DrawingEffectNode,
+    _EffectElementNode {
     var shape: ClipShape { modifier.shape }
     var fillStyle: FillStyle { modifier.style }
     var drawingEffect: _DrawingEffect { .clip(AnyShape(modifier.shape), style: modifier.style) }
+    private var pushed: PlatformPath?
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        // The shape is laid out in the content's bounds. The platform's clip
+        // has no fill rule; a shape that needs the even-odd rule is clipped
+        // by its non-zero interior.
+        let path = shape.path(in: CGRect(origin: .zero, size: size))._platformPath
+        guard pushed != path else { return }
+        element.clip = path
+        pushed = path
+    }
 }
 
 extension _ClipModifier {
@@ -83,8 +155,15 @@ extension _ContentShapeModifier {
 /// The node of `allowsHitTesting(_:)`. When false, nothing under the node
 /// receives pointer events, and they reach whatever is behind it.
 @MainActor
-internal final class _AllowsHitTestingNode: _ModifierNode<_AllowsHitTestingModifier> {
+internal final class _AllowsHitTestingNode: _ModifierNode<_AllowsHitTestingModifier>, _EffectElementNode {
     var allowsHitTesting: Bool { modifier.enabled }
+    private var pushed: Bool?
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        guard pushed != allowsHitTesting else { return }
+        element.isHitTestable = allowsHitTesting
+        pushed = allowsHitTesting
+    }
 }
 
 extension _AllowsHitTestingModifier {

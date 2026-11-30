@@ -1,4 +1,5 @@
 import Foundation
+import WSUPlatform
 
 // Modifiers that change layout: aspect ratio, position, alignment guides,
 // the safe area, hidden, and backgrounds and overlays of a style or shape.
@@ -150,11 +151,17 @@ extension _SafeAreaIgnoringModifier {
 // MARK: - Hidden
 
 /// The node of `hidden()`: the content keeps its place in layout and is not
-/// drawn. The drawing layer skips everything under a node whose
-/// `hidesContent` is true.
+/// drawn, nor hit: its elements are inside a hidden container.
 @MainActor
-internal final class _HiddenNode: _ModifierNode<_HiddenModifier> {
+internal final class _HiddenNode: _ModifierNode<_HiddenModifier>, _EffectElementNode {
     var hidesContent: Bool { true }
+    private var pushed = false
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        guard !pushed else { return }
+        element.isHidden = true
+        pushed = true
+    }
 }
 
 extension _HiddenModifier {
@@ -185,6 +192,9 @@ internal final class _StyleLayerNode<Style: ShapeStyle, LayerShape: Shape>: _Wra
     override var children: [_ViewNode] {
         (content.map { [$0] } ?? []) + (layer.map { [$0] } ?? [])
     }
+
+    // A background is drawn before the content, an overlay after it.
+    override var drawingChildren: [_ViewNode] { isOverlay ? children : children.reversed() }
 
     override func update(_ view: any View) {
         guard let modified = view as? any _AnyModifiedContent,

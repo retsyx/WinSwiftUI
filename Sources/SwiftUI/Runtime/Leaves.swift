@@ -1,31 +1,52 @@
 import Foundation
+import WSUPlatform
 
 // Leaf nodes: views with no children, which measure themselves.
 
 /// The node of a `Text`.
 @MainActor
-internal final class _TextNode: _ViewNode {
+internal final class _TextNode: _ViewNode, _ElementNode {
     private(set) var string = ""
     private(set) var font: Font?
+    /// The text as the platform measures and draws it.
+    private(set) var resolved = _ResolvedText(runs: [], options: TextLayoutOptions(), font: nil)
+    private var isSelectable = false
+    private var pushed: (text: _ResolvedText, isSelectable: Bool)?
 
     override func update(_ view: any View) {
         guard let text = view as? Text else { return }
-        string = text._plainString
-        font = environment.font
-        for case .font(let explicit?) in text._modifiers { font = explicit }
+        resolved = text._resolve(in: environment)
+        string = resolved.string
+        font = resolved.font
+        isSelectable = environment._textSelectionEnabled
     }
 
     override func measure(_ proposal: ProposedViewSize) -> CGSize {
         guard let host else { return .zero }
-        return host.platform.measureText(string, font: font, lineLimit: environment.lineLimit, width: proposal.width)
+        return host.platform.measureText(resolved, width: proposal.width)
     }
 
     /// Text sets its two baselines; every other guide has its default.
     override func explicitGuide(_ key: _GuideKey, for size: CGSize) -> CGFloat? {
         let isFirst = key == _GuideKey(VerticalAlignment.firstTextBaseline)
         guard isFirst || key == _GuideKey(VerticalAlignment.lastTextBaseline), let host else { return nil }
-        let baselines = host.platform.textBaselines(string, font: font, lineLimit: environment.lineLimit, width: size.width)
+        let baselines = host.platform.textBaselines(resolved, width: size.width)
         return isFirst ? baselines.first : baselines.last
+    }
+
+    func makeElement(_ platform: any PlatformServices) -> any PlatformElement {
+        platform.makeText()
+    }
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        guard let element = element as? any PlatformTextElement else { return }
+        if pushed?.text != resolved {
+            element.setText(resolved.runs, options: resolved.options)
+        }
+        if pushed?.isSelectable != isSelectable {
+            element.isSelectable = isSelectable
+        }
+        pushed = (resolved, isSelectable)
     }
 
     override var debugName: String { "Text(\(string))" }
@@ -38,6 +59,14 @@ extension _Platform {
         let line = measureText("x", font: font, lineLimit: 1, width: nil).height
         let height = measureText(string, font: font, lineLimit: lineLimit, width: width).height
         return (first: line * 0.8, last: max(line, height) - line * 0.2)
+    }
+
+    func measureText(_ text: _ResolvedText, width: CGFloat?) -> CGSize {
+        measureText(text.string, font: text.font, lineLimit: text.options.lineLimit, width: width)
+    }
+
+    func textBaselines(_ text: _ResolvedText, width: CGFloat?) -> (first: CGFloat, last: CGFloat) {
+        textBaselines(text.string, font: text.font, lineLimit: text.options.lineLimit, width: width)
     }
 }
 
@@ -73,14 +102,34 @@ extension Spacer {
     @MainActor func _makeNode() -> _ViewNode { _SpacerNode() }
 }
 
-/// The node of a `Divider`: a line one point thick, across its stack.
+/// The node of a `Divider`: a line one point thick, across its stack, in
+/// the separator colour.
 @MainActor
-internal final class _DividerNode: _ViewNode {
+internal final class _DividerNode: _ViewNode, _ElementNode {
+    private var color = PlatformColor.clear
+    private var pushed: (size: CGSize, color: PlatformColor)?
+
+    override func update(_ view: any View) {
+        color = _resolveColor(of: SeparatorShapeStyle(), in: environment, level: 0)
+    }
+
     override func measure(_ proposal: ProposedViewSize) -> CGSize {
         if stackOrientation == .horizontal {
             return CGSize(width: 1, height: proposal.height ?? 10)
         }
         return CGSize(width: proposal.width ?? 10, height: 1)
+    }
+
+    func makeElement(_ platform: any PlatformServices) -> any PlatformElement {
+        platform.makeShape()
+    }
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        guard let element = element as? any PlatformShapeElement else { return }
+        if let pushed, pushed.size == size, pushed.color == color { return }
+        element.setShape(.rect(CGRect(origin: .zero, size: size)), fill: .color(color), usesEvenOddFill: false,
+                         stroke: nil, strokeStyle: WSUPlatform.StrokeStyle())
+        pushed = (size, color)
     }
 }
 
@@ -88,25 +137,67 @@ extension Divider {
     @MainActor func _makeNode() -> _ViewNode { _DividerNode() }
 }
 
-/// The node of a view that is sized by a function of the proposal alone:
-/// colours and shapes, which take the space they are offered.
+/// What a shape node draws: an outline for a size, filled or stroked with a
+/// style. Read from the node's view on every update.
+internal struct _ShapeDrawing {
+    /// The size the shape takes for a proposal.
+    var sizing: (ProposedViewSize) -> CGSize = { $0.replacingUnspecifiedDimensions() }
+    /// The outline in a rectangle the size of the node, at the origin.
+    var path: (CGRect) -> Path = { Path($0) }
+    var fill: (any ShapeStyle)?
+    var fillStyle = FillStyle()
+    var stroke: (any ShapeStyle)?
+    var strokeStyle = StrokeStyle()
+}
+
+/// The node of a view that draws one outline: colours, which fill the space
+/// they are offered, and shapes filled or stroked with a style.
 @MainActor
-internal final class _ProposalSizedNode: _ViewNode {
-    private let read: (any View) -> ((ProposedViewSize) -> CGSize)?
-    private var sizing: (ProposedViewSize) -> CGSize = { $0.replacingUnspecifiedDimensions() }
+internal final class _ShapeNode: _ViewNode, _ElementNode {
+    private let read: (any View) -> _ShapeDrawing?
+    private var drawing = _ShapeDrawing()
+    private var fill: Paint?
+    private var stroke: Paint?
     private let name: String
 
-    init(name: String, read: @escaping (any View) -> ((ProposedViewSize) -> CGSize)?) {
+    private struct Pushed: Equatable {
+        var path: PlatformPath
+        var fill: Paint?
+        var isEOFilled: Bool
+        var stroke: Paint?
+        var strokeStyle: WSUPlatform.StrokeStyle
+    }
+
+    private var pushed: Pushed?
+
+    init(name: String, read: @escaping (any View) -> _ShapeDrawing?) {
         self.name = name
         self.read = read
     }
 
     override func update(_ view: any View) {
-        if let sizing = read(view) { self.sizing = sizing }
+        if let drawing = read(view) { self.drawing = drawing }
+        fill = drawing.fill.map { _resolvePaint(of: $0, in: environment) }
+        stroke = drawing.stroke.map { _resolvePaint(of: $0, in: environment) }
     }
 
     override func measure(_ proposal: ProposedViewSize) -> CGSize {
-        sizing(proposal)
+        drawing.sizing(proposal)
+    }
+
+    func makeElement(_ platform: any PlatformServices) -> any PlatformElement {
+        platform.makeShape()
+    }
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        guard let element = element as? any PlatformShapeElement else { return }
+        let path = drawing.path(CGRect(origin: .zero, size: size))._platformPath
+        let next = Pushed(path: path, fill: fill, isEOFilled: drawing.fillStyle.isEOFilled, stroke: stroke,
+                          strokeStyle: drawing.strokeStyle._platformStyle)
+        guard next != pushed else { return }
+        element.setShape(next.path, fill: next.fill, usesEvenOddFill: next.isEOFilled, stroke: next.stroke,
+                         strokeStyle: next.strokeStyle)
+        pushed = next
     }
 
     override var debugName: String { name }
@@ -114,16 +205,81 @@ internal final class _ProposalSizedNode: _ViewNode {
 
 extension Color {
     @MainActor func _makeNode() -> _ViewNode {
-        _ProposalSizedNode(name: "Color") { _ in { $0.replacingUnspecifiedDimensions() } }
+        _ShapeNode(name: "Color") { view in
+            guard let color = view as? Color else { return nil }
+            return _ShapeDrawing(fill: color)
+        }
     }
 }
 
 extension _ShapeView {
     @MainActor func _makeNode() -> _ViewNode {
-        _ProposalSizedNode(name: "\(Content.self)") { view in
+        _ShapeNode(name: "\(Content.self)") { view in
             guard let shapeView = view as? _ShapeView<Content, Style> else { return nil }
             let shape = shapeView.shape
-            return { shape.sizeThatFits($0) }
+            return _ShapeDrawing(sizing: { shape.sizeThatFits($0) }, path: { shape.path(in: $0) },
+                                 fill: shapeView.style, fillStyle: shapeView.fillStyle)
+        }
+    }
+}
+
+/// A shape's outline stroked with a style. The leaf the stroking shape views
+/// are built from.
+internal struct _StrokedShapeLeaf<Content: Shape, Style: ShapeStyle>: View, _PrimitiveView {
+    typealias Body = Never
+    var shape: Content
+    var style: Style
+    var strokeStyle: StrokeStyle
+
+    @MainActor func _makeNode() -> _ViewNode {
+        _ShapeNode(name: "\(Content.self)") { view in
+            guard let leaf = view as? _StrokedShapeLeaf<Content, Style> else { return nil }
+            let shape = leaf.shape
+            return _ShapeDrawing(sizing: { shape.sizeThatFits($0) }, path: { shape.path(in: $0) },
+                                 stroke: leaf.style, strokeStyle: leaf.strokeStyle)
+        }
+    }
+}
+
+// The shape views that draw over another shape view of the same shape
+// (`Circle().fill(.red).stroke(.black)`): the view underneath, then this
+// one's fill or stroke, in the same frame.
+
+extension FillShapeView {
+    @MainActor func _makeNode() -> _ViewNode {
+        _ContentNode { view in
+            guard let layered = view as? FillShapeView<Content, Style, Background> else { return nil }
+            return ZStack {
+                layered.background
+                _ShapeView(shape: layered.shape, style: layered.style, fillStyle: layered.fillStyle)
+            }
+        }
+    }
+}
+
+extension StrokeShapeView {
+    @MainActor func _makeNode() -> _ViewNode {
+        _ContentNode { view in
+            guard let layered = view as? StrokeShapeView<Content, Style, Background> else { return nil }
+            return ZStack {
+                layered.background
+                _StrokedShapeLeaf(shape: layered.shape, style: layered.style, strokeStyle: layered.strokeStyle)
+            }
+        }
+    }
+}
+
+extension StrokeBorderShapeView {
+    @MainActor func _makeNode() -> _ViewNode {
+        _ContentNode { view in
+            guard let layered = view as? StrokeBorderShapeView<Content, Style, Background> else { return nil }
+            // A border is stroked inside the outline: along the shape inset
+            // by half the line's width.
+            return ZStack {
+                layered.background
+                _StrokedShapeLeaf(shape: layered.shape.inset(by: layered.strokeStyle.lineWidth / 2), style: layered.style,
+                                  strokeStyle: layered.strokeStyle)
+            }
         }
     }
 }

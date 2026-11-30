@@ -413,6 +413,9 @@ internal final class _LayerNode<Layer: View>: _WrapperNode {
         (content.map { [$0] } ?? []) + (layer.map { [$0] } ?? [])
     }
 
+    // A background is drawn before the content, an overlay after it.
+    override var drawingChildren: [_ViewNode] { isOverlay ? children : children.reversed() }
+
     override func update(_ view: any View) {
         guard let modified = view as? any _AnyModifiedContent,
               let modifier = modified._anyModifier as? _LayerModifier<Layer> else { return }
@@ -514,6 +517,9 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
     }
 
     override var children: [_ViewNode] { content.map { [$0] } ?? [] }
+
+    // A container draws its items back to front by z-index.
+    override var drawingChildren: [_ViewNode] { content.map { _drawingOrder(of: $0) } ?? [] }
 
     override func update(_ view: any View) {
         guard let (layout, contentView) = read(view) else { return }

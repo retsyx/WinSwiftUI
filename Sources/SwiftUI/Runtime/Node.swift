@@ -1,4 +1,5 @@
 import Foundation
+import WSUPlatform
 
 // The retained view tree. See Docs/runtime-architecture.md.
 //
@@ -18,6 +19,13 @@ internal protocol _Platform: AnyObject {
     /// it out, down to its first and its last baseline. A default in
     /// `Runtime/Leaves.swift` estimates them from the height of a line.
     func textBaselines(_ string: String, font: Font?, lineLimit: Int?, width: CGFloat?) -> (first: CGFloat, last: CGFloat)
+    /// The size of text resolved to runs and layout options, wrapped to
+    /// `width`. This is what a `Text` is measured with. The default, in
+    /// `Runtime/Leaves.swift`, measures the characters in the text's first
+    /// font, which suits a platform whose text is arithmetic.
+    func measureText(_ text: _ResolvedText, width: CGFloat?) -> CGSize
+    /// The baselines of resolved text; see `textBaselines(_:font:lineLimit:width:)`.
+    func textBaselines(_ text: _ResolvedText, width: CGFloat?) -> (first: CGFloat, last: CGFloat)
     /// The size of the system symbol `name` drawn in `font` (nil for the
     /// body style) at `scale`. Added for `Image(systemName:)`; a default in
     /// `Runtime/ImageNode.swift` derives it from the font's line height.
@@ -147,6 +155,12 @@ internal class _ViewNode: _LayoutItem {
 
     private var sizeCache = _SizeCache()
 
+    /// The node's platform element, once the commit step has made it. Only
+    /// a node that conforms to `_ElementNode` has one. See Commit.swift.
+    final var element: (any PlatformElement)?
+    /// What the commit step last pushed for the node.
+    final var committed = _CommittedState()
+
     var stackOrientation: Axis? {
         didSet { if oldValue != stackOrientation { sizeCache.reset() } }
     }
@@ -181,6 +195,15 @@ internal class _ViewNode: _LayoutItem {
     /// its content although it is written after it.
     var children: [_ViewNode] { [] }
 
+    /// The nodes directly under this one in the order they are drawn, back
+    /// to front. The commit step walks these. The same as `children` unless
+    /// a node says otherwise.
+    var drawingChildren: [_ViewNode] { children }
+
+    /// Whether the node only gives structure: it has no layout and nothing
+    /// to show of its own, and its children's items are its parent's.
+    var isStructural: Bool { false }
+
     /// Brings the child at one position in line with `view`: updates the
     /// existing node when the type is unchanged, and replaces it otherwise.
     final func reconcile(_ existing: _ViewNode?, with view: any View, environment: EnvironmentValues) -> _ViewNode {
@@ -207,6 +230,10 @@ internal class _ViewNode: _LayoutItem {
         for child in children { child.unmount() }
         willUnmount()
         isMounted = false
+        // The element leaves the platform's tree at the next commit, when
+        // its parent's children are arranged without it.
+        element = nil
+        committed = _CommittedState()
         host?.forget(self)
     }
 
@@ -334,6 +361,7 @@ internal final class _RootNode: _ViewNode {
     var child: _ViewNode?
 
     override var children: [_ViewNode] { child.map { [$0] } ?? [] }
+    override var isStructural: Bool { true }
 
     override func update(_ view: any View) {
         child = reconcile(child, with: view, environment: environment)
@@ -383,8 +411,37 @@ internal final class _ViewHost {
 
     init(platform: any _Platform) {
         self.platform = platform
+        services = nil
         rootNode.markMountedAsRoot(host: self)
     }
+
+    /// A host that measures with, and shows its content through, a platform.
+    init(services: any PlatformServices) {
+        platform = _PlatformAdapter(services)
+        self.services = services
+        rootNode.markMountedAsRoot(host: self)
+    }
+
+    private let services: (any PlatformServices)?
+
+    /// The platform that makes the content's elements.
+    var elementPlatform: any PlatformServices { services ?? Platform.current }
+
+    /// The element the content is shown in: the elements of the nodes are
+    /// kept as its children, in its coordinates. Nil for a host that only
+    /// lays out, as most tests' hosts do.
+    var rootElement: (any PlatformElement)? {
+        didSet {
+            guard rootElement !== oldValue else { return }
+            for child in committedRootChildren { child.removeFromParent() }
+            committedRootChildren = []
+            needsLayout = true
+            schedule()
+        }
+    }
+
+    /// The root element's children as the last commit arranged them.
+    var committedRootChildren: [any PlatformElement] = []
 
     /// The node of the root view.
     var root: _ViewNode { rootNode }
@@ -457,6 +514,7 @@ internal final class _ViewHost {
                 for observer in layoutObservers where observer.isMounted { observer.treeDidLayout() }
             }
         } while !dirty.isEmpty || needsLayout
+        commit()
     }
 
     private func refreshDirtyNodes() {

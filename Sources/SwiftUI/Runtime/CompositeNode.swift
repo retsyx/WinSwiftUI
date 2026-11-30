@@ -12,6 +12,7 @@ internal class _ForwardingNode: _ViewNode {
     var child: _ViewNode?
 
     override var children: [_ViewNode] { child.map { [$0] } ?? [] }
+    override var isStructural: Bool { true }
 
     override func appendItems(to items: inout [any _LayoutItem]) {
         child?.appendItems(to: &items)

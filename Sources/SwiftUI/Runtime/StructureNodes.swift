@@ -24,6 +24,7 @@ internal final class _TupleNode: _ViewNode {
     }
 
     override var children: [_ViewNode] { nodes }
+    override var isStructural: Bool { true }
 
     override func update(_ view: any View) {
         let views = read(view)
@@ -124,6 +125,7 @@ internal final class _ForEachNode<Data: RandomAccessCollection, ID: Hashable, Co
     private var nodes: [ID: _ViewNode] = [:]
 
     override var children: [_ViewNode] { order.compactMap { nodes[$0] } }
+    override var isStructural: Bool { true }
 
     override func update(_ view: any View) {
         guard let forEach = view as? ForEach<Data, ID, Content> else { return }
