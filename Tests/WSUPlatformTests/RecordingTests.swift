@@ -64,6 +64,19 @@ final class RecordingTests: XCTestCase {
         XCTAssertNil(child.window, "a closed window shows nothing")
     }
 
+    func testEachFactoryMakesItsKind() {
+        let platform = HeadlessPlatform()
+        let kinds: [ElementKind] = [
+            platform.makeContainer().kind, platform.makeText().kind, platform.makeShape().kind,
+            platform.makeImageElement().kind, platform.makeCanvas().kind, platform.makeSwapChain().kind,
+            platform.makeScroll().kind, platform.makeControl(.slider).kind, platform.makeField(.secureField).kind,
+            platform.makeHeadlessWindow().root.kind,
+        ]
+        XCTAssertEqual(kinds, [.container, .text, .shape, .image, .canvas, .swapChain, .scroll, .control(.slider),
+                               .control(.secureField), .container])
+        XCTAssertEqual(Set(kinds).count, 9)
+    }
+
     func testElementsAreFoundByIdentifierInEveryLayer() {
         let f = Fixture()
         let group = f.container(rect(0, 0, 10, 10))

@@ -196,7 +196,7 @@ final class WindowTests: XCTestCase {
         w.frame = rect(10, 10, 400, 332)
         log.clear()
         w.toggleMaximize()
-        XCTAssertTrue(w.isMaximized)
+        XCTAssertTrue((w as any PlatformWindow).isMaximized)
         XCTAssertEqual(w.frame, rect(0, 0, 1920, 1040))
         XCTAssertEqual(w.contentSize, CGSize(width: 1920, height: 1008))
         w.toggleMaximize()

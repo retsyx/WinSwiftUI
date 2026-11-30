@@ -65,8 +65,22 @@ public final class HeadlessWindow: PlatformWindow {
     /// Every sheet shown on the window, in order.
     public private(set) var sheets: [HeadlessSheetPresentation] = []
 
+    /// The element that handled the current press (its handler returned
+    /// true, or a control consumed it), until every button is up or the
+    /// press is cancelled.
+    public private(set) var pressHandler: HeadlessElement?
+
+    /// Buttons pressed in this window and not yet released.
+    private var pressedButtons: PointerButtons = []
+    /// Buttons whose release goes nowhere: their press dismissed popovers
+    /// or was cancelled.
     private var swallowedButtons: PointerButtons = []
     private var secondaryPressWasHandled = false
+    /// Pointer handlers running now. A press is not cancelled under them;
+    /// the cancellation waits until they return.
+    private var pointerDispatchDepth = 0
+    private var pressCancelPending = false
+    private var pendingDragSource: HeadlessElement?
 
     init(platform: HeadlessPlatform, style: WindowStyle) {
         self.platform = platform
@@ -128,19 +142,23 @@ public final class HeadlessWindow: PlatformWindow {
         }
     }
 
-    /// Hides the window, deactivating it and dismissing its popovers.
+    /// Hides the window, cancelling the press in it, dismissing its popovers
+    /// and deactivating it.
     public func hide() {
         guard isVisible else { return }
         isVisible = false
+        cancelPress()
         dismissPopovers()
         deactivate()
     }
 
-    /// Closes the windows it owns, dismisses its popovers and sheet,
-    /// deactivates it, drops keyboard focus (calling `focusChanged(false)`),
-    /// then calls `windowDidClose`. A closed window cannot be shown again.
+    /// Cancels the press in the window, closes the windows it owns,
+    /// dismisses its popovers and sheet, deactivates it, drops keyboard focus
+    /// (calling `focusChanged(false)`), then calls `windowDidClose`. A closed
+    /// window cannot be shown again.
     public func close() {
         guard !isClosed else { return }
+        cancelPress()
         for owned in platform.windows where owned.ownerWindow === self { owned.close() }
         dismissPopovers()
         for sheet in sheets where sheet.isShown { endSheet(sheet) }
@@ -151,15 +169,17 @@ public final class HeadlessWindow: PlatformWindow {
             focusedHeadlessElement = nil
             focusLost(by: focused)
         }
-        capturedElement = nil
         hoveredElements = []
         platform.windowDidClose(self)
         delegate?.windowDidClose(self)
         platform.lastWindowMayHaveClosed()
     }
 
+    /// Cancels the press in the window, dismisses its popovers, deactivates
+    /// it and minimizes it.
     public func minimize() {
         guard !isMinimized else { return }
+        cancelPress()
         dismissPopovers()
         deactivate()
         setMinimized(true)
@@ -301,17 +321,70 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     /// Restores the window's invariants after the tree or an element's state
-    /// changed: the focused element must still be able to take focus here
-    /// (otherwise focus is dropped, calling `focusChanged(false)`), and the
-    /// capturing and hovered elements must still be in the window.
+    /// changed: the element that handled the press and the capturing
+    /// element must still be in the window, visible and enabled (otherwise
+    /// the press is cancelled); the focused element must still be able to
+    /// take focus here (otherwise focus is dropped, calling
+    /// `focusChanged(false)`); and the hovered elements must still be in the
+    /// window.
     func revalidateInteraction() {
+        if pressIsBroken { cancelPress() }
         if let focused = focusedHeadlessElement, !(focused.headlessWindow === self && focused.canTakeFocus) {
             moveFocus(to: nil)
         }
-        if let captured = capturedElement, captured.headlessWindow !== self {
-            capturedElement = nil
-        }
         hoveredElements.removeAll { $0.headlessWindow !== self }
+    }
+
+    // MARK: Cancelling a press
+
+    /// The element that handled the press, or the capturing element, left
+    /// the window or was hidden or disabled.
+    private var pressIsBroken: Bool {
+        [pressHandler, capturedElement].contains { element in
+            guard let element else { return false }
+            return element.headlessWindow !== self || !element.isEffectivelyVisible || !element.isEffectivelyEnabled
+        }
+    }
+
+    /// A drag began from `source`: the drag owns the pointer from now on.
+    func pointerTakenByDrag(from source: HeadlessElement) {
+        pendingDragSource = source
+        cancelPress()
+    }
+
+    /// Ends the current press without a release (see
+    /// `InputHandlers.pointerCanceled`). While pointer handlers run, the
+    /// cancellation waits until they return, so that no handler hears it
+    /// in the middle of handling an event.
+    private func cancelPress() {
+        if pointerDispatchDepth > 0 {
+            pressCancelPending = true
+            return
+        }
+        let source = pendingDragSource
+        pendingDragSource = nil
+        pressCancelPending = false
+        var recipients: [HeadlessElement] = []
+        for case let element? in [pressHandler, capturedElement, source]
+        where !recipients.contains(where: { $0 === element }) {
+            recipients.append(element)
+        }
+        pressHandler = nil
+        capturedElement = nil
+        if platform.activeDrag == nil { swallowedButtons.formUnion(pressedButtons) }
+        pressedButtons = []
+        for element in recipients { element.pointerWasCanceled() }
+        if isVisible && !isMinimized && !isClosed && platform.activeDrag == nil { updateHover() }
+    }
+
+    /// Runs pointer handlers; afterwards carries out a cancellation they
+    /// asked for, or one their changes made necessary.
+    private func dispatchingPointer<Result>(_ body: () -> Result) -> Result {
+        pointerDispatchDepth += 1
+        let result = body()
+        pointerDispatchDepth -= 1
+        if pointerDispatchDepth == 0 && (pressCancelPending || pressIsBroken) { cancelPress() }
+        return result
     }
 
     // MARK: Hit testing
@@ -378,6 +451,8 @@ public final class HeadlessWindow: PlatformWindow {
         if !isActive { activate() }
         pointerArrives(at: point)
         platform.currentPointerButtons.insert(button)
+        // A new press of the button: no release of an earlier one is awaited.
+        swallowedButtons.remove(button)
         let clickCount = platform.registerPress(in: self, at: point, button: button)
 
         let shown = popovers
@@ -387,12 +462,17 @@ public final class HeadlessWindow: PlatformWindow {
             return true
         }
 
+        pressedButtons.insert(button)
         let event = PointerEvent(location: point, windowLocation: point, button: button,
                                  buttons: platform.currentPointerButtons, modifiers: platform.currentModifiers,
                                  clickCount: clickCount, device: device, timestamp: platform.now)
-        let handled = deliver(event, phase: .down, from: capturedElement ?? hitTest(point))
-        if button == .secondary { secondaryPressWasHandled = handled }
-        return handled
+        let handler = dispatchingPointer { () -> HeadlessElement? in
+            let handler = deliver(event, phase: .down, from: capturedElement ?? hitTest(point))
+            if let handler { pressHandler = handler }
+            return handler
+        }
+        if button == .secondary { secondaryPressWasHandled = handler != nil }
+        return handler != nil
     }
 
     /// The user moves the pointer to a point in content coordinates. Pointer
@@ -412,14 +492,15 @@ public final class HeadlessWindow: PlatformWindow {
         let event = PointerEvent(location: point, windowLocation: point, button: [],
                                  buttons: platform.currentPointerButtons, modifiers: platform.currentModifiers,
                                  clickCount: 0, device: device, timestamp: platform.now)
-        return deliver(event, phase: .moved, from: capturedElement ?? hitTest(point))
+        return dispatchingPointer { deliver(event, phase: .moved, from: capturedElement ?? hitTest(point)) != nil }
     }
 
     /// The user releases a pointer button. The release goes where a press
-    /// would, then capture ends once no button is held. A secondary release
-    /// whose press and release were both unhandled opens the nearest context
-    /// menu among the target and its ancestors. During a drag the release
-    /// drops it.
+    /// would, then capture ends once no button is held. The release of a
+    /// press that was cancelled, or that dismissed popovers, goes nowhere.
+    /// A secondary release whose press and release were both unhandled opens
+    /// the nearest context menu at or above the element under the pointer.
+    /// During a drag the release drops it.
     @discardableResult
     public func userPointerUp(at point: CGPoint, button: PointerButtons = .primary,
                               device: PointerDevice = .mouse) -> Bool {
@@ -430,9 +511,13 @@ public final class HeadlessWindow: PlatformWindow {
         }
         pointerArrives(at: point)
         platform.currentPointerButtons.remove(button)
+        pressedButtons.remove(button)
         if swallowedButtons.contains(button) {
             swallowedButtons.remove(button)
-            if platform.currentPointerButtons.isEmpty { endCapture() }
+            if platform.currentPointerButtons.isEmpty {
+                pressHandler = nil
+                endCapture()
+            }
             return true
         }
         let target = capturedElement ?? hitTest(point)
@@ -440,9 +525,17 @@ public final class HeadlessWindow: PlatformWindow {
         let event = PointerEvent(location: point, windowLocation: point, button: button,
                                  buttons: platform.currentPointerButtons, modifiers: platform.currentModifiers,
                                  clickCount: clickCount, device: device, timestamp: platform.now)
-        let handled = deliver(event, phase: .up, from: target)
+        let handled = dispatchingPointer { () -> Bool in
+            let handled = deliver(event, phase: .up, from: target) != nil
+            if platform.currentPointerButtons.isEmpty {
+                // The release reached the press: it is over, not cancelled.
+                pressHandler = nil
+                capturedElement = nil
+            }
+            return handled
+        }
         if button == .secondary && !handled && !secondaryPressWasHandled {
-            var element = target
+            var element = hitTest(point)
             while let current = element {
                 if let menu = current.contextMenu {
                     menu.popUp(at: current.convertFromWindow(point) ?? .zero, in: current)
@@ -495,17 +588,19 @@ public final class HeadlessWindow: PlatformWindow {
         pointerArrives(at: point)
         let event = ScrollEvent(location: point, windowLocation: point, delta: delta, isPrecise: isPrecise,
                                 modifiers: platform.currentModifiers, timestamp: platform.now)
-        var element = capturedElement ?? hitTest(point)
-        while let current = element {
-            if let handler = current.input.scrolled, let local = current.convertFromWindow(point) {
-                var copy = event
-                copy.location = local
-                if handler(copy) { return true }
+        return dispatchingPointer { () -> Bool in
+            var element = capturedElement ?? hitTest(point)
+            while let current = element {
+                if let handler = current.input.scrolled, let local = current.convertFromWindow(point) {
+                    var copy = event
+                    copy.location = local
+                    if handler(copy) { return true }
+                }
+                if let scroll = current as? HeadlessScrollElement, scroll.userScrolls(by: delta) { return true }
+                element = current.parent
             }
-            if let scroll = current as? HeadlessScrollElement, scroll.userScrolls(by: delta) { return true }
-            element = current.parent
+            return false
         }
-        return false
     }
 
     /// The user pinches by `magnification` (0.05 is 5% larger) over a point.
@@ -513,17 +608,19 @@ public final class HeadlessWindow: PlatformWindow {
     public func userMagnify(at point: CGPoint, by magnification: Double) -> Bool {
         requireUsable("HeadlessWindow.userMagnify")
         pointerArrives(at: point)
-        var element = capturedElement ?? hitTest(point)
-        while let current = element {
-            if let handler = current.input.magnified, let local = current.convertFromWindow(point) {
-                if handler(MagnifyEvent(location: local, windowLocation: point, magnification: magnification,
-                                        modifiers: platform.currentModifiers, timestamp: platform.now)) {
-                    return true
+        return dispatchingPointer { () -> Bool in
+            var element = capturedElement ?? hitTest(point)
+            while let current = element {
+                if let handler = current.input.magnified, let local = current.convertFromWindow(point) {
+                    if handler(MagnifyEvent(location: local, windowLocation: point, magnification: magnification,
+                                            modifiers: platform.currentModifiers, timestamp: platform.now)) {
+                        return true
+                    }
                 }
+                element = current.parent
             }
-            element = current.parent
+            return false
         }
-        return false
     }
 
     /// A press, release, scroll or pinch somewhere the pointer was not: it
@@ -555,7 +652,10 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     /// Sends a pointer event to `target` and up its ancestors until handled.
-    private func deliver(_ event: PointerEvent, phase: PointerPhase, from target: HeadlessElement?) -> Bool {
+    /// Returns the element that handled it: its handler returned true, or
+    /// it is a control that consumed the event.
+    private func deliver(_ event: PointerEvent, phase: PointerPhase, from target: HeadlessElement?)
+        -> HeadlessElement? {
         var element = target
         while let current = element {
             let handler: (@MainActor (PointerEvent) -> Bool)?
@@ -567,12 +667,14 @@ public final class HeadlessWindow: PlatformWindow {
             if let local = current.convertFromWindow(event.windowLocation) {
                 var copy = event
                 copy.location = local
-                if let handler, handler(copy) { return true }
-                if let control = current as? HeadlessControl, control.builtInPointer(copy, phase: phase) { return true }
+                if let handler, handler(copy) { return current }
+                if let control = current as? HeadlessControl, control.builtInPointer(copy, phase: phase) {
+                    return current
+                }
             }
             element = current.parent
         }
-        return false
+        return nil
     }
 
     /// Ends pointer capture and brings hover up to date.

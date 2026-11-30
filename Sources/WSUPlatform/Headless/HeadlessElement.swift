@@ -247,6 +247,11 @@ public class HeadlessElement: PlatformElement {
         window.endCapture()
     }
 
+    /// The press the element handled, or the capture it held, was cancelled.
+    func pointerWasCanceled() {
+        input.pointerCanceled?()
+    }
+
     @discardableResult
     public func focus() -> Bool {
         guard canTakeFocus, let window = headlessWindow else { return false }
@@ -271,8 +276,11 @@ public class HeadlessElement: PlatformElement {
     /// Starts a drag the test then moves and drops through the returned
     /// session (`platform.activeDrag`), or through the window's pointer
     /// methods. Fails when the element is in no visible window, another drag
-    /// is in progress, or there is nothing to drag. The source receives no
-    /// pointer-up for the press that started the drag.
+    /// is in progress, or there is nothing to drag. The drag owns the
+    /// pointer: the press is cancelled, so the element that handled it, the
+    /// capturing element and this element each get `pointerCanceled` once
+    /// (after the pointer handler that started the drag returns), and none
+    /// gets a `pointerUp`.
     public func beginDrag(items: [DataItem], preview: (any PlatformImage)?, allowed: DragOperations,
                           completion: @escaping @MainActor (DragOperations) -> Void) -> Bool {
         guard let window = headlessWindow, window.isVisible, !window.isMinimized, platform.activeDrag == nil,
@@ -281,7 +289,7 @@ public class HeadlessElement: PlatformElement {
         let session = HeadlessDragSession(platform: platform, items: items, allowed: allowed, preview: preview,
                                           source: self, completion: completion, window: window, location: start)
         platform.activeDrag = session
-        window.capturedElement = nil
+        window.pointerTakenByDrag(from: self)
         return true
     }
 
@@ -360,6 +368,7 @@ public class HeadlessElement: PlatformElement {
         if input.pointerMoved != nil { names.append("moved") }
         if input.pointerEntered != nil { names.append("entered") }
         if input.pointerExited != nil { names.append("exited") }
+        if input.pointerCanceled != nil { names.append("canceled") }
         if input.scrolled != nil { names.append("scrolled") }
         if input.magnified != nil { names.append("magnified") }
         if input.keyDown != nil { names.append("keyDown") }

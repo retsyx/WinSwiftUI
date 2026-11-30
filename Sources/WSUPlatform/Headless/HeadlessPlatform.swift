@@ -13,7 +13,10 @@ import Foundation
 /// the protocols' comments state or imply: `focus()` calls `focusChanged`; a
 /// focused element that is hidden, disabled, made unfocusable or taken out of
 /// its window loses focus (`focusChanged(false)`, and a field's open edit
-/// session ends); a scroll element's `setOffset` and `setAxes` call
+/// session ends); a press whose handling or capturing element is hidden,
+/// disabled or taken out of its window, or whose window is hidden,
+/// minimized or closed, is cancelled (`pointerCanceled`, see
+/// `InputHandlers`); a scroll element's `setOffset` and `setAxes` call
 /// `offsetChanged` when the offset moves; showing a menu calls its
 /// `willOpen`; dismissing a popover calls its `dismissed`; and window changes
 /// are reported to the window's delegate. Only the simulated user calls the

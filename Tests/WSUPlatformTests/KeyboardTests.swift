@@ -43,6 +43,21 @@ final class KeyboardTests: XCTestCase {
         XCTAssertEqual(f.log.entries, ["a.focus(true)"])
     }
 
+    func testFocusWorksInAWindowThatIsNotShownOrActive() {
+        let platform = HeadlessPlatform()
+        let window = platform.makeHeadlessWindow()
+        let element = platform.makeContainer() as! HeadlessElement
+        element.isFocusable = true
+        var focus: [Bool] = []
+        element.input.focusChanged = { focus.append($0) }
+        window.rootElement.insertChild(element, at: nil)
+        XCTAssertTrue(element.focus())
+        XCTAssertTrue(window.focusedElement === element)
+        window.show(activating: true)
+        XCTAssertTrue(element.isFocused)
+        XCTAssertEqual(focus, [true], "focus is taken at once and kept when the window is shown")
+    }
+
     func testFocusChangedIsCalledOnTheOldElementThenTheNew() {
         let f = Fixture()
         let a = focusable(f, "a")

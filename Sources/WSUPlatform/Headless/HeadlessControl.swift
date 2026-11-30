@@ -355,6 +355,15 @@ public class HeadlessControl: HeadlessElement, PlatformControl {
         }
     }
 
+    /// A cancelled press leaves the control unpressed, with no action; a
+    /// slider's drag ends (`editingChanged(false)`).
+    override func pointerWasCanceled() {
+        super.pointerWasCanceled()
+        guard isPressed else { return }
+        isPressed = false
+        if controlKind == .slider { handlers.editingChanged?(false) }
+    }
+
     /// The control's own response to a key while it has focus, before its
     /// input handlers. Returns whether it consumed the key.
     func builtInKeyDown(_ event: KeyEvent) -> Bool {
