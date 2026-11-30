@@ -26,6 +26,9 @@ build-tests.log
 # Raw results of running a target app's tests (Scripts/run-lad-tests.ps1)
 /Apps/*/test-results/
 
+# A target app's Python runtime: downloads, the unpacked tree and the built payload
+/Apps/*/Runtime/build/
+
 # Agent worktrees
 .worktrees/
 .claude/worktrees/
