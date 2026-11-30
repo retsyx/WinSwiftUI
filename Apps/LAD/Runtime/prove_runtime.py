@@ -263,7 +263,8 @@ if __name__ == "__main__":
     # sandbox-exec's arguments name <venv>/bin/python, which on Windows is CPython's
     # redirector and starts a second process. The sandbox allows one process, so the
     # launch has to be of <home>\python.exe with __PYVENV_LAUNCHER__, which is all
-    # that the redirector itself does.
+    # that the redirector itself does. The variable is written with backslashes:
+    # given C:/.../venv/bin/python.exe, Python starts outside the venv.
     folder = scratch / "sandbox-form"
     interpreter = swift(destination / "python/bin/python")
     process, status = build(python, worker, folder, ["--request", swift(folder / "request.json"), "--output", swift(folder),
