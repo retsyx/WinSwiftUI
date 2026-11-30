@@ -43,7 +43,8 @@ namespace {
 
 /// Swap-chain elements showing a swap chain. UI thread only.
 std::vector<SwapChainState *> g_showing;
-mud::DispatcherQueueTimer g_poll{nullptr};
+/// Never destroyed: the dispatcher queue may be gone by the time statics are.
+mud::DispatcherQueueTimer *g_poll = nullptr;
 
 void poll()
 {
@@ -55,17 +56,17 @@ void update_polling()
 {
     if (g_showing.empty())
     {
-        if (g_poll) g_poll.Stop();
+        if (g_poll) g_poll->Stop();
         return;
     }
     if (!g_poll)
     {
-        g_poll = app().queue.CreateTimer();
-        g_poll.Interval(std::chrono::milliseconds(250));
-        g_poll.IsRepeating(true);
-        g_poll.Tick([](mud::DispatcherQueueTimer const &, wf::IInspectable const &) { poll(); });
+        g_poll = new mud::DispatcherQueueTimer(app().queue.CreateTimer());
+        g_poll->Interval(std::chrono::milliseconds(250));
+        g_poll->IsRepeating(true);
+        g_poll->Tick([](mud::DispatcherQueueTimer const &, wf::IInspectable const &) { poll(); });
     }
-    if (!g_poll.IsRunning()) g_poll.Start();
+    if (!g_poll->IsRunning()) g_poll->Start();
 }
 
 void set_showing(SwapChainState *state, bool showing)
