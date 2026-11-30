@@ -1851,14 +1851,6 @@ Task scenario_errors()
     wsu_field_content_height(nullptr, 10); expect("wsu_field_content_height", true);
     wsu_field_scroll_selection_to_visible(nullptr); expect("wsu_field_scroll_selection_to_visible", true);
     wsu_button_set_menu(nullptr, nullptr); expect("wsu_button_set_menu", true);
-    WSUAlert alert{};
-    expect("wsu_alert_show", wsu_alert_show(nullptr, &alert, nullptr, nullptr) != 0);
-    bool suppressed = true;
-    expect("wsu_alert_run_modal", wsu_alert_run_modal(nullptr, &alert, &suppressed) < 0 && !suppressed);
-    WSUFileDialog dialog{};
-    expect("wsu_file_dialog_run", !wsu_file_dialog_run(nullptr, &dialog, nullptr, nullptr));
-    wsu_color_panel_show({}, false, nullptr, nullptr); expect("wsu_color_panel_show", true);
-    wsu_color_panel_hide(); expect("wsu_color_panel_hide", true);
     expect("wsu_drag_type_count", wsu_drag_type_count(nullptr) == 0);
     expect("wsu_drag_type", wsu_drag_type(nullptr, 0) == nullptr);
     expect("wsu_drag_read", wsu_drag_read(nullptr, "public.png", nullptr, nullptr) != 0);

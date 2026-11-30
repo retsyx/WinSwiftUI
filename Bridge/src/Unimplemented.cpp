@@ -127,31 +127,6 @@ extern "C" WSU_API void wsu_field_scroll_selection_to_visible(WSUElement) { WSU_
 
 extern "C" WSU_API void wsu_button_set_menu(WSUElement, WSUMenu) { WSU_NOT_IMPLEMENTED(); }
 
-// MARK: Popovers, sheets and alerts
-
-extern "C" WSU_API WSUStatus wsu_alert_show(WSUWindow, const WSUAlert *, void (*)(void *, int32_t, bool), void *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return E_NOTIMPL;
-}
-extern "C" WSU_API int32_t wsu_alert_run_modal(WSUWindow, const WSUAlert *, bool *suppressed)
-{
-    if (suppressed) *suppressed = false;
-    WSU_NOT_IMPLEMENTED();
-    return -1;
-}
-
-// MARK: File dialogs
-
-extern "C" WSU_API bool wsu_file_dialog_run(WSUWindow, WSUFileDialog *, void (*)(void *, const char *), void *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return false;
-}
-
-extern "C" WSU_API void wsu_color_panel_show(WSUColor, bool, void (*)(void *, WSUColor), void *) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_color_panel_hide(void) { WSU_NOT_IMPLEMENTED(); }
-
 // MARK: Drag and drop
 
 extern "C" WSU_API int32_t wsu_drag_type_count(WSUDragSession)
