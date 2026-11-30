@@ -1,0 +1,438 @@
+// Internal.h: declarations shared by the bridge's source files.
+//
+// Layout of the sources:
+//   Core.cpp           handles, errors, threads, application, run loop, system services
+//   Window.cpp         windows
+//   Element.cpp        elements, accessibility, input events, verification
+//   Text.cpp           fonts and text
+//   Graphics.cpp       paths, paints, shapes, shadows, images
+//   Unimplemented.cpp  the rest of the interface, failing cleanly
+#pragma once
+
+#define WSU_BRIDGE_BUILD
+#include "../include/WSUBridge.h"
+
+namespace wsu {
+
+namespace wf = winrt::Windows::Foundation;
+namespace mux = winrt::Microsoft::UI::Xaml;
+namespace muxc = winrt::Microsoft::UI::Xaml::Controls;
+namespace muxm = winrt::Microsoft::UI::Xaml::Media;
+namespace muxs = winrt::Microsoft::UI::Xaml::Shapes;
+namespace muxd = winrt::Microsoft::UI::Xaml::Documents;
+namespace muxi = winrt::Microsoft::UI::Xaml::Input;
+namespace muxa = winrt::Microsoft::UI::Xaml::Automation;
+namespace muxap = winrt::Microsoft::UI::Xaml::Automation::Peers;
+namespace muxapr = winrt::Microsoft::UI::Xaml::Automation::Provider;
+namespace mud = winrt::Microsoft::UI::Dispatching;
+namespace muc = winrt::Microsoft::UI::Composition;
+namespace mui = winrt::Microsoft::UI::Input;
+namespace muw = winrt::Microsoft::UI::Windowing;
+
+// MARK: Errors
+
+/// Records the failure that `wsu_last_error_message` reports on this thread.
+void set_error(HRESULT code, const char *format, ...);
+/// Call inside a catch block: records the exception being handled.
+void report_exception(const char *function) noexcept;
+/// Records that `function` is not implemented yet.
+void set_not_implemented(const char *function);
+
+/// Runs `body`, turning any exception into a recorded error and `failure`.
+template <typename R, typename F> R guarded(const char *function, R failure, F &&body) noexcept
+{
+    try { return body(); }
+    catch (...) { report_exception(function); return failure; }
+}
+template <typename F> void guarded_void(const char *function, F &&body) noexcept
+{
+    try { body(); }
+    catch (...) { report_exception(function); }
+}
+
+// MARK: Threads
+
+/// The thread that called `wsu_application_run`; 0 before that.
+extern DWORD g_ui_thread;
+[[noreturn]] void ui_thread_violation(const char *function);
+#ifdef WSU_DEBUG
+#define WSU_UI_THREAD() do { if (::wsu::g_ui_thread && GetCurrentThreadId() != ::wsu::g_ui_thread) ::wsu::ui_thread_violation(__func__); } while (0)
+#else
+#define WSU_UI_THREAD() ((void)0)
+#endif
+
+// MARK: Strings
+
+std::wstring widen(const char *utf8);
+std::wstring widen(const char *utf8, size_t length);
+std::string narrow(std::wstring_view text);
+
+// MARK: Handles
+
+enum class ObjectType : uint32_t { Window = 1, Element, Path, Font, Image };
+
+/// The base of every handle: a counted reference with a type tag.
+struct Object
+{
+    static constexpr uint32_t live_magic = 0x42555357; // "WSUB"
+    explicit Object(ObjectType type) noexcept : type(type) {}
+    Object(Object const &) = delete;
+    Object &operator=(Object const &) = delete;
+    virtual ~Object() { magic = 0xDEADDEAD; }
+
+    void retain() noexcept { refs.fetch_add(1, std::memory_order_relaxed); }
+    void release() noexcept
+    {
+        if (refs.fetch_sub(1, std::memory_order_acq_rel) == 1) delete this;
+    }
+
+    uint32_t magic = live_magic;
+    ObjectType type;
+    std::atomic<int32_t> refs{1};
+};
+
+const char *object_type_name(ObjectType type) noexcept;
+
+/// Checks a handle and casts it, recording an error when it is not a live
+/// object of type T.
+template <typename T> T *from_handle(const void *handle, const char *function) noexcept
+{
+    auto object = static_cast<Object *>(const_cast<void *>(handle));
+    if (!object)
+    {
+        set_error(E_INVALIDARG, "%s: the %s handle is NULL", function, object_type_name(T::object_type));
+        return nullptr;
+    }
+    if (object->magic != Object::live_magic || object->type != T::object_type)
+    {
+        set_error(E_INVALIDARG, "%s: the handle is not a live %s", function, object_type_name(T::object_type));
+        return nullptr;
+    }
+    return static_cast<T *>(object);
+}
+
+template <typename H, typename T> H to_handle(T *object) noexcept
+{
+    return reinterpret_cast<H>(static_cast<Object *>(object));
+}
+
+/// A counted reference held inside the bridge.
+template <typename T> struct Ref
+{
+    T *p = nullptr;
+    Ref() = default;
+    explicit Ref(T *object) : p(object) { if (p) p->retain(); }
+    Ref(Ref const &other) : p(other.p) { if (p) p->retain(); }
+    Ref(Ref &&other) noexcept : p(other.p) { other.p = nullptr; }
+    Ref &operator=(Ref other) noexcept { std::swap(p, other.p); return *this; }
+    ~Ref() { if (p) p->release(); }
+    T *operator->() const { return p; }
+    T *get() const { return p; }
+    explicit operator bool() const { return p != nullptr; }
+};
+
+// MARK: Application
+
+struct Window;
+struct Element;
+
+struct App
+{
+    WSUApplicationCallbacks callbacks{};
+    WSUTheme theme = WSUThemeSystem;
+    std::wstring display_name;
+    bool keeps_running_without_windows = false;
+    mud::DispatcherQueue queue{nullptr};
+    bool launched = false;
+    bool terminating = false;
+    /// Open windows, in creation order. Each holds a reference.
+    std::vector<Window *> windows;
+};
+App &app();
+
+/// Runs `function` on the UI thread soon. Any thread.
+void post_to_ui(std::function<void()> function);
+/// Seconds on a monotonic clock.
+double monotonic_seconds() noexcept;
+uint32_t modifiers_now() noexcept;
+mux::ElementTheme element_theme(WSUTheme theme) noexcept;
+/// Called by a window once it has closed.
+void application_window_closed(Window *window);
+void application_terminate(bool force);
+/// Whether the system is in dark mode right now.
+bool system_is_dark();
+
+// MARK: Windows
+
+struct Window : Object
+{
+    static constexpr ObjectType object_type = ObjectType::Window;
+    Window() : Object(ObjectType::Window) {}
+    ~Window() override;
+
+    mux::Window xaml{nullptr};
+    muw::AppWindow app_window{nullptr};
+    HWND hwnd = nullptr;
+    /// The content element; the window holds a reference.
+    Element *root = nullptr;
+    WSUWindowCallbacks callbacks{};
+    uint32_t style = 0;
+    std::wstring title;
+    bool document_edited = false;
+    /// Closing by the bridge's own request, which skips `should_close`.
+    bool closing = false;
+    bool closed = false;
+    bool active = false;
+    bool minimized = false;
+    bool visible = true;
+    WSUSize min_content{};
+    Window *owner = nullptr;
+    std::vector<Window *> owned;
+    bool (*key_preview)(void *, const WSUKeyEvent *, bool) = nullptr;
+    void *key_preview_context = nullptr;
+    WSUTheme theme = WSUThemeSystem;
+    double last_scale = 0;
+};
+
+/// Window scale in pixels per point, from its monitor's DPI.
+double window_scale(Window const *window) noexcept;
+/// Closes without consulting `should_close`.
+void window_close(Window *window);
+/// Applies the app theme to every open window.
+void windows_apply_theme(WSUTheme theme);
+
+// MARK: Paths
+
+struct PathCommand
+{
+    enum Op : uint8_t { Move, Line, Quad, Cubic, Close } op;
+    WSUPoint p[3];
+};
+
+struct Path : Object
+{
+    static constexpr ObjectType object_type = ObjectType::Path;
+    Path() : Object(ObjectType::Path) {}
+
+    std::vector<PathCommand> commands;
+    WSUPoint current{};
+    WSUPoint figure_start{};
+    bool has_current = false;
+    /// What the whole path is, when it is a single simple primitive. Lets a
+    /// clip use the cheapest exact geometry.
+    enum class Simple : uint8_t { Empty, Rect, RoundedRect, Other } simple = Simple::Empty;
+    WSURect simple_rect{};
+    WSUSize simple_radii{};
+};
+
+muxm::Geometry make_xaml_geometry(Path const &path, bool even_odd);
+winrt::com_ptr<ID2D1Geometry> make_d2d_geometry(Path const &path, bool even_odd);
+WSURect path_bounds(Path const &path);
+ID2D1Factory1 *d2d_factory();
+IDWriteFactory *dwrite_factory();
+IWICImagingFactory *wic_factory();
+
+// MARK: Fonts and text
+
+struct Font : Object
+{
+    static constexpr ObjectType object_type = ObjectType::Font;
+    Font() : Object(ObjectType::Font) {}
+
+    WSUFontDescription description{};
+    /// The family actually used, after resolving NULL and designs.
+    std::wstring family;
+    std::wstring requested_family;
+    muxm::FontFamily xaml_family{nullptr};
+};
+
+struct TextRunSpec
+{
+    std::wstring text;
+    Ref<Font> font;
+    WSUColor color{};
+    bool underline = false;
+    bool strikethrough = false;
+    double tracking = 0;
+};
+
+struct TextSpec
+{
+    std::vector<TextRunSpec> runs;
+    WSUTextLayoutOptions options{};
+    bool empty() const { return runs.empty(); }
+};
+
+/// Builds a text spec from the interface's arguments, validating runs.
+TextSpec make_text_spec(const char *text, const WSUTextRun *runs, int32_t run_count,
+                        const WSUTextLayoutOptions *options);
+/// A fresh text block with the bridge's fixed text settings.
+muxc::TextBlock make_text_block();
+/// Configures `block` to show `spec` laid out for `available`, applying
+/// truncation and shrinking exactly as measurement does. Returns the size the
+/// text occupies.
+WSUSize layout_text_block(muxc::TextBlock const &block, TextSpec const &spec, WSUSize available);
+
+// MARK: Images
+
+struct Image : Object
+{
+    static constexpr ObjectType object_type = ObjectType::Image;
+    Image() : Object(ObjectType::Image) {}
+
+    int32_t width = 0, height = 0;
+    double scale = 1;
+    /// BGRA8, premultiplied, rows packed.
+    std::vector<uint8_t> pixels;
+    /// Symbols are templates: shown tinted.
+    bool is_template = false;
+    muxm::Imaging::WriteableBitmap bitmap{nullptr};
+};
+
+muxm::ImageSource image_source(Image &image, WSUColor tint, bool nearest, int32_t target_width,
+                               int32_t target_height);
+
+// MARK: Elements
+
+struct PaintSpec
+{
+    WSUPaintKind kind = WSUPaintNone;
+    WSUColor color{};
+    std::vector<WSUGradientStop> stops;
+    WSUPoint start{}, end{};
+    double start_radius = 0, end_radius = 0;
+    int32_t material_thickness = 0;
+};
+PaintSpec make_paint_spec(const WSUPaint *paint);
+
+/// A COM interface the bridge's own XAML objects answer, so that an event's
+/// source can be traced back to its element.
+struct __declspec(uuid("8f2d6b1e-4c3a-4f57-9a1e-2b7c5d9e0f31")) IElementHost : ::IUnknown
+{
+    virtual Element *__stdcall bridge_element() noexcept = 0;
+};
+
+/// The XAML object behind every element: a canvas, so that children sit
+/// exactly where their frames put them, with its own automation peer.
+struct HostPanel : muxc::CanvasT<HostPanel, IElementHost>
+{
+    HostPanel() = default;
+    Element *element = nullptr;
+    Element *__stdcall bridge_element() noexcept override { return element; }
+    muxap::AutomationPeer OnCreateAutomationPeer();
+    void set_cursor(WSUCursor cursor);
+};
+
+struct InputHandlers;
+
+struct Element : Object
+{
+    static constexpr ObjectType object_type = ObjectType::Element;
+    explicit Element(WSUElementKind kind);
+    ~Element() override;
+
+    WSUElementKind kind;
+    winrt::com_ptr<HostPanel> impl;
+    muxc::Canvas host{nullptr};
+    /// The drawing object of a text, shape or image element; the host's
+    /// first child.
+    mux::FrameworkElement content{nullptr};
+    /// A drop shadow: a sibling just below the host in the parent's
+    /// children, following the element's frame, transform, opacity and
+    /// visibility.
+    muxc::Canvas shadow_layer{nullptr};
+
+    Element *parent = nullptr;
+    /// Children, each holding a reference.
+    std::vector<Element *> children;
+    /// Set for a window's root element.
+    Window *window = nullptr;
+    /// Renders in progress that put this detached element in the hidden
+    /// render window.
+    int32_t render_hosted = 0;
+    bool has_focus = false;
+
+    WSURect frame{};
+    WSUTransform transform{1, 0, 0, 1, 0, 0};
+    bool has_transform = false;
+    double opacity = 1;
+    bool hidden = false;
+    WSUColor background{};
+    bool hit_testable = true;
+    bool enabled = true;
+    bool focusable = false;
+    bool tracks_pointer = false;
+    WSUCursor cursor = WSUCursorArrow;
+    Ref<Path> clip;
+
+    // Input.
+    bool has_input = false;
+    WSUInputCallbacks input{};
+    std::unique_ptr<InputHandlers> handlers;
+    bool pointer_inside = false;
+
+    // Accessibility.
+    struct Accessibility
+    {
+        bool set = false;
+        WSUAccessibilityRole role = WSUAccessibilityRoleNone;
+        std::wstring label, value, hint, identifier;
+        bool hidden = false;
+        bool has_action = false;
+    } accessibility;
+
+    // Text.
+    TextSpec text;
+    bool selectable = false;
+
+    // Shape.
+    Ref<Path> shape_path;
+    PaintSpec fill, stroke;
+    bool even_odd = false;
+    WSUStrokeStyle stroke_style{};
+    std::vector<double> dashes;
+
+    // Image.
+    Ref<Image> image;
+    WSUImageInterpolation interpolation = WSUImageInterpolationDefault;
+    WSUColor tint{};
+
+    // Shadow.
+    bool has_shadow = false;
+    WSUShadow shadow{};
+
+};
+
+/// Puts the shadow layer into the parent, just below the element.
+void shadow_layer_attach(Element *element);
+void shadow_layer_detach(Element *element);
+/// Copies the element's frame origin, transform, opacity and visibility.
+void shadow_layer_sync(Element *element);
+
+/// The element an XAML object belongs to, walking up the visual tree.
+Element *element_for_xaml(mux::DependencyObject object) noexcept;
+/// The window showing the element, or nullptr.
+Window *element_window(Element const *element) noexcept;
+/// Makes a root element for a window.
+Element *make_root_element();
+/// Detaches every child and drops callbacks, for a closed window's tree.
+void element_tear_down(Element *element);
+/// Re-lays out kind-specific content after the frame changed.
+void element_content_frame_changed(Element *element);
+/// Ensures the host takes pointer input over its frame when it must.
+void element_update_hit_testing(Element *element);
+void text_element_update(Element *element);
+void shape_element_update(Element *element);
+void image_element_update(Element *element);
+void element_update_shadow(Element *element);
+/// Delivers a key event to a window's preview hook; true when consumed.
+bool window_preview_key(Window *window, const WSUKeyEvent *event, bool is_down);
+void fill_key_event(WSUKeyEvent &event, uint32_t virtual_key, uint32_t scan_code, bool is_repeat,
+                    std::string &characters, std::string &unmodified);
+
+/// A brush for `paint` over a frame of size `bounds`. XAML maps a shape's
+/// absolute brush coordinates from its geometry's top-left corner, `origin`.
+muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds, WSUPoint origin = {});
+winrt::Windows::UI::Color to_color(WSUColor color) noexcept;
+
+} // namespace wsu
