@@ -3,8 +3,9 @@ import WSUPlatform
 
 // Menus. One builder turns a view tree into the platform's menu items and a
 // table of the items' actions by tag; `Menu` and `contextMenu` show what it
-// builds, and the scene layer is to build the menu bar with it as well, so
-// it knows nothing of where its menu is shown.
+// builds, and the scene layer builds each window's menu bar with it as well
+// (Scenes/CommandsRuntime.swift), so it knows nothing of where its menu is
+// shown.
 //
 // A menu's content is built as nodes, like any other view, under the
 // menu-content flag (`EnvironmentValues._isMenuContent`), so that `ForEach`,
@@ -60,7 +61,12 @@ extension Label: _MenuLabelMarker {}
 @MainActor
 internal final class _MenuActions {
     private var actions: [UInt64: @MainActor () -> Void] = [:]
-    private var lastTag: UInt64 = 0
+    private var lastTag: UInt64
+
+    /// Actions whose tags are given from `firstTag` on.
+    init(firstTag: UInt64 = 1) {
+        lastTag = firstTag - 1
+    }
 
     func nextTag() -> UInt64 {
         lastTag += 1
@@ -94,9 +100,19 @@ internal struct _MenuBuilder {
     /// Replaces `menu`'s items with those built from the views at and under
     /// `node`, and makes choosing one run its action.
     static func fill(_ menu: any PlatformMenu, from node: _ViewNode, platform: any PlatformServices) {
-        let actions = _MenuActions()
+        fill(menu, platform: platform, firstTag: 1) { $0.add(node) }
+    }
+
+    /// Replaces `menu`'s items with those `build` adds, tagged in order from
+    /// `firstTag`, and makes choosing one run its action. A menu of the menu
+    /// bar is built this way: from several content nodes and items of the
+    /// runtime's own, with a range of tags of its own, so that no two items
+    /// of one bar share a tag.
+    static func fill(_ menu: any PlatformMenu, platform: any PlatformServices, firstTag: UInt64,
+                     build: (inout _MenuBuilder) -> Void) {
+        let actions = _MenuActions(firstTag: firstTag)
         var builder = _MenuBuilder(platform: platform, actions: actions)
-        builder.add(node)
+        build(&builder)
         menu.items = builder.items
         menu.chosen = { tag in actions.perform(tag) }
     }

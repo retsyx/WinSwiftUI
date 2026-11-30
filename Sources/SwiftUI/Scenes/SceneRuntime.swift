@@ -367,6 +367,9 @@ internal final class _SceneWindow {
     private weak var runtime: _AppRuntime?
     private let scene: _WindowSceneDescription
     private var closeObserver: (any NSObjectProtocol)?
+    /// The window's menu bar and the commands it is built from; nil once
+    /// the window has closed. See CommandsRuntime.swift.
+    private(set) var commands: _WindowCommands?
 
     init(runtime: _AppRuntime, scene: _WindowSceneDescription, sceneIndex: Int, value: (any Hashable)?) {
         self.runtime = runtime
@@ -397,16 +400,32 @@ internal final class _SceneWindow {
         environment._windowValue = valueBox
         hosting._core.baseEnvironment = environment
         hosting._core.host.didUpdate = { [weak self] in self?.contentDidUpdate() }
+        // The commands read the content's focused values.
+        hosting._core.host.dataFlow.focusedValuesDidChange = { [weak self] in
+            self?.commands?.contentFocusedValuesDidChange()
+        }
 
         window.setContentSize(initialSize())
         window.contentView = hosting
         window.center()
+
+        // The window's own menu bar, from its scene's commands, with the
+        // window's environment.
+        let context = _MenuBarContext(window: window, runtime: runtime, sceneIndex: sceneIndex, sceneKind: scene.kind,
+                                      hasSettings: runtime.scenes.contains { $0.kind == .settings })
+        commands = _WindowCommands(commands: scene.commands, environment: environment, content: hosting._core.host,
+                                   context: context)
+        window._menuBar = commands?.bar
 
         closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: nil
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                // The commands' host goes with the window.
+                self.commands?.close()
+                self.commands = nil
+                self.window._menuBar = nil
                 self.runtime?.windowDidClose(self)
             }
         }
