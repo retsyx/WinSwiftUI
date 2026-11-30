@@ -16,12 +16,23 @@ public enum Platform {
     /// that implements the bridge-backed platform sets this.
     public static var makeDefault: (@MainActor () -> any PlatformServices)?
 
+    /// The name of the environment variable that chooses the platform for a
+    /// process that installs none. Its one value is "headless": the platform
+    /// that shows nothing. An app's own test suite, which this project does
+    /// not edit and so cannot make install a platform, is run that way.
+    public static let environmentVariable = "WSU_PLATFORM"
+
     public static var current: any PlatformServices {
         if let installed { return installed }
-        guard let makeDefault else {
-            fatalError("WinSwiftUI: no platform is installed. Tests install a headless platform; apps link the bridge.")
+        let platform: any PlatformServices
+        if ProcessInfo.processInfo.environment[environmentVariable] == "headless" {
+            platform = HeadlessPlatform()
+        } else if let makeDefault {
+            platform = makeDefault()
+        } else {
+            fatalError("WinSwiftUI: no platform is installed. Tests install a headless platform, or run with "
+                + "\(environmentVariable)=headless; apps link the bridge.")
         }
-        let platform = makeDefault()
         installed = platform
         return platform
     }

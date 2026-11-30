@@ -222,6 +222,9 @@ function Start-Test($worker, [string]$name, [int]$number) {
         Path = $childPath; TEMP = (Join-Path $box 't'); TMP = (Join-Path $box 't'); TMPDIR = (Join-Path $box 't')
         USERPROFILE = $box; HOME = $box; CFFIXED_USER_HOME = $box; LAD_ROOT = $ladRoot
         APPDATA = (Join-Path $box 'AppData\Roaming'); LOCALAPPDATA = (Join-Path $box 'AppData\Local')
+        # The tests show windows and ask for screens; they get the platform
+        # that shows nothing (see Platform.current in Sources/WSUPlatform).
+        WSU_PLATFORM = 'headless'
     }
     foreach ($key in $environment.Keys) { $psi.EnvironmentVariables[$key] = $environment[$key] }
     $job = [WSU.Native]::CreateJobObjectW([IntPtr]::Zero, $null)
