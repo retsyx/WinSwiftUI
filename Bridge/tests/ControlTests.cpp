@@ -313,6 +313,11 @@ Task scenario_controls()
     auto s1 = standard.at(6, 16), s2 = accent.at(6, 16);
     check(std::abs(s1.r - s2.r) + std::abs(s1.g - s2.g) + std::abs(s1.b - s2.b) > 60 && s2.b > s2.r,
           "a prominent button is drawn in the accent colour (%s, then %s)", describe(s1).c_str(), describe(s2).c_str());
+    wsu_control_set_prominence(button, WSUControlProminenceBorderless);
+    co_await Delay{250};
+    auto borderless = co_await Render{button, 100};
+    check(borderless.at(6, 16).a < 30, "a borderless button has no background until hovered (%s)",
+          describe(borderless.at(6, 16)).c_str());
     wsu_control_set_prominence(button, WSUControlProminenceStandard);
 
     // The wrong kind of element is refused.
