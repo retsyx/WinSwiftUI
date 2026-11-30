@@ -7,15 +7,16 @@
 // duplicate cannot make its code ambiguous; code in another shim module that
 // names one would be, which is why they have to go at integration.
 //
-// AT INTEGRATION
+// AT INTEGRATION: delete this file. Package 1.5A's worktree declares all of it
+// in FoundationCompat (KeyValueObserving.swift and UndoManager.swift, seen
+// there while this package was in progress), under the same names:
 //
-// 1. Key-value observing (everything under the first mark below). Package 1.5A
-//    declares the same names in FoundationCompat/KeyValueObserving.swift, with
-//    `observe`, `willChangeValue(for:)` and `didChangeValue(for:)` on every
-//    `NSObject`. Delete that part of this file and change nothing else:
-//    `NSWindow` already announces `isVisible` with `willChangeValue(for:)` and
-//    `didChangeValue(for:)`, and those calls will then reach the real ones.
-// 2. `UndoManager`. Nobody declares it yet. Move it to FoundationCompat.
+// 1. Key-value observing. Its `observe`, `willChangeValue(for:)` and
+//    `didChangeValue(for:)` are on every `NSObject`. Nothing else in AppKit
+//    has to change: `NSWindow` already announces `isVisible` with
+//    `willChangeValue(for:)` and `didChangeValue(for:)`, and once the
+//    stand-ins are gone those calls reach the real ones.
+// 2. `UndoManager`.
 
 import ShimSupport
 
@@ -71,7 +72,7 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     public func didChangeValue<Value>(for keyPath: KeyPath<Self, Value>) {}
 }
 
-// MARK: UndoManager (move to FoundationCompat)
+// MARK: UndoManager (1.5A has the real one)
 
 /// Records and replays undo and redo operations.
 open class UndoManager: NSObject {
