@@ -1916,6 +1916,7 @@ Task scenario_application();
 Task scenario_canvas();
 Task scenario_canvas_agreement();
 Task scenario_canvas_text();
+Task scenario_canvas_snapshot();
 Task scenario_swap_chain();
 Task scenario_threads();
 Task scenario_pointer();
@@ -1941,6 +1942,7 @@ const Scenario scenarios[] = {
     {"canvas", scenario_canvas},
     {"canvas-agreement", scenario_canvas_agreement},
     {"canvas-text", scenario_canvas_text},
+    {"canvas-snapshot", scenario_canvas_snapshot},
     {"swap-chain", scenario_swap_chain},
     {"handles", scenario_handles},
     {"threads", scenario_threads},

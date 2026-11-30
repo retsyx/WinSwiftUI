@@ -508,12 +508,487 @@ Task scenario_canvas_agreement()
 
 Task scenario_canvas_text()
 {
-    co_return;
+    // A text element on the left, and on the right a canvas drawing the same
+    // text in the same rectangle; their ink must match.
+    WSUElement board = container({0, 0, 440, 160}, white);
+    stage_add(board);
+    WSUElement canvas = make_canvas({220, 0, 220, 160});
+    wsu_element_insert_child(board, canvas, -1);
+    WSUElement label = wsu_element_create(WSUElementText);
+    wsu_element_insert_child(board, label, -1);
+
+    WSUFontDescription description{};
+    description.size = 15;
+    description.weight = 400;
+    WSUFont font = wsu_font_create(&description);
+    description.size = 26;
+    description.weight = 700;
+    WSUFont large = wsu_font_create(&description);
+    description.size = 13;
+    description.weight = 400;
+    description.italic = true;
+    description.family = "Cambria";
+    WSUFont serif = wsu_font_create(&description);
+    if (!serif)
+    {
+        description.family = nullptr;
+        description.design = WSUFontDesignSerif;
+        serif = wsu_font_create(&description);
+    }
+    auto run_for = [](const char *text, WSUFont f, WSUColor color = black) {
+        WSUTextRun run{};
+        run.length = std::strlen(text);
+        run.font = f;
+        run.color = color;
+        return run;
+    };
+    WSUTextLayoutOptions plain{};
+    plain.minimum_scale_factor = 1;
+    const WSUSize unlimited{INFINITY, INFINITY};
+    const char *hello = "Hello, world";
+    const char *paragraph = "The quick brown fox jumps over the lazy dog and keeps on running far away";
+
+    struct Case
+    {
+        const char *name;
+        const char *text;
+        std::vector<WSUTextRun> runs;
+        WSUTextLayoutOptions options;
+        /// The frame: a measured size when the width or height is zero.
+        WSURect frame;
+        WSUSize proposed;
+    };
+    WSUTextLayoutOptions two_lines = plain;
+    two_lines.line_limit = 2;
+    WSUTextLayoutOptions centred = plain;
+    centred.alignment = WSUTextAlignmentCenter;
+    WSUTextLayoutOptions trailing = plain;
+    trailing.alignment = WSUTextAlignmentTrailing;
+    WSUTextLayoutOptions spaced = plain;
+    spaced.line_spacing = 10;
+    spaced.line_limit = 3;
+    WSUTextLayoutOptions head = plain;
+    head.line_limit = 1;
+    head.truncation = WSUTruncationHead;
+    WSUTextLayoutOptions middle = head;
+    middle.truncation = WSUTruncationMiddle;
+    WSUTextLayoutOptions shrink = plain;
+    shrink.line_limit = 1;
+    shrink.minimum_scale_factor = 0.5;
+    WSUTextRun decorated = run_for(hello, font, {0.1f, 0.2f, 0.7f, 1});
+    decorated.underline = true;
+    decorated.tracking = 2;
+    WSUTextRun struck = run_for("struck through", font);
+    struck.strikethrough = true;
+    const std::vector<Case> cases = {
+        {"one line", hello, {run_for(hello, font)}, plain, {10, 10, 0, 0}, unlimited},
+        {"a wrapped paragraph", paragraph, {run_for(paragraph, font)}, plain, {10, 10, 0, 0}, {150, INFINITY}},
+        {"two lines with an ellipsis", paragraph, {run_for(paragraph, font)}, two_lines, {10, 10, 0, 0}, {150, INFINITY}},
+        {"a height that fits two lines", paragraph, {run_for(paragraph, font)}, plain, {10, 10, 150, 45}, {}},
+        {"centred", hello, {run_for(hello, font)}, centred, {10, 10, 190, 30}, {}},
+        {"trailing", hello, {run_for(hello, font)}, trailing, {10, 10, 190, 30}, {}},
+        {"line spacing", paragraph, {run_for(paragraph, font)}, spaced, {10, 10, 0, 0}, {150, INFINITY}},
+        {"head truncation", paragraph, {run_for(paragraph, font)}, head, {10, 10, 160, 0}, {160, INFINITY}},
+        {"middle truncation", paragraph, {run_for(paragraph, font)}, middle, {10, 10, 160, 0}, {160, INFINITY}},
+        {"shrinking to fit", hello, {run_for(hello, font)}, shrink, {10, 10, 60, 0}, {60, INFINITY}},
+        {"runs in several fonts", "small LARGE serif", {run_for("small ", font), run_for("LARGE ", large), run_for("serif", serif)},
+         plain, {10, 10, 0, 0}, unlimited},
+        {"underline and tracking", hello, {decorated}, plain, {10, 10, 0, 0}, unlimited},
+        {"strikethrough", "struck through", {struck}, plain, {10, 10, 0, 0}, unlimited},
+        {"no runs: the system font in the theme's colour", hello, {}, plain, {10, 10, 0, 0}, unlimited},
+    };
+    for (auto const &c : cases)
+    {
+        const WSUTextRun *runs = c.runs.empty() ? nullptr : c.runs.data();
+        const int32_t count = static_cast<int32_t>(c.runs.size());
+        WSURect frame = c.frame;
+        if (frame.width == 0 || frame.height == 0)
+        {
+            const WSUSize measured = wsu_text_measure(c.text, runs, count, &c.options, c.proposed);
+            if (frame.width == 0) frame.width = measured.width;
+            if (frame.height == 0) frame.height = measured.height;
+        }
+        wsu_text_set(label, c.text, runs, count, &c.options);
+        wsu_element_set_frame(label, frame);
+        wsu_canvas_begin(canvas, {220, 160});
+        wsu_canvas_draw_text(canvas, c.text, runs, count, &c.options, frame);
+        wsu_canvas_end(canvas);
+        Pixels p = co_await Render{board, 440};
+        const Ink element_ink = ink_in(p, {0, 0, 220, 160}), canvas_ink = ink_in(p, {220, 0, 220, 160});
+        const double slack = 1.01 / p.scale;
+        const bool same_box = std::abs(element_ink.x0 - canvas_ink.x0) <= slack && std::abs(element_ink.x1 - canvas_ink.x1) <= slack &&
+                              std::abs(element_ink.y0 - canvas_ink.y0) <= slack && std::abs(element_ink.y1 - canvas_ink.y1) <= slack;
+        const bool same_amount = element_ink.count > 0 && std::abs(element_ink.darkness - canvas_ink.darkness) <= 0.12 * element_ink.darkness;
+        check(same_box && same_amount, "%s: the canvas draws the text element's ink (%s vs %s, darkness %.0f vs %.0f)", c.name,
+              describe(element_ink).c_str(), describe(canvas_ink).c_str(), element_ink.darkness, canvas_ink.darkness);
+    }
+
+    // Opacity and transforms apply to text too.
+    WSUTextRun r = run_for(hello, font);
+    const WSUSize size = wsu_text_measure(hello, &r, 1, &plain, unlimited);
+    wsu_element_set_hidden(label, true);
+    wsu_canvas_begin(canvas, {220, 160});
+    wsu_canvas_save(canvas);
+    wsu_canvas_concat_transform(canvas, {1, 0, 0, 1, 0, 100});
+    wsu_canvas_concat_transform(canvas, {2, 0, 0, 2, 0, 0});
+    wsu_canvas_draw_text(canvas, hello, &r, 1, &plain, {5, 0, size.width, size.height});
+    wsu_canvas_restore(canvas);
+    wsu_canvas_set_opacity(canvas, 0.3);
+    wsu_canvas_draw_text(canvas, hello, &r, 1, &plain, {10, 10, size.width, size.height});
+    wsu_canvas_end(canvas);
+    Pixels p = co_await Render{board, 440};
+    const Ink big = ink_in(p, {220, 90, 220, 70}), faint = ink_in(p, {220, 0, 220, 60});
+    check(big.count > 0 && big.x0 > 9 && std::abs((big.x1 - big.x0) - 2 * (faint.x1 - faint.x0)) < 3,
+          "a scale draws the text twice as large: %s vs %s", describe(big).c_str(), describe(faint).c_str());
+    int darkest = 255;
+    for (int y = static_cast<int>(10 * p.scale); y < static_cast<int>(40 * p.scale); ++y)
+        for (int x = static_cast<int>(230 * p.scale); x < static_cast<int>(330 * p.scale); ++x)
+            darkest = std::min(darkest, p.at_pixel(x, y).r);
+    check(darkest > 150 && darkest < 240, "text at opacity 0.3 is faint (darkest %d)", darkest);
+
+    wsu_release(font);
+    wsu_release(large);
+    wsu_release(serif);
+    wsu_release(label);
+    wsu_release(canvas);
+    stage_clear(board);
 }
+
+// MARK: Snapshots
+
+Task scenario_canvas_snapshot()
+{
+    WSUElement canvas = make_canvas({0, 0, 40, 30});
+    wsu_canvas_begin(canvas, {40, 30});
+    fill_rect(canvas, {0, 0, 20, 30}, red);
+    fill_rect(canvas, {20, 0, 20, 15}, {0, 0, 1, 0.5f});
+    wsu_canvas_end(canvas);
+
+    // In no window, at two scales.
+    WSUImage at2 = wsu_canvas_snapshot(canvas, 2);
+    WSUSize size = at2 ? wsu_image_size(at2) : WSUSize{};
+    check(at2 && size.width == 40 && size.height == 30, "a snapshot of a canvas in no window has the canvas's size (%.1f x %.1f)",
+          size.width, size.height);
+    ImagePixels pixels = read_image(at2);
+    check(pixels.width == 80 && pixels.height == 60, "at scale 2 it has twice the pixels (%d x %d)", pixels.width, pixels.height);
+    check(close_to(pixels.at(10, 10), 255, 0, 0) && close_to(pixels.at(70, 10), 0, 0, 128, 128, 2) && pixels.at(70, 50).a == 0,
+          "its pixels are the drawing, premultiplied, transparent where nothing was drawn: %s %s %s",
+          describe(pixels.at(10, 10)).c_str(), describe(pixels.at(70, 10)).c_str(), describe(pixels.at(70, 50)).c_str());
+    WSUImage at1 = wsu_canvas_snapshot(canvas, 1.5);
+    ImagePixels small = read_image(at1);
+    check(small.width == 60 && small.height == 45 && close_to(small.at(5, 5), 255, 0, 0),
+          "at scale 1.5: %d x %d, %s", small.width, small.height, describe(small.at(5, 5)).c_str());
+
+    // The same pixels as the canvas shows.
+    WSUElement board = container({0, 0, 40, 30}, {0, 0, 0, 0});
+    stage_add(board);
+    wsu_element_insert_child(board, canvas, -1);
+    Pixels p = co_await Render{canvas, 40};
+    WSUImage same = wsu_canvas_snapshot(canvas, p.scale);
+    ImagePixels shot = read_image(same);
+    int worst = 0;
+    for (int y = 0; y < std::min(p.height, shot.height); ++y)
+        for (int x = 0; x < std::min(p.width, shot.width); ++x)
+        {
+            auto a = p.at_pixel(x, y), b = shot.at(x, y);
+            worst = std::max({worst, std::abs(a.r - b.r), std::abs(a.g - b.g), std::abs(a.b - b.b), std::abs(a.a - b.a)});
+        }
+    check(shot.width == p.width && shot.height == p.height && worst <= 2,
+          "a snapshot at the window's scale is the rendered canvas (%dx%d vs %dx%d, worst difference %d)", shot.width,
+          shot.height, p.width, p.height, worst);
+
+    // A snapshot is an image like any other: shown, encoded, not a template.
+    WSUElement view = wsu_element_create(WSUElementImage);
+    wsu_element_set_frame(view, {0, 0, 40, 30});
+    wsu_image_set(view, at2, WSUImageInterpolationDefault, green);
+    wsu_element_set_hidden(canvas, true);
+    wsu_element_insert_child(board, view, -1);
+    p = co_await Render{board, 40};
+    check(close_to(p.at(5, 5), 255, 0, 0), "a snapshot shown in an image element is not a template: %s", describe(p.at(5, 5)).c_str());
+    std::vector<uint8_t> png;
+    const WSUStatus status = wsu_image_encode(
+        at2, "public.png", 1,
+        [](void *context, const uint8_t *bytes, size_t length) {
+            static_cast<std::vector<uint8_t> *>(context)->assign(bytes, bytes + length);
+        },
+        &png);
+    check(status == 0 && png.size() > 8, "a snapshot encodes as PNG (%zu bytes)", png.size());
+
+    // Errors: no list drawn yet, a bad scale.
+    WSUElement empty = make_canvas({0, 0, 10, 10});
+    WSUImage none = wsu_canvas_snapshot(empty, 1);
+    check(none == nullptr && std::strstr(wsu_last_error_message(), "no area") != nullptr,
+          "a canvas never drawn has nothing to snapshot: %s", wsu_last_error_message());
+    WSUImage bad = wsu_canvas_snapshot(canvas, 0);
+    check(bad == nullptr && std::strstr(wsu_last_error_message(), "scale") != nullptr, "the scale must be positive: %s",
+          wsu_last_error_message());
+
+    wsu_release(empty);
+    wsu_release(view);
+    wsu_release(at2);
+    wsu_release(at1);
+    wsu_release(same);
+    wsu_release(canvas);
+    stage_clear(board);
+}
+
+// MARK: Swap chains
+
+namespace {
+
+template <typename T> struct Com
+{
+    T *p = nullptr;
+    Com() = default;
+    Com(Com const &) = delete;
+    Com &operator=(Com const &) = delete;
+    ~Com() { reset(); }
+    void reset()
+    {
+        if (p) p->Release();
+        p = nullptr;
+    }
+    T **put()
+    {
+        reset();
+        return &p;
+    }
+    T *operator->() const { return p; }
+    explicit operator bool() const { return p != nullptr; }
+};
+
+/// The reference count of a COM object, read by taking and giving back one.
+ULONG references(IUnknown *object)
+{
+    object->AddRef();
+    return object->Release();
+}
+
+/// What the test makes for itself, as the Metal shim does: a WARP device and
+/// a small swap chain for composition on it. d3d11.dll and dxgi.dll are
+/// loaded by name, so the test program needs no import libraries for them.
+struct Owner
+{
+    Com<ID3D11Device> device;
+    Com<ID3D11DeviceContext> context;
+    Com<IDXGIFactory2> factory;
+
+    bool make()
+    {
+        using CreateDevice = HRESULT(WINAPI *)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT,
+                                               UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
+        using CreateFactory = HRESULT(WINAPI *)(UINT, REFIID, void **);
+        auto create_device = reinterpret_cast<CreateDevice>(GetProcAddress(LoadLibraryW(L"d3d11.dll"), "D3D11CreateDevice"));
+        auto create_factory = reinterpret_cast<CreateFactory>(GetProcAddress(LoadLibraryW(L"dxgi.dll"), "CreateDXGIFactory2"));
+        if (!create_device || !create_factory) return false;
+        if (FAILED(create_device(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                                 D3D11_SDK_VERSION, device.put(), nullptr, context.put())))
+            return false;
+        return SUCCEEDED(create_factory(0, __uuidof(IDXGIFactory2), reinterpret_cast<void **>(factory.put())));
+    }
+
+    IDXGISwapChain1 *swap_chain(UINT width, UINT height)
+    {
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = width;
+        desc.Height = height;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = 2;
+        desc.Scaling = DXGI_SCALING_STRETCH;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        IDXGISwapChain1 *chain = nullptr;
+        if (FAILED(factory->CreateSwapChainForComposition(device.p, &desc, nullptr, &chain))) return nullptr;
+        return chain;
+    }
+};
+
+/// Clears the swap chain's back buffer to a colour and presents it: what the
+/// owner does on its own thread.
+bool present(ID3D11Device *device, ID3D11DeviceContext *context, IDXGISwapChain1 *chain, float r, float g, float b)
+{
+    Com<ID3D11Texture2D> buffer;
+    if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(buffer.put())))) return false;
+    Com<ID3D11RenderTargetView> view;
+    if (FAILED(device->CreateRenderTargetView(buffer.p, nullptr, view.put()))) return false;
+    const float colour[4] = {r, g, b, 1};
+    context->ClearRenderTargetView(view.p, colour);
+    view.reset();
+    buffer.reset();
+    context->Flush();
+    return SUCCEEDED(chain->Present(1, 0));
+}
+
+using SwapChainFit = bool (*)(WSUElement, WSUSize *, WSUSize *);
+
+SwapChainFit swap_chain_fit()
+{
+    static auto function =
+        reinterpret_cast<SwapChainFit>(GetProcAddress(GetModuleHandleW(L"WSUBridge.dll"), "wsu_testing_swap_chain_fit"));
+    return function;
+}
+
+bool near(WSUSize a, double width, double height)
+{
+    return std::abs(a.width - width) < 1e-6 && std::abs(a.height - height) < 1e-6;
+}
+
+} // namespace
 
 Task scenario_swap_chain()
 {
-    co_return;
+    Owner owner;
+    if (!check(owner.make(), "the test makes a WARP device and a DXGI factory")) co_return;
+    IDXGISwapChain1 *chain = owner.swap_chain(64, 48);
+    if (!check(chain != nullptr, "and a 64 x 48 swap chain for composition")) co_return;
+    if (!check(swap_chain_fit() != nullptr, "the bridge exports its test probe")) co_return;
+    const ULONG baseline = references(chain);
+
+    // A small window, shown without being activated, with a swap-chain
+    // element in it.
+    WSUWindow window = wsu_window_create(WSUWindowStyleTitled | WSUWindowStyleClosable, nullptr);
+    wsu_window_set_title(window, "WSU bridge tests: swap chain");
+    wsu_window_set_content_size(window, {200, 140});
+    WSUElement element = wsu_element_create(WSUElementSwapChain);
+    check(element != nullptr && wsu_element_kind(element) == WSUElementSwapChain, "a swap-chain element is created: %s",
+          element ? "" : wsu_last_error_message());
+    wsu_element_set_frame(element, {10, 10, 128, 96});
+    wsu_element_insert_child(wsu_window_root(window), element, -1);
+    wsu_window_show(window, false);
+
+    WSUStatus status = wsu_swap_chain_set(element, chain);
+    check(status == 0, "wsu_swap_chain_set shows it: 0x%08X %s", static_cast<unsigned>(status), status ? wsu_last_error_message() : "");
+    check(references(chain) > baseline, "the element holds references of its own (%lu, the test's own %lu)", references(chain),
+          baseline);
+    WSUSize content{}, stretch{};
+    bool shown = swap_chain_fit()(element, &content, &stretch);
+    check(shown && near(content, 64, 48) && near(stretch, 2, 2),
+          "it is stretched to the frame: 64 x 48 buffer pixels shown at %.2f x %.2f, scaled %.3f x %.3f", content.width,
+          content.height, stretch.width, stretch.height);
+
+    // The owner presents from its own thread.
+    std::atomic<int> presented{0};
+    std::thread([&] {
+        for (int i = 0; i < 6; ++i)
+            if (present(owner.device.p, owner.context.p, chain, 0.1f * i, 0.5f, 1 - 0.1f * i)) ++presented;
+    }).join();
+    check(presented == 6, "the owner renders and presents on its own thread (%d of 6 presents)", presented.load());
+
+    // A new frame stretches it again.
+    wsu_element_set_frame(element, {10, 10, 160, 48});
+    swap_chain_fit()(element, &content, &stretch);
+    check(near(stretch, 2.5, 1), "a new frame stretches it again: %.3f x %.3f", stretch.width, stretch.height);
+
+    // The owner resizes the buffers on its own thread; the bridge notices.
+    bool resized = false;
+    std::thread([&] {
+        resized = SUCCEEDED(chain->ResizeBuffers(0, 80, 24, DXGI_FORMAT_UNKNOWN, 0)) &&
+                  present(owner.device.p, owner.context.p, chain, 1, 0.5f, 0);
+    }).join();
+    check(resized, "the owner resizes its buffers to 80 x 24");
+    for (int i = 0; i < 20 && !near(content, 80, 24); ++i)
+    {
+        co_await Delay{50};
+        swap_chain_fit()(element, &content, &stretch);
+    }
+    check(near(content, 80, 24) && near(stretch, 2, 2), "the bridge follows: %.2f x %.2f scaled %.3f x %.3f", content.width,
+          content.height, stretch.width, stretch.height);
+
+    // A matrix the owner sets (the inverse of its scale) counts too.
+    Com<IDXGISwapChain2> chain2;
+    chain->QueryInterface(__uuidof(IDXGISwapChain2), reinterpret_cast<void **>(chain2.put()));
+    if (chain2)
+    {
+        const DXGI_MATRIX_3X2_F half{0.5f, 0, 0, 0.5f, 0, 0};
+        std::thread([&] {
+            chain2->SetMatrixTransform(&half);
+            present(owner.device.p, owner.context.p, chain, 0, 1, 0);
+        }).join();
+        for (int i = 0; i < 20 && !near(content, 40, 12); ++i)
+        {
+            co_await Delay{50};
+            swap_chain_fit()(element, &content, &stretch);
+        }
+        check(near(content, 40, 12) && near(stretch, 4, 4), "with the owner's matrix of 0.5: %.2f x %.2f scaled %.3f x %.3f",
+              content.width, content.height, stretch.width, stretch.height);
+        chain2.reset();
+    }
+
+    // A person can look: WSU_TEST_HOLD keeps the window up, changing colour.
+    char hold[16] = {};
+    if (GetEnvironmentVariableA("WSU_TEST_HOLD", hold, sizeof hold))
+    {
+        const int seconds = std::atoi(hold);
+        log("  holding the swap-chain window for %d s: it should show a frame-filling colour cycling through red, green and blue\n",
+            seconds);
+        std::atomic<bool> stop{false};
+        std::thread painter([&] {
+            for (int i = 0; !stop; ++i)
+            {
+                const int phase = (i / 30) % 3;
+                present(owner.device.p, owner.context.p, chain, phase == 0, phase == 1, phase == 2);
+            }
+        });
+        co_await Delay{seconds * 1000};
+        stop = true;
+        painter.join();
+    }
+
+    // Setting it again changes nothing; NULL lets go of it.
+    check(wsu_swap_chain_set(element, chain) == 0, "setting the same swap chain again succeeds");
+    status = wsu_swap_chain_set(element, nullptr);
+    shown = swap_chain_fit()(element, &content, &stretch);
+    check(status == 0 && !shown, "NULL shows nothing (%d)", static_cast<int>(shown));
+    ULONG count = references(chain);
+    for (int i = 0; i < 40 && count != baseline; ++i)
+    {
+        co_await Delay{50};
+        count = references(chain);
+    }
+    check(count == baseline, "and releases the element's references (%lu, the test's own %lu)", count, baseline);
+
+    // A second swap chain replaces the first, and the element going releases it.
+    IDXGISwapChain1 *second = owner.swap_chain(32, 32);
+    const ULONG second_baseline = second ? references(second) : 0;
+    check(wsu_swap_chain_set(element, chain) == 0 && wsu_swap_chain_set(element, second) == 0, "a second swap chain replaces the first");
+    count = references(chain);
+    for (int i = 0; i < 40 && count != baseline; ++i)
+    {
+        co_await Delay{50};
+        count = references(chain);
+    }
+    check(count == baseline, "which is released (%lu, the test's own %lu)", count, baseline);
+    wsu_element_remove_from_parent(element);
+    wsu_release(element);
+    count = second ? references(second) : 0;
+    for (int i = 0; i < 40 && count != second_baseline; ++i)
+    {
+        co_await Delay{50};
+        count = references(second);
+    }
+    check(second && count == second_baseline, "the element going releases its swap chain (%lu, the test's own %lu)", count,
+          second_baseline);
+
+    // Errors.
+    WSUElement canvas = make_canvas({0, 0, 10, 10});
+    status = wsu_swap_chain_set(canvas, chain);
+    check(status != 0 && std::strstr(wsu_last_error_message(), "not a swap-chain element") != nullptr,
+          "a canvas is not a swap-chain element: %s", wsu_last_error_message());
+    WSUElement other = wsu_element_create(WSUElementSwapChain);
+    status = wsu_swap_chain_set(other, owner.device.p);
+    check(status != 0 && std::strstr(wsu_last_error_message(), "IDXGISwapChain1") != nullptr,
+          "a Direct3D device is not a swap chain: %s", wsu_last_error_message());
+    check(wsu_swap_chain_set(nullptr, chain) != 0, "a NULL element fails: %s", wsu_last_error_message());
+    wsu_release(other);
+    wsu_release(canvas);
+
+    wsu_window_close(window);
+    wsu_release(window);
+    co_await NextTurn{};
+    if (second) second->Release();
+    chain->Release();
 }
 
 } // namespace bridge_tests
