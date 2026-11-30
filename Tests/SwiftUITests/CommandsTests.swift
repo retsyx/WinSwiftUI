@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 import WSUPlatform
 import XCTest
 
@@ -351,7 +351,7 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(runtime.windows.count, 1)
         XCTAssertTrue(runtime.windows.first === first)
 
-        // Settings… opens the settings window, whose bar has the defaults.
+        // Settingsâ€¦ opens the settings window, whose bar has the defaults.
         file.userChooses(tag: try tag("Settings\u{2026}", in: file))
         XCTAssertEqual(runtime.windows.count, 2)
         XCTAssertEqual(runtime.windows[1].window.title, "Settings")
@@ -489,8 +489,8 @@ final class CommandsTests: XCTestCase {
         let platform = install()
         let runtime = launch(DocumentsApp(), platform)
         let window = try XCTUnwrap(runtime.windows.first)
-        weak var commands = window.commands
-        weak var host = window.commands?.host
+        weak let commands = window.commands
+        weak let host = window.commands?.host
         XCTAssertNotNil(host)
         let bar = try bar(of: window)
         let platformWindow = try headlessWindow(window)
