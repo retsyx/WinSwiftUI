@@ -1034,8 +1034,15 @@ extension NSControlTextEditingDelegate {
         }
     }
 
-    open var imageScaling: NSImageScaling = .scaleProportionallyDown
-    open var imageAlignment: NSImageAlignment = .alignCenter
+    open var imageScaling: NSImageScaling = .scaleProportionallyDown {
+        didSet { if imageScaling != oldValue { needsDisplay = true } }
+    }
+
+    open var imageAlignment: NSImageAlignment = .alignCenter {
+        didSet { if imageAlignment != oldValue { needsDisplay = true } }
+    }
+
+    /// The platform draws no frames around images; the style is kept.
     open var imageFrameStyle: FrameStyle = .none
     open var isEditable: Bool = false
     open var animates: Bool = true
@@ -1044,6 +1051,45 @@ extension NSControlTextEditingDelegate {
 
     open override var intrinsicContentSize: NSSize {
         image?.size ?? NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    /// Draws the image, scaled and placed as the view says. It is drawn
+    /// rather than shown by a platform element so that clicks on it reach
+    /// the view, as an image view's subclasses expect.
+    open override func draw(_ dirtyRect: NSRect) {
+        guard let image else { return }
+        image.draw(in: _imageRect(for: image.size))
+    }
+
+    /// Where an image of a size goes in the view.
+    func _imageRect(for size: NSSize) -> NSRect {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        var drawn = size
+        switch imageScaling {
+        case .scaleAxesIndependently:
+            return bounds
+        case .scaleNone:
+            break
+        case .scaleProportionallyDown:
+            let scale = min(1, bounds.width / size.width, bounds.height / size.height)
+            drawn = NSSize(width: size.width * scale, height: size.height * scale)
+        case .scaleProportionallyUpOrDown:
+            let scale = min(bounds.width / size.width, bounds.height / size.height)
+            drawn = NSSize(width: size.width * scale, height: size.height * scale)
+        }
+        let x: CGFloat
+        switch imageAlignment {
+        case .alignLeft, .alignTopLeft, .alignBottomLeft: x = bounds.minX
+        case .alignRight, .alignTopRight, .alignBottomRight: x = bounds.maxX - drawn.width
+        case .alignCenter, .alignTop, .alignBottom: x = bounds.midX - drawn.width / 2
+        }
+        let y: CGFloat
+        switch imageAlignment {
+        case .alignTop, .alignTopLeft, .alignTopRight: y = isFlipped ? bounds.minY : bounds.maxY - drawn.height
+        case .alignBottom, .alignBottomLeft, .alignBottomRight: y = isFlipped ? bounds.maxY - drawn.height : bounds.minY
+        case .alignCenter, .alignLeft, .alignRight: y = bounds.midY - drawn.height / 2
+        }
+        return NSRect(x: x, y: y, width: drawn.width, height: drawn.height)
     }
 }
 

@@ -99,4 +99,23 @@ final class StackViewTests: XCTestCase {
             XCTAssertTrue(c.superview === stack)
         }
     }
+
+    func testAnImageViewPlacesItsImage() {
+        onMainActor {
+            installHeadlessPlatform()
+            let view = NSImageView(frame: rect(0, 0, 100, 100))
+            let size = NSSize(width: 40, height: 20)
+            // Scaled down only: it fits, so it keeps its size, centred.
+            XCTAssertEqual(view._imageRect(for: size), rect(30, 40, 40, 20))
+            view.imageScaling = .scaleProportionallyUpOrDown
+            XCTAssertEqual(view._imageRect(for: size), rect(0, 25, 100, 50))
+            view.imageAlignment = .alignTopLeft
+            XCTAssertEqual(view._imageRect(for: size), rect(0, 50, 100, 50), "the top of an unflipped view is its maximum y")
+            view.imageScaling = .scaleAxesIndependently
+            XCTAssertEqual(view._imageRect(for: size), rect(0, 0, 100, 100))
+            view.imageScaling = .scaleNone
+            view.imageAlignment = .alignBottomRight
+            XCTAssertEqual(view._imageRect(for: size), rect(60, 0, 40, 20))
+        }
+    }
 }
