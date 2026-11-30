@@ -2,6 +2,7 @@ import Foundation
 import WSUPlatform
 import XCTest
 
+@testable import WSUAppKit
 @testable import WSUSwiftUI
 
 // Sheets, popovers and alerts, shown through the headless platform from a
@@ -132,6 +133,20 @@ private struct PlainAlertHost: View {
     var body: some View {
         flag.binding = $isShown
         return Text("base").alert(Text("Done"), isPresented: $isShown) {}
+    }
+}
+
+private struct FieldAlertHost: View {
+    @State private var isShown = true
+    @State private var name = "New Folder"
+    let log: DataFlowLog
+
+    var body: some View {
+        Text("base").alert("New Folder", isPresented: $isShown) {
+            TextField("Name", text: $name)
+            Button("Create") { log.add("create \(name)") }.disabled(name.isEmpty)
+            Button("Cancel", role: .cancel) {}
+        }
     }
 }
 
@@ -475,5 +490,70 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(log.take(), ["save"])
         // The buttons' shortcuts are the alert's, not the window's.
         XCTAssertFalse(stage.host.performKeyShortcut(KeyEvent(virtualKey: 0x0D)))
+    }
+
+    func testAnAlertsTextFieldsAreItsAccessory() throws {
+        let log = DataFlowLog()
+        let stage = controlStage(FieldAlertHost(log: log))
+        settle(stage)
+        let shown = try XCTUnwrap(stage.platform.pendingAlerts.first)
+        XCTAssertEqual(shown.alert.buttons.map(\.title), ["Create", "Cancel"])
+        // A field is as wide as it is offered and 32 high.
+        XCTAssertEqual(shown.alert.accessorySize, CGSize(width: 220, height: 32))
+        let accessory = try XCTUnwrap(shown.alert.accessory as? HeadlessElement)
+        let field = try XCTUnwrap(accessory.subtree.compactMap { $0 as? HeadlessField }.first)
+        XCTAssertEqual(field.text, "New Folder")
+        XCTAssertEqual(field.frame, controlRect(0, 0, 220, 32))
+
+        // The user edits the text: the binding follows, and the button reads it.
+        field.handlers.textChanged?("Parts")
+        stage.update()
+        XCTAssertEqual(field.text, "Parts")
+        shown.respond(buttonTitled: "Create")
+        XCTAssertEqual(log.take(), ["create Parts"])
+        XCTAssertTrue(accessory.children.isEmpty, "the accessory's content ends with the alert")
+    }
+
+    // MARK: In a window
+
+    func testASheetPresentedFromAHostingView() throws {
+        let application = NSApplication.shared
+        application._resetRuntimeState()
+        application.delegate = nil
+        let platform = HeadlessPlatform()
+        platform.characterWidthFactor = 1
+        platform.lineHeightFactor = 2
+        Platform.install(platform)
+        let flag = ControlCapture<Bool>(), presenter = ControlCapture<Bool>()
+        let probe = PresentedProbe(), log = DataFlowLog()
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 200, width: 400, height: 300),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let hosting = NSHostingView(rootView: SheetHost(flag: flag, presenter: presenter, probe: probe, log: log)
+            .font(.system(size: 10)))
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        hosting.layoutSubtreeIfNeeded()
+        let headless = try XCTUnwrap(window._platformWindow as? HeadlessWindow)
+
+        flag.binding?.wrappedValue = true
+        XCTAssertTrue(hosting.needsLayout)
+        hosting.layoutSubtreeIfNeeded()
+        platform.runPostedWork()
+        let sheet = try XCTUnwrap(headless.currentSheet)
+        XCTAssertEqual(sheet.size, CGSize(width: 20, height: 20))
+
+        // The content's own state asks the hosting view for layout, and the
+        // hosting view's pass runs the content's.
+        probe.count?.wrappedValue = 12
+        XCTAssertTrue(hosting.needsLayout)
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual((sheet.content.children.first as? HeadlessTextElement)?.string, "n12")
+
+        probe.dismiss?()
+        XCTAssertNil(headless.currentSheet)
+        XCTAssertEqual(log.take(), ["onDismiss"])
+        hosting.layoutSubtreeIfNeeded()
+        platform.runPostedWork()
+        XCTAssertEqual(headless.sheets.count, 1)
     }
 }

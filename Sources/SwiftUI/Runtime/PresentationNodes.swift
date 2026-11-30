@@ -384,6 +384,30 @@ internal func _textOfLabel(_ node: _ViewNode?) -> String {
     return parts.joined(separator: " ")
 }
 
+/// A node in an alert's actions that is a text field.
+@MainActor
+internal protocol _AlertFieldSource: _ViewNode {
+    /// The field's view as it was last given.
+    var alertField: (any View)? { get }
+}
+
+extension _TextFieldNode: _AlertFieldSource {
+    var alertField: (any View)? { field }
+}
+
+/// An alert's text fields as its accessory shows them: one under another,
+/// 220 points wide, about the width of the text in a macOS alert.
+internal struct _AlertFields: View {
+    var fields: [any View]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(fields.indices, id: \.self) { index in AnyView(fields[index]) }
+        }
+        .frame(width: 220)
+    }
+}
+
 /// One button of a shown alert.
 @MainActor
 internal struct _AlertButton {
@@ -397,6 +421,8 @@ internal struct _AlertButton {
 @MainActor
 internal final class _ShownAlert {
     let buttons: [_AlertButton]
+    /// The host of the alert's text fields, if it has any.
+    var accessory: _PresentedHost?
     private(set) var isEnded = false
 
     init(buttons: [_AlertButton]) {
@@ -422,6 +448,12 @@ internal final class _ShownAlert {
 /// as the one Return chooses, as `NSAlert` does, so the button with the
 /// `.defaultAction` shortcut, if any, is put first. With no buttons the alert
 /// has one, "OK", which does nothing but close it.
+///
+/// Text fields in the actions, which Apple documents for alerts, are the
+/// alert's accessory: a second host shows them, with the presenter's
+/// environment, under the message. They are the fields of the actions as they
+/// were last given, so typing in one writes its binding as usual. The
+/// platform's alert keeps the accessory's size from when it was shown.
 ///
 /// Choosing a button sets the binding to false and then runs the button's
 /// action, read from its node at that moment; a button that has become
@@ -452,9 +484,20 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
         detached._isMenuContent = true
         actionsNode = reconcile(actionsNode, with: modifier.actions, environment: detached)
         messageNode = reconcile(messageNode, with: modifier.message, environment: detached)
+        if let shown, !shown.isEnded, let accessory = shown.accessory {
+            let fields = self.fields
+            if !fields.isEmpty { accessory.setContent(_AlertFields(fields: fields), environment: accessoryEnvironment) }
+        }
+    }
+
+    private var accessoryEnvironment: EnvironmentValues {
+        var values = environment
+        values._isMenuContent = false
+        return values
     }
 
     override func treeDidLayout() {
+        if let shown, !shown.isEnded { shown.accessory?.updateIfNeeded() }
         if modifier.isPresented.wrappedValue != (shown != nil) { postReconciliation() }
     }
 
@@ -475,17 +518,33 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
         if wanted, shown == nil { present() }
     }
 
-    /// The buttons of the actions, in the order the platform shows them.
-    var buttons: [_AlertButton] {
-        var sources: [any _AlertActionSource] = []
+    /// The buttons and the text fields of the actions, in view order.
+    private var actionSources: (buttons: [any _AlertActionSource], fields: [any _AlertFieldSource]) {
+        var buttons: [any _AlertActionSource] = []
+        var fields: [any _AlertFieldSource] = []
         func gather(_ node: _ViewNode) {
-            if let source = node as? any _AlertActionSource {
-                sources.append(source)
+            if let button = node as? any _AlertActionSource {
+                buttons.append(button)
+                return
+            }
+            if let field = node as? any _AlertFieldSource {
+                fields.append(field)
                 return
             }
             for child in node.children { gather(child) }
         }
         if let actionsNode { gather(actionsNode) }
+        return (buttons, fields)
+    }
+
+    /// The text fields of the actions, as their views were last given.
+    var fields: [any View] {
+        actionSources.fields.compactMap(\.alertField)
+    }
+
+    /// The buttons of the actions, in the order the platform shows them.
+    var buttons: [_AlertButton] {
+        var sources = actionSources.buttons
         guard !sources.isEmpty else { return [_AlertButton(title: "OK", role: .default, source: nil)] }
         if let first = sources.firstIndex(where: { $0.alertShortcut == .defaultAction }) {
             sources.insert(sources.remove(at: first), at: 0)
@@ -513,17 +572,33 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
     private func present() {
         guard let platform = host?.elementPlatform else { return }
         let buttons = self.buttons
-        let alert = PlatformAlert(title: modifier.title._plainString, message: message,
-                                  buttons: buttons.map { PlatformAlert.Button(title: $0.title, role: $0.role) })
         let shown = _ShownAlert(buttons: buttons)
+        let fields = self.fields
+        if !fields.isEmpty {
+            let reference = _PostedReference(self)
+            let accessory = _PresentedHost(services: platform) { reference.node?.invalidate() }
+            accessory.setContent(_AlertFields(fields: fields), environment: accessoryEnvironment)
+            accessory.update()
+            shown.accessory = accessory
+        }
+        let alert = PlatformAlert(title: modifier.title._plainString, message: message,
+                                  buttons: buttons.map { PlatformAlert.Button(title: $0.title, role: $0.role) },
+                                  accessory: shown.accessory?.rootElement,
+                                  accessorySize: shown.accessory?.size ?? .zero)
         self.shown = shown
-        platform.showAlert(alert, in: host?.rootElement?.window) { [weak self, weak shown] result in
-            guard let self, let shown else { return }
-            self.answered(shown, result)
+        // The completion keeps the shown alert until the platform answers,
+        // since its accessory is on screen until then.
+        platform.showAlert(alert, in: host?.rootElement?.window) { [weak self] result in
+            if let self {
+                self.answered(shown, result)
+            } else {
+                shown.accessory?.tearDown()
+            }
         }
     }
 
     private func answered(_ shown: _ShownAlert, _ result: AlertResult) {
+        defer { shown.accessory?.tearDown() }
         guard shown.markEnded() else { return }
         if self.shown === shown { self.shown = nil }
         if modifier.isPresented.wrappedValue { modifier.isPresented.wrappedValue = false }
