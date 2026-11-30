@@ -38,8 +38,8 @@ import sysconfig
 # 1. The directory of a venv's executables.
 sysconfig._INSTALL_SCHEMES["venv"] = {**sysconfig._INSTALL_SCHEMES["nt_venv"], "scripts": "{base}/bin"}
 
-# 2. UTF-8 standard streams. A console is UTF-8 already.
-if not sys.flags.utf8_mode:
+# 2. UTF-8 standard streams, unless whoever started Python chose an encoding. A console is UTF-8 already.
+if not sys.flags.utf8_mode and (sys.flags.ignore_environment or "PYTHONIOENCODING" not in os.environ):
     for _stream in (sys.stdin, sys.stdout, sys.stderr):
         if _stream is not None and hasattr(_stream, "reconfigure"):
             _stream.reconfigure(encoding="utf-8")
