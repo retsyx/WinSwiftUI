@@ -47,7 +47,7 @@ private func _identity<T: Identifiable>(of item: T) -> AnyHashable {
 private struct _UnidentifiedItem: Hashable {}
 
 /// A node held weakly by work posted to the platform's queue.
-internal final class _WeakNode<Node: AnyObject>: @unchecked Sendable {
+internal final class _PostedReference<Node: AnyObject>: @unchecked Sendable {
     weak var node: Node?
     init(_ node: Node) { self.node = node }
 }
@@ -179,12 +179,12 @@ internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner {
     private func postReconciliation() {
         guard !reconcileIsPosted, let platform = host?.elementPlatform else { return }
         reconcileIsPosted = true
-        let reference = _WeakNode(self)
-        platform.post { reference.node?.reconcile() }
+        let reference = _PostedReference(self)
+        platform.post { reference.node?.reconcilePresentation() }
     }
 
     /// Brings what is shown in line with the binding, as it is now.
-    private func reconcile() {
+    private func reconcilePresentation() {
         reconcileIsPosted = false
         guard isMounted else { return }
         let item = currentItem
@@ -201,7 +201,7 @@ internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner {
         // When the platform cannot show it yet (no window), nothing is made;
         // the next pass that finds the binding set tries again.
         guard canShow, let platform = host?.elementPlatform else { return }
-        let reference = _WeakNode(self)
+        let reference = _PostedReference(self)
         let content = _PresentedHost(services: platform) { reference.node?.invalidate() }
         let presentation = _Presentation(identity: identity, content: content, owner: self)
         content.setContent(contentView(for: item), environment: presentedEnvironment(for: presentation))
@@ -461,11 +461,11 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
     private func postReconciliation() {
         guard !reconcileIsPosted, let platform = host?.elementPlatform else { return }
         reconcileIsPosted = true
-        let reference = _WeakNode(self)
-        platform.post { reference.node?.reconcile() }
+        let reference = _PostedReference(self)
+        platform.post { reference.node?.reconcilePresentation() }
     }
 
-    private func reconcile() {
+    private func reconcilePresentation() {
         reconcileIsPosted = false
         guard isMounted else { return }
         let wanted = modifier.isPresented.wrappedValue
