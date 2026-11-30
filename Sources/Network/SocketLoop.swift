@@ -129,9 +129,12 @@ internal final class SocketLoop: @unchecked Sendable {
             ticking.removeAll(keepingCapacity: true)
             descriptors.append(WSAPOLLFD(fd: wakeSocket, events: SocketLoop.readable, revents: 0))
             var timeout: Int32 = -1
-            channels.removeAll { channel in
+            var staying: [SocketChannel] = []
+            staying.reserveCapacity(channels.count)
+            for channel in channels {
                 let interest = channel.prepare()
-                if interest.done { return true }
+                if interest.done { continue }
+                staying.append(channel)
                 if let socket = interest.socket {
                     descriptors.append(WSAPOLLFD(fd: socket, events: interest.events, revents: 0))
                     polled.append(channel)
@@ -140,8 +143,8 @@ internal final class SocketLoop: @unchecked Sendable {
                     ticking.append(channel)
                     timeout = timeout < 0 ? tick : min(timeout, tick)
                 }
-                return false
             }
+            channels = staying
 
             let count = descriptors.withUnsafeMutableBufferPointer {
                 WSAPoll($0.baseAddress, ULONG($0.count), timeout)

@@ -508,7 +508,15 @@ internal final class ConnectionCore: SocketChannel, @unchecked Sendable {
         for send in pendingSends { complete(send.completion, error: error) }
         switch kind {
         case .graceful, .force: report(.cancelled)
-        case .abandoned: _state = .cancelled
+        case .abandoned:
+            _state = .cancelled
+            // Released on the app's queue, so that nothing the handlers
+            // hold is torn down on the I/O thread.
+            let handlers: [Any?] = [_stateUpdateHandler, _viabilityUpdateHandler, _betterPathUpdateHandler]
+            _stateUpdateHandler = nil
+            _viabilityUpdateHandler = nil
+            _betterPathUpdateHandler = nil
+            callbacks?.async { withExtendedLifetime(handlers) {} }
         case nil: report(.failed(error))
         }
         return []

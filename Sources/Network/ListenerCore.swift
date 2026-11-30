@@ -360,6 +360,12 @@ internal final class ListenerCore: SocketChannel, @unchecked Sendable {
     private func endReport() {
         if callbacks == nil || abandoned {
             _state = .cancelled
+            // Released on the app's queue, so that nothing the handlers
+            // hold is torn down on the I/O thread.
+            let handlers: [Any?] = [_stateUpdateHandler, _newConnectionHandler]
+            _stateUpdateHandler = nil
+            _newConnectionHandler = nil
+            callbacks?.async { withExtendedLifetime(handlers) {} }
         } else {
             report(.cancelled)
         }
