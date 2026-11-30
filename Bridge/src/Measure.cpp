@@ -181,7 +181,7 @@ ControlState &control_twin(ControlState &s)
     {
         control_sync_twin(*s.twin, s);
         // A pass of layout lets the control settle as it would in a window
-        // (a selector bar realizes its items, a text box lays out its text).
+        // (a selector bar realizes its items in it).
         s.twin->view.UpdateLayout();
         s.twin_look = s.look;
     }

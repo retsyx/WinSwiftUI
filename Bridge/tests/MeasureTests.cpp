@@ -114,10 +114,15 @@ std::string format(WSUSize size)
     return buffer;
 }
 
-/// Equal to within a third of a point: half a pixel at 150%.
-bool close(WSUSize a, WSUSize b)
+/// Equal to within a third of a point: half a pixel at 150%. A text box
+/// holding text, measured with no width proposed, may come out one point
+/// wider before WinUI has drawn it once (its text layout settles after the
+/// first frame; see INTERFACE-NOTES 100), never narrower.
+bool close(WSUSize a, WSUSize b, bool holds_text = false)
 {
-    return std::abs(a.width - b.width) <= 1.0 / 3 && std::abs(a.height - b.height) <= 1.0 / 3;
+    const double over = a.width - b.width;
+    const bool width = holds_text ? over >= -1.0 / 3 && over <= 1 + 1.0 / 3 : std::abs(over) <= 1.0 / 3;
+    return width && std::abs(a.height - b.height) <= 1.0 / 3;
 }
 
 int g_control_events = 0;
@@ -278,7 +283,7 @@ Task scenario_measure()
     {
         WSUElement element = make(looks()[i]);
         const WSUSize size = fresh[i];
-        wsu_element_set_frame(element, {std::fmod(i * 230.0, 690.0), y, std::isfinite(size.width) ? size.width + 30 : 100,
+        wsu_element_set_frame(element, {std::fmod(i * 230.0, 690.0), y, std::isfinite(size.width) ? size.width : 100,
                                         std::isfinite(size.height) ? size.height : 32});
         if (i % 3 == 2) y += 60;
         wsu_element_insert_child(root, element, -1);
@@ -292,7 +297,7 @@ Task scenario_measure()
         auto const &look = looks()[i];
         const WSUSize truth = measure_in_place()(shown[i], look.proposal);
         const WSUSize measured = wsu_control_measure(shown[i], look.proposal);
-        const bool same = close(fresh[i], truth) && close(measured, truth);
+        const bool same = close(fresh[i], truth, look.text != nullptr) && close(measured, truth, look.text != nullptr);
         if (same) ++matched;
         check(same, "%s: never in a window %s, in one %s, WinUI's loaded measure %s", look.name, format(fresh[i]).c_str(),
               format(measured).c_str(), format(truth).c_str());
@@ -321,7 +326,7 @@ Task scenario_measure()
         auto const &look = looks()[i];
         auto it = alone.find(look.name);
         const WSUSize truth = measure_in_place()(shown[i], look.proposal);
-        if (it != alone.end() && close(it->second, truth)) ++alone_matched;
+        if (it != alone.end() && close(it->second, truth, look.text != nullptr)) ++alone_matched;
         else log("  with no window, %s measures %s, loaded %s\n", look.name,
                  it == alone.end() ? "nothing" : format(it->second).c_str(), format(truth).c_str());
     }
