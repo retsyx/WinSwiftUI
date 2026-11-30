@@ -845,14 +845,16 @@ internal final class _PickerNode<Label: View, SelectionValue: Hashable, Content:
                              valueChanged: choose)
             }
         case .inline:
+            let selection = picker._selection
             built = HStack(alignment: .top, spacing: _controlLabelSpacing) {
                 if showsLabel { picker._label }
                 VStack(alignment: .leading, spacing: _controlLabelSpacing) {
                     ForEach(options, id: \.tag) { option in
-                        _PickerRow(option: option, isSelected: { [weak self] in
-                            guard let self, let selection = self.picker?._selection.wrappedValue else { return false }
-                            return (option.tag.base as? SelectionValue) == selection
-                        }, select: { [weak self] in self?.select(option) })
+                        _PickerRow(option: option, isSelected: {
+                            (option.tag.base as? SelectionValue) == selection.wrappedValue
+                        }, select: {
+                            if let value = option.tag.base as? SelectionValue { selection.wrappedValue = value }
+                        })
                     }
                 }
             }
