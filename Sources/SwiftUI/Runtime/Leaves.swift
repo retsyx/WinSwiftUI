@@ -39,6 +39,7 @@ internal final class _TextNode: _ViewNode, _ElementNode {
     }
 
     func updateElement(_ element: any PlatformElement, size: CGSize) {
+        updateAccessibility(of: element)
         guard let element = element as? any PlatformTextElement else { return }
         if pushed?.text != resolved {
             element.setText(resolved.runs, options: resolved.options)
@@ -125,6 +126,7 @@ internal final class _DividerNode: _ViewNode, _ElementNode {
     }
 
     func updateElement(_ element: any PlatformElement, size: CGSize) {
+        updateAccessibility(of: element)
         guard let element = element as? any PlatformShapeElement else { return }
         if let pushed, pushed.size == size, pushed.color == color { return }
         element.setShape(.rect(CGRect(origin: .zero, size: size)), fill: .color(color), usesEvenOddFill: false,
@@ -190,6 +192,7 @@ internal final class _ShapeNode: _ViewNode, _ElementNode {
     }
 
     func updateElement(_ element: any PlatformElement, size: CGSize) {
+        updateAccessibility(of: element)
         guard let element = element as? any PlatformShapeElement else { return }
         let path = drawing.path(CGRect(origin: .zero, size: size))._platformPath
         let next = Pushed(path: path, fill: fill, isEOFilled: drawing.fillStyle.isEOFilled, stroke: stroke,
