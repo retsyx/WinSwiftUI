@@ -63,5 +63,8 @@ if (-not (Test-Path (Join-Path $driver 'python\python.exe'))) {
 $arguments = @('-I', '-B', (Join-Path $runtime 'build_runtime.py'), '--lad', $Upstream, '--build', $build, '--archive', $archive)
 if ($KeepExpanded) { $arguments += '--keep-expanded' }
 if ($FetchOnly) { $arguments += '--fetch-only' }
+# The build reports its progress on standard error. Windows PowerShell turns
+# that into errors when the caller redirects it; they are not failures.
+$ErrorActionPreference = 'Continue'
 & (Join-Path $driver 'python\python.exe') @arguments
 if ($LASTEXITCODE -ne 0) { throw "build_runtime.py failed with exit code $LASTEXITCODE" }
