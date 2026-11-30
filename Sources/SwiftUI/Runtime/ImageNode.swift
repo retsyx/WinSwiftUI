@@ -200,7 +200,7 @@ internal final class _ImageNode: _ViewNode, _AccessibleLeaf {
 
     /// The platform image for the current source, made the first time and
     /// kept while the source is the same.
-    private func platformImage(_ services: any PlatformServices) -> (any PlatformImage)? {
+    fileprivate func platformImage(_ services: any PlatformServices) -> (any PlatformImage)? {
         guard let image else { return nil }
         let key = _ImageKey(image._source, environment: environment)
         if let made, made.key == key { return made.image }
@@ -566,5 +566,13 @@ internal enum _BundleImages {
             if rank(scale) > rank(current.scale) { best = file }
         }
         return best
+    }
+}
+
+// A menu item shows the image of its label: the menu builder asks the label's
+// image node for it.
+extension _ImageNode: _MenuImageSource {
+    func menuImage(on platform: any PlatformServices) -> (any PlatformImage)? {
+        platformImage(platform)
     }
 }
