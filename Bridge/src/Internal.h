@@ -71,7 +71,7 @@ std::string narrow(std::wstring_view text);
 
 // MARK: Handles
 
-enum class ObjectType : uint32_t { Window = 1, Element, Path, Font, Image };
+enum class ObjectType : uint32_t { Window = 1, Element, Path, Font, Image, Menu, DragSession };
 
 /// The base of every handle: a counted reference with a type tag.
 struct Object
@@ -205,6 +205,12 @@ struct Window : Object
     std::vector<Element *> hovered;
     WSUPoint pointer{};
     bool has_pointer = false;
+
+    // Menus, popovers and sheets (Menus.cpp, Presentations.cpp).
+    /// The menu bar's menu; a Menu.
+    Ref<Object> menu_bar;
+    std::shared_ptr<struct WindowMenuBar> menu_bar_view;
+    std::shared_ptr<struct WindowLayers> layers;
 };
 
 /// Window scale in pixels per point, from its monitor's DPI.
@@ -215,6 +221,49 @@ WSURect window_visible_frame(Window const *window);
 void window_close(Window *window);
 /// Applies the app theme to every open window.
 void windows_apply_theme(WSUTheme theme);
+
+// MARK: Menus, popovers, sheets, dialogs, drag and drop
+// (Menus.cpp, Presentations.cpp, Dialogs.cpp, DragDrop.cpp, FileIcons.cpp)
+
+/// A nested run of the UI loop, for the modal calls. Posted functions,
+/// watched events, input and other windows keep working inside it.
+struct ModalLoop
+{
+    bool done = false;
+};
+void modal_loop_run(ModalLoop &loop);
+void modal_loop_end(ModalLoop &loop);
+
+/// The height of the window's menu bar above its root element; 0 without one.
+double window_menu_bar_height(Window const *window) noexcept;
+/// The menu bar's shortcuts, after the key preview and before the focused
+/// control. True when an item was chosen.
+bool menu_bar_perform_shortcut(Window *window, WSUKeyEvent const *event);
+bool window_has_menu_shortcuts(Window const *window) noexcept;
+/// A secondary release at `point` (content coordinates) that no callback
+/// handled, whose press none handled either: shows the nearest context menu
+/// at or above `target`.
+void context_menu_after_release(Window *window, Element *target, WSUPoint point);
+/// The window's theme changed: menus and presentations follow.
+void menus_theme_changed(Window *window);
+
+/// When a sheet or popover covers `point` (content coordinates), the layer
+/// that decides what is hit there: `layer` is its content (NULL when a sheet
+/// blocks the point), with the layer's origin in the window and its size.
+bool layer_at(Window *window, WSUPoint point, Element **layer, WSUPoint *origin, WSUSize *size);
+/// A press outside every shown popover dismisses them; true when it did,
+/// and the press is then consumed.
+bool popovers_dismiss_for_press(Window *window, WSUPoint point);
+/// An unhandled Escape: dismisses the front popover; true when there was one.
+bool popover_dismiss_front(Window *window);
+/// While a sheet is shown, keys go to it unless focus is in it or in a
+/// popover: the sheet's content, or NULL when nothing overrides `focused`.
+Element *layer_key_target(Window *window, Element *focused);
+/// The window was hidden, minimized or closed: its popovers are dismissed,
+/// and when it closed its sheet too.
+void layers_window_lost(Window *window, bool closed);
+/// The window's content size changed: sheets and popovers keep their place.
+void layers_window_resized(Window *window);
 
 // MARK: Paths
 
@@ -378,6 +427,16 @@ struct Element : Object
     /// render window.
     int32_t render_hosted = 0;
     bool has_focus = false;
+
+    // Menus, popovers, sheets and drag and drop.
+    /// A Menu, shown for a secondary click.
+    Ref<Object> context_menu;
+    /// Set on the content of a shown popover or sheet: the window it is in,
+    /// and where its origin is in that window's content coordinates.
+    Window *layer_window = nullptr;
+    WSUPoint layer_origin{};
+    bool has_drop = false;
+    WSUDropCallbacks drop{};
 
     WSURect frame{};
     WSUTransform transform{1, 0, 0, 1, 0, 0};
