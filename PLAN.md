@@ -20,6 +20,7 @@ Updated as work lands. Newest state wins over anything written further down.
 | 2.x Headless core implementations | not started | |
 | 3.1 Spike: WinUI bridge | done | `Spikes/WinUIBridge/run-autotest.ps1`: 10 of 10 checks pass. Findings in `Docs/winui-bridge-spike.md` |
 | 3.2 Spike: renderer, part one (shader translator) | in progress | Brief `Docs/briefs/3.2-shader-translator.md`; Fable agent in `.worktrees/3.2-shader-translator` on `wp/3.2-shader-translator`, started 2026-11-29 23:59 |
+| 3.3 Native bridge, first slice | in progress | Brief `Docs/briefs/3.3-bridge-core.md`; Opus 5.5 at Extra High in `.worktrees/3.3-bridge-core` on `wp/3.3-bridge-core`, started 2026-11-30 00:55. Implements windows, elements, input, text, shapes, images and render checks from `Bridge/include/WSUBridge.h`; must not edit the header |
 | 2.7 Windows Python runtime | availability confirmed | All 21 platform-specific pinned wheels and Python 3.14.10 exist for Windows x64. Provisioning itself not started |
 
 ## Ground rules
