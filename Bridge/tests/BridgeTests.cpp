@@ -1788,10 +1788,10 @@ Task scenario_errors()
           wsu_last_error_message());
     wsu_release(path);
 
-    // Element kinds of later slices.
-    WSUElement canvas = wsu_element_create(WSUElementCanvas);
-    check(canvas == nullptr && std::strstr(wsu_last_error_message(), "not implemented"),
-          "an unimplemented element kind gives NULL: %s", wsu_last_error_message());
+    // An element kind outside the enumeration.
+    WSUElement unknown = wsu_element_create(static_cast<WSUElementKind>(42));
+    check(unknown == nullptr && std::strstr(wsu_last_error_message(), "unknown element kind 42"),
+          "an unknown element kind gives NULL: %s", wsu_last_error_message());
 
     // Every unimplemented function fails and says so.
     int failures = 0;
@@ -1805,18 +1805,6 @@ Task scenario_errors()
         }
     };
     expect("wsu_image_create_file_icon", wsu_image_create_file_icon("C:\\Windows", 16) == nullptr);
-    wsu_canvas_begin(nullptr, {1, 1}); expect("wsu_canvas_begin", true);
-    wsu_canvas_end(nullptr); expect("wsu_canvas_end", true);
-    wsu_canvas_save(nullptr); expect("wsu_canvas_save", true);
-    wsu_canvas_restore(nullptr); expect("wsu_canvas_restore", true);
-    wsu_canvas_concat_transform(nullptr, {1, 0, 0, 1, 0, 0}); expect("wsu_canvas_concat_transform", true);
-    wsu_canvas_clip(nullptr, nullptr, false); expect("wsu_canvas_clip", true);
-    wsu_canvas_set_opacity(nullptr, 1); expect("wsu_canvas_set_opacity", true);
-    wsu_canvas_fill(nullptr, nullptr, nullptr, false); expect("wsu_canvas_fill", true);
-    wsu_canvas_stroke(nullptr, nullptr, nullptr, nullptr); expect("wsu_canvas_stroke", true);
-    wsu_canvas_draw_image(nullptr, nullptr, {}, WSUImageInterpolationDefault, {}); expect("wsu_canvas_draw_image", true);
-    wsu_canvas_draw_text(nullptr, "", nullptr, 0, nullptr, {}); expect("wsu_canvas_draw_text", true);
-    expect("wsu_canvas_snapshot", wsu_canvas_snapshot(nullptr, 1) == nullptr);
     expect("wsu_graphics_device", wsu_graphics_device() == nullptr);
     expect("wsu_swap_chain_configure", wsu_swap_chain_configure(nullptr, 1, 1, 87) != 0);
     expect("wsu_swap_chain_native", wsu_swap_chain_native(nullptr) == nullptr);
@@ -1895,6 +1883,12 @@ void check_exports()
 // declares its scenarios here and adds them to the table, one per line.
 namespace bridge_tests {
 Task scenario_application();
+Task scenario_canvas();
+Task scenario_canvas_agreement();
+Task scenario_canvas_text();
+Task scenario_canvas_snapshot();
+Task scenario_swap_chain();
+Task scenario_surfaces_in_scroll();
 Task scenario_threads();
 Task scenario_pointer();
 Task scenario_clipboard();
@@ -1919,6 +1913,11 @@ const Scenario scenarios[] = {
     {"shapes", scenario_shapes},
     {"text", scenario_text},
     {"images", scenario_images},
+    {"canvas", scenario_canvas},
+    {"canvas-agreement", scenario_canvas_agreement},
+    {"canvas-text", scenario_canvas_text},
+    {"canvas-snapshot", scenario_canvas_snapshot},
+    {"swap-chain", scenario_swap_chain},
     {"handles", scenario_handles},
     {"threads", scenario_threads},
     {"windows", scenario_windows},
@@ -1931,6 +1930,7 @@ const Scenario scenarios[] = {
     {"controls", scenario_controls},
     {"fields", scenario_fields},
     {"scroll", scenario_scroll},
+    {"surfaces-in-scroll", scenario_surfaces_in_scroll},
     {"errors", scenario_errors},
 };
 

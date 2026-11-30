@@ -1,0 +1,1072 @@
+// Canvas.cpp: canvas elements, which show a list of drawing commands.
+//
+// The shim records commands between wsu_canvas_begin and wsu_canvas_end. The
+// bridge keeps the list and replays it with Direct2D whenever the canvas needs
+// painting: when a new list ends, when the scale it is shown at changes, and
+// when the surface's contents are lost. The canvas shows a XAML
+// SurfaceImageSource drawn through Direct2D on the bridge's own Direct3D
+// device; RenderTargetBitmap captures that, so wsu_element_render includes
+// canvas content. A snapshot replays the same list into a Direct2D bitmap on
+// the same device, so a snapshot and the canvas on screen are the same pixels.
+//
+// Agreement with the other elements. Paths become the same Direct2D geometry
+// a clip or a shadow uses (make_d2d_geometry). Paints are mapped from the same
+// PaintSpec with the same rules as make_brush: colours quantised to 8 bits as
+// XAML's are, gradients interpolated in sRGB, radial gradients with XAML's
+// centre and origin, angular gradients from the same pixels, materials from
+// the same colour. Strokes take XAML's units (dashes in line widths, the same
+// miter limit). Text is laid out by the text element's own decision
+// (plan_text: shrinking, line limits, truncation, spacing, measured with
+// XAML) and drawn with DirectWrite from the same fonts, its first baseline put
+// where the text element's is.
+//
+// Units. Paint coordinates are unit coordinates of the canvas size given to
+// wsu_canvas_begin, in the coordinates current when the paint is used, as a
+// shape's are of its frame. The canvas is drawn at its own size from the
+// element's top-left corner, at the scale of the window showing it.
+#include "pch.h"
+#include "Internal.h"
+
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <microsoft.ui.xaml.media.dxinterop.h>
+
+using namespace winrt;
+
+namespace wsu {
+
+namespace {
+
+// MARK: Device
+
+/// The Direct3D and Direct2D devices canvases draw with. Made on first use,
+/// and made again after the device is lost.
+struct Device
+{
+    com_ptr<ID3D11Device> d3d;
+    com_ptr<ID2D1Device> d2d;
+    /// For snapshots. A surface's drawing gets its own context from XAML.
+    com_ptr<ID2D1DeviceContext> context;
+    bool software = false;
+};
+
+/// Never destroyed at exit: Direct3D may be gone by the time statics are.
+Device *g_device = nullptr;
+/// Increases each time a device is made, so that resources made on an older
+/// device are made again.
+uint64_t g_device_generation = 0;
+
+Device &device()
+{
+    if (g_device) return *g_device;
+    // Direct3D is loaded when the first canvas draws, not with the bridge: a
+    // process that never shows a canvas never loads it.
+    using CreateDevice = HRESULT(WINAPI *)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT,
+                                           UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
+    static const auto create = [] {
+        HMODULE module = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return module ? reinterpret_cast<CreateDevice>(GetProcAddress(module, "D3D11CreateDevice")) : nullptr;
+    }();
+    if (!create) throw hresult_error(HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND), L"Direct3D 11 is not available");
+    auto made = std::make_unique<Device>();
+    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    HRESULT hr = create(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, made->d3d.put(),
+                        nullptr, nullptr);
+    if (FAILED(hr))
+    {
+        // No usable adapter: the software rasterizer draws the same commands.
+        made->software = true;
+        check_hresult(create(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, made->d3d.put(),
+                             nullptr, nullptr));
+    }
+    check_hresult(d2d_factory()->CreateDevice(made->d3d.as<IDXGIDevice>().get(), made->d2d.put()));
+    check_hresult(made->d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, made->context.put()));
+    ++g_device_generation;
+    g_device = made.release();
+    return *g_device;
+}
+
+bool is_device_lost(HRESULT hr)
+{
+    return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == D2DERR_RECREATE_TARGET;
+}
+
+void device_lost();
+
+// MARK: Command lists
+
+D2D1_COLOR_F d2d_color(WSUColor color)
+{
+    // Quantised as XAML's colours are, so that the same colour draws the same.
+    const auto c = to_color(color);
+    return {c.R / 255.0f, c.G / 255.0f, c.B / 255.0f, c.A / 255.0f};
+}
+
+D2D1::Matrix3x2F matrix(D2D1_MATRIX_3X2_F const &m)
+{
+    return D2D1::Matrix3x2F(m._11, m._12, m._21, m._22, m._31, m._32);
+}
+
+D2D1_MATRIX_3X2_F d2d_matrix(WSUTransform const &t)
+{
+    // x' = a*x + c*y + tx; Direct2D multiplies row vectors.
+    return D2D1::Matrix3x2F(static_cast<float>(t.a), static_cast<float>(t.b), static_cast<float>(t.c),
+                            static_cast<float>(t.d), static_cast<float>(t.tx), static_cast<float>(t.ty));
+}
+
+/// Text laid out once when it is recorded, and drawn at every replay.
+struct TextDrawing
+{
+    com_ptr<IDWriteTextLayout> layout;
+    /// Where the layout's top-left corner goes, in the canvas's coordinates.
+    D2D1_POINT_2F origin{};
+    struct Span
+    {
+        DWRITE_TEXT_RANGE range;
+        WSUColor color;
+    };
+    std::vector<Span> spans;
+    uint64_t generation = 0;
+    std::vector<com_ptr<ID2D1SolidColorBrush>> brushes;
+};
+
+struct Command
+{
+    enum Op : uint8_t { Save, Restore, Concat, Clip, Opacity, Fill, Stroke, DrawImage, DrawText } op;
+    D2D1_MATRIX_3X2_F matrix{};
+    float opacity = 1;
+    com_ptr<ID2D1Geometry> geometry;
+    PaintSpec paint;
+    float line_width = 0;
+    com_ptr<ID2D1StrokeStyle1> stroke_style;
+    Ref<Image> image;
+    /// A template image's coverage filled with its tint, BGRA8 premultiplied.
+    std::shared_ptr<std::vector<uint8_t>> tinted;
+    D2D1_RECT_F rect{};
+    D2D1_INTERPOLATION_MODE interpolation = D2D1_INTERPOLATION_MODE_LINEAR;
+    std::shared_ptr<TextDrawing> text;
+    // Device resources, made on first use on the current device.
+    uint64_t generation = 0;
+    com_ptr<ID2D1Brush> brush;
+    com_ptr<ID2D1Bitmap1> bitmap;
+};
+
+struct CommandList
+{
+    WSUSize size{};
+    std::vector<Command> commands;
+};
+
+// MARK: Paints
+
+com_ptr<ID2D1GradientStopCollection1> gradient_stops(ID2D1DeviceContext *context, std::vector<WSUGradientStop> const &stops,
+                                                     std::function<double(double)> remap = nullptr)
+{
+    std::vector<D2D1_GRADIENT_STOP> list;
+    for (auto const &stop : stops)
+        list.push_back({static_cast<float>(remap ? remap(stop.location) : stop.location), d2d_color(stop.color)});
+    com_ptr<ID2D1GradientStopCollection1> collection;
+    // Interpolated in sRGB, as make_brush asks XAML to, with straight alpha,
+    // as XAML's gradient brushes interpolate.
+    check_hresult(context->CreateGradientStopCollection(list.data(), static_cast<UINT32>(list.size()), D2D1_COLOR_SPACE_SRGB,
+                                                        D2D1_COLOR_SPACE_SRGB, D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                                                        D2D1_EXTEND_MODE_CLAMP, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+                                                        collection.put()));
+    return collection;
+}
+
+/// A brush for `paint` over a canvas of `bounds`, in the coordinates of the
+/// drawing it paints: make_brush's rules, in Direct2D.
+com_ptr<ID2D1Brush> make_d2d_brush(ID2D1DeviceContext *context, PaintSpec const &paint, WSUSize bounds)
+{
+    auto point = [&](WSUPoint unit) {
+        return D2D1::Point2F(static_cast<float>(unit.x * bounds.width), static_cast<float>(unit.y * bounds.height));
+    };
+    switch (paint.kind)
+    {
+    case WSUPaintColor:
+    case WSUPaintMaterial: {
+        com_ptr<ID2D1SolidColorBrush> brush;
+        const WSUColor color = paint.kind == WSUPaintColor ? paint.color : material_color(paint.material_thickness);
+        check_hresult(context->CreateSolidColorBrush(d2d_color(color), brush.put()));
+        return brush;
+    }
+    case WSUPaintLinearGradient: {
+        if (paint.stops.empty()) return nullptr;
+        com_ptr<ID2D1LinearGradientBrush> brush;
+        check_hresult(context->CreateLinearGradientBrush({point(paint.start), point(paint.end)},
+                                                         gradient_stops(context, paint.stops).get(), brush.put()));
+        return brush;
+    }
+    case WSUPaintRadialGradient: {
+        if (paint.stops.empty()) return nullptr;
+        // As make_brush: `end` is the outer circle's centre and `start` the
+        // focal point, the inner radius moving the stops out.
+        const double outer = std::max(paint.end_radius, 1e-3);
+        const double inner = std::clamp(paint.start_radius, 0.0, outer);
+        const auto center = point(paint.end), origin = point(paint.start);
+        com_ptr<ID2D1RadialGradientBrush> brush;
+        check_hresult(context->CreateRadialGradientBrush(
+            {center, {origin.x - center.x, origin.y - center.y}, static_cast<float>(outer), static_cast<float>(outer)},
+            gradient_stops(context, paint.stops, [&](double t) { return (inner + t * (outer - inner)) / outer; }).get(),
+            brush.put()));
+        return brush;
+    }
+    case WSUPaintAngularGradient: {
+        // The same pixels a shape element shows, stretched over the canvas.
+        int32_t width = 0, height = 0;
+        auto pixels = angular_gradient_pixels(paint, bounds, angular_gradient_scale, width, height);
+        com_ptr<ID2D1Bitmap1> bitmap;
+        check_hresult(context->CreateBitmap(
+            D2D1::SizeU(width, height), pixels.data(), width * 4,
+            D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+            bitmap.put()));
+        const auto properties = D2D1::BitmapBrushProperties1(D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP,
+                                                             D2D1_INTERPOLATION_MODE_LINEAR);
+        const auto stretch = D2D1::BrushProperties(
+            1.0f, D2D1::Matrix3x2F::Scale(static_cast<float>(bounds.width / width), static_cast<float>(bounds.height / height)));
+        com_ptr<ID2D1BitmapBrush1> brush;
+        check_hresult(context->CreateBitmapBrush(bitmap.get(), &properties, &stretch, brush.put()));
+        return brush;
+    }
+    default:
+        return nullptr;
+    }
+}
+
+// MARK: Replay
+
+struct DrawState
+{
+    D2D1_MATRIX_3X2_F transform;
+    float opacity;
+    /// Layers this state pushed for its clips.
+    int32_t layers;
+};
+
+ID2D1Bitmap1 *command_bitmap(ID2D1DeviceContext *context, Command &command, bool cache)
+{
+    if (command.bitmap && command.generation == g_device_generation && cache) return command.bitmap.get();
+    auto &image = *command.image.get();
+    const uint8_t *pixels = command.tinted ? command.tinted->data() : image.pixels.data();
+    com_ptr<ID2D1Bitmap1> bitmap;
+    const HRESULT hr = context->CreateBitmap(
+        D2D1::SizeU(image.width, image.height), pixels, image.width * 4,
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+        bitmap.put());
+    if (FAILED(hr)) return nullptr; // larger than the device takes: not drawn
+    command.bitmap = bitmap;
+    command.generation = g_device_generation;
+    return command.bitmap.get();
+}
+
+ID2D1Brush *command_brush(ID2D1DeviceContext *context, Command &command, WSUSize bounds)
+{
+    if (!command.brush || command.generation != g_device_generation)
+    {
+        command.brush = make_d2d_brush(context, command.paint, bounds);
+        command.generation = g_device_generation;
+    }
+    return command.brush.get();
+}
+
+void draw_text(ID2D1DeviceContext *context, TextDrawing &text, float opacity)
+{
+    if (text.brushes.size() != text.spans.size() || text.generation != g_device_generation)
+    {
+        text.brushes.clear();
+        for (auto const &span : text.spans)
+        {
+            com_ptr<ID2D1SolidColorBrush> brush;
+            check_hresult(context->CreateSolidColorBrush(d2d_color(span.color), brush.put()));
+            text.brushes.push_back(brush);
+        }
+        text.generation = g_device_generation;
+    }
+    for (size_t i = 0; i < text.spans.size(); ++i)
+    {
+        text.brushes[i]->SetOpacity(opacity);
+        text.layout->SetDrawingEffect(text.brushes[i].get(), text.spans[i].range);
+    }
+    if (text.brushes.empty()) return;
+    context->DrawTextLayout(text.origin, text.layout.get(), text.brushes.front().get(),
+                            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+}
+
+/// Draws `list` into `context`, whose current target is cleared already.
+/// `base` maps the canvas's points to the target's pixels. Resources are kept
+/// on the commands for the next replay when `cache` is set (the bridge's own
+/// device); otherwise they are made for this replay only.
+void replay(ID2D1DeviceContext *context, CommandList &list, D2D1_MATRIX_3X2_F const &base, bool cache)
+{
+    context->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    context->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    std::vector<DrawState> states{{D2D1::Matrix3x2F::Identity(), 1.0f, 0}};
+    auto pop_layers = [&](DrawState &state) {
+        for (; state.layers > 0; --state.layers) context->PopLayer();
+    };
+    auto apply = [&] { context->SetTransform(matrix(states.back().transform) * matrix(base)); };
+    for (auto &command : list.commands)
+    {
+        auto &state = states.back();
+        switch (command.op)
+        {
+        case Command::Save:
+            states.push_back({state.transform, state.opacity, 0});
+            break;
+        case Command::Restore:
+            if (states.size() > 1)
+            {
+                pop_layers(state);
+                states.pop_back();
+            }
+            break;
+        case Command::Concat:
+            // The new transform applies first, as CGContextConcatCTM's does.
+            state.transform = matrix(command.matrix) * matrix(state.transform);
+            break;
+        case Command::Opacity:
+            state.opacity = command.opacity;
+            break;
+        case Command::Clip:
+            apply();
+            context->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), command.geometry.get(),
+                                                      D2D1_ANTIALIAS_MODE_PER_PRIMITIVE),
+                               nullptr);
+            ++state.layers;
+            break;
+        case Command::Fill:
+        case Command::Stroke: {
+            com_ptr<ID2D1Brush> owned;
+            ID2D1Brush *brush = nullptr;
+            if (cache) brush = command_brush(context, command, list.size);
+            else brush = (owned = make_d2d_brush(context, command.paint, list.size)).get();
+            if (!brush) break;
+            brush->SetOpacity(state.opacity);
+            apply();
+            if (command.op == Command::Fill) context->FillGeometry(command.geometry.get(), brush);
+            else context->DrawGeometry(command.geometry.get(), brush, command.line_width, command.stroke_style.get());
+            break;
+        }
+        case Command::DrawImage: {
+            com_ptr<ID2D1Bitmap1> owned;
+            ID2D1Bitmap1 *bitmap = nullptr;
+            if (cache) bitmap = command_bitmap(context, command, true);
+            else
+            {
+                Command scratch;
+                scratch.image = command.image;
+                scratch.tinted = command.tinted;
+                bitmap = command_bitmap(context, scratch, false);
+                owned = scratch.bitmap;
+            }
+            if (!bitmap) break;
+            apply();
+            context->DrawBitmap(bitmap, command.rect, state.opacity, command.interpolation, nullptr, nullptr);
+            break;
+        }
+        case Command::DrawText:
+            apply();
+            if (cache) draw_text(context, *command.text, state.opacity);
+            else
+            {
+                TextDrawing scratch = *command.text;
+                scratch.brushes.clear();
+                draw_text(context, scratch, state.opacity);
+            }
+            break;
+        }
+    }
+    for (auto it = states.rbegin(); it != states.rend(); ++it) pop_layers(*it);
+    context->SetTransform(D2D1::Matrix3x2F::Identity());
+}
+
+// MARK: Text
+
+std::wstring user_locale()
+{
+    wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
+    if (!GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH)) return L"en-US";
+    return name;
+}
+
+/// Lays text out as a text element with the frame `bounds` shows it.
+std::shared_ptr<TextDrawing> layout_text(TextSpec const &spec, WSURect bounds)
+{
+    const TextPlan plan = plan_text(spec, {bounds.width, bounds.height});
+    auto const &shown = plan.shown;
+    if (shown.empty()) return nullptr;
+    auto drawing = std::make_shared<TextDrawing>();
+    std::wstring text;
+    for (auto const &run : shown.runs) text += run.text;
+    if (text.empty()) return nullptr;
+
+    static const std::wstring locale = user_locale();
+    auto factory = dwrite_factory();
+    auto weight = [](Font const &font) { return static_cast<DWRITE_FONT_WEIGHT>(std::clamp(font.description.weight, 1, 999)); };
+    auto style = [](Font const &font) { return font.description.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL; };
+    Font const &first = *shown.runs.front().font.get();
+    com_ptr<IDWriteTextFormat> format;
+    check_hresult(factory->CreateTextFormat(first.family.c_str(), nullptr, weight(first), style(first),
+                                            DWRITE_FONT_STRETCH_NORMAL,
+                                            static_cast<float>(first.description.size * plan.scale), locale.c_str(),
+                                            format.put()));
+    switch (shown.options.alignment)
+    {
+    case WSUTextAlignmentCenter: format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); break;
+    case WSUTextAlignmentTrailing: format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); break;
+    default: format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); break;
+    }
+    // XAML's Wrap breaks a word that does not fit a line by itself.
+    format->SetWordWrapping(plan.single_line ? DWRITE_WORD_WRAPPING_NO_WRAP : DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
+    const float max_width = static_cast<float>(plan.width);
+    check_hresult(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), format.get(), max_width,
+                                            std::numeric_limits<float>::max(), drawing->layout.put()));
+    auto &layout = drawing->layout;
+    auto layout1 = layout.try_as<IDWriteTextLayout1>();
+    UINT32 position = 0;
+    const UINT32 total = static_cast<UINT32>(text.size());
+    for (auto const &run : shown.runs)
+    {
+        const DWRITE_TEXT_RANGE range{position, static_cast<UINT32>(run.text.size())};
+        position += range.length;
+        if (range.length == 0) continue;
+        Font const &font = *run.font.get();
+        const double size = font.description.size * plan.scale;
+        layout->SetFontFamilyName(font.family.c_str(), range);
+        layout->SetFontSize(static_cast<float>(size), range);
+        layout->SetFontWeight(weight(font), range);
+        layout->SetFontStyle(style(font), range);
+        if (run.underline) layout->SetUnderline(TRUE, range);
+        if (run.strikethrough) layout->SetStrikethrough(TRUE, range);
+        // XAML spaces characters in whole thousandths of an em, and puts no
+        // space after the text's last character.
+        const double spacing = std::lround(run.tracking / size * 1000.0) / 1000.0 * size;
+        DWRITE_TEXT_RANGE spaced = range;
+        if (spaced.startPosition + spaced.length == total) --spaced.length;
+        if (spacing != 0 && layout1 && spaced.length > 0)
+            layout1->SetCharacterSpacing(0, static_cast<float>(spacing), 0, spaced);
+        if (font.description.monospaced_digits)
+        {
+            com_ptr<IDWriteTypography> typography;
+            check_hresult(factory->CreateTypography(typography.put()));
+            typography->AddFontFeature({DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1});
+            layout->SetTypography(typography.get(), range);
+        }
+        drawing->spans.push_back({range, run.color});
+    }
+    if (plan.line_height > 0)
+    {
+        // Lines as the text element stacks them: XAML's line height (which
+        // is less than DirectWrite's default for the same font) plus the
+        // spacing apart, the first baseline where XAML puts it. A line in
+        // smaller fonts than the tallest is as tall as the tallest here.
+        layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                               static_cast<float>(plan.line_height + shown.options.line_spacing),
+                               static_cast<float>(plan.first_baseline));
+    }
+    if (plan.trim)
+    {
+        com_ptr<IDWriteInlineObject> ellipsis;
+        check_hresult(factory->CreateEllipsisTrimmingSign(format.get(), ellipsis.put()));
+        DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        layout->SetTrimming(&trimming, ellipsis.get());
+    }
+    UINT32 line_count = 0;
+    layout->GetLineMetrics(nullptr, 0, &line_count);
+    std::vector<DWRITE_LINE_METRICS> lines(line_count);
+    if (line_count) check_hresult(layout->GetLineMetrics(lines.data(), line_count, &line_count));
+    if (plan.max_lines > 0 && line_count > static_cast<UINT32>(plan.max_lines))
+    {
+        // The lines past the limit go, and the last line shown is trimmed.
+        double height = 0;
+        for (int32_t i = 0; i < plan.max_lines; ++i) height += lines[static_cast<size_t>(i)].height;
+        layout->SetMaxHeight(static_cast<float>(height + 0.01));
+    }
+    // The first baseline goes where the text element draws it.
+    const double baseline = line_count ? lines.front().baseline : 0;
+    drawing->origin = D2D1::Point2F(static_cast<float>(bounds.x),
+                                    static_cast<float>(bounds.y + plan.first_baseline - baseline));
+    return drawing;
+}
+
+// MARK: Canvas state
+
+double device_scale(Element const *element, muxc::Image const &view)
+{
+    // As wsu_element_render chooses its scale.
+    double scale = GetDpiForSystem() / 96.0;
+    if (auto window = element_window(element)) scale = window_scale(window);
+    if (view)
+    {
+        if (auto root = view.XamlRoot()) scale = root.RasterizationScale();
+    }
+    return scale > 0 ? scale : 1;
+}
+
+int32_t pixels_for(double points, double scale)
+{
+    return std::max(0, static_cast<int32_t>(std::ceil(points * scale - 1e-6)));
+}
+
+} // namespace
+
+struct CanvasState
+{
+    explicit CanvasState(Element *element) : element(element) {}
+    ~CanvasState();
+
+    Element *element;
+    /// The list shown, and the one being recorded between begin and end.
+    std::shared_ptr<CommandList> shown;
+    std::shared_ptr<CommandList> recording;
+    /// Saves minus restores in the list being recorded.
+    int32_t depth = 0;
+
+    muxc::Image view{nullptr};
+    muxm::Imaging::SurfaceImageSource surface{nullptr};
+    com_ptr<ISurfaceImageSourceNativeWithD2D> native;
+    int32_t surface_width = 0, surface_height = 0;
+    uint64_t surface_generation = 0;
+    double painted_scale = 0;
+    mux::FrameworkElement::Loaded_revoker loaded;
+    mux::FrameworkElement::Unloaded_revoker unloaded;
+    mux::XamlRoot::Changed_revoker root_changed;
+
+    void paint();
+    void paint_guarded() noexcept;
+    void watch_scale();
+};
+
+namespace {
+
+/// Live canvases, for painting again after the device or the surfaces'
+/// contents are lost. UI thread only.
+std::vector<CanvasState *> g_canvases;
+bool g_repaint_posted = false;
+
+void repaint_all()
+{
+    g_repaint_posted = false;
+    for (auto canvas : std::vector<CanvasState *>(g_canvases)) canvas->paint_guarded();
+}
+
+void device_lost()
+{
+    delete g_device;
+    g_device = nullptr;
+    if (g_repaint_posted) return;
+    g_repaint_posted = true;
+    post_to_ui(repaint_all);
+}
+
+void watch_surfaces_lost()
+{
+    static bool watching = false;
+    if (watching) return;
+    watching = true;
+    // XAML loses SurfaceImageSource contents with the device, and after the
+    // display is turned off and on: paint every canvas again.
+    muxm::CompositionTarget::SurfaceContentsLost(wf::EventHandler<wf::IInspectable>(
+        [](wf::IInspectable const &, wf::IInspectable const &) {
+            if (g_repaint_posted) return;
+            g_repaint_posted = true;
+            post_to_ui(repaint_all);
+        }));
+}
+
+} // namespace
+
+CanvasState::~CanvasState()
+{
+    g_canvases.erase(std::remove(g_canvases.begin(), g_canvases.end(), this), g_canvases.end());
+}
+
+void CanvasState::paint_guarded() noexcept
+{
+    try
+    {
+        paint();
+    }
+    catch (...)
+    {
+        report_exception("canvas painting");
+    }
+}
+
+void CanvasState::watch_scale()
+{
+    root_changed.revoke();
+    auto root = view.XamlRoot();
+    if (!root) return;
+    root_changed = root.Changed(auto_revoke, [this](mux::XamlRoot const &, mux::XamlRootChangedEventArgs const &) {
+        if (device_scale(element, view) != painted_scale) paint_guarded();
+    });
+}
+
+void CanvasState::paint()
+{
+    const double scale = device_scale(element, view);
+    const WSUSize size = shown ? shown->size : WSUSize{};
+    const int32_t width = pixels_for(size.width, scale), height = pixels_for(size.height, scale);
+    painted_scale = scale;
+    if (width <= 0 || height <= 0)
+    {
+        view.Source(nullptr);
+        surface = nullptr;
+        native = nullptr;
+        surface_width = surface_height = 0;
+        return;
+    }
+    Device &d = device();
+    UINT32 limit = d.context->GetMaximumBitmapSize();
+    if (static_cast<UINT32>(width) > limit || static_cast<UINT32>(height) > limit)
+        throw hresult_error(E_INVALIDARG, L"the canvas is larger than the graphics device can draw");
+    if (!surface || width != surface_width || height != surface_height)
+    {
+        surface = muxm::Imaging::SurfaceImageSource(width, height, false);
+        native = surface.as<ISurfaceImageSourceNativeWithD2D>();
+        surface_width = width;
+        surface_height = height;
+        surface_generation = 0;
+        view.Source(surface);
+    }
+    // Shown one pixel to one pixel: the image is the surface's pixel size.
+    view.Width(width / scale);
+    view.Height(height / scale);
+    if (surface_generation != g_device_generation)
+    {
+        check_hresult(native->SetDevice(d.d2d.get()));
+        surface_generation = g_device_generation;
+    }
+    com_ptr<ID2D1DeviceContext> context;
+    POINT offset{};
+    const RECT whole{0, 0, width, height};
+    HRESULT hr = native->BeginDraw(whole, __uuidof(ID2D1DeviceContext), context.put_void(), &offset);
+    if (is_device_lost(hr)) return device_lost();
+    check_hresult(hr);
+    context->SetDpi(96, 96);
+    context->SetTransform(D2D1::Matrix3x2F::Identity());
+    // The surface is a region of a shared atlas: nothing may draw outside it.
+    const auto region = D2D1::RectF(static_cast<float>(offset.x), static_cast<float>(offset.y),
+                                    static_cast<float>(offset.x + width), static_cast<float>(offset.y + height));
+    context->PushAxisAlignedClip(region, D2D1_ANTIALIAS_MODE_ALIASED);
+    context->Clear(D2D1::ColorF(0, 0, 0, 0));
+    try
+    {
+        replay(context.get(), *shown,
+               D2D1::Matrix3x2F::Scale(static_cast<float>(scale), static_cast<float>(scale)) *
+                   D2D1::Matrix3x2F::Translation(static_cast<float>(offset.x), static_cast<float>(offset.y)),
+               true);
+    }
+    catch (...)
+    {
+        context->PopAxisAlignedClip();
+        native->EndDraw();
+        throw;
+    }
+    context->PopAxisAlignedClip();
+    context = nullptr;
+    hr = native->EndDraw();
+    if (is_device_lost(hr)) return device_lost();
+    check_hresult(hr);
+}
+
+void canvas_draw_coverage(Element *element, ID2D1RenderTarget *target)
+{
+    if (!element->canvas || !element->canvas->shown) return;
+    // Another device's target: nothing made for the bridge's device is used.
+    com_ptr<ID2D1DeviceContext> context;
+    if (FAILED(target->QueryInterface(IID_PPV_ARGS(context.put())))) return;
+    D2D1_MATRIX_3X2_F base{};
+    context->GetTransform(&base);
+    replay(context.get(), *element->canvas->shown, base, false);
+    context->SetTransform(base);
+}
+
+void canvas_element_create(Element *element)
+{
+    auto state = std::make_shared<CanvasState>(element);
+    muxc::Image view;
+    view.Stretch(muxm::Stretch::Fill);
+    view.IsHitTestVisible(false);
+    view.UseLayoutRounding(false);
+    state->view = view;
+    CanvasState *self = state.get();
+    // Entering a window may change the scale the canvas is shown at.
+    state->loaded = view.Loaded(auto_revoke, [self](wf::IInspectable const &, mux::RoutedEventArgs const &) {
+        self->watch_scale();
+        if (device_scale(self->element, self->view) != self->painted_scale) self->paint_guarded();
+    });
+    state->unloaded = view.Unloaded(auto_revoke, [self](wf::IInspectable const &, mux::RoutedEventArgs const &) {
+        self->root_changed.revoke();
+    });
+    element->content = view;
+    element->canvas = state;
+    g_canvases.push_back(self);
+    watch_surfaces_lost();
+}
+
+} // namespace wsu
+
+using namespace wsu;
+
+// MARK: Recording
+
+namespace {
+
+CanvasState *checked_canvas(WSUElement handle, const char *function)
+{
+    auto element = from_handle<Element>(handle, function);
+    if (!element) return nullptr;
+    if (element->kind != WSUElementCanvas || !element->canvas)
+    {
+        set_error(E_INVALIDARG, "%s: the element is not a canvas element", function);
+        return nullptr;
+    }
+    return element->canvas.get();
+}
+
+/// The canvas's list being recorded, or nullptr with an error.
+CommandList *recording(WSUElement handle, const char *function, CanvasState **state_out = nullptr)
+{
+    auto state = checked_canvas(handle, function);
+    if (!state) return nullptr;
+    if (!state->recording)
+    {
+        set_error(E_ILLEGAL_METHOD_CALL, "%s: no command list is being recorded; call wsu_canvas_begin first", function);
+        return nullptr;
+    }
+    if (state_out) *state_out = state;
+    return state->recording.get();
+}
+
+Path *checked_path(WSUPath handle, const char *function)
+{
+    return from_handle<Path>(handle, function);
+}
+
+bool finite(WSURect r)
+{
+    return std::isfinite(r.x) && std::isfinite(r.y) && std::isfinite(r.width) && std::isfinite(r.height);
+}
+
+void add(CommandList *list, Command &&command)
+{
+    list->commands.push_back(std::move(command));
+}
+
+} // namespace
+
+extern "C" WSU_API void wsu_canvas_begin(WSUElement handle, WSUSize size)
+{
+    WSU_UI_THREAD();
+    auto state = checked_canvas(handle, __func__);
+    if (!state) return;
+    if (!std::isfinite(size.width) || !std::isfinite(size.height))
+    {
+        set_error(E_INVALIDARG, "wsu_canvas_begin: the size is not finite");
+        return;
+    }
+    guarded_void(__func__, [&] {
+        // The list shown stays until the new one ends.
+        state->recording = std::make_shared<CommandList>();
+        state->recording->size = {std::max(0.0, size.width), std::max(0.0, size.height)};
+        state->depth = 0;
+    });
+}
+
+extern "C" WSU_API void wsu_canvas_end(WSUElement handle)
+{
+    WSU_UI_THREAD();
+    CanvasState *state = nullptr;
+    if (!recording(handle, __func__, &state)) return;
+    guarded_void(__func__, [&] {
+        state->shown = std::move(state->recording);
+        state->recording = nullptr;
+        state->depth = 0;
+        state->paint();
+        // A shadow follows what the canvas draws.
+        if (state->element->has_shadow) element_update_shadow(state->element);
+    });
+}
+
+extern "C" WSU_API void wsu_canvas_save(WSUElement handle)
+{
+    WSU_UI_THREAD();
+    CanvasState *state = nullptr;
+    auto list = recording(handle, __func__, &state);
+    if (!list) return;
+    guarded_void(__func__, [&] {
+        add(list, Command{Command::Save});
+        ++state->depth;
+    });
+}
+
+extern "C" WSU_API void wsu_canvas_restore(WSUElement handle)
+{
+    WSU_UI_THREAD();
+    CanvasState *state = nullptr;
+    auto list = recording(handle, __func__, &state);
+    if (!list) return;
+    if (state->depth <= 0)
+    {
+        set_error(E_ILLEGAL_METHOD_CALL, "wsu_canvas_restore: there is no saved state to restore");
+        return;
+    }
+    guarded_void(__func__, [&] {
+        add(list, Command{Command::Restore});
+        --state->depth;
+    });
+}
+
+extern "C" WSU_API void wsu_canvas_concat_transform(WSUElement handle, WSUTransform transform)
+{
+    WSU_UI_THREAD();
+    auto list = recording(handle, __func__);
+    if (!list) return;
+    if (!std::isfinite(transform.a) || !std::isfinite(transform.b) || !std::isfinite(transform.c) ||
+        !std::isfinite(transform.d) || !std::isfinite(transform.tx) || !std::isfinite(transform.ty))
+    {
+        set_error(E_INVALIDARG, "wsu_canvas_concat_transform: the transform is not finite");
+        return;
+    }
+    guarded_void(__func__, [&] {
+        Command command{Command::Concat};
+        command.matrix = d2d_matrix(transform);
+        add(list, std::move(command));
+    });
+}
+
+extern "C" WSU_API void wsu_canvas_clip(WSUElement handle, WSUPath path_handle, bool even_odd)
+{
+    WSU_UI_THREAD();
+    auto list = recording(handle, __func__);
+    if (!list) return;
+    auto path = checked_path(path_handle, __func__);
+    if (!path) return;
+    guarded_void(__func__, [&] {
+        Command command{Command::Clip};
+        command.geometry = make_d2d_geometry(*path, even_odd);
+        add(list, std::move(command));
+    });
+}
+
+extern "C" WSU_API void wsu_canvas_set_opacity(WSUElement handle, double opacity)
+{
+    WSU_UI_THREAD();
+    auto list = recording(handle, __func__);
+    if (!list) return;
+    guarded_void(__func__, [&] {
+        Command command{Command::Opacity};
+        command.opacity = static_cast<float>(std::clamp(std::isfinite(opacity) ? opacity : 1.0, 0.0, 1.0));
+        add(list, std::move(command));
+    });
+}
+
+extern "C" WSU_API void wsu_canvas_fill(WSUElement handle, WSUPath path_handle, const WSUPaint *paint, bool even_odd)
+{
+    WSU_UI_THREAD();
+    auto list = recording(handle, __func__);
+    if (!list) return;
+    auto path = checked_path(path_handle, __func__);
+    if (!path) return;
+    guarded_void(__func__, [&] {
+        Command command{Command::Fill};
+        command.paint = make_paint_spec(paint);
+        if (command.paint.kind == WSUPaintNone) return;
+        command.geometry = make_d2d_geometry(*path, even_odd);
+        add(list, std::move(command));
+    });
+}
+
+extern "C" WSU_API void wsu_canvas_stroke(WSUElement handle, WSUPath path_handle, const WSUPaint *paint,
+                                         const WSUStrokeStyle *style_in)
+{
+    WSU_UI_THREAD();
+    auto list = recording(handle, __func__);
+    if (!list) return;
+    auto path = checked_path(path_handle, __func__);
+    if (!path) return;
+    guarded_void(__func__, [&] {
+        // A shape element's rules: no style is a solid line 1 point wide.
+        const WSUStrokeStyle style = style_in ? *style_in : WSUStrokeStyle{1, WSULineCapButt, WSULineJoinMiter, 10, nullptr, 0, 0};
+        Command command{Command::Stroke};
+        command.paint = make_paint_spec(paint);
+        const double width = std::isfinite(style.line_width) ? std::max(0.0, style.line_width) : 0;
+        if (command.paint.kind == WSUPaintNone || width <= 0) return;
+        command.line_width = static_cast<float>(width);
+        D2D1_CAP_STYLE cap = D2D1_CAP_STYLE_FLAT;
+        if (style.cap == WSULineCapRound) cap = D2D1_CAP_STYLE_ROUND;
+        if (style.cap == WSULineCapSquare) cap = D2D1_CAP_STYLE_SQUARE;
+        // XAML cuts a miter off at the limit, rather than bevelling it.
+        D2D1_LINE_JOIN join = D2D1_LINE_JOIN_MITER;
+        if (style.join == WSULineJoinRound) join = D2D1_LINE_JOIN_ROUND;
+        if (style.join == WSULineJoinBevel) join = D2D1_LINE_JOIN_BEVEL;
+        // Dashes in multiples of the line width, as XAML takes them.
+        std::vector<float> dashes;
+        bool any = false;
+        if (style.dashes && style.dash_count > 0)
+        {
+            for (int32_t i = 0; i < style.dash_count; ++i)
+            {
+                const double dash = std::isfinite(style.dashes[i]) ? std::max(0.0, style.dashes[i]) : 0;
+                dashes.push_back(static_cast<float>(dash / width));
+                any = any || dash > 0;
+            }
+        }
+        if (!any) dashes.clear();
+        const auto properties = D2D1::StrokeStyleProperties1(
+            cap, cap, cap, join, static_cast<float>(style.miter_limit > 0 ? style.miter_limit : 10.0),
+            dashes.empty() ? D2D1_DASH_STYLE_SOLID : D2D1_DASH_STYLE_CUSTOM,
+            dashes.empty() ? 0.0f : static_cast<float>((std::isfinite(style.dash_phase) ? style.dash_phase : 0) / width));
+        check_hresult(d2d_factory()->CreateStrokeStyle(properties, dashes.empty() ? nullptr : dashes.data(),
+                                                       static_cast<UINT32>(dashes.size()), command.stroke_style.put()));
+        command.geometry = make_d2d_geometry(*path, false);
+        add(list, std::move(command));
+    });
+}
+
+extern "C" WSU_API void wsu_canvas_draw_image(WSUElement handle, WSUImage image_handle, WSURect destination,
+                                             WSUImageInterpolation interpolation, WSUColor tint)
+{
+    WSU_UI_THREAD();
+    auto list = recording(handle, __func__);
+    if (!list) return;
+    auto image = from_handle<Image>(image_handle, __func__);
+    if (!image) return;
+    if (!finite(destination))
+    {
+        set_error(E_INVALIDARG, "wsu_canvas_draw_image: the destination is not finite");
+        return;
+    }
+    guarded_void(__func__, [&] {
+        Command command{Command::DrawImage};
+        command.image = Ref<Image>(image);
+        command.rect = D2D1::RectF(static_cast<float>(destination.x), static_cast<float>(destination.y),
+                                   static_cast<float>(destination.x + destination.width),
+                                   static_cast<float>(destination.y + destination.height));
+        switch (interpolation)
+        {
+        case WSUImageInterpolationNone: command.interpolation = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR; break;
+        case WSUImageInterpolationHigh: command.interpolation = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC; break;
+        default: command.interpolation = D2D1_INTERPOLATION_MODE_LINEAR; break;
+        }
+        // As an image element: a tint fills a template's coverage; other
+        // images are drawn as they are. Whether the image is a template is
+        // read now, as the shim's drawing reads it.
+        if (tint.alpha > 0 && image->is_template)
+        {
+            const auto t = to_color(tint);
+            auto pixels = std::make_shared<std::vector<uint8_t>>(image->pixels.size());
+            for (size_t i = 0; i + 3 < image->pixels.size(); i += 4)
+            {
+                const unsigned a = image->pixels[i + 3] * t.A / 255;
+                (*pixels)[i + 0] = static_cast<uint8_t>(t.B * a / 255);
+                (*pixels)[i + 1] = static_cast<uint8_t>(t.G * a / 255);
+                (*pixels)[i + 2] = static_cast<uint8_t>(t.R * a / 255);
+                (*pixels)[i + 3] = static_cast<uint8_t>(a);
+            }
+            command.tinted = std::move(pixels);
+        }
+        add(list, std::move(command));
+    });
+}
+
+extern "C" WSU_API void wsu_canvas_draw_text(WSUElement handle, const char *text, const WSUTextRun *runs, int32_t run_count,
+                                            const WSUTextLayoutOptions *options, WSURect bounds)
+{
+    WSU_UI_THREAD();
+    auto list = recording(handle, __func__);
+    if (!list) return;
+    if (!finite(bounds))
+    {
+        set_error(E_INVALIDARG, "wsu_canvas_draw_text: the bounds are not finite");
+        return;
+    }
+    guarded_void(__func__, [&] {
+        auto spec = make_text_spec(text, runs, run_count, options);
+        if (spec.empty()) return;
+        auto drawing = layout_text(spec, bounds);
+        if (!drawing) return;
+        Command command{Command::DrawText};
+        command.text = std::move(drawing);
+        add(list, std::move(command));
+    });
+}
+
+// MARK: Snapshots
+
+extern "C" WSU_API WSUImage wsu_canvas_snapshot(WSUElement handle, double scale)
+{
+    WSU_UI_THREAD();
+    auto state = checked_canvas(handle, __func__);
+    if (!state) return nullptr;
+    if (!(scale > 0) || !std::isfinite(scale))
+    {
+        set_error(E_INVALIDARG, "wsu_canvas_snapshot: the scale must be positive");
+        return nullptr;
+    }
+    const WSUSize size = state->shown ? state->shown->size : WSUSize{};
+    const int32_t width = pixels_for(size.width, scale), height = pixels_for(size.height, scale);
+    if (width <= 0 || height <= 0)
+    {
+        set_error(E_INVALIDARG, "wsu_canvas_snapshot: the canvas has no area; draw it with a size first");
+        return nullptr;
+    }
+    return guarded(__func__, WSUImage(nullptr), [&]() -> WSUImage {
+        for (int attempt = 0;; ++attempt)
+        {
+            Device &d = device();
+            auto context = d.context;
+            const UINT32 limit = context->GetMaximumBitmapSize();
+            if (static_cast<UINT32>(width) > limit || static_cast<UINT32>(height) > limit)
+                throw hresult_error(E_INVALIDARG, L"the snapshot is larger than the graphics device can draw");
+            const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+            com_ptr<ID2D1Bitmap1> target, readable;
+            check_hresult(context->CreateBitmap(D2D1::SizeU(width, height), nullptr, 0,
+                                                D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, format), target.put()));
+            check_hresult(context->CreateBitmap(
+                D2D1::SizeU(width, height), nullptr, 0,
+                D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, format),
+                readable.put()));
+            context->SetTarget(target.get());
+            context->SetDpi(96, 96);
+            context->BeginDraw();
+            context->Clear(D2D1::ColorF(0, 0, 0, 0));
+            try
+            {
+                replay(context.get(), *state->shown,
+                       D2D1::Matrix3x2F::Scale(static_cast<float>(scale), static_cast<float>(scale)), true);
+            }
+            catch (...)
+            {
+                context->EndDraw();
+                context->SetTarget(nullptr);
+                throw;
+            }
+            HRESULT hr = context->EndDraw();
+            context->SetTarget(nullptr);
+            if (is_device_lost(hr) && attempt == 0)
+            {
+                device_lost();
+                continue;
+            }
+            check_hresult(hr);
+            check_hresult(readable->CopyFromBitmap(nullptr, target.get(), nullptr));
+            D2D1_MAPPED_RECT mapped{};
+            check_hresult(readable->Map(D2D1_MAP_OPTIONS_READ, &mapped));
+            std::unique_ptr<Image> image(new Image());
+            image->width = width;
+            image->height = height;
+            image->scale = scale;
+            image->pixels.resize(static_cast<size_t>(width) * height * 4);
+            for (int32_t y = 0; y < height; ++y)
+                std::memcpy(image->pixels.data() + static_cast<size_t>(y) * width * 4,
+                            mapped.bits + static_cast<size_t>(y) * mapped.pitch, static_cast<size_t>(width) * 4);
+            readable->Unmap();
+            return to_handle<WSUImage>(image.release());
+        }
+    });
+}

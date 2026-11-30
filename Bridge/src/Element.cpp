@@ -514,6 +514,7 @@ void element_content_frame_changed(Element *element)
     case WSUElementText: text_element_update(element); break;
     case WSUElementShape: shape_element_update(element); break;
     case WSUElementImage: image_element_update(element); break;
+    case WSUElementSwapChain: swap_chain_element_update(element); break;
     default: break;
     }
     if (element->control) control_frame_changed(element);
@@ -819,11 +820,9 @@ extern "C" WSU_API WSUElement wsu_element_create(WSUElementKind kind)
     case WSUElementText:
     case WSUElementShape:
     case WSUElementImage:
-        break;
     case WSUElementCanvas:
     case WSUElementSwapChain:
-        set_error(E_NOTIMPL, "wsu_element_create: element kind %d is not implemented yet", static_cast<int>(kind));
-        return nullptr;
+        break;
     default:
         set_error(E_INVALIDARG, "wsu_element_create: unknown element kind %d", static_cast<int>(kind));
         return nullptr;
@@ -872,6 +871,12 @@ extern "C" WSU_API WSUElement wsu_element_create(WSUElementKind kind)
             element->content = image;
             break;
         }
+        case WSUElementCanvas:
+            canvas_element_create(element.get());
+            break;
+        case WSUElementSwapChain:
+            swap_chain_element_create(element.get());
+            break;
         default:
             break;
         }
