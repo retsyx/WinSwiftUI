@@ -107,10 +107,11 @@ final class Harness {
         var handles: DWORD = 0
         GetProcessHandleCount(GetCurrentProcess(), &handles)
         var counters = PROCESS_MEMORY_COUNTERS_EX()
-        counters.cb = DWORD(MemoryLayout<PROCESS_MEMORY_COUNTERS_EX>.size)
+        let size = DWORD(MemoryLayout<PROCESS_MEMORY_COUNTERS_EX>.size)
+        counters.cb = size
         _ = withUnsafeMutablePointer(to: &counters) { pointer in
             pointer.withMemoryRebound(to: PROCESS_MEMORY_COUNTERS.self, capacity: 1) {
-                K32GetProcessMemoryInfo(GetCurrentProcess(), $0, counters.cb)
+                K32GetProcessMemoryInfo(GetCurrentProcess(), $0, size)
             }
         }
         return Usage(handles: handles, privateBytes: Int(counters.PrivateUsage))

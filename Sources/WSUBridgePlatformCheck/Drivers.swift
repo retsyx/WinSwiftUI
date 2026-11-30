@@ -42,6 +42,13 @@ final class BridgePointerDriver: PointerDriver {
     func leave(_ window: any PlatformWindow) { send(window, 3, .zero, []) }
 }
 
+/// The generated table's order, from CWSUBridge.
+enum BridgeTable {
+    static func index(of name: String) -> Int? {
+        (0..<Int(WSUBridgeFunctionCount())).first { String(cString: WSUBridgeFunctionName(Int32($0))!) == name }
+    }
+}
+
 /// Through the headless platform's `user…` methods.
 @MainActor
 final class HeadlessPointerDriver: PointerDriver {
