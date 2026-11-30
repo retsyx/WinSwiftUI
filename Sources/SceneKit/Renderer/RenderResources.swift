@@ -306,6 +306,30 @@ final class SceneRenderResources: @unchecked Sendable {
 
     // MARK: Programs and pipelines
 
+    /// The program a material on a geometry had last, by the identity of the
+    /// two. A frame finds a draw's program here without hashing the
+    /// modifiers' text: comparing the key with the one stored is cheap when
+    /// the strings are the same ones, as they are from frame to frame.
+    private var lastPrograms: [ProgramMemoKey: (key: SurfaceProgramKey, program: SurfaceProgram)] = [:]
+
+    struct ProgramMemoKey: Hashable {
+        var material: ObjectIdentifier
+        var geometry: ObjectIdentifier
+    }
+
+    /// The program for a variant, through the memo of what `memo` drew with
+    /// last.
+    func program(for key: SurfaceProgramKey, materialName: String?, memo: ProgramMemoKey) -> SurfaceProgram {
+        if let last = lock.withLock({ lastPrograms[memo] }), last.key == key { return last.program }
+        let program = program(for: key, materialName: materialName)
+        lock.withLock {
+            // Identities of objects that are gone stay behind; keep it bounded.
+            if lastPrograms.count > 50_000 { lastPrograms.removeAll() }
+            lastPrograms[memo] = (key, program)
+        }
+        return program
+    }
+
     /// The program for a variant, translated on first use. A modifier that
     /// does not translate traps with the translator's message, mapped to
     /// the modifier's own lines.

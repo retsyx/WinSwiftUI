@@ -87,7 +87,8 @@ enum FrameDraws {
         slots.sort { $0.slot < $1.slot }
         let key = SurfaceProgramKey(lighting: record.material.state.lighting, inputs: inputs,
                                     geometryModifiers: record.geometryModifiers, materialModifiers: record.material.modifiers)
-        let program = resources.program(for: key, materialName: record.material.name)
+        let program = record.memo.map { resources.program(for: key, materialName: record.material.name, memo: $0) }
+            ?? resources.program(for: key, materialName: record.material.name)
         var attributes: [VertexAttributeLayout] = []
         var buffers: [(index: Int, buffer: SourceBuffer)] = []
         for (slot, source) in slots {

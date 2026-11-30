@@ -42,6 +42,9 @@ struct DrawRecord {
     var categoryBitMask: Int
     /// The geometry's box in its own coordinates.
     var bounds: (min: SIMD3<Float>, max: SIMD3<Float>)
+    /// The material and the geometry, by identity, for finding the program
+    /// they had last.
+    var memo: SceneRenderResources.ProgramMemoKey?
 }
 
 /// Something the frame draws, in the place the ordering gives it.
@@ -120,7 +123,8 @@ struct FrameSnapshot {
                         materials[id] = snapshot
                         let record = DrawRecord(sources: sources, element: element, material: snapshot,
                                                 geometryModifiers: geometryModifiers, geometryValues: geometryValues,
-                                                opacity: opacity, categoryBitMask: node.categoryBitMask, bounds: box)
+                                                opacity: opacity, categoryBitMask: node.categoryBitMask, bounds: box,
+                                                memo: .init(material: id, geometry: ObjectIdentifier(geometry)))
                         items.append(FrameItem(kind: .draw(record), model: world, renderingOrder: node.renderingOrder,
                                                sequence: order, element: index, depth: distance))
                     }
