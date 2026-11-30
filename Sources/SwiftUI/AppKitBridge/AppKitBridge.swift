@@ -32,6 +32,9 @@ extension NSColor {
 
 /// A property that makes the app's AppKit application delegate and keeps it
 /// for the life of the app.
+///
+/// Apple also requires `DelegateType: NSApplicationDelegate`. AppKit's spine
+/// does not declare that protocol yet; add the constraint when it does.
 @MainActor @preconcurrency @propertyWrapper
 public struct NSApplicationDelegateAdaptor<DelegateType: NSObject>: DynamicProperty {
     internal let _box: _StateObjectStorage<DelegateType>

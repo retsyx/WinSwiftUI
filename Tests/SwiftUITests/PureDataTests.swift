@@ -388,6 +388,64 @@ final class PureDataTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: "missing"))
     }
 
+    // MARK: Controls
+
+    func testSliderMapsItsValueOntoTheRange() {
+        var zoom = 2.0
+        var edits: [Bool] = []
+        let slider = Slider(value: Binding(get: { zoom }, set: { zoom = $0 }), in: 0...4, onEditingChanged: { edits.append($0) })
+        XCTAssertEqual(slider._fraction.wrappedValue, 0.5)
+        slider._fraction.wrappedValue = 0.25
+        XCTAssertEqual(zoom, 1)
+        slider._fraction.wrappedValue = 7
+        XCTAssertEqual(zoom, 4)
+        XCTAssertNil(slider._step)
+        slider._onEditingChanged(true)
+        XCTAssertEqual(edits, [true])
+
+        var level: Float = 10
+        let stepped = Slider(value: Binding(get: { level }, set: { level = $0 }), in: 0...20, step: 5)
+        XCTAssertEqual(stepped._step, 0.25)
+        XCTAssertEqual(stepped._fraction.wrappedValue, 0.5)
+    }
+
+    func testTextFieldEditsAValueThroughItsFormat() {
+        var position = 1.5
+        let field = TextField("Position", value: Binding(get: { position }, set: { position = $0 }),
+                              format: .number.precision(.fractionLength(0...2)))
+        XCTAssertEqual(field._text.wrappedValue, 1.5.formatted(.number.precision(.fractionLength(0...2))))
+
+        // While editing, the field keeps what was typed and the value follows what parses.
+        field._text.wrappedValue = "2"
+        XCTAssertEqual(position, 2)
+        field._text.wrappedValue = "2x"
+        XCTAssertEqual(field._text.wrappedValue, "2x")
+        // When editing ends, the text is the value's canonical form again.
+        field._commitFormat?()
+        XCTAssertEqual(field._text.wrappedValue, position.formatted(.number.precision(.fractionLength(0...2))))
+
+        var name = "a"
+        let plain = TextField("Name", text: Binding(get: { name }, set: { name = $0 }))
+        plain._text.wrappedValue = "b"
+        XCTAssertEqual(name, "b")
+        XCTAssertNil(plain._commitFormat)
+    }
+
+    func testProgressAndPresentationState() {
+        XCTAssertNil(ProgressView()._fractionCompleted)
+        XCTAssertEqual(ProgressView(value: 3.0, total: 4.0)._fractionCompleted, 0.75)
+        XCTAssertEqual(ProgressView(value: 9.0, total: 4.0)._fractionCompleted, 1)
+        XCTAssertNil(ProgressView(value: Optional<Double>.none)._fractionCompleted)
+
+        var shown = false
+        let item = Binding(get: { shown }, set: { shown = $0 })._presentedItem
+        XCTAssertNil(item.wrappedValue)
+        item.wrappedValue = ()
+        XCTAssertTrue(shown)
+        item.wrappedValue = nil
+        XCTAssertFalse(shown)
+    }
+
     // MARK: Environment and transactions
 
     func testEnvironmentValues() {
