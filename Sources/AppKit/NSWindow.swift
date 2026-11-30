@@ -805,6 +805,21 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         element.focus()
     }
 
+    /// The platform's keyboard focus left `view`'s control for another
+    /// element of the window that no responder took it for, such as a
+    /// SwiftUI control. The first responder, if it is `view` or inside it,
+    /// resigns and the window takes the role, leaving the focus where the
+    /// user put it; a first responder that refuses gets the focus back.
+    func _platformFocusMovedAway(from view: NSView) {
+        guard let responder = _firstResponder as? NSView, responder.isDescendant(of: view) else { return }
+        guard responder.resignFirstResponder() else {
+            _syncPlatformFocus()
+            return
+        }
+        if _firstResponder === responder { _firstResponder = nil }
+        if _focusedView === responder { _focusedView = nil }
+    }
+
     /// The shared text object that edits a field's text.
     open func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? { unimplemented() }
     open func endEditing(for object: Any?) { unimplemented() }

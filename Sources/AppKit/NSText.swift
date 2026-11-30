@@ -149,26 +149,37 @@ extension NSTextDelegate {
 
     /// A scroll view with a text view as its document view, set up to wrap
     /// and scroll vertically.
-    open class func scrollableTextView() -> NSScrollView { unimplemented() }
+    open class func scrollableTextView() -> NSScrollView {
+        let scroll = NSScrollView(frame: .zero)
+        scroll.hasVerticalScroller = true
+        let text = NSTextView(frame: .zero)
+        text.isVerticallyResizable = true
+        text.isHorizontallyResizable = false
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        scroll.documentView = text
+        return scroll
+    }
 
     // MARK: The text system
 
-    private var _storage: NSTextStorage
+    var _storage: NSTextStorage
 
     open var textContainer: NSTextContainer?
     open var layoutManager: NSLayoutManager? { textContainer?.layoutManager }
     open var textStorage: NSTextStorage? { _storage }
 
+    /// The text. Setting it is not an edit: the delegate is not told.
     open override var string: String {
         get { _storage.string }
         set {
             _storage.replaceCharacters(in: NSRange(location: 0, length: _storage.length), with: newValue)
-            let length = _storage.length
-            let range = selectedRange()
-            if NSMaxRange(range) > length { setSelectedRange(NSRange(location: length, length: 0)) }
+            _textDidChangeByProgram()
         }
     }
 
+    /// The platform's field has no inset: the text is shown from the
+    /// editor's edges. The value is kept and used in measurements.
     open var textContainerInset: NSSize = .zero
     open var textContainerOrigin: NSPoint { NSPoint(x: textContainerInset.width, y: textContainerInset.height) }
 
@@ -200,8 +211,16 @@ extension NSTextDelegate {
         set { setSelectedRanges(newValue) }
     }
 
+    /// Sets the selection, kept within the text. The platform's editor
+    /// shows the first range, which is all it can show.
     open func setSelectedRanges(_ ranges: [NSValue]) {
-        let new = ranges.isEmpty ? [NSRange(location: 0, length: 0)] : ranges.map(\.rangeValue)
+        let length = _storage.length
+        let new = ranges.isEmpty ? [NSRange(location: 0, length: 0)] : ranges.map { range -> NSRange in
+            let value = range.rangeValue
+            let location = min(max(0, value.location), length)
+            return NSRange(location: location, length: min(max(0, value.length), length - location))
+        }
+        if let field = _editorField, let first = new.first, field.selection != first { field.selection = first }
         guard new != _selectedRanges else { return }
         _selectedRanges = new
         let notification = Notification(name: NSTextView.didChangeSelectionNotification, object: self)
@@ -222,20 +241,63 @@ extension NSTextDelegate {
     open var selectedTextAttributes: [NSAttributedString.Key: Any] = [:]
     open var markedTextAttributes: [NSAttributedString.Key: Any]?
     open var linkTextAttributes: [NSAttributedString.Key: Any]?
-    open var typingAttributes: [NSAttributedString.Key: Any] = [:]
+
+    /// The attributes typed text takes: the text's one font and colour,
+    /// which setting them changes. Other attributes are not kept.
+    open var typingAttributes: [NSAttributedString.Key: Any] {
+        get {
+            var attributes: [NSAttributedString.Key: Any] = [.font: _shownFont]
+            if let textColor { attributes[.foregroundColor] = textColor }
+            return attributes
+        }
+        set {
+            if let font = newValue[.font] as? NSFont { self.font = font }
+            if let color = newValue[.foregroundColor] as? NSColor { textColor = color }
+        }
+    }
+
     open var insertionPointColor: NSColor = .textColor
     open var defaultParagraphStyle: NSParagraphStyle?
 
     // MARK: Editing
 
     /// Inserts text as typing does, replacing `replacementRange` or, when its
-    /// location is `NSNotFound`, the selection.
-    open func insertText(_ string: Any, replacementRange: NSRange) { unimplemented() }
+    /// location is `NSNotFound`, the selection: the delegate may refuse the
+    /// change and is told of it, and the insertion point ends up after the
+    /// new text. A view that is not editable beeps.
+    open func insertText(_ string: Any, replacementRange: NSRange) {
+        let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? "\(string)"
+        let length = _storage.length
+        let requested = replacementRange.location == NSNotFound ? selectedRange() : replacementRange
+        let location = min(max(0, requested.location), length)
+        let range = NSRange(location: location, length: min(max(0, requested.length), length - location))
+        guard isEditable else {
+            NSSound.beep()
+            return
+        }
+        guard _beginEditingIfNeeded(), shouldChangeText(in: range, replacementString: text) else { return }
+        _storage.replaceCharacters(in: range, with: text)
+        if let field = _editorField {
+            // As typing: the platform records it in its own undo history.
+            field.selection = range
+            field.insert(text)
+        }
+        didChangeText()
+        setSelectedRange(NSRange(location: range.location + (text as NSString).length, length: 0))
+    }
 
-    /// Whether an input method has uncommitted text in the view.
-    open func hasMarkedText() -> Bool { unimplemented() }
-    open func markedRange() -> NSRange { unimplemented() }
-    open func unmarkText() { unimplemented() }
+    /// Typing a key that types text, as `interpretKeyEvents(_:)` sends it.
+    open override func insertText(_ insertString: Any) {
+        insertText(insertString, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    /// Whether an input method has uncommitted text in the view. Never:
+    /// the platform's editor composes text itself and hands over only what
+    /// is committed.
+    open func hasMarkedText() -> Bool { false }
+    open func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    /// There is never marked text to commit (see `hasMarkedText()`).
+    open func unmarkText() {}
 
     /// Replaces `replacementRange`, or the marked text or selection when its
     /// location is `NSNotFound`, with text that an input method is still
