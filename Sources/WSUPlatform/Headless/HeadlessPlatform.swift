@@ -293,7 +293,7 @@ public final class HeadlessPlatform: PlatformServices {
     }
 
     public func makeMenu(title: String) -> any PlatformMenu {
-        HeadlessMenu(title: title)
+        HeadlessMenu(platform: self, title: title)
     }
 
     // MARK: Text
@@ -305,6 +305,21 @@ public final class HeadlessPlatform: PlatformServices {
     /// See `HeadlessTextLayout` for the arithmetic.
     public func measureText(_ runs: [TextRun], options: TextLayoutOptions, proposed: CGSize) -> CGSize {
         textLayout.size(runs, options: options, proposed: proposed)
+    }
+
+    /// The text is laid out into lines as `measureText` lays it out. Each
+    /// line is `lineHeightFactor × its largest font size` high, and its
+    /// baseline is that line's ascent below its top: 3/4 of its height, as
+    /// `metrics(for:)` gives for its largest font. Line `i` starts at the sum
+    /// of the heights of the lines before it, plus `lineSpacing × i`. So:
+    ///
+    ///     first = 3/4 × h₀
+    ///     last  = h₀ + … + hₙ₋₂ + lineSpacing × (n − 1) + 3/4 × hₙ₋₁
+    ///
+    /// for `n` kept lines of heights h₀ … hₙ₋₁. No runs give (0, 0).
+    public func textBaselines(_ runs: [TextRun], options: TextLayoutOptions, proposed: CGSize)
+        -> (first: Double, last: Double) {
+        textLayout.baselines(runs, options: options, proposed: proposed)
     }
 
     /// From the line height `lineHeightFactor × size`: ascent 3/4 of it,
@@ -332,16 +347,20 @@ public final class HeadlessPlatform: PlatformServices {
                 }
             }
         }
-        let bitmap = PlatformBitmap(width: width, height: height, bytesPerRow: bytesPerRow, data: bgra)
+        let bitmap = PlatformBitmap(width: width, height: height, bytesPerRow: bytesPerRow, data: bgra, scale: scale)
         return HeadlessImage(source: .pixels(format), size: CGSize(width: Double(width) / scale, height: Double(height) / scale),
                              scale: scale, pixels: bitmap)
     }
 
-    /// Nil when the data is no image format the platform decodes. The size
-    /// is read from the header (one point per pixel); nothing is decoded.
-    public func makeImage(encoded data: Data) -> (any PlatformImage)? {
-        guard let (type, pixelSize) = HeadlessImageCoding.identify(data) else { return nil }
-        return HeadlessImage(source: .encoded(type: type), size: pixelSize, encodedData: data)
+    /// Nil when the data is no image format the platform decodes, or the
+    /// scale is not positive. The pixel size is read from the header and
+    /// nothing is decoded; the size in points is the pixel size divided by
+    /// `scale`.
+    public func makeImage(encoded data: Data, scale: Double) -> (any PlatformImage)? {
+        guard scale > 0, let (type, pixelSize) = HeadlessImageCoding.identify(data) else { return nil }
+        return HeadlessImage(source: .encoded(type: type),
+                             size: CGSize(width: Double(pixelSize.width) / scale, height: Double(pixelSize.height) / scale),
+                             scale: scale, encodedData: data)
     }
 
     /// A placeholder `pointSize` square.
@@ -462,6 +481,33 @@ public final class HeadlessPlatform: PlatformServices {
         let result = queuedFileDialogResults.removeFirst()
         presentation.result = result
         return result
+    }
+
+    // MARK: Modal menus
+
+    /// How the user answers a menu shown with `popUpModal`.
+    public enum MenuResponse: Equatable, Sendable {
+        /// Choose the item with the tag, in the menu or one of its submenus.
+        case choose(tag: UInt64)
+        /// Close the menu without choosing.
+        case dismiss
+    }
+
+    private var queuedMenuResponses: [MenuResponse] = []
+
+    /// Queues the answer to the next `popUpModal`, of any menu.
+    public func queueMenuResponse(_ response: MenuResponse) {
+        queuedMenuResponses.append(response)
+    }
+
+    /// The next queued answer to a modal menu. Stops, naming the menu, when
+    /// none is queued.
+    func takeMenuResponse(for menu: HeadlessMenu) -> MenuResponse {
+        guard !queuedMenuResponses.isEmpty else {
+            fatalError("HeadlessMenu.popUpModal: the menu \"\(menu.title)\" was shown, but no response is queued. "
+                       + "Call queueMenuResponse before the code that shows it.")
+        }
+        return queuedMenuResponses.removeFirst()
     }
 
     /// The shared colour panel.

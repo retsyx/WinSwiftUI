@@ -111,8 +111,11 @@ final class RecordingTests: XCTestCase {
         e.tracksPointer = true
         e.isFocusable = true
         e.contextMenu = menu
-        e.accessibility = PlatformAccessibility(role: .button, label: "Label", identifier: "id")
+        e.accessibility = PlatformAccessibility(role: .slider, label: "Label", identifier: "id", toggleState: .mixed,
+                                                range: AccessibilityRange(value: 3, minimum: 0, maximum: 10))
         e.dropHandlers = DropHandlers()
+        let cursorImage = f.platform.makeSymbolImage(named: "Hand", pointSize: 16, weight: 400)
+        e.setCursorImage(cursorImage, hotSpot: point(4, 2))
         XCTAssertEqual(e.frame, rect(1, 2, 3, 4))
         XCTAssertEqual(e.transform, PlatformTransform(a: 2, b: 0, c: 0, d: 2, tx: 5, ty: 6))
         XCTAssertEqual(e.opacity, 0.5)
@@ -128,7 +131,22 @@ final class RecordingTests: XCTestCase {
         XCTAssertTrue(e.isFocusable)
         XCTAssertTrue(e.contextMenu === menu)
         XCTAssertEqual(e.accessibility.label, "Label")
+        XCTAssertEqual(e.accessibility.toggleState, .mixed)
+        XCTAssertEqual(e.accessibility.range, AccessibilityRange(value: 3, minimum: 0, maximum: 10))
         XCTAssertNotNil(e.dropHandlers)
+        let headless = e as! HeadlessElement
+        XCTAssertTrue(headless.cursorImage === cursorImage)
+        XCTAssertEqual(headless.cursorHotSpot, point(4, 2))
+        XCTAssertEqual(e.cursor, .iBeam, "the image is recorded beside the cursor")
+        e.setCursorImage(nil, hotSpot: .zero)
+        XCTAssertNil(headless.cursorImage, "nil goes back to the cursor")
+    }
+
+    func testNewAccessibilityAndBitmapFieldsHaveDefaults() {
+        let accessibility = PlatformAccessibility(role: .toggle)
+        XCTAssertEqual(accessibility.toggleState, AccessibilityToggleState.none)
+        XCTAssertNil(accessibility.range)
+        XCTAssertEqual(PlatformBitmap(width: 1, height: 1, bytesPerRow: 4, data: Data(count: 4)).scale, 1)
     }
 
     func testElementContentReadsBack() {
@@ -380,6 +398,33 @@ final class MeasurementTests: XCTestCase {
         XCTAssertEqual(metrics.leading, 0)
         XCTAssertEqual(metrics.capHeight, 6, accuracy: 1e-9)
         XCTAssertEqual(metrics.xHeight, 4.5, accuracy: 1e-9)
+    }
+
+    func testABaselineIsItsLinesAscentBelowTheLinesTop() {
+        func run(_ text: String, _ size: Double = 10) -> TextRun {
+            TextRun(text, font: FontDescription(size: size), color: .black)
+        }
+        func assertBaselines(_ runs: [TextRun], width: CGFloat = .infinity, options: TextLayoutOptions = TextLayoutOptions(),
+                             _ first: Double, _ last: Double, file: StaticString = #filePath, line: UInt = #line) {
+            let baselines = platform.textBaselines(runs, options: options, proposed: CGSize(width: width, height: .infinity))
+            XCTAssertEqual(baselines.first, first, accuracy: 1e-9, "first", file: file, line: line)
+            XCTAssertEqual(baselines.last, last, accuracy: 1e-9, "last", file: file, line: line)
+        }
+        // One line 12 high: the baseline is 3/4 of it down.
+        assertBaselines([run("abc")], 9, 9)
+        // Two lines 12 high: the second baseline is 12 + 9.
+        assertBaselines([run("abc\nde")], 9, 21)
+        assertBaselines([run("abc\nde")], options: TextLayoutOptions(lineSpacing: 3), 9, 24)
+        // A 20-point line (24 high, baseline 18) over a 10-point one: 24 + 9.
+        assertBaselines([run("big\n", 20), run("small")], 18, 33)
+        // Wrapped into lines of 4, 4 and 2 characters at 25, then limited to two.
+        assertBaselines([run("abcdefghij")], width: 25, 9, 33)
+        assertBaselines([run("abcdefghij")], width: 25, options: TextLayoutOptions(lineLimit: 2), 9, 21)
+        assertBaselines([run("")], 9, 9)
+        assertBaselines([], 0, 0)
+        // The last baseline plus its line's descent (1/4 of 12) is the measured height.
+        let measured = platform.measureText([run("abc\nde")], options: TextLayoutOptions(), proposed: CGSize(width: CGFloat.infinity, height: .infinity))
+        XCTAssertEqual(Double(measured.height), 21 + 3, accuracy: 1e-9)
     }
 
     func testControlSizesFollowTheTable() {

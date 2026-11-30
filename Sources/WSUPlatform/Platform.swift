@@ -40,11 +40,17 @@ public struct ApplicationOptions: Sendable {
     public var displayName: String
     /// When true the app keeps running with no windows open, as macOS apps do.
     public var keepsRunningWithoutWindows: Bool
+    /// Names the app so that only one instance of it runs: a further launch
+    /// passes its files and URLs to the first instance and exits. Nil lets
+    /// every launch be its own process.
+    public var singleInstanceKey: String?
 
-    public init(theme: PlatformTheme = .system, displayName: String, keepsRunningWithoutWindows: Bool = true) {
+    public init(theme: PlatformTheme = .system, displayName: String, keepsRunningWithoutWindows: Bool = true,
+                singleInstanceKey: String? = nil) {
         self.theme = theme
         self.displayName = displayName
         self.keepsRunningWithoutWindows = keepsRunningWithoutWindows
+        self.singleInstanceKey = singleInstanceKey
     }
 }
 
@@ -75,6 +81,9 @@ public protocol PlatformImage: AnyObject {
     /// Encodes as "public.png", "public.jpeg" or "public.tiff". `quality` is
     /// 0 to 1 for lossy types.
     func encoded(as type: String, quality: Double) -> Data?
+    /// A template image: only its coverage matters, and where it is shown it
+    /// is filled with the tint. Symbols are templates from the start.
+    var isTemplate: Bool { get set }
 }
 
 @MainActor
@@ -151,6 +160,10 @@ public protocol PlatformMenu: AnyObject {
     var closed: (@MainActor () -> Void)? { get set }
     /// Shows the menu as a context menu at a point in an element's coordinates.
     func popUp(at location: CGPoint, in element: any PlatformElement)
+    /// As `popUp`, but does not return until the menu has closed, while
+    /// still running the UI loop. Returns whether an item was chosen. For
+    /// `NSMenu.popUp(positioning:at:in:)`, which waits.
+    func popUpModal(at location: CGPoint, in element: any PlatformElement) -> Bool
 }
 
 // MARK: Windows
@@ -403,6 +416,9 @@ public protocol PlatformServices: AnyObject {
     /// dimension means unconstrained. This must agree exactly with how a
     /// text element draws the same runs and options.
     func measureText(_ runs: [TextRun], options: TextLayoutOptions, proposed: CGSize) -> CGSize
+    /// The distances from the top of the text, laid out as `measureText`
+    /// lays it out, down to the baselines of its first and last lines.
+    func textBaselines(_ runs: [TextRun], options: TextLayoutOptions, proposed: CGSize) -> (first: Double, last: Double)
     func metrics(for font: FontDescription) -> FontMetrics
 
     // MARK: Images
@@ -410,8 +426,9 @@ public protocol PlatformServices: AnyObject {
     /// Copies the pixels. `scale` is pixels per point.
     func makeImage(pixels: Data, width: Int, height: Int, bytesPerRow: Int, format: PixelFormat, scale: Double)
         -> (any PlatformImage)?
-    /// Decodes PNG, JPEG, GIF, TIFF, BMP, ICO or HEIF data.
-    func makeImage(encoded data: Data) -> (any PlatformImage)?
+    /// Decodes PNG, JPEG, GIF, TIFF, BMP, ICO or HEIF data. `scale` is pixels
+    /// per point; the resolution recorded in the file is ignored.
+    func makeImage(encoded data: Data, scale: Double) -> (any PlatformImage)?
     /// A glyph from the system icon font, tinted where it is shown. `name` is
     /// a glyph name of that font, or a code point written "U+E8A5".
     func makeSymbolImage(named name: String, pointSize: Double, weight: Int) -> (any PlatformImage)?
@@ -445,4 +462,9 @@ public protocol PlatformServices: AnyObject {
     /// The Direct3D 11 device the platform created, as an `ID3D11Device *`
     /// with a reference added for the caller, or nil when there is none.
     var graphicsDevice: UnsafeMutableRawPointer? { get }
+}
+
+extension PlatformServices {
+    /// Decodes at one pixel per point.
+    public func makeImage(encoded data: Data) -> (any PlatformImage)? { makeImage(encoded: data, scale: 1) }
 }

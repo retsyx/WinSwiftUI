@@ -201,7 +201,16 @@ public class HeadlessElement: PlatformElement {
         didSet { if isEnabled != oldValue { headlessWindow?.revalidateInteraction() } }
     }
     public var cursor: PlatformCursor = .arrow
+    /// The image of the last `setCursorImage`; nil means `cursor` is shown.
+    public private(set) var cursorImage: (any PlatformImage)?
+    /// The hot spot of the last `setCursorImage`, as given.
+    public private(set) var cursorHotSpot: CGPoint = .zero
     public var tooltip: String?
+
+    public func setCursorImage(_ image: (any PlatformImage)?, hotSpot: CGPoint) {
+        cursorImage = image
+        cursorHotSpot = hotSpot
+    }
     public var input = InputHandlers()
     public var tracksPointer = false
     public var isFocusable = false {
@@ -352,6 +361,11 @@ public class HeadlessElement: PlatformElement {
             flags.append("transform=(\(values))")
         }
         if clip != nil { flags.append("clipped") }
+        if cursorImage != nil {
+            flags.append("cursor-image@\(HeadlessGeometry.format(cursorHotSpot))")
+        } else if cursor != .arrow {
+            flags.append("cursor=\(cursor)")
+        }
         let handlers = inputHandlerNames
         if !handlers.isEmpty { flags.append("input=[\(handlers.joined(separator: ","))]") }
         if dropHandlers != nil { flags.append("drop-target") }

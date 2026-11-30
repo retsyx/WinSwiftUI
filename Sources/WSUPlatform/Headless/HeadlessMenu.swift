@@ -31,11 +31,16 @@ public final class HeadlessMenu: PlatformMenu {
     public private(set) var popUpLocation: CGPoint?
     public private(set) weak var popUpElement: HeadlessElement?
 
+    /// Whether the last pop-up was `popUpModal`.
+    public private(set) var lastPopUpWasModal = false
+
     var menuBarUseCount = 0
     /// The menu is some window's menu bar.
     public var isMenuBar: Bool { menuBarUseCount > 0 }
+    private unowned let platform: HeadlessPlatform
 
-    init(title: String) {
+    init(platform: HeadlessPlatform, title: String) {
+        self.platform = platform
         self.title = title
     }
 
@@ -51,7 +56,32 @@ public final class HeadlessMenu: PlatformMenu {
     public func popUp(at location: CGPoint, in element: any PlatformElement) {
         popUpLocation = location
         popUpElement = element as? HeadlessElement
+        lastPopUpWasModal = false
         open()
+    }
+
+    /// Answered from the platform's queue (`queueMenuResponse`), like the
+    /// blocking dialogs: records where the menu was shown, opens it
+    /// (`willOpen`), then acts as `userChooses(tag:)` or `userDismisses()`
+    /// would, and returns whether an item was chosen. A chosen item that
+    /// turns out disabled is not chosen, and the menu then closes as if
+    /// dismissed, since the call returns only once the menu has closed.
+    /// Stops, naming the menu, when no response is queued.
+    public func popUpModal(at location: CGPoint, in element: any PlatformElement) -> Bool {
+        let response = platform.takeMenuResponse(for: self)
+        popUpLocation = location
+        popUpElement = element as? HeadlessElement
+        lastPopUpWasModal = true
+        open()
+        switch response {
+        case .choose(let tag):
+            if userChooses(tag: tag) { return true }
+            userDismisses()
+            return false
+        case .dismiss:
+            userDismisses()
+            return false
+        }
     }
 
     /// The first item with the tag, not counting separators.
