@@ -187,17 +187,18 @@ internal enum AccessList {
         var information = dacl
         if type == SE_FILE_OBJECT { information |= isProtected ? protectedDACL : unprotectedDACL }
         let code = SetSecurityInfo(handle, type, information, nil, nil, rewritten, nil)
-        guard code == DWORD(ERROR_SUCCESS), type == SE_FILE_OBJECT, control & 0x0400 != 0 else { return code }
-        restoreAutoInherited(handle, isProtected: isProtected)
+        guard code == DWORD(ERROR_SUCCESS), type == SE_FILE_OBJECT else { return code }
+        restoreMark(handle, isProtected: isProtected, wasAutoInherited: control & 0x0400 != 0)
         return code
     }
 
-    /// Puts back the mark that a list was worked out by inheritance
-    /// (`SE_DACL_AUTO_INHERITED`), which setting a protected list through
-    /// `SetSecurityInfo` drops. Nothing reads access from the mark; it is
-    /// kept so that a list an entry was added to and taken from again is,
-    /// to the last bit, the list it was.
-    private static func restoreAutoInherited(_ handle: HANDLE, isProtected: Bool) {
+    /// Puts the mark that says a list was worked out by inheritance
+    /// (`SE_DACL_AUTO_INHERITED`) back to what it was. `SetSecurityInfo`
+    /// sets it on every list it writes, and the lists the Darwin shim gives
+    /// private files and folders do not have it. Nothing reads access from
+    /// the mark; it is kept so that a list an entry was added to and taken
+    /// from again is, to the last bit, the list it was.
+    private static func restoreMark(_ handle: HANDLE, isProtected: Bool, wasAutoInherited: Bool) {
         var list: PACL?
         var descriptor: PSECURITY_DESCRIPTOR?
         guard GetSecurityInfo(handle, SE_FILE_OBJECT, dacl, nil, nil, &list, nil, &descriptor) == DWORD(ERROR_SUCCESS) else { return }
@@ -205,15 +206,18 @@ internal enum AccessList {
         var control: WORD = 0
         var revision: DWORD = 0
         GetSecurityDescriptorControl(descriptor, &control, &revision)
-        guard control & 0x0400 == 0, let list else { return }
+        guard (control & 0x0400 != 0) != wasAutoInherited, let list else { return }
         let storage = UnsafeMutableRawPointer.allocate(byteCount: 64, alignment: 8)  // SECURITY_DESCRIPTOR_MIN_LENGTH is 40
         defer { storage.deallocate() }
-        // SE_DACL_AUTO_INHERIT_REQ | SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED.
-        let wanted: WORD = 0x0100 | 0x0400 | (isProtected ? 0x1000 : 0)
+        // SE_DACL_AUTO_INHERIT_REQ and SE_DACL_AUTO_INHERITED together set
+        // the mark; without them it is cleared. SE_DACL_PROTECTED stays.
+        let wanted: WORD = (wasAutoInherited ? 0x0100 | 0x0400 : 0) | (isProtected ? 0x1000 : 0)
         guard InitializeSecurityDescriptor(storage, DWORD(SECURITY_DESCRIPTOR_REVISION)),
               SetSecurityDescriptorDacl(storage, true, list, false),
               SetSecurityDescriptorControl(storage, 0x0100 | 0x0400 | 0x1000, wanted)
         else { return }
+        // Written as it is, with no inheritance worked out again: the
+        // entries are the ones `SetSecurityInfo` has just put there.
         SetKernelObjectSecurity(handle, dacl, storage)
     }
 

@@ -82,21 +82,6 @@ final class SandboxTests: XCTestCase {
 
     private func path(_ folder: URL, _ name: String) -> String { Probe.windows(folder.appendingPathComponent(name)) }
 
-    func testZZEditKeepsTheMark() throws {
-        let item = Probe.windows(writable)
-        var findings = ["before \(Probe.accessList(item) ?? "?")"]
-        let someone = SecurityIdentifier(authority: 15, subAuthorities: [3, 1024, 1, 2, 3, 4, 5, 6, 7, 8])
-        var handle = try XCTUnwrap(AccessList.open(item))
-        findings.append("add \(AccessList.edit(handle, removing: { _ in false }, adding: (someone, AccessList.modify, AccessList.subtree)))")
-        CloseHandle(handle)
-        findings.append("added \(Probe.accessList(item) ?? "?")")
-        handle = try XCTUnwrap(AccessList.open(item))
-        findings.append("remove \(AccessList.edit(handle, removing: { EqualSid($0, someone.pointer) }, adding: nil))")
-        CloseHandle(handle)
-        findings.append("removed \(Probe.accessList(item) ?? "?")")
-        XCTFail(findings.joined(separator: " || "))
-    }
-
     // MARK: Read and write only the listed directories
 
     func testFilesAreReachableOnlyWhereTheProfileSays() throws {
