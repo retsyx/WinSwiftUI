@@ -67,6 +67,7 @@ final class BridgeTableTests: XCTestCase {
     func testMissingDLLIsOneClearMessage() throws {
         let nowhere = FileManager.default.temporaryDirectory
             .appendingPathComponent("WSUBridgePlatformTests-\(UUID().uuidString)").path
+            .replacingOccurrences(of: "/", with: "\\")
         let candidates = BridgeLibrary.candidatePaths(environment: [BridgeLibrary.pathVariable: nowhere])
         XCTAssertEqual(candidates.first, nowhere, "WSU_BRIDGE_PATH comes first")
         let besideExecutable = candidates.last ?? ""
