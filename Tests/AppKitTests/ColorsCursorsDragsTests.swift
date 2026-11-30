@@ -166,10 +166,11 @@ final class ColorsCursorsDragsTests: XCTestCase {
             view.appearance = NSAppearance(named: .darkAqua)
             window.contentView?.addSubview(view)
             window.displayIfNeeded()
-            guard case .fill(_, .color(let color), _)? = view.headlessCanvas?.commands.first else {
-                return XCTFail("expected a fill")
+            let fills = (view.headlessCanvas?.commands ?? []).compactMap { command -> PlatformColor? in
+                guard case .fill(_, .color(let color), _) = command else { return nil }
+                return color
             }
-            XCTAssertEqual(color, PlatformColor(red: 1, green: 1, blue: 1, alpha: 0.85))
+            XCTAssertEqual(fills, [PlatformColor(red: 1, green: 1, blue: 1, alpha: 0.85)])
         }
     }
 

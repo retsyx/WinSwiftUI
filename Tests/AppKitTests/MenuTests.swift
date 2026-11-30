@@ -285,9 +285,10 @@ final class MenuTests: XCTestCase {
             late.isEnabled = false
             watcher.addOnOpen = late
             menu.delegate = watcher
-            NSApp.mainMenu = NSMenu(title: "Main")
-            NSApp.mainMenu?.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = NSMenu(title: "App")
-            NSApp.mainMenu?.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = menu
+            let main = NSMenu(title: "Main")
+            main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = NSMenu(title: "App")
+            main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = menu
+            NSApp.mainMenu = main
             let dynamic = (window.headless.menuBar as! HeadlessMenu).items[1].submenu as! HeadlessMenu
             dynamic.userOpens()
             XCTAssertTrue(late.isEnabled, "an item the delegate adds as the menu opens is validated too")
