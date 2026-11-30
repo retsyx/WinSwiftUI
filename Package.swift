@@ -59,7 +59,9 @@ let shims: [Shim] = [
     Shim(apple: "SceneKit", dependencies: [
         shim("AppKit"), shim("Metal"), shim("QuartzCore"), shim("CoreGraphics"), shim("simd"), "ShimSupport",
     ]),
-    Shim(apple: "Quartz", dependencies: [shim("AppKit"), "ShimSupport"]),
+    Shim(apple: "Quartz", dependencies: [
+        shim("AppKit"), shim("ImageIO"), shim("UniformTypeIdentifiers"), "ShimSupport",
+    ]),
     Shim(apple: "SwiftUI", dependencies: [
         shim("AppKit"), shim("Combine"), shim("CoreGraphics"), shim("UniformTypeIdentifiers"),
         shim("ObjectiveC"), "FoundationCompat", "WSUPlatform", "ShimSupport",
@@ -170,7 +172,7 @@ let package = Package(
         .testTarget(name: "ShaderTranslatorTests", dependencies: ["WSUShaderTranslator"], exclude: ["Fixtures"]),
         .testTarget(name: "QuartzCoreTests", dependencies: [shim("QuartzCore")]),
         .testTarget(name: "SceneKitTests", dependencies: [shim("SceneKit")]),
-        .testTarget(name: "QuartzTests", dependencies: [shim("Quartz")]),
+        .testTarget(name: "QuartzTests", dependencies: [shim("Quartz"), shim("AppKit"), shim("ImageIO"), "WSUPlatform"]),
         .testTarget(name: "WSUPlatformTests", dependencies: ["WSUPlatform"]),
         .testTarget(name: "WSUBridgePlatformTests", dependencies: ["WSUBridgePlatform", "WSUPlatform", "CWSUBridge"]),
         // Scenarios for the bridge platform, run by Scripts/test-bridge-platform.ps1;
