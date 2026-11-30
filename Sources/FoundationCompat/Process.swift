@@ -1,0 +1,490 @@
+import ShimSupport
+import WinSDK
+
+// `Process`: Docs/process-and-sandbox.md, "A `Process` of the shim's own".
+//
+// This type has Foundation's API and takes the place of Foundation's
+// `Process` in every app module, because a type declared in a module that
+// re-exports Foundation wins over Foundation's.
+//
+// It uses nothing of Foundation's `Process`. That one starts a child with
+// handle inheritance on and no handle list, so the child gets every
+// inheritable handle in the app; it cannot be told to pass one more handle
+// (the marker of a `flock` lock), and it cannot create a child in an
+// AppContainer or a job. All three are decided in the one call that creates
+// the process, so wrapping could not add them. What is kept of Foundation is
+// what an app hands in: `Pipe` and `FileHandle` for the standard streams.
+
+/// A process the app starts.
+open class Process: NSObject, @unchecked Sendable {
+    /// Why a process ended.
+    public enum TerminationReason: Int, Sendable {
+        case exit = 1
+        case uncaughtSignal = 2
+    }
+
+    /// Posted when a process that has no termination handler ends.
+    public static let didTerminateNotification = NSNotification.Name("NSTaskDidTerminateNotification")
+
+    private let state = NSCondition()
+    private var launched = false
+    private var finished = false
+    private var process: HANDLE?
+    private var identifier: DWORD = 0
+    private var exitCode: DWORD = 0
+    private var session: Sandbox.Session?
+
+    public override init() {
+        super.init()
+    }
+
+    deinit {
+        if let process { CloseHandle(process) }
+    }
+
+    // MARK: What to run
+
+    open var executableURL: URL?
+    open var arguments: [String]?
+    /// The child's environment, or nil for this process's own.
+    open var environment: [String: String]?
+    open var currentDirectoryURL: URL?
+    /// A `Pipe` or a `FileHandle`, or nil for this process's own stream.
+    open var standardInput: Any?
+    open var standardOutput: Any?
+    open var standardError: Any?
+    open var qualityOfService: QualityOfService = .default
+    /// Called, on a thread of its own, when the process has ended.
+    open var terminationHandler: (@Sendable (Process) -> Void)?
+
+    /// Starts a process and returns it.
+    open class func run(
+        _ url: URL, arguments: [String], terminationHandler: (@Sendable (Process) -> Void)? = nil
+    ) throws -> Process {
+        let process = Process()
+        process.executableURL = url
+        process.arguments = arguments
+        process.terminationHandler = terminationHandler
+        try process.run()
+        return process
+    }
+
+    // MARK: Running
+
+    /// Starts the process.
+    ///
+    /// Throws if there is nothing to run at the path, and, for a launch
+    /// through `/usr/bin/sandbox-exec`, if the sandbox its profile asks for
+    /// cannot be made in full. Such a launch never runs unsandboxed.
+    open func run() throws {
+        state.lock()
+        guard !launched else {
+            state.unlock()
+            throw LaunchFailure(code: WSUDarwin.EINVAL, message: "The process was already launched").asNSError
+        }
+        launched = true
+        state.unlock()
+        do {
+            try start()
+        } catch {
+            state.lock()
+            launched = false
+            state.unlock()
+            if let failure = error as? LaunchFailure { throw failure.asNSError }
+            if let refusal = error as? SandboxProfileError {
+                throw LaunchFailure(code: WSUDarwin.EPERM, message: refusal.message + ". Nothing was started.").asNSError
+            }
+            throw error
+        }
+    }
+
+    private func start() throws {
+        guard let executableURL else { throw LaunchFailure(code: WSUDarwin.ENOENT, message: "No executable was set") }
+        let parent = ProcessInfo.processInfo.environment
+        let system = ProcessLaunch.systemDirectory(parent)
+        var written = executableURL.path
+        var arguments = self.arguments ?? []
+
+        // Step 1: `sandbox-exec` is not a program but the switch into
+        // sandbox mode. The command is among its arguments.
+        var policy: SandboxPolicy?
+        if ProcessLaunch.builtInVirtualExecutables(systemDirectory: system)[written] == .sandbox {
+            let invocation = try SandboxProfile.invocation(arguments: arguments) {
+                try String(contentsOfFile: _wsuWindowsPath($0), encoding: .utf8)
+            }
+            policy = try SandboxProfile.policy(profile: invocation.profile, parameters: invocation.parameters)
+            written = invocation.command
+            arguments = invocation.arguments
+        }
+
+        // Step 4 comes before step 2 here only because a script's
+        // `#!/usr/bin/env name` is looked up in the child's `PATH`.
+        let environment = ProcessLaunch.childEnvironment(
+            explicit: self.environment, parent: parent, systemDirectory: system, sandboxed: policy != nil)
+        let configured = parent.first { $0.key.caseInsensitiveCompare(ProcessLaunch.configurationVariable) == .orderedSame }?.value
+        let context = ProcessLaunch.Context(
+            systemDirectory: system,
+            configured: policy == nil ? ProcessLaunch.configuredVirtualExecutables(configured) : [:],
+            searchDirectories: ProcessLaunch.searchDirectories(childEnvironment: environment, parent: parent))
+
+        // Steps 1 and 2.
+        let resolution = try ProcessLaunch.resolve(written, context: context)
+        if let policy {
+            guard !resolution.isSandbox else {
+                throw LaunchFailure(code: WSUDarwin.EPERM, message: "sandbox-exec cannot run sandbox-exec. Nothing was started.")
+            }
+            // A script is two programs, the interpreter and the script it
+            // reads. Inside a sandbox only what the profile names may start.
+            guard resolution.leadingArguments.isEmpty else {
+                throw LaunchFailure(
+                    code: WSUDarwin.EPERM,
+                    message: "\(written) is a script, and scripts are not started in a sandbox: name its interpreter as the command. Nothing was started.",
+                    path: written)
+            }
+            let allowed = policy.executables.map { $0.lowercased() }
+            let asked = SandboxProfile.windowsLocation(written)?.lowercased()
+            guard asked.map(allowed.contains) == true || allowed.contains(resolution.program.lowercased()) else {
+                throw LaunchFailure(
+                    code: WSUDarwin.EPERM,
+                    message: "The sandbox profile does not allow starting \(written) (process-exec). Nothing was started.", path: written)
+            }
+        }
+
+        // Step 3.
+        let replaced = ProcessLaunch.replacingFIFOs(in: arguments)
+        let commandLine = ProcessLaunch.commandLine(
+            program: resolution.program, arguments: resolution.leadingArguments + replaced.arguments)
+        let directory = currentDirectoryURL.map { _wsuWindowsPath($0.path).replacingOccurrences(of: "/", with: "\\") }
+
+        // Step 5.
+        let session = try policy.map { try Sandbox.Session(policy: $0) }
+        try session?.prepare(fifos: replaced.fifos)
+
+        var sources: [HANDLE?] = []
+        var descriptors: [Int32] = []
+        for (value, standard) in [(standardInput, STD_INPUT_HANDLE), (standardOutput, STD_OUTPUT_HANDLE), (standardError, STD_ERROR_HANDLE)] {
+            if let pipe = value as? Pipe {
+                let end = standard == STD_INPUT_HANDLE ? pipe.fileHandleForReading : pipe.fileHandleForWriting
+                sources.append(end._handle)
+            } else if let file = value as? FileHandle {
+                if file === FileHandle.nullDevice || String(describing: type(of: file)).contains("NullDevice") {
+                    sources.append(nil)
+                } else {
+                    sources.append(file._handle)
+                    // A `flock` lock held through this stream must reach the child.
+                    descriptors.append(_wsuFileDescriptor(of: file))
+                }
+            } else if value == nil {
+                sources.append(GetStdHandle(DWORD(bitPattern: standard)))
+            } else {
+                session?.end()
+                throw LaunchFailure(code: WSUDarwin.EINVAL, message: "A standard stream must be a Pipe or a FileHandle")
+            }
+        }
+
+        let created: PROCESS_INFORMATION
+        do {
+            created = try _wsuWithLockHandles(heldThrough: descriptors) { markers in
+                try Process.create(
+                    program: resolution.program, commandLine: commandLine, environment: environment, directory: directory,
+                    sources: sources, markers: markers, session: session, written: written)
+            }
+        } catch {
+            session?.end()
+            throw error
+        }
+
+        // The child has its ends of the pipes now. This process's copies of
+        // them go, as on a Mac, so that reading a pipe ends when the child does.
+        if let pipe = standardInput as? Pipe { try? pipe.fileHandleForReading.close() }
+        if let pipe = standardOutput as? Pipe { try? pipe.fileHandleForWriting.close() }
+        if let pipe = standardError as? Pipe { try? pipe.fileHandleForWriting.close() }
+
+        state.lock()
+        process = created.hProcess
+        identifier = created.dwProcessId
+        self.session = session
+        state.unlock()
+
+        let handle = created.hProcess!
+        let watcher = Thread { [self] in
+            WaitForSingleObject(handle, INFINITE)
+            var code: DWORD = 0
+            GetExitCodeProcess(handle, &code)
+            // The launch is over: what was granted for it is taken away
+            // before anyone is told, so that whoever waits finds the access
+            // control lists as they were.
+            session?.end()
+            state.lock()
+            exitCode = code
+            finished = true
+            state.broadcast()
+            state.unlock()
+            if let terminationHandler {
+                terminationHandler(self)
+            } else {
+                NotificationCenter.default.post(name: Process.didTerminateNotification, object: self)
+            }
+        }
+        watcher.name = "WSU process \(created.dwProcessId)"
+        watcher.start()
+    }
+
+    /// Creates the process: the one call in which the handles it inherits,
+    /// its identity and its job are decided.
+    private static func create(
+        program: String, commandLine: String, environment: [String: String]?, directory: String?, sources: [HANDLE?],
+        markers: [UnsafeMutableRawPointer], session: Sandbox.Session?, written: String
+    ) throws -> PROCESS_INFORMATION {
+        // The child's standard streams: copies it can inherit, made for this
+        // launch and closed after it. A stream there is nothing for is the
+        // null device.
+        let current = GetCurrentProcess()
+        var streams: [HANDLE] = []
+        defer { for stream in streams { CloseHandle(stream) } }
+        for source in sources {
+            var copy: HANDLE?
+            if let source, source != INVALID_HANDLE_VALUE,
+               DuplicateHandle(current, source, current, &copy, 0, true, DWORD(DUPLICATE_SAME_ACCESS)), let copy {
+                streams.append(copy)
+                continue
+            }
+            var inheritable = SECURITY_ATTRIBUTES(
+                nLength: DWORD(MemoryLayout<SECURITY_ATTRIBUTES>.size), lpSecurityDescriptor: nil, bInheritHandle: true)
+            let null = "NUL".withCString(encodedAs: UTF16.self) {
+                CreateFileW(
+                    $0, DWORD(GENERIC_READ) | DWORD(GENERIC_WRITE), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE), &inheritable,
+                    DWORD(OPEN_EXISTING), 0, nil)
+            }
+            guard let null, null != INVALID_HANDLE_VALUE else {
+                throw LaunchFailure(code: WSUDarwin.EIO, message: "The null device could not be opened (Windows error \(GetLastError()))")
+            }
+            streams.append(null)
+        }
+
+        // Only what is on this list reaches the child, whatever else in the
+        // app happens to be inheritable.
+        let inherited = streams + markers.map { HANDLE($0) }
+        let handleList = UnsafeMutablePointer<HANDLE?>.allocate(capacity: inherited.count)
+        defer { handleList.deallocate() }
+        for (index, handle) in inherited.enumerated() { handleList[index] = handle }
+
+        // The sandbox: the AppContainer's identity and capabilities, and no
+        // child processes.
+        let capabilities = session?.capabilities ?? []
+        let capabilityList = UnsafeMutablePointer<SID_AND_ATTRIBUTES>.allocate(capacity: max(capabilities.count, 1))
+        defer { capabilityList.deallocate() }
+        for (index, capability) in capabilities.enumerated() {
+            capabilityList[index] = SID_AND_ATTRIBUTES(Sid: capability.pointer, Attributes: 0x4)  // SE_GROUP_ENABLED
+        }
+        let security = UnsafeMutablePointer<SECURITY_CAPABILITIES>.allocate(capacity: 1)
+        defer { security.deallocate() }
+        security.initialize(to: SECURITY_CAPABILITIES(
+            AppContainerSid: session?.container.pointer, Capabilities: capabilityList, CapabilityCount: DWORD(capabilities.count),
+            Reserved: 0))
+        let childPolicy = UnsafeMutablePointer<DWORD>.allocate(capacity: 1)
+        defer { childPolicy.deallocate() }
+        childPolicy.initialize(to: 1)  // PROCESS_CREATION_CHILD_PROCESS_RESTRICTED
+
+        let attributeCount: DWORD = session == nil ? 1 : 3
+        var size: SIZE_T = 0
+        InitializeProcThreadAttributeList(nil, attributeCount, 0, &size)
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 16)
+        defer { storage.deallocate() }
+        let attributes = OpaquePointer(storage)
+        guard InitializeProcThreadAttributeList(attributes, attributeCount, 0, &size) else {
+            throw LaunchFailure(code: WSUDarwin.EIO, message: "The process could not be set up (Windows error \(GetLastError()))")
+        }
+        defer { DeleteProcThreadAttributeList(attributes) }
+        // PROC_THREAD_ATTRIBUTE_HANDLE_LIST, _SECURITY_CAPABILITIES, _CHILD_PROCESS_POLICY.
+        guard UpdateProcThreadAttribute(
+            attributes, 0, 0x0002_0002, handleList, SIZE_T(inherited.count * MemoryLayout<HANDLE?>.size), nil, nil)
+        else {
+            throw LaunchFailure(code: WSUDarwin.EIO, message: "The list of inherited handles was refused (Windows error \(GetLastError()))")
+        }
+        if session != nil {
+            guard UpdateProcThreadAttribute(
+                attributes, 0, 0x0002_0009, security, SIZE_T(MemoryLayout<SECURITY_CAPABILITIES>.size), nil, nil)
+            else {
+                throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the AppContainer was refused (Windows error \(GetLastError())). Nothing was started.")
+            }
+            guard UpdateProcThreadAttribute(attributes, 0, 0x0002_000E, childPolicy, SIZE_T(MemoryLayout<DWORD>.size), nil, nil)
+            else {
+                throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the ban on child processes was refused (Windows error \(GetLastError())). Nothing was started.")
+            }
+        }
+
+        var startup = STARTUPINFOEXW()
+        startup.StartupInfo.cb = DWORD(MemoryLayout<STARTUPINFOEXW>.size)
+        startup.StartupInfo.dwFlags = DWORD(STARTF_USESTDHANDLES)
+        startup.StartupInfo.hStdInput = streams[0]
+        startup.StartupInfo.hStdOutput = streams[1]
+        startup.StartupInfo.hStdError = streams[2]
+        startup.lpAttributeList = attributes
+
+        // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT.
+        var flags: DWORD = 0x0008_0000 | 0x0000_0400
+        if session != nil {
+            // Suspended until it is in its job. Detached: a console would be
+            // a second process in a job that allows one.
+            flags |= 0x0000_0004 | 0x0000_0008
+        } else if GetConsoleWindow() == nil {
+            flags |= 0x0800_0000  // CREATE_NO_WINDOW: a windowed app's tools show no console.
+        }
+
+        var command = Array(commandLine.utf16) + [0]
+        var block = environment.map(ProcessLaunch.environmentBlock)
+        var information = PROCESS_INFORMATION()
+        let made: Bool = program.withCString(encodedAs: UTF16.self) { program in
+            withUnsafeMutablePointer(to: &startup) {
+                $0.withMemoryRebound(to: STARTUPINFOW.self, capacity: 1) { startup in
+                    func start(_ directory: UnsafePointer<UInt16>?) -> Bool {
+                        if block != nil {
+                            return block!.withUnsafeMutableBytes {
+                                CreateProcessW(program, &command, nil, nil, true, flags, $0.baseAddress, directory, startup, &information)
+                            }
+                        }
+                        return CreateProcessW(program, &command, nil, nil, true, flags, nil, directory, startup, &information)
+                    }
+                    if let directory { return directory.withCString(encodedAs: UTF16.self) { start($0) } }
+                    return start(nil)
+                }
+            }
+        }
+        guard made else {
+            let code = GetLastError()
+            let number: Int32
+            switch Int32(bitPattern: code) {
+            case ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_DIRECTORY: number = WSUDarwin.ENOENT
+            case ERROR_ACCESS_DENIED: number = WSUDarwin.EACCES
+            case ERROR_BAD_EXE_FORMAT: number = WSUDarwin.ENOEXEC
+            default: number = WSUDarwin.EIO
+            }
+            let sandboxed = session == nil ? "" : " in the sandbox. Nothing was started"
+            throw LaunchFailure(code: number, message: "\(written) could not be started\(sandboxed) (Windows error \(code))", path: written)
+        }
+
+        if let session {
+            guard let job = session.job, AssignProcessToJobObject(job, information.hProcess) else {
+                let code = GetLastError()
+                TerminateProcess(information.hProcess, 1)
+                CloseHandle(information.hThread)
+                CloseHandle(information.hProcess)
+                throw LaunchFailure(
+                    code: WSUDarwin.EPERM,
+                    message: "The sandbox cannot be made: the process could not be put in its job (Windows error \(code)). Nothing was started.")
+            }
+            ResumeThread(information.hThread)
+        }
+        CloseHandle(information.hThread)
+        return information
+    }
+
+    /// Blocks until the process has ended.
+    ///
+    /// On a Mac this runs the calling thread's run loop while it waits.
+    /// Here the thread only waits.
+    open func waitUntilExit() {
+        state.lock()
+        while launched, !finished { state.wait() }
+        state.unlock()
+    }
+
+    // MARK: State
+
+    open var isRunning: Bool {
+        state.lock()
+        defer { state.unlock() }
+        return launched && !finished && process != nil
+    }
+
+    open var processIdentifier: Int32 {
+        state.lock()
+        defer { state.unlock() }
+        return Int32(bitPattern: identifier)
+    }
+
+    /// The exit code, or the signal's number if a signal ended the process.
+    ///
+    /// Windows has no signals. A process ended by `terminate()`, by the
+    /// Darwin shim's `kill`, or by a fault has an exit code with its top
+    /// bits set, and is reported as ended by a signal: the code's low bits.
+    open var terminationStatus: Int32 {
+        state.lock()
+        defer { state.unlock() }
+        precondition(finished, "terminationStatus was read before the process ended")
+        return Process.endedBySignal(exitCode) ? Int32(exitCode & 0x3FFF_FFFF) : Int32(bitPattern: exitCode)
+    }
+
+    open var terminationReason: TerminationReason {
+        state.lock()
+        defer { state.unlock() }
+        precondition(finished, "terminationReason was read before the process ended")
+        return Process.endedBySignal(exitCode) ? .uncaughtSignal : .exit
+    }
+
+    private static func endedBySignal(_ code: DWORD) -> Bool {
+        code & 0xF000_0000 == 0xC000_0000 || code & 0xF000_0000 == 0x8000_0000
+    }
+
+    // MARK: Ending
+
+    /// Ends the process, as `SIGTERM` does on a Mac, except that the process
+    /// cannot catch it. A sandboxed process's whole job is ended.
+    open func terminate() {
+        end(signal: 15)
+    }
+
+    /// Ends the process, as `SIGINT` does on a Mac when nothing handles it.
+    ///
+    /// Windows can interrupt only a process that shares the caller's
+    /// console, which a child started here does not, so there is no
+    /// interrupt the child could handle.
+    open func interrupt() {
+        end(signal: 2)
+    }
+
+    private func end(signal: DWORD) {
+        state.lock()
+        let process = finished ? nil : self.process
+        let job = session?.job
+        state.unlock()
+        guard let process else { return }
+        if let job {
+            TerminateJobObject(job, 0xC000_0000 | signal)
+        } else {
+            TerminateProcess(process, 0xC000_0000 | signal)
+        }
+    }
+
+    /// Suspends the process.
+    open func suspend() -> Bool {
+        unimplemented()
+    }
+
+    /// Resumes a suspended process.
+    open func resume() -> Bool {
+        unimplemented()
+    }
+
+    // MARK: Older spellings
+
+    open var launchPath: String? {
+        get { executableURL?.path }
+        set { executableURL = newValue.map { URL(fileURLWithPath: $0) } }
+    }
+
+    open var currentDirectoryPath: String {
+        get { currentDirectoryURL?.path ?? FileManager.default.currentDirectoryPath }
+        set { currentDirectoryURL = URL(fileURLWithPath: newValue) }
+    }
+
+    /// Starts the process. A launch that fails is a programming error here, as on a Mac.
+    open func launch() {
+        do {
+            try run()
+        } catch {
+            fatalError("Process.launch(): \(error.localizedDescription)")
+        }
+    }
+}

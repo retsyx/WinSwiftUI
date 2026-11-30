@@ -1,0 +1,527 @@
+import WinSDK
+
+// The sandbox: Docs/process-and-sandbox.md, "Enforcing it".
+//
+// A sandboxed child runs in an AppContainer, inside a job object. The
+// AppContainer's identity has no access to the user's files; the launcher
+// adds entries to the access control lists of the places the profile names,
+// and takes the ones it added for one launch away again when the launch ends.
+//
+// There is no weaker mode. Every step here either succeeds or throws a
+// message that says what could not be done and why, and `Process.run()`
+// then starts nothing.
+
+/// A security identifier in memory of its own.
+internal final class SecurityIdentifier {
+    let pointer: UnsafeMutableRawPointer
+    let subAuthorities: [UInt32]
+
+    /// `S-1-<authority>-<subAuthorities...>`.
+    init(authority: UInt8, subAuthorities: [UInt32]) {
+        self.subAuthorities = subAuthorities
+        pointer = UnsafeMutableRawPointer.allocate(byteCount: 8 + 4 * subAuthorities.count, alignment: 4)
+        let bytes = pointer.assumingMemoryBound(to: UInt8.self)
+        bytes[0] = 1
+        bytes[1] = UInt8(subAuthorities.count)
+        for index in 2..<7 { bytes[index] = 0 }
+        bytes[7] = authority
+        for (index, value) in subAuthorities.enumerated() {
+            pointer.storeBytes(of: value.littleEndian, toByteOffset: 8 + 4 * index, as: UInt32.self)
+        }
+    }
+
+    /// A copy of an identifier the system made.
+    convenience init?(copying identifier: UnsafeMutableRawPointer) {
+        let bytes = identifier.assumingMemoryBound(to: UInt8.self)
+        guard bytes[0] == 1, bytes[1] <= 15, (2..<7).allSatisfy({ bytes[$0] == 0 }) else { return nil }
+        let values = (0..<Int(bytes[1])).map {
+            UInt32(littleEndian: identifier.loadUnaligned(fromByteOffset: 8 + 4 * $0, as: UInt32.self))
+        }
+        self.init(authority: bytes[7], subAuthorities: values)
+    }
+
+    deinit { pointer.deallocate() }
+
+    var authority: UInt8 { pointer.assumingMemoryBound(to: UInt8.self)[7] }
+
+    var text: String {
+        "S-1-\(authority)" + subAuthorities.map { "-\($0)" }.joined()
+    }
+
+    /// Every packaged application: what most of Windows itself is readable to.
+    static let allApplicationPackages = SecurityIdentifier(authority: 15, subAuthorities: [2, 1])
+}
+
+/// Access control lists, as far as the sandbox needs to read and change them.
+internal enum AccessList {
+    static let read: DWORD = 0x0012_00A9  // FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
+    static let modify: DWORD = 0x0013_01BF  // read, write, execute, delete: what `icacls` calls M
+    static let subtree: UInt8 = 0x03  // OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+
+    private static let inherited: UInt8 = 0x10
+    private static let inheritOnly: UInt8 = 0x08
+    private static let dacl: DWORD = 0x4
+    private static let protectedDACL: DWORD = 0x8000_0000
+    private static let unprotectedDACL: DWORD = 0x2000_0000
+
+    /// One entry of a list, as far as it is understood.
+    struct Entry {
+        var pointer: UnsafeMutableRawPointer
+        var type: UInt8
+        var flags: UInt8
+        var size: Int
+        var mask: DWORD
+        /// Present for plain allow and deny entries.
+        var identifier: UnsafeMutableRawPointer?
+        var isInherited: Bool { flags & AccessList.inherited != 0 }
+        var isAllow: Bool { type == 0 }
+    }
+
+    /// Opens a file or directory to read and change its list. A symbolic
+    /// link or junction is opened itself, never followed.
+    static func open(_ path: String, write: Bool = true) -> HANDLE? {
+        let access: DWORD = write ? 0x0006_0000 : 0x0002_0000  // READ_CONTROL (| WRITE_DAC)
+        let handle = path.withCString(encodedAs: UTF16.self) {
+            CreateFileW(
+                $0, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil, DWORD(OPEN_EXISTING),
+                DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
+        }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { return nil }
+        return handle
+    }
+
+    /// Reads the list of an open object and hands its entries to `body`.
+    /// A missing list, which lets everyone in, is given as nil.
+    static func read<Result>(
+        _ handle: HANDLE, type: SE_OBJECT_TYPE = SE_FILE_OBJECT, _ body: ([Entry]?, _ isProtected: Bool) -> Result
+    ) -> Result? {
+        var list: PACL?
+        var descriptor: PSECURITY_DESCRIPTOR?
+        guard GetSecurityInfo(handle, type, dacl, nil, nil, &list, nil, &descriptor) == DWORD(ERROR_SUCCESS) else { return nil }
+        defer { LocalFree(descriptor) }
+        var control: WORD = 0
+        var revision: DWORD = 0
+        GetSecurityDescriptorControl(descriptor, &control, &revision)
+        guard let list else { return body(nil, control & 0x1000 != 0) }
+        var entries: [Entry] = []
+        for index in 0..<DWORD(list.pointee.AceCount) {
+            var pointer: UnsafeMutableRawPointer?
+            guard GetAce(list, index, &pointer), let pointer else { continue }
+            let header = pointer.load(as: ACE_HEADER.self)
+            let plain = header.AceType == 0 || header.AceType == 1
+            entries.append(Entry(
+                pointer: pointer, type: header.AceType, flags: header.AceFlags, size: Int(header.AceSize),
+                mask: pointer.load(fromByteOffset: 4, as: DWORD.self), identifier: plain ? pointer + 8 : nil))
+        }
+        return body(entries, control & 0x1000 != 0)
+    }
+
+    /// Generic rights in a mask, spelled out as the file rights they stand for.
+    static func specific(_ mask: DWORD) -> DWORD {
+        var result = mask & 0x0FFF_FFFF
+        if mask & 0x8000_0000 != 0 { result |= 0x0012_0089 }
+        if mask & 0x4000_0000 != 0 { result |= 0x0012_0116 }
+        if mask & 0x2000_0000 != 0 { result |= 0x0012_00A0 }
+        if mask & 0x1000_0000 != 0 { result |= 0x001F_01FF }
+        return result
+    }
+
+    /// Whether the object itself already allows `mask` to one of the identifiers.
+    static func allows(_ handle: HANDLE, mask: DWORD, toAnyOf identifiers: [SecurityIdentifier]) -> Bool {
+        read(handle) { entries, _ in
+            guard let entries else { return true }
+            var granted: DWORD = 0
+            for entry in entries where entry.isAllow && entry.flags & inheritOnly == 0 {
+                guard let identifier = entry.identifier, identifiers.contains(where: { EqualSid(identifier, $0.pointer) }) else { continue }
+                granted |= specific(entry.mask)
+            }
+            return granted & mask == mask
+        } ?? false
+    }
+
+    /// Rewrites the list of an open object: entries of its own for the
+    /// identifiers `removing` picks are dropped, and one allowing `adding`
+    /// is put after the explicit entries that stay. Entries the object
+    /// inherits are left to the system, which works them out again.
+    /// Returns a Windows error code, 0 for success.
+    static func edit(
+        _ handle: HANDLE, type: SE_OBJECT_TYPE = SE_FILE_OBJECT, removing: (UnsafeMutableRawPointer) -> Bool,
+        adding: (identifier: SecurityIdentifier, mask: DWORD, flags: UInt8)?
+    ) -> DWORD {
+        var list: PACL?
+        var descriptor: PSECURITY_DESCRIPTOR?
+        let status = GetSecurityInfo(handle, type, dacl, nil, nil, &list, nil, &descriptor)
+        guard status == DWORD(ERROR_SUCCESS) else { return status }
+        defer { LocalFree(descriptor) }
+        // No list at all lets everyone in. Adding an entry would make a
+        // list, and shut out everyone else.
+        guard let list else { return 0 }
+        var control: WORD = 0
+        var revision: DWORD = 0
+        GetSecurityDescriptorControl(descriptor, &control, &revision)
+        let isProtected = control & 0x1000 != 0
+
+        var kept: [(pointer: UnsafeMutableRawPointer, size: Int)] = []
+        for index in 0..<DWORD(list.pointee.AceCount) {
+            var pointer: UnsafeMutableRawPointer?
+            guard GetAce(list, index, &pointer), let pointer else { continue }
+            let header = pointer.load(as: ACE_HEADER.self)
+            if header.AceFlags & inherited != 0 { continue }
+            if header.AceType == 0 || header.AceType == 1, removing(pointer + 8) { continue }
+            kept.append((pointer, Int(header.AceSize)))
+        }
+        var size = MemoryLayout<ACL>.size + kept.reduce(0) { $0 + $1.size }
+        if let adding { size += 8 + Int(GetLengthSid(adding.identifier.pointer)) }
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
+        defer { storage.deallocate() }
+        let rewritten = storage.assumingMemoryBound(to: ACL.self)
+        let listRevision = DWORD(list.pointee.AclRevision)
+        guard InitializeAcl(rewritten, DWORD(size), listRevision) else { return GetLastError() }
+        for entry in kept {
+            guard AddAce(rewritten, listRevision, DWORD.max, entry.pointer, DWORD(entry.size)) else { return GetLastError() }
+        }
+        if let adding {
+            guard AddAccessAllowedAceEx(rewritten, listRevision, DWORD(adding.flags), adding.mask, adding.identifier.pointer)
+            else { return GetLastError() }
+        }
+        var information = dacl
+        if type == SE_FILE_OBJECT { information |= isProtected ? protectedDACL : unprotectedDACL }
+        return SetSecurityInfo(handle, type, information, nil, nil, rewritten, nil)
+    }
+
+    /// The items below a directory, deepest last. A link or junction is
+    /// listed, never entered: what it points at is not below the directory.
+    static func descendants(of directory: String) -> [(path: String, isDirectory: Bool)] {
+        var found: [(path: String, isDirectory: Bool)] = []
+        var pending = [directory]
+        while let current = pending.popLast() {
+            var data = WIN32_FIND_DATAW()
+            let search = (current + "\\*").withCString(encodedAs: UTF16.self) { FindFirstFileW($0, &data) }
+            guard let search, search != INVALID_HANDLE_VALUE else { continue }
+            defer { FindClose(search) }
+            repeat {
+                let name = withUnsafeBytes(of: &data.cFileName) { buffer -> String in
+                    let units = buffer.bindMemory(to: UInt16.self)
+                    return String(decoding: units.prefix(while: { $0 != 0 }), as: UTF16.self)
+                }
+                guard name != ".", name != ".." else { continue }
+                let path = current + "\\" + name
+                let isLink = data.dwFileAttributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                let isDirectory = data.dwFileAttributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
+                guard !isLink else { continue }
+                found.append((path, isDirectory))
+                if isDirectory { pending.append(path) }
+            } while FindNextFileW(search, &data)
+        }
+        return found
+    }
+}
+
+internal enum Sandbox {
+    // MARK: The AppContainer
+
+    private typealias CreateProfile = @convention(c) (
+        UnsafePointer<UInt16>?, UnsafePointer<UInt16>?, UnsafePointer<UInt16>?, UnsafeMutableRawPointer?, DWORD,
+        UnsafeMutablePointer<UnsafeMutableRawPointer?>?
+    ) -> Int32
+    private typealias DeriveIdentifier = @convention(c) (
+        UnsafePointer<UInt16>?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?
+    ) -> Int32
+    private typealias DeleteProfile = @convention(c) (UnsafePointer<UInt16>?) -> Int32
+
+    /// The profile functions live in `userenv.dll`, which the Swift SDK's
+    /// module map does not link. They are looked up by name.
+    private struct Functions {
+        var create: CreateProfile
+        var derive: DeriveIdentifier
+        var delete: DeleteProfile
+    }
+
+    private static let functions: Functions? = {
+        guard let module = "userenv.dll".withCString(encodedAs: UTF16.self, { LoadLibraryW($0) }),
+              let create = GetProcAddress(module, "CreateAppContainerProfile"),
+              let derive = GetProcAddress(module, "DeriveAppContainerSidFromAppContainerName"),
+              let delete = GetProcAddress(module, "DeleteAppContainerProfile")
+        else { return nil }
+        return Functions(
+            create: unsafeBitCast(create, to: CreateProfile.self), derive: unsafeBitCast(derive, to: DeriveIdentifier.self),
+            delete: unsafeBitCast(delete, to: DeleteProfile.self))
+    }()
+
+    /// Whether this Windows has AppContainers at all.
+    static var isAvailable: Bool { functions != nil }
+
+    private static let nameLock = NSLock()
+    private static var chosenName: String?
+
+    /// The AppContainer profile's name: one per app, after its bundle
+    /// identifier, so that grants do not pile up under a new name at every
+    /// launch. Tests set a name of their own and delete the profile after.
+    static var identityName: String {
+        get {
+            nameLock.lock()
+            defer { nameLock.unlock() }
+            if let chosenName { return chosenName }
+            let executable = (CommandLine.arguments.first.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }) ?? "app"
+            let identifier = Bundle.main.bundleIdentifier ?? executable
+            let allowed = identifier.unicodeScalars.map { scalar -> Character in
+                (scalar.isASCII && (scalar.properties.isAlphabetic || ("0"..."9").contains(scalar) || scalar == "." || scalar == "-"))
+                    ? Character(scalar) : "-"
+            }
+            return String(("WSU." + String(allowed)).prefix(64))
+        }
+        set {
+            nameLock.lock()
+            chosenName = newValue
+            nameLock.unlock()
+        }
+    }
+
+    /// Makes the AppContainer profile if it does not exist yet, and returns
+    /// its identity.
+    static func identity(named name: String) throws -> SecurityIdentifier {
+        guard let functions else {
+            throw LaunchFailure(code: WSUDarwin.ENOTSUP, message: "The sandbox cannot be made: this Windows has no AppContainers (userenv.dll lacks the profile functions)")
+        }
+        var identifier: UnsafeMutableRawPointer?
+        var result = name.withCString(encodedAs: UTF16.self) { wide in
+            functions.create(wide, wide, wide, nil, 0, &identifier)
+        }
+        // 0x800700B7: the profile exists already, which is the usual case.
+        if UInt32(bitPattern: result) == 0x8007_00B7 {
+            result = name.withCString(encodedAs: UTF16.self) { functions.derive($0, &identifier) }
+        }
+        guard result >= 0, let identifier, let copy = SecurityIdentifier(copying: identifier) else {
+            throw LaunchFailure(
+                code: WSUDarwin.EPERM,
+                message: "The sandbox cannot be made: creating the AppContainer profile \(name) failed (HRESULT 0x\(String(UInt32(bitPattern: result), radix: 16)))")
+        }
+        FreeSid(identifier)
+        return copy
+    }
+
+    /// Deletes an AppContainer profile. For tests, which make their own.
+    static func deleteIdentity(named name: String) {
+        guard let functions else { return }
+        _ = name.withCString(encodedAs: UTF16.self) { functions.delete($0) }
+    }
+
+    // MARK: One launch
+
+    /// Marks an identifier as one made for a single launch by this code.
+    private static let launchTag: [UInt32] = [3, 1024, 0x5753_5553, 0x414E_4442]
+
+    private static func livenessName(_ random: ArraySlice<UInt32>) -> String {
+        "Local\\WSU.sandbox." + random.map { String($0, radix: 16) }.joined(separator: "-")
+    }
+
+    /// Whether an entry is left over from a launch that is no longer running:
+    /// one made for a single launch whose marker nobody holds.
+    static func isStale(_ identifier: UnsafeMutableRawPointer) -> Bool {
+        guard let copy = SecurityIdentifier(copying: identifier), copy.authority == 15, copy.subAuthorities.count == 10,
+              Array(copy.subAuthorities.prefix(4)) == launchTag
+        else { return false }
+        let name = livenessName(copy.subAuthorities.dropFirst(4))
+        let marker = name.withCString(encodedAs: UTF16.self) { OpenEventW(DWORD(SYNCHRONIZE), false, $0) }
+        if let marker {
+            CloseHandle(marker)
+            return false
+        }
+        return GetLastError() == DWORD(ERROR_FILE_NOT_FOUND)
+    }
+
+    /// What one sandboxed launch holds: its identities, its job, and the
+    /// entries it added to access control lists.
+    final class Session {
+        let policy: SandboxPolicy
+        /// The app's AppContainer.
+        let container: SecurityIdentifier
+        /// A capability made for this launch and held by no other process,
+        /// ever. What only this launch may reach is granted to it, so an
+        /// entry that outlives the launch, because the app was killed
+        /// before it could take the entry away, allows nobody anything.
+        let launch: SecurityIdentifier
+        private(set) var job: HANDLE?
+        private var marker: HANDLE?
+        private var granted: [SandboxPolicy.Location] = []
+        private var ended = false
+        private let lock = NSLock()
+
+        init(policy: SandboxPolicy, identityName: String = Sandbox.identityName) throws {
+            self.policy = policy
+            container = try Sandbox.identity(named: identityName)
+            var generator = SystemRandomNumberGenerator()
+            let random = (0..<6).map { _ in UInt32.random(in: 0...UInt32.max, using: &generator) }
+            launch = SecurityIdentifier(authority: 15, subAuthorities: Sandbox.launchTag + random)
+            marker = Sandbox.livenessName(random[...]).withCString(encodedAs: UTF16.self) { CreateEventW(nil, true, false, $0) }
+            guard marker != nil else {
+                throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the launch's marker could not be created (Windows error \(GetLastError()))")
+            }
+        }
+
+        deinit { end() }
+
+        /// The capabilities of the child's token: this launch's own, and the
+        /// network's if the profile allows the network.
+        var capabilities: [SecurityIdentifier] {
+            var result = [launch]
+            if policy.allowsNetwork {
+                // internetClient, internetClientServer, privateNetworkClientServer.
+                result += [1, 2, 3].map { SecurityIdentifier(authority: 15, subAuthorities: [3, $0]) }
+            }
+            return result
+        }
+
+        /// Makes the job and applies the grants. On failure everything
+        /// already done is undone and the error says what failed.
+        func prepare(fifos: [String]) throws {
+            do {
+                try makeJob()
+                try grantLocations()
+                try admitToPipes(fifos)
+            } catch {
+                end()
+                throw error
+            }
+        }
+
+        private func makeJob() throws {
+            guard let job = CreateJobObjectW(nil, nil) else {
+                throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: no job object (Windows error \(GetLastError()))")
+            }
+            self.job = job
+            var limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            // KILL_ON_JOB_CLOSE | ACTIVE_PROCESS | DIE_ON_UNHANDLED_EXCEPTION:
+            // the child dies with the app, and is the only process there is.
+            limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x0008 | 0x0400
+            limits.BasicLimitInformation.ActiveProcessLimit = 1
+            guard SetInformationJobObject(
+                job, JobObjectExtendedLimitInformation, &limits, DWORD(MemoryLayout<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>.size))
+            else {
+                throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the job's limits were refused (Windows error \(GetLastError()))")
+            }
+            // Every user-interface restriction a job has: no handles from
+            // outside the job, no clipboard, no system parameters, display
+            // settings or global atoms, no other desktop, no logging off.
+            var interface = JOBOBJECT_BASIC_UI_RESTRICTIONS(UIRestrictionsClass: 0xFF)
+            guard SetInformationJobObject(
+                job, JobObjectBasicUIRestrictions, &interface, DWORD(MemoryLayout<JOBOBJECT_BASIC_UI_RESTRICTIONS>.size))
+            else {
+                throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the job's user-interface restrictions were refused (Windows error \(GetLastError()))")
+            }
+        }
+
+        /// Read locations go to the app's identity and stay: they are the
+        /// runtime, granted once. Write locations go to this launch alone.
+        private func grantLocations() throws {
+            let writable = policy.writable
+            for location in policy.readable where !writable.contains(where: { $0.path.lowercased() == location.path.lowercased() }) {
+                guard let handle = AccessList.open(location.path, write: false) else {
+                    let code = GetLastError()
+                    // Nothing there: nothing to read, and nothing to grant.
+                    if code == DWORD(ERROR_FILE_NOT_FOUND) || code == DWORD(ERROR_PATH_NOT_FOUND) { continue }
+                    throw failure(location, "its access control list cannot be read", code)
+                }
+                let reachable = AccessList.allows(
+                    handle, mask: AccessList.read, toAnyOf: [container, SecurityIdentifier.allApplicationPackages])
+                CloseHandle(handle)
+                if reachable { continue }
+                guard let writer = AccessList.open(location.path) else {
+                    throw failure(location, "its access control list cannot be changed", GetLastError())
+                }
+                defer { CloseHandle(writer) }
+                let code = AccessList.edit(
+                    writer, removing: { _ in false },
+                    adding: (container, AccessList.read, location.coversSubtree ? AccessList.subtree : 0))
+                guard code == 0 else { throw failure(location, "its access control list cannot be changed", code) }
+            }
+            for location in writable {
+                guard let handle = AccessList.open(location.path) else {
+                    let code = GetLastError()
+                    if code == DWORD(ERROR_FILE_NOT_FOUND) || code == DWORD(ERROR_PATH_NOT_FOUND) { continue }
+                    throw failure(location, "its access control list cannot be changed", code)
+                }
+                granted.append(location)
+                let code = AccessList.edit(
+                    handle, removing: Sandbox.isStale,
+                    adding: (launch, AccessList.modify, location.coversSubtree ? AccessList.subtree : 0))
+                CloseHandle(handle)
+                guard code == 0 else { throw failure(location, "its access control list cannot be changed", code) }
+                guard location.coversSubtree else { continue }
+                // What is below inherits the entry, except items with a list
+                // of their own that inherits nothing: the private files and
+                // folders the app made there. They get the entry themselves.
+                for item in AccessList.descendants(of: location.path) {
+                    guard let handle = AccessList.open(item.path) else {
+                        throw failure(location, "the list of \(item.path) inside it cannot be changed", GetLastError())
+                    }
+                    defer { CloseHandle(handle) }
+                    if AccessList.allows(handle, mask: AccessList.modify, toAnyOf: [launch]) { continue }
+                    let code = AccessList.edit(
+                        handle, removing: Sandbox.isStale,
+                        adding: (launch, AccessList.modify, item.isDirectory ? AccessList.subtree : 0))
+                    guard code == 0 else { throw failure(location, "the list of \(item.path) inside it cannot be changed", code) }
+                }
+            }
+        }
+
+        private func failure(_ location: SandboxPolicy.Location, _ what: String, _ code: DWORD) -> LaunchFailure {
+            LaunchFailure(
+                code: WSUDarwin.EPERM,
+                message: "The sandbox cannot be made: \(location.path) is named by the profile, but \(what) (Windows error \(code)). Nothing was started.",
+                path: location.path)
+        }
+
+        /// A named pipe is reachable from an AppContainer only if its list
+        /// says so. The reader of a FIFO among the arguments is this launch.
+        private func admitToPipes(_ fifos: [String]) throws {
+            for fifo in fifos {
+                let code: DWORD? = _wsuWithPipe(forFIFO: fifo) { pipe in
+                    AccessList.edit(
+                        pipe, type: SE_KERNEL_OBJECT, removing: { _ in false },
+                        adding: (self.launch, 0x0012_0089, 0))  // FILE_GENERIC_READ
+                }
+                guard code == 0 else {
+                    throw LaunchFailure(
+                        code: WSUDarwin.EPERM,
+                        message: "The sandbox cannot be made: the FIFO \(fifo) could not be opened to the sandboxed process (Windows error \(code.map(String.init) ?? "the pipe has gone")). Nothing was started.",
+                        path: fifo)
+                }
+            }
+        }
+
+        /// Ends the launch: whatever is still in the job is killed, and the
+        /// entries added for this launch are taken away. Safe to call twice.
+        func end() {
+            lock.lock()
+            let already = ended
+            ended = true
+            lock.unlock()
+            guard !already else { return }
+            if let job {
+                TerminateJobObject(job, 0xC000_0009)
+                CloseHandle(job)
+            }
+            job = nil
+            let mine: (UnsafeMutableRawPointer) -> Bool = { EqualSid($0, self.launch.pointer) }
+            for location in granted {
+                if let handle = AccessList.open(location.path) {
+                    _ = AccessList.edit(handle, removing: mine, adding: nil)
+                    CloseHandle(handle)
+                }
+                guard location.coversSubtree else { continue }
+                for item in AccessList.descendants(of: location.path) {
+                    guard let handle = AccessList.open(item.path) else { continue }
+                    let hasEntry = AccessList.read(handle) { entries, _ in
+                        (entries ?? []).contains { !$0.isInherited && $0.identifier.map(mine) == true }
+                    } ?? false
+                    if hasEntry { _ = AccessList.edit(handle, removing: mine, adding: nil) }
+                    CloseHandle(handle)
+                }
+            }
+            granted = []
+            if let marker { CloseHandle(marker) }
+            marker = nil
+        }
+    }
+}
