@@ -134,3 +134,34 @@ Work package 3.9 brought the bridge to version 1 of the header. These are the qu
 ### Threads
 
 78. **The Debug thread check now covers the system services and `wsu_watch_event`**, which are not marked "any thread". `wsu_retain` and `wsu_release` check only windows and elements, since paths, fonts and images may be released anywhere.
+
+## Notes from 3.14C
+
+Work package 3.14C implemented the canvas and the swap-chain element. Numbered on from the notes from version 1; the other packages of brief 3.14 number on from the same place, so the merge renumbers.
+
+### Canvas
+
+79. **Opacity is set, not multiplied.** `wsu_canvas_set_opacity` sets the drawing state's alpha, as `CGContextSetAlpha` does; `wsu_canvas_restore` puts back the saved one. Each drawing takes it by itself, so two overlapping half-transparent fills are darker where they overlap: it is not a transparency layer. *Proposal:* say "sets the alpha of later drawing, as `CGContextSetAlpha`; saved and restored with the state".
+80. **Where a canvas's paints are.** A shape's paint is in unit coordinates of its frame. In a canvas, a paint is in unit coordinates of the canvas size given to `wsu_canvas_begin`, in the coordinates current when the fill or stroke is issued, so a transform moves a gradient with the path it paints. Radii are points in those coordinates. The shim converts SwiftUI's and Core Graphics's absolute gradient points by dividing by the canvas size. *Proposal:* state it at `WSUPaint`.
+81. **A canvas is drawn at its own size.** The list is drawn from the element's top-left corner at the size given to `wsu_canvas_begin`, neither stretched to the frame nor cut at it; nothing outside the canvas size is drawn. A snapshot is the canvas size times the scale, rounded up to whole pixels.
+82. **Recording.** The list shown stays until the new list ends: between `wsu_canvas_begin` and `wsu_canvas_end` the element shows, renders and snapshots the previous list. Drawing outside begin and end fails with a message, as does a restore with nothing saved; saves left open at the end are closed. `wsu_canvas_snapshot` of a canvas never drawn, or drawn with no area, returns NULL with a message, where the headless platform returns an empty placeholder: the bridge has no image of no pixels.
+83. **Text in a canvas** is laid out by the text element's own decision for a frame the size of `bounds` (shrinking, line limits, a height that limits lines, head and middle truncation, line spacing, all measured with XAML as `wsu_text_measure` measures), then drawn with DirectWrite from the same fonts, its first baseline where the text element puts its first baseline. The tests compare the ink of the two and find them within a pixel. The colour of text with no runs is the theme's when the text is recorded, as a text element's is when it is set.
+84. **A tint and whether an image is a template are read when the image is recorded.** Making the image a template later does not change a list already recorded; the next list the shim records picks it up.
+85. **A canvas's shadow** (`wsu_element_set_shadow`) is the coverage of what it draws, and follows each new list. The header lists the coverage of the other kinds only. *Proposal:* add "a canvas's drawing".
+
+### Shapes, found while making the canvas agree with them
+
+86. **XAML maps both of a shape's brushes from the bounds of what the shape draws,** its geometry widened by the stroke when there is one, not from the geometry alone. Gradients on a stroked shape were therefore off by half the line width (more past long miters). The shape element now maps them from the widened bounds, and the tests compare shapes and canvases with the same paints, including gradient strokes and gradient fills under wide strokes.
+87. **XAML interpolates gradients with straight alpha,** so a stop with alpha 0 still tints its neighbours, as in Core Graphics. The canvas does the same. The bridge's own angular gradients (`angular_gradient_pixels`) interpolate premultiplied, so a transparent stop behaves differently in an angular gradient than in a linear or radial one. *Proposal:* make angular gradients straight too; shapes and canvases share the code, so they stay in agreement.
+88. **Miter joins.** XAML cuts a miter off at the limit, where Core Graphics turns it into a bevel; the canvas follows XAML. The limit is passed through unchanged. Whether XAML's limit is, like Core Graphics's, a ratio to the line width or, like WPF's, to half of it, is not settled; if the latter, both shapes and canvases cut miters sooner than macOS would.
+
+### Swap chain
+
+89. **The bridge stretches the swap chain itself.** WinUI 3's composition interop has no surface for a swap chain (`ICompositorInterop` there offers only `CreateGraphicsDevice`), so the element shows it in a `SwapChainPanel`. A panel shows one buffer pixel per point, times the matrix the owner may set with `IDXGISwapChain2::SetMatrixTransform`; the bridge scales the panel by the frame over that size. It reads the buffer size and matrix when the swap chain is set, when the frame changes, and four times a second while a swap chain is shown, because nothing tells it when the owner resizes the buffers. A resize can therefore show stretched wrongly for up to a quarter of a second. `Docs/renderer-architecture.md` says the layer sets the inverse of its scale as the matrix; it need not, since the bridge stretches to the frame either way, and if it does the bridge takes the matrix into account.
+90. **Releasing.** `wsu_swap_chain_set(NULL)`, a replacement, and the element's destruction let go of the element's references at once; the panel's own reference goes when WinUI next renders. The tests count the swap chain's references back to the owner's.
+91. **What the bridge cannot check.** Any COM object is queried for `IDXGISwapChain1` and refused with a message if it is not one, and a swap chain not made for composition is refused by the panel; a pointer that is not a COM object at all cannot be detected.
+92. **A test-only export, `wsu_testing_swap_chain_fit`,** reads back how the panel is sized and scaled, since swap-chain content does not appear in `wsu_element_render`.
+
+### Devices
+
+93. **Canvases draw on a device of the bridge's own.** The header says the bridge makes no device for the swap chain, and it does not. A canvas needs one for Direct2D: the bridge makes a Direct3D 11 device on first use (hardware, or WARP when there is none) and makes it again if it is lost, drawing every canvas again; the same happens when XAML reports that surface contents were lost.
