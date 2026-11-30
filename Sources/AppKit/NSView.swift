@@ -725,7 +725,13 @@ import WSUPlatform
 
     /// Called when the view's element is made or released (entering or
     /// leaving a window), so that a host can place it or let go of it.
-    public var _platformElementDidChange: (@MainActor () -> Void)?
+    ///
+    /// It is called on the main actor, like everything else of a view. The
+    /// type does not say `@MainActor`: in a member of this class, which is
+    /// `@preconcurrency @MainActor`, the compiler (6.4.3) mangles such a
+    /// function type without the actor here and with it in the modules that
+    /// use it, and nothing links.
+    public var _platformElementDidChange: (() -> Void)?
 
     /// Whether the view is given an element when it enters a window. The
     /// views that stand in for the title bar are not: the platform draws it.
@@ -864,7 +870,14 @@ import WSUPlatform
     }
 
     open func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { [] }
-    open func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { [] }
+    /// What the view would do with a drop where the drag is now. AppKit
+    /// treats a destination that does not implement this as giving the
+    /// answer it gave when the drag entered, so that is what a view that
+    /// does not override it answers.
+    open func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard let drag = _window?._input.drag, drag.destination === self else { return [] }
+        return drag.enteredOperation
+    }
     open func draggingExited(_ sender: (any NSDraggingInfo)?) {}
     open func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { true }
     open func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { false }
@@ -894,7 +907,10 @@ import WSUPlatform
     open func accessibilityHelp() -> String? { _accessibility.help }
     open func setAccessibilityHelp(_ accessibilityHelp: String?) { _accessibility.help = accessibilityHelp }
     open func accessibilityIdentifier() -> String { _accessibility.identifier ?? identifier?.rawValue ?? "" }
-    open func setAccessibilityIdentifier(_ accessibilityIdentifier: String?) { _accessibility.identifier = accessibilityIdentifier }
+    open func setAccessibilityIdentifier(_ accessibilityIdentifier: String?) {
+        _accessibility.identifier = accessibilityIdentifier
+        _syncElementIdentifier()
+    }
     open func isAccessibilityEnabled() -> Bool { _accessibility.isEnabled }
     open func setAccessibilityEnabled(_ accessibilityEnabled: Bool) { _accessibility.isEnabled = accessibilityEnabled }
     open func isAccessibilityFocused() -> Bool { _accessibility.isFocused ?? (_window?.firstResponder === self) }
