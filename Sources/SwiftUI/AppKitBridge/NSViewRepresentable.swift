@@ -138,6 +138,15 @@ open class NSHostingView<Content: View>: NSView {
         }
     }
 
+    /// A key pressed in the window is first offered here, as a key
+    /// equivalent: the button in the content whose keyboard shortcut it is
+    /// performs. AppKit views inside the content are asked first.
+    open override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if super.performKeyEquivalent(with: event) { return true }
+        guard event.type == .keyDown, let key = event._record.platformKey else { return false }
+        return _core.performKeyShortcut(key)
+    }
+
     open override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsLayout = true

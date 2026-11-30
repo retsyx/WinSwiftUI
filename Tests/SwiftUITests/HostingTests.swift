@@ -149,6 +149,73 @@ final class HostingTests: XCTestCase {
         XCTAssertEqual(hosting.intrinsicContentSize.width, NSView.noIntrinsicMetric)
     }
 
+    // MARK: Keyboard shortcuts
+
+    private final class Presses {
+        var greet = 0, cancel = 0, save = 0, off = 0
+    }
+
+    func testAKeyPerformsTheButtonWithThatShortcut() {
+        _ = install()
+        let presses = Presses()
+        let shown = host(VStack {
+            Button("Greet") { presses.greet += 1 }.keyboardShortcut(.defaultAction)
+            Button("Cancel") { presses.cancel += 1 }.keyboardShortcut(.cancelAction)
+            Button("Save") { presses.save += 1 }.keyboardShortcut("s", modifiers: .command)
+            Button("Off") { presses.off += 1 }.keyboardShortcut("d", modifiers: .command).disabled(true)
+        })
+        let window = shown.window._platformWindow as! HeadlessWindow
+        // Return and Escape are the default and the cancel action's keys.
+        XCTAssertTrue(window.userPressesKey(0x0D))
+        XCTAssertEqual(presses.greet, 1)
+        XCTAssertTrue(window.userPressesKey(0x1B))
+        XCTAssertEqual(presses.cancel, 1)
+        // Command is Control here.
+        XCTAssertTrue(window.userPressesKey(0x53, characters: "s", modifiers: .control))
+        XCTAssertEqual(presses.save, 1)
+        // The same key without the modifier is nobody's, and so is a
+        // disabled button's shortcut.
+        XCTAssertFalse(window.userPressesKey(0x53, characters: "s", modifiers: []))
+        XCTAssertFalse(window.userPressesKey(0x44, characters: "d", modifiers: .control))
+        XCTAssertEqual([presses.greet, presses.cancel, presses.save, presses.off], [1, 1, 1, 0])
+    }
+
+    private struct SheetPresenter: View {
+        let presses: Presses
+        let capture: Capture<Bool>
+        @State private var isShown = false
+        var body: some View {
+            capture.binding = $isShown
+            return Button("Greet") { presses.greet += 1 }
+                .keyboardShortcut(.defaultAction)
+                .sheet(isPresented: $isShown) {
+                    Button("Cancel") { presses.cancel += 1 }.keyboardShortcut(.cancelAction)
+                }
+        }
+    }
+
+    func testAShownSheetAnswersShortcutsAndKeepsThemFromWhatIsUnderIt() throws {
+        let platform = install()
+        let presses = Presses()
+        let capture = Capture<Bool>()
+        let shown = host(SheetPresenter(presses: presses, capture: capture))
+        let window = shown.window._platformWindow as! HeadlessWindow
+
+        try XCTUnwrap(capture.binding).wrappedValue = true
+        shown.hosting.layoutSubtreeIfNeeded()
+        // A presentation is shown from the platform's queue, just after the pass.
+        platform.simulateLoopTurn()
+        shown.hosting.layoutSubtreeIfNeeded()
+        XCTAssertNotNil(window.currentSheet, "the sheet is up")
+
+        // The sheet's own shortcut is performed.
+        XCTAssertTrue(window.userPressesKey(0x1B))
+        XCTAssertEqual(presses.cancel, 1)
+        // The default button under the sheet is out of reach while it is up.
+        window.userPressesKey(0x0D)
+        XCTAssertEqual(presses.greet, 0)
+    }
+
     // MARK: AppKit views inside SwiftUI
 
     func testARepresentablesViewIsASubviewPlacedAmongSwiftUIsElements() throws {

@@ -148,6 +148,48 @@ internal final class _HostingCore {
 
     /// Set when `baseEnvironment` changes, which cannot be compared.
     private var environmentIsStale = true
+
+    /// Performs the keyboard shortcut a key is, in the content or in what
+    /// it presents. Content that has never been shown has no buttons on
+    /// screen, and is not built for the asking.
+    func performKeyShortcut(_ key: KeyEvent) -> Bool {
+        guard rootElement != nil else { return false }
+        return host.routeKeyShortcut(key) == .performed
+    }
+}
+
+/// What became of a key offered to a tree as a keyboard shortcut.
+internal enum _KeyShortcutRouting {
+    /// A button performed.
+    case performed
+    /// Nothing performed, and something modal is in front of the trees not
+    /// yet asked, so they are not to be asked.
+    case stopped
+    case notFound
+}
+
+extension _ViewHost {
+    /// Offers a key as a keyboard shortcut to what is in front first: the
+    /// sheets and popovers shown from this tree, the last shown first, and
+    /// what those show in turn; then this tree's own buttons. A sheet is
+    /// modal, so a key its content has no shortcut for does not reach the
+    /// buttons under it; a popover is not.
+    func routeKeyShortcut(_ key: KeyEvent) -> _KeyShortcutRouting {
+        var shown: [(host: _ViewHost, isModal: Bool)] = []
+        root.walk { node in
+            if let presenter = node as? any _AnyPresentingNode, let host = presenter.presentedViewHost {
+                shown.append((host, presenter.presentationIsModal))
+            }
+        }
+        for presentation in shown.reversed() {
+            switch presentation.host.routeKeyShortcut(key) {
+            case .performed: return .performed
+            case .stopped: return .stopped
+            case .notFound: if presentation.isModal { return .stopped }
+            }
+        }
+        return performKeyShortcut(key) ? .performed : .notFound
+    }
 }
 
 // MARK: - Representables
