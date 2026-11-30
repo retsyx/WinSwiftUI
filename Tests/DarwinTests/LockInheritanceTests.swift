@@ -1,6 +1,6 @@
 import Foundation
 import WinSDK
-import WSUDarwin
+@testable import WSUDarwin
 import XCTest
 
 /// A real child process, started the way a process launcher starts one:
@@ -214,6 +214,37 @@ final class LockInheritanceTests: DarwinTestCase {
         XCTAssertEqual(flock(old, LOCK_SH | LOCK_NB), 0, "errno \(errno)")
         XCTAssertEqual(close(old), 0)
         XCTAssertEqual(close(successor), 0)
+    }
+
+    /// A lock that cannot be marked, written down as a test. Here the cause
+    /// is an object of another kind under the marker's name; a volume that
+    /// gives its files no identity has the same effect. Such a lock works
+    /// among the living and cannot be given to a child: the seam says so by
+    /// yielding nothing, and nothing pretends otherwise. A taken name can
+    /// deny a lock, and never grants one.
+    func testALockThatCannotBeMarkedIsNotOfferedToAChild() throws {
+        let descriptor = openLease(creating: true)
+        let names = try XCTUnwrap(LockMarker.names(for: try handle(of: descriptor)))
+        let taken: HANDLE = try XCTUnwrap(names.shared.withCString(encodedAs: UTF16.self) { CreateMutexW(nil, false, $0) })
+
+        XCTAssertEqual(flock(descriptor, LOCK_SH | LOCK_NB), 0, "errno \(errno)")
+        XCTAssertFalse(_wsuLockCanBeInherited(descriptor), "the lock has no marker")
+        _wsuWithLockHandles(heldThrough: [descriptor]) { XCTAssertEqual($0.count, 0) }
+
+        // Among the living it is a lock like any other.
+        let other = openLease()
+        assertFails(flock(other, LOCK_EX | LOCK_NB), EWOULDBLOCK)
+        XCTAssertEqual(flock(descriptor, LOCK_UN), 0)
+        // With nobody holding the lock, the taken name still refuses an
+        // exclusive request: it looks like a shared lock left with a child.
+        assertFails(flock(other, LOCK_EX | LOCK_NB), EWOULDBLOCK)
+        XCTAssertEqual(flock(other, LOCK_SH | LOCK_NB), 0)
+
+        CloseHandle(taken)
+        XCTAssertEqual(flock(other, LOCK_EX | LOCK_NB), 0, "errno \(errno)")
+        XCTAssertTrue(_wsuLockCanBeInherited(other))
+        XCTAssertEqual(close(other), 0)
+        XCTAssertEqual(close(descriptor), 0)
     }
 
     /// Descriptors that hold no lock, or share one, ask nothing extra of the launcher.

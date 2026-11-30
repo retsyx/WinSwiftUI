@@ -162,6 +162,7 @@ A kernel object changes nothing on disk and blocks nothing. It follows the file 
 - A child that is not given the handle does not hold the lock.
 - `LOCK_UN` in the parent does not release what a child holds; on Darwin it would. The difference errs towards "locked".
 - A file with no identity on its volume has no marker. Its lock works among the living and cannot be given to a child.
+- A lock held through a descriptor that a `FileHandle` owns ends when the file handle is closed. If the file handle is let go of without being closed, the marker lasts until the table next notices: at the next `open` or `flock` in the process.
 - Anybody on the machine can create an object with a marker's name and so make a file look locked. That can deny a lock; it cannot grant one, and it cannot release one.
 - Only regular files can be locked. A directory or a pipe fails with `ENOTSUP`.
 
