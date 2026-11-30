@@ -256,7 +256,8 @@ internal enum ProcessLaunch {
     /// a Windows process cannot run without: `SystemRoot`, `TEMP` and `TMP`
     /// (from `TMPDIR`, when that is set), and `USERPROFILE` (from `HOME`).
     /// `WSU_VIRTUAL_EXECUTABLES` is for one process tree, so it is passed
-    /// down too, except into a sandbox, where it never applies.
+    /// down too, except into a sandbox, where it never applies. A sandboxed
+    /// child also gets `LOCALAPPDATA`, without which it cannot be created.
     static func childEnvironment(
         explicit: [String: String]?, parent: [String: String], systemDirectory: String, sandboxed: Bool
     ) -> [String: String]? {
@@ -292,6 +293,10 @@ internal enum ProcessLaunch {
         }
         if sandboxed {
             if let name = key(configurationVariable) { environment.removeValue(forKey: name) }
+            // Windows refuses to create a process in an AppContainer whose
+            // environment has no LOCALAPPDATA. It then gives the child its
+            // own: the AppContainer's folder, with TEMP and TMP inside it.
+            if key("LOCALAPPDATA") == nil, let local = parentValue("LOCALAPPDATA") { environment["LOCALAPPDATA"] = local }
         } else if key(configurationVariable) == nil, let configured = parentValue(configurationVariable) {
             environment[configurationVariable] = configured
         }

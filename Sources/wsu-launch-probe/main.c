@@ -87,11 +87,44 @@ static void result(const char *operation, const wchar_t *argument, DWORD error) 
     else put_number("\terror %llu", error);
 }
 
+// The handles the process has, asked of the system. Trying each possible
+// value instead would not do: a process in an AppContainer is ended when it
+// touches a handle that does not exist.
+typedef struct {
+    HANDLE HandleValue;
+    ULONG_PTR HandleCount;
+    ULONG_PTR PointerCount;
+    ULONG GrantedAccess;
+    ULONG ObjectTypeIndex;
+    ULONG HandleAttributes;
+    ULONG Reserved;
+} PROBE_HANDLE_ENTRY;
+typedef struct {
+    ULONG_PTR NumberOfHandles;
+    ULONG_PTR Reserved;
+    PROBE_HANDLE_ENTRY Handles[1];
+} PROBE_HANDLE_SNAPSHOT;
+__declspec(dllimport) LONG __stdcall NtQueryInformationProcess(HANDLE, int, PVOID, ULONG, PULONG);
+
 static void report_handles(void) {
-    for (ULONG_PTR value = 4; value < 0x4000; value += 4) {
-        HANDLE handle = (HANDLE)value;
-        DWORD flags;
-        if (!GetHandleInformation(handle, &flags)) continue;
+    ULONG size = 1 << 16, needed = 0;
+    PROBE_HANDLE_SNAPSHOT *snapshot = NULL;
+    for (int attempt = 0; attempt < 8; attempt++) {
+        snapshot = (PROBE_HANDLE_SNAPSHOT *)malloc(size);
+        // 51: ProcessHandleInformation.
+        LONG status = NtQueryInformationProcess(GetCurrentProcess(), 51, snapshot, size, &needed);
+        if (status >= 0) break;
+        free(snapshot);
+        snapshot = NULL;
+        size *= 2;
+    }
+    if (!snapshot) {
+        put_text("handles-unavailable\n");
+        return;
+    }
+    for (ULONG_PTR index = 0; index < snapshot->NumberOfHandles; index++) {
+        HANDLE handle = snapshot->Handles[index].HandleValue;
+        ULONG_PTR value = (ULONG_PTR)handle;
         union { PROBE_OBJECT_TYPE_INFORMATION information; wchar_t room[512]; } type;
         ULONG length = 0;
         memset(&type, 0, sizeof type);
@@ -107,6 +140,7 @@ static void report_handles(void) {
         }
         put_text("\n");
     }
+    free(snapshot);
 }
 
 static void report_token(void) {

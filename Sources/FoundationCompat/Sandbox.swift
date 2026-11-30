@@ -186,7 +186,35 @@ internal enum AccessList {
         }
         var information = dacl
         if type == SE_FILE_OBJECT { information |= isProtected ? protectedDACL : unprotectedDACL }
-        return SetSecurityInfo(handle, type, information, nil, nil, rewritten, nil)
+        let code = SetSecurityInfo(handle, type, information, nil, nil, rewritten, nil)
+        guard code == DWORD(ERROR_SUCCESS), type == SE_FILE_OBJECT, control & 0x0400 != 0 else { return code }
+        restoreAutoInherited(handle, isProtected: isProtected)
+        return code
+    }
+
+    /// Puts back the mark that a list was worked out by inheritance
+    /// (`SE_DACL_AUTO_INHERITED`), which setting a protected list through
+    /// `SetSecurityInfo` drops. Nothing reads access from the mark; it is
+    /// kept so that a list an entry was added to and taken from again is,
+    /// to the last bit, the list it was.
+    private static func restoreAutoInherited(_ handle: HANDLE, isProtected: Bool) {
+        var list: PACL?
+        var descriptor: PSECURITY_DESCRIPTOR?
+        guard GetSecurityInfo(handle, SE_FILE_OBJECT, dacl, nil, nil, &list, nil, &descriptor) == DWORD(ERROR_SUCCESS) else { return }
+        defer { LocalFree(descriptor) }
+        var control: WORD = 0
+        var revision: DWORD = 0
+        GetSecurityDescriptorControl(descriptor, &control, &revision)
+        guard control & 0x0400 == 0, let list else { return }
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: 64, alignment: 8)  // SECURITY_DESCRIPTOR_MIN_LENGTH is 40
+        defer { storage.deallocate() }
+        // SE_DACL_AUTO_INHERIT_REQ | SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED.
+        let wanted: WORD = 0x0100 | 0x0400 | (isProtected ? 0x1000 : 0)
+        guard InitializeSecurityDescriptor(storage, DWORD(SECURITY_DESCRIPTOR_REVISION)),
+              SetSecurityDescriptorDacl(storage, true, list, false),
+              SetSecurityDescriptorControl(storage, 0x0100 | 0x0400 | 0x1000, wanted)
+        else { return }
+        SetKernelObjectSecurity(handle, dacl, storage)
     }
 
     /// The items below a directory, deepest last. A link or junction is
