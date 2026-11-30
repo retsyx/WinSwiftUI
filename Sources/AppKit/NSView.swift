@@ -1,10 +1,12 @@
 import ShimSupport
+import WSUPlatform
 
 /// A rectangular area of a window that draws, handles events and holds
 /// subviews.
 ///
 /// The view tree, frames, bounds and coordinate conversion are implemented
-/// here. Drawing and display call into the platform layer.
+/// here. While a view is in a window it is shown by platform elements, which
+/// Runtime/ViewElements.swift keeps in step with it.
 @preconcurrency @MainActor open class NSView: NSResponder, NSUserInterfaceItemIdentification,
     NSAppearanceCustomization, NSDraggingDestination, NSAccessibilityProtocol
 {
@@ -663,6 +665,78 @@ import ShimSupport
     open func updateLayer() {}
     open var canDrawSubviewsIntoLayer: Bool = false
 
+    // MARK: Platform elements
+    //
+    // A view in a window owns a container element. What is kept in it, and
+    // when, is in Runtime/ViewElements.swift.
+
+    var _element: (any PlatformElement)?
+    /// Shows what `draw(_:)` recorded. Exists only while that is something.
+    var _canvas: (any PlatformCanvasElement)?
+    /// Shows the view's `CAMetalLayer`, when its layer is one.
+    var _swapChain: (any PlatformSwapChainElement)?
+    var _metalSurface: _NSMetalLayerSurface?
+    /// What of the layer was last pushed to the element.
+    var _committedLayerState: _NSLayerState?
+    /// Drawing commands for the layer's background and border, which go
+    /// under what `draw(_:)` records.
+    var _layerDecoration: [DrawCommand] = []
+    var _recordedDrawing: [DrawCommand] = []
+
+    /// The view's container element, or nil while the view is in no window.
+    /// For the SwiftUI runtime.
+    public var _platformElement: (any PlatformElement)? { _element }
+
+    /// An extra element the view shows behind its subviews' elements and
+    /// in front of its own drawing, filling its bounds. AppKit keeps it in
+    /// the view's element whenever that exists and keeps its frame equal to
+    /// the bounds; whoever sets it owns what is inside it. The SwiftUI
+    /// runtime puts a hosting view's content here.
+    public var _hostedElement: (any PlatformElement)? {
+        didSet {
+            guard _hostedElement !== oldValue else { return }
+            oldValue?.removeFromParent()
+            _syncHostedElement()
+        }
+    }
+
+    /// When true, the view's element is placed by its host: AppKit makes
+    /// and releases the element as usual and keeps its size equal to the
+    /// frame's, but does not insert it into the superview's element, does
+    /// not reorder it and does not set its position. The SwiftUI runtime
+    /// sets this on a representable's view and puts the element among its
+    /// own. Everything else about the view is unchanged: it is still a
+    /// subview for hit testing, conversion and the responder chain, and its
+    /// `frame` is still what those use.
+    ///
+    /// Turning it off takes the element back: it is removed from wherever
+    /// the host put it and placed in the superview's element like any other
+    /// subview's. Removing the view from its superview turns it off.
+    public var _elementIsPlacedByHost: Bool = false {
+        didSet {
+            guard _elementIsPlacedByHost != oldValue, let element = _element else { return }
+            if !_elementIsPlacedByHost {
+                element.removeFromParent()
+                _superview?._insertElement(ofSubview: self)
+            }
+            _syncElementFrame()
+        }
+    }
+
+    /// Called when the view's element is made or released (entering or
+    /// leaving a window), so that a host can place it or let go of it.
+    public var _platformElementDidChange: (@MainActor () -> Void)?
+
+    /// Whether the view is given an element when it enters a window. The
+    /// views that stand in for the title bar are not: the platform draws it.
+    var _ownsPlatformElement: Bool { true }
+
+    /// The coordinate space the view's subviews are placed in, and the size
+    /// of its element.
+    var _elementSpace: _NSGeometry.ViewSpace {
+        _NSGeometry.ViewSpace(bounds: _bounds, elementSize: _frame.size, isFlipped: isFlipped)
+    }
+
     // MARK: Layout
 
     /// Whether `layout()` is to be called. Setting it lays out nothing: the
@@ -883,6 +957,10 @@ open class NSTrackingArea: NSObject {
     public let options: Options
     public private(set) weak var owner: AnyObject?
     public let userInfo: [AnyHashable: Any]?
+
+    /// Whether the pointer was in the area, and the area active, when the
+    /// window last looked. Read and written on the main thread only.
+    var _isInside = false
 
     public init(rect: NSRect, options: Options = [], owner: Any?, userInfo: [AnyHashable: Any]? = nil) {
         self.rect = rect
