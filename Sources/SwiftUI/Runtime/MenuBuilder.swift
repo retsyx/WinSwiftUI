@@ -16,8 +16,9 @@ import WSUPlatform
 // - `Button` is an item, with its shortcut, enabled as the button is;
 // - `Toggle` is a checked item;
 // - `Picker` is its options as checked items: in a submenu titled by its
-//   label for the menu style (macOS's default in a menu), and in line, as a
-//   section headed by its label unless labels are hidden, for the others;
+//   label for the menu style (macOS's default in a menu), and in line,
+//   after its label as a disabled item unless labels are hidden, for the
+//   others (put it in a `Section` to set it apart);
 // - `Menu` is a submenu;
 // - `Divider` is a separator, and `Section` has a separator on each side;
 // - `Label`, or any label, gives an item its title (its text) and image;
@@ -228,12 +229,10 @@ extension _PickerNode: _MenuItemSource {
             builder.submenu(title: label.title, image: label.image, isEnabled: isEnabled) { addOptions(&$0) }
             return
         }
-        builder.separator()
         if !environment._labelsHidden && !label.title.isEmpty {
             builder.item(title: label.title, image: label.image, isEnabled: false)
         }
         addOptions(&builder)
-        builder.separator()
     }
 }
 
