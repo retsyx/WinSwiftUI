@@ -247,6 +247,30 @@ final class ListenerTests: XCTestCase {
         accepted.cancel()
     }
 
+    func testAListenerThatAcceptsOnlyLocalPeersTakesThisMachinesConnections() throws {
+        let parameters = NWParameters.loopback()
+        parameters.acceptLocalOnly = true
+        let listener = try NWListener(using: parameters)
+        let callbacks = CallbackQueue()
+        let states = Log<NWListener.State>()
+        let connections = Log<NWConnection>()
+        listener.stateUpdateHandler = { states.append($0) }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: callbacks.queue)
+            connections.append(connection)
+        }
+        listener.start(queue: callbacks.queue)
+        XCTAssertTrue(states.wait(count: 1))
+        let client = try Raw.connected(to: try XCTUnwrap(listener.port).rawValue)
+        defer { closesocket(client) }
+        XCTAssertTrue(connections.wait(count: 1), "A loopback peer is local.")
+        let accepted = try XCTUnwrap(connections.all[0].core.currentSocket)
+        XCTAssertTrue(ListenerCore.isLocal(peer: Winsock.localAddress(client)!, on: accepted))
+        connections.all[0].cancel()
+        listener.cancel()
+        XCTAssertTrue(states.wait { $0.last == .cancelled })
+    }
+
     func testWhereAListenerBinds() {
         let any = ListenerCore.plan(parameters: .tcp, port: 8080)
         XCTAssertEqual(any, .bind([ListenerCore.BindTarget(address: SocketAddress(ipv6: IPv6Address.any.rawValue, port: 8080),
