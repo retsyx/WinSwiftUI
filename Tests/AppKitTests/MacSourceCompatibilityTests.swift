@@ -325,6 +325,39 @@ private final class HandleElement: NSAccessibilityElement {
     override func accessibilityPerformPress() -> Bool { view != nil }
 }
 
+/// A stand-in for a drag, as an application's tests write one. It is a plain
+/// class, not a main-actor one, and gives every requirement of the protocol.
+private final class FakeDraggingInfo: NSObject, NSDraggingInfo {
+    var draggingDestinationWindow: NSWindow?
+    var draggingSourceOperationMask: NSDragOperation = [.copy, .move]
+    var draggingLocation: NSPoint = .zero
+    var draggedImageLocation: NSPoint = .zero
+    let draggedImage: NSImage? = nil
+    let draggingPasteboard: NSPasteboard
+    var draggingSource: Any?
+    var draggingSequenceNumber = 1
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    let springLoadingHighlight: NSSpringLoadingHighlight = .none
+
+    init(pasteboard: NSPasteboard) { draggingPasteboard = pasteboard }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+
+    func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions, for view: NSView?, classes classArray: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {
+        let objects = draggingPasteboard.readObjects(forClasses: classArray, options: searchOptions) ?? []
+        for (index, object) in objects.enumerated() {
+            guard let writer = object as? any NSPasteboardWriting else { continue }
+            var stop: ObjCBool = false
+            block(NSDraggingItem(pasteboardWriter: writer), index, &stop)
+            if stop.boolValue { break }
+        }
+    }
+}
+
 // MARK: Delegates
 
 @MainActor

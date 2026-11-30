@@ -218,6 +218,8 @@ public enum NSDraggingFormation: Int, Sendable {
     /// The pointer's position in the destination window's coordinates.
     var draggingLocation: NSPoint { get }
     var draggedImageLocation: NSPoint { get }
+    /// The image being dragged. Deprecated on macOS in favour of dragging items.
+    var draggedImage: NSImage? { get }
     /// The data being dragged.
     var draggingPasteboard: NSPasteboard { get }
     /// The object the drag started from, or nil for a drag from another application.
@@ -227,7 +229,86 @@ public enum NSDraggingFormation: Int, Sendable {
     var draggingFormation: NSDraggingFormation { get set }
     var animatesToDestination: Bool { get set }
     var numberOfValidItemsForDrop: Int { get set }
+    var springLoadingHighlight: NSSpringLoadingHighlight { get }
     func slideDraggedImage(to screenPoint: NSPoint)
+    func resetSpringLoading()
+
+    /// Calls `block` with each dragged item that can be read as one of
+    /// `classArray`, with its frame in `view`'s coordinates.
+    func enumerateDraggingItems(
+        options enumOpts: NSDraggingItemEnumerationOptions, for view: NSView?, classes classArray: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+        using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void)
+}
+
+/// How `enumerateDraggingItems` visits the items of a drag.
+public struct NSDraggingItemEnumerationOptions: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+
+    public static let concurrent = NSDraggingItemEnumerationOptions(rawValue: 1 << 0)
+    public static let clearNonenumeratedImages = NSDraggingItemEnumerationOptions(rawValue: 1 << 16)
+}
+
+/// How a spring-loading destination is highlighted during a drag.
+public enum NSSpringLoadingHighlight: Int, Sendable {
+    case none = 0
+    case standard = 1
+    case emphasized = 2
+}
+
+/// One item of a drag: what it writes to the pasteboard and where its image is.
+@preconcurrency @MainActor open class NSDraggingItem: NSObject {
+    public init(pasteboardWriter: any NSPasteboardWriting) {
+        item = pasteboardWriter
+        super.init()
+    }
+
+    /// The pasteboard writer or reader the item stands for.
+    public let item: Any
+
+    /// The item's frame in the coordinates of the view the drag started in.
+    open var draggingFrame: NSRect = .zero
+
+    /// Supplies the images that make up the item's drag image.
+    open var imageComponentsProvider: (() -> [NSDraggingImageComponent])?
+
+    open var imageComponents: [NSDraggingImageComponent]? { imageComponentsProvider?() }
+
+    /// Sets the frame and uses `contents`, an `NSImage`, as the drag image.
+    open func setDraggingFrame(_ frame: NSRect, contents: Any?) {
+        draggingFrame = frame
+        guard let contents else {
+            imageComponentsProvider = nil
+            return
+        }
+        imageComponentsProvider = {
+            let component = NSDraggingImageComponent(key: .icon)
+            component.contents = contents
+            component.frame = NSRect(origin: .zero, size: frame.size)
+            return [component]
+        }
+    }
+}
+
+/// One image of a dragging item's drag image.
+@preconcurrency @MainActor open class NSDraggingImageComponent: NSObject {
+    public struct Key: RawRepresentable, Hashable, Sendable {
+        public var rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let icon = Key(rawValue: "icon")
+        public static let label = Key(rawValue: "label")
+    }
+
+    public init(key: Key) {
+        self.key = key
+        super.init()
+    }
+
+    open var key: Key
+    open var contents: Any?
+    open var frame: NSRect = .zero
 }
 
 /// A view or window that accepts drags.

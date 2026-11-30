@@ -29,6 +29,88 @@ open class NSImageRep: NSObject {
     }
 }
 
+/// An image representation that is a grid of pixels.
+open class NSBitmapImageRep: NSImageRep {
+    public enum FileType: UInt, Sendable {
+        case tiff = 0
+        case bmp = 1
+        case gif = 2
+        case jpeg = 3
+        case png = 4
+        case jpeg2000 = 5
+    }
+
+    public struct PropertyKey: RawRepresentable, Hashable, Sendable {
+        public var rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let compressionFactor = PropertyKey(rawValue: "NSImageCompressionFactor")
+        public static let interlaced = PropertyKey(rawValue: "NSImageInterlaced")
+        public static let gamma = PropertyKey(rawValue: "NSImageGamma")
+    }
+
+    public struct Format: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+
+        public static let alphaFirst = Format(rawValue: 1 << 0)
+        public static let alphaNonpremultiplied = Format(rawValue: 1 << 1)
+        public static let floatingPointSamples = Format(rawValue: 1 << 2)
+        public static let sixteenBitLittleEndian = Format(rawValue: 1 << 8)
+        public static let thirtyTwoBitLittleEndian = Format(rawValue: 1 << 9)
+        public static let sixteenBitBigEndian = Format(rawValue: 1 << 10)
+        public static let thirtyTwoBitBigEndian = Format(rawValue: 1 << 11)
+    }
+
+    /// Decodes image data, or returns nil if it is not a readable bitmap.
+    public convenience init?(data: Data) { unimplemented() }
+
+    /// A bitmap that shares or copies the pixels of a `CGImage`.
+    public convenience init(cgImage: CGImage) { unimplemented() }
+
+    /// An empty bitmap with the given layout, or one that wraps `planes`.
+    public convenience init?(
+        bitmapDataPlanes planes: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?, pixelsWide width: Int,
+        pixelsHigh height: Int, bitsPerSample bps: Int, samplesPerPixel spp: Int, hasAlpha alpha: Bool,
+        isPlanar: Bool, colorSpaceName: NSColorSpaceName, bytesPerRow rBytes: Int, bitsPerPixel pBits: Int
+    ) {
+        unimplemented()
+    }
+
+    open var cgImage: CGImage? { unimplemented() }
+    open var bitmapData: UnsafeMutablePointer<UInt8>? { unimplemented() }
+    open var bitmapFormat: Format { unimplemented() }
+    open var bytesPerRow: Int { unimplemented() }
+    open var bitsPerPixel: Int { unimplemented() }
+    open var samplesPerPixel: Int { unimplemented() }
+    open var isPlanar: Bool { unimplemented() }
+    open var colorSpace: NSColorSpace { unimplemented() }
+    open var tiffRepresentation: Data? { unimplemented() }
+
+    /// The colour of one pixel; the origin is the top-left corner.
+    open func colorAt(x: Int, y: Int) -> NSColor? { unimplemented() }
+    open func setColor(_ color: NSColor, atX x: Int, y: Int) { unimplemented() }
+
+    /// The bitmap encoded in a file format.
+    open func representation(using storageType: FileType, properties: [PropertyKey: Any]) -> Data? { unimplemented() }
+}
+
+/// The name of a colour space, in the older API that names them.
+public struct NSColorSpaceName: RawRepresentable, Hashable, Sendable {
+    public var rawValue: String
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let calibratedWhite = NSColorSpaceName("NSCalibratedWhiteColorSpace")
+    public static let calibratedRGB = NSColorSpaceName("NSCalibratedRGBColorSpace")
+    public static let deviceWhite = NSColorSpaceName("NSDeviceWhiteColorSpace")
+    public static let deviceRGB = NSColorSpaceName("NSDeviceRGBColorSpace")
+    public static let deviceCMYK = NSColorSpaceName("NSDeviceCMYKColorSpace")
+    public static let named = NSColorSpaceName("NSNamedColorSpace")
+    public static let pattern = NSColorSpaceName("NSPatternColorSpace")
+    public static let custom = NSColorSpaceName("NSCustomColorSpace")
+}
+
 /// An image: one or more representations of the same picture, with a size in
 /// points.
 ///
