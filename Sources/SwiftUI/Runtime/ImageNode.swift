@@ -46,9 +46,10 @@ internal final class _ImageNode: _ViewNode {
     var isResizable: Bool { image?._resizing != nil }
     var capInsets: EdgeInsets? { image?._resizing?.capInsets }
     var resizingMode: Image.ResizingMode? { image?._resizing?.mode }
+    /// Each of these is nil when the image does not set it, for the platform's default.
     var renderingMode: Image.TemplateRenderingMode? { image?._renderingMode }
-    var interpolation: Image.Interpolation { image?._interpolation ?? .medium }
-    var isAntialiased: Bool { image?._isAntialiased ?? true }
+    var interpolation: Image.Interpolation? { image?._interpolation }
+    var isAntialiased: Bool? { image?._isAntialiased }
     /// The symbol rendering mode: the image's own, or else the environment's.
     var symbolRenderingMode: SymbolRenderingMode? { image?._symbolRenderingMode ?? environment.symbolRenderingMode }
 
