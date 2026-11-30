@@ -64,6 +64,20 @@ final class RecordingTests: XCTestCase {
         XCTAssertNil(child.window, "a closed window shows nothing")
     }
 
+    func testElementsAreFoundByIdentifierInEveryLayer() {
+        let f = Fixture()
+        let group = f.container(rect(0, 0, 10, 10))
+        let deep = f.container(rect(0, 0, 1, 1), in: group, name: "deep")
+        let sheet = f.platform.makeContainer() as! HeadlessElement
+        sheet.accessibility.identifier = "sheet"
+        _ = f.window.showSheet(sheet, size: CGSize(width: 10, height: 10))
+        XCTAssertTrue(f.window.element(withIdentifier: "deep") === deep)
+        XCTAssertTrue(f.window.element(withIdentifier: "sheet") === sheet)
+        XCTAssertNil(f.window.element(withIdentifier: "missing"))
+        XCTAssertEqual(f.window.layers.count, 2)
+        XCTAssertEqual(f.root.subtree.count, 3)
+    }
+
     // MARK: Properties
 
     func testEveryElementPropertyReadsBack() {

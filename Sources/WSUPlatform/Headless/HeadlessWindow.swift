@@ -825,6 +825,26 @@ public final class HeadlessWindow: PlatformWindow {
         delegate?.window(self, didChangeOcclusion: visible)
     }
 
+    // MARK: Finding elements
+
+    /// The window's layers, back to front: the root, the sheet, the popovers.
+    public var layers: [HeadlessElement] {
+        [rootElement] + (currentSheet.map { [$0.content] } ?? []) + popovers.map(\.content)
+    }
+
+    /// The first element, depth first through the layers, that matches.
+    public func firstElement(where predicate: (HeadlessElement) -> Bool) -> HeadlessElement? {
+        for layer in layers {
+            if let found = layer.first(where: predicate) { return found }
+        }
+        return nil
+    }
+
+    /// The first element whose `accessibility.identifier` is `identifier`.
+    public func element(withIdentifier identifier: String) -> HeadlessElement? {
+        firstElement { $0.accessibility.identifier == identifier }
+    }
+
     // MARK: Description
 
     /// The window's state, then its root, sheet and popovers as `describe()`
