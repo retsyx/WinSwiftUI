@@ -286,7 +286,7 @@ final class ProcessTests: XCTestCase {
         XCTAssertTrue(isLocked())
 
         // What LAD does: the child's standard input is a duplicate of the lease.
-        let duplicate = WSUDarwin.dup(descriptor)
+        let duplicate = WSUDarwin.fcntl(descriptor, F_DUPFD_CLOEXEC, 3)
         XCTAssertGreaterThanOrEqual(duplicate, 0)
         let process = FoundationCompat.Process()
         process.executableURL = probe

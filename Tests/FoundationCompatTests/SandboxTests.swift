@@ -472,7 +472,7 @@ final class SandboxTests: XCTestCase {
             "TMPDIR": writable.appendingPathComponent("tmp").path, "LAD_MODEL_OUTPUT": writable.path,
         ]
         process.currentDirectoryURL = writable
-        process.standardInput = FileHandle(_wsuFileDescriptor: WSUDarwin.dup(descriptor), closeOnDealloc: true)
+        process.standardInput = FileHandle(_wsuFileDescriptor: WSUDarwin.fcntl(descriptor, F_DUPFD_CLOEXEC, 3), closeOnDealloc: true)
         process.standardOutput = FileHandle.nullDevice
         process.standardError = try FileHandle(forWritingTo: errors)
         do {
