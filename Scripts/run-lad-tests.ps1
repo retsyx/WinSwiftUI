@@ -7,7 +7,11 @@
 #
 # Build the tests first with Scripts\test-lad.ps1. Results go to
 # Apps\LAD\test-results (ignored by git): results.jsonl with one record per
-# test, output\ with each test's raw output, and summary.md.
+# test, output\ with each test's raw output, run.json with the facts of the
+# run, and summary.md, which Scripts\summarize-lad-tests.ps1 writes from them.
+# A trap's raw output ends with the Swift runtime's backtrace, which shows the
+# path from the test to the unimplemented member. Producing it takes several
+# seconds, and is most of the time a run takes.
 #
 # Why one process per test: an unimplemented shim member traps, a trap ends
 # the process, and XCTest on Windows runs every test in one process. One gap
@@ -183,8 +187,6 @@ function Start-Test($worker, [string]$name, [int]$number) {
         Path = $childPath; TEMP = (Join-Path $box 'tmp'); TMP = (Join-Path $box 'tmp'); TMPDIR = (Join-Path $box 'tmp')
         USERPROFILE = $box; HOME = $box; CFFIXED_USER_HOME = $box
         APPDATA = (Join-Path $box 'AppData\Roaming'); LOCALAPPDATA = (Join-Path $box 'AppData\Local')
-        # No backtrace on a crash: the trap message is what is wanted, at once.
-        SWIFT_BACKTRACE = 'enable=no'
     }
     foreach ($key in $environment.Keys) { $psi.EnvironmentVariables[$key] = $environment[$key] }
     $job = [WSU.Native]::CreateJobObjectW([IntPtr]::Zero, $null)
@@ -299,98 +301,16 @@ $elapsed = (Get-Date) - $startedAt
 $after = Get-WatchedEntries
 $strays = @($after | Where-Object { -not $before.Contains($_) } | Sort-Object)
 
-# ---------------------------------------------------------------------------
-# Summary.
-
-# The type that declares the member at a trap site, read from the shim's source:
-# `#function` gives "withUniqueName()", and the ranked list wants
-# "NSPasteboard.withUniqueName()".
-$sourceCache = @{}
-function Resolve-Member([string]$member, [string]$site) {
-    # A message written by hand already says what it is about.
-    if ($member -cmatch '^[A-Z]\w*[.<]' -or $member -match ' ') { return $member }
-    $fileId, $lineText = $site -split ':', 2
-    $module, $file = $fileId -split '/', 2
-    $folder = Join-Path $root ('Sources\' + ($module -replace '^WSU', ''))
-    if (-not (Test-Path $folder)) { $folder = Join-Path $root "Sources\$module" }
-    if (-not $sourceCache.ContainsKey($fileId)) {
-        $path = Get-ChildItem $folder -Recurse -Filter $file -ErrorAction SilentlyContinue | Select-Object -First 1
-        $sourceCache[$fileId] = if ($path) { ,@(Get-Content -LiteralPath $path.FullName) } else { $null }
-    }
-    $lines = $sourceCache[$fileId]
-    if (-not $lines) { return $member }
-    $index = [int]$lineText - 1
-    $indent = ($lines[$index] -replace '^(\s*).*$', '$1').Length
-    $types = @()
-    for ($i = $index; $i -ge 0; $i--) {
-        $match = [regex]::Match($lines[$i], '^(\s*)(?:[@\w().,: ]*\s)?(?:class|struct|enum|extension|protocol|actor)\s+([\w.]+)')
-        if ($match.Success -and $match.Groups[1].Value.Length -lt $indent -and $lines[$i] -notmatch '^\s*//' -and
-            $lines[$i] -notmatch '\b(?:class|static)\s+(?:var|func|let)\b') {
-            $types = @($match.Groups[2].Value) + $types
-            $indent = $match.Groups[1].Value.Length
-            if ($indent -eq 0) { break }
-        }
-    }
-    if ($types) { return ($types -join '.') + '.' + $member }
-    return $member
+# What the summary needs besides the per-test records.
+$run = [ordered]@{
+    finished = (Get-Date -Format 'yyyy-MM-dd HH:mm'); jobs = $Jobs; timeoutSeconds = $TimeoutSeconds
+    minutes = [Math]::Round($elapsed.TotalMinutes, 1); testsInProduct = $allTests.Count; selected = $selected.Count
+    filter = "$Filter"; strays = $strays
+    excluded = @($selected | Where-Object { $excluded.ContainsKey($_) } |
+        ForEach-Object { [ordered]@{ test = $_; reason = $excluded[$_] } })
 }
-
-$trapped = @($results | Where-Object { $_.outcome -eq 'trapped' })
-# Grouped by member as well as by site: every primitive SwiftUI view traps
-# from one line, naming its own type.
-$ranked = $trapped | Group-Object member, site | ForEach-Object {
-    $first = $_.Group[0]
-    [pscustomobject]@{ Count = $_.Count; Member = (Resolve-Member $first.member $first.site); Site = $first.site }
-} | Sort-Object @{ Expression = 'Count'; Descending = $true }, Member
-
-$summary = New-Object System.Collections.Generic.List[string]
-$summary.Add("# LAD test run")
-$summary.Add('')
-$summary.Add("Run on $(Get-Date -Format 'yyyy-MM-dd HH:mm'): $($toRun.Count) tests, $Jobs at a time, $TimeoutSeconds s limit each, $([Math]::Round($elapsed.TotalMinutes, 1)) minutes.")
-$summary.Add('')
-$summary.Add('| Outcome | Tests |')
-$summary.Add('| --- | ---: |')
-foreach ($outcome in 'passed', 'failed', 'skipped', 'trapped', 'crashed', 'timedOut') {
-    $summary.Add("| $outcome | $(@($results | Where-Object { $_.outcome -eq $outcome }).Count) |")
-}
-$summary.Add("| excluded, not run | $($selected.Count - $toRun.Count) |")
-$summary.Add("| **total** | **$($selected.Count)** |")
-$summary.Add('')
-$summary.Add('## Unimplemented members, by the number of tests each stopped')
-$summary.Add('')
-$summary.Add('| Tests | Member | Declared at |')
-$summary.Add('| ---: | --- | --- |')
-foreach ($entry in $ranked) { $summary.Add("| $($entry.Count) | ``$($entry.Member)`` | $($entry.Site) |") }
-foreach ($section in @(@('failed', 'Failed'), @('crashed', 'Crashed'), @('timedOut', 'Timed out'), @('skipped', 'Skipped'))) {
-    $group = @($results | Where-Object { $_.outcome -eq $section[0] })
-    $summary.Add('')
-    $summary.Add("## $($section[1]): $($group.Count)")
-    $summary.Add('')
-    foreach ($byMessage in ($group | Group-Object message | Sort-Object Count -Descending)) {
-        $summary.Add("- $($byMessage.Count) x ``$($byMessage.Name)``")
-        foreach ($record in ($byMessage.Group | Select-Object -First 12)) { $summary.Add("  - $($record.test)") }
-        if ($byMessage.Count -gt 12) { $summary.Add("  - and $($byMessage.Count - 12) more") }
-    }
-}
-$summary.Add('')
-$summary.Add('## Outside the sandbox')
-$summary.Add('')
-$wrote = @($results | Where-Object { $_.wrotePreferences })
-$summary.Add("Tests that wrote UserDefaults.standard, whose file the runner then deleted: $($wrote.Count).")
-if ($strays.Count -eq 0) {
-    $summary.Add('Nothing new appeared in the watched folders.')
-} else {
-    $summary.Add('New entries in the watched folders (other programs write here too; check each):')
-    foreach ($stray in $strays) { $summary.Add("- $stray") }
-}
-if ($excluded.Count -gt 0) {
-    $summary.Add('')
-    $summary.Add('## Excluded')
-    $summary.Add('')
-    foreach ($name in ($excluded.Keys | Sort-Object)) { $summary.Add("- ${name}: $($excluded[$name])") }
-}
-$summaryFile = Join-Path $OutputPath 'summary.md'
-[IO.File]::WriteAllLines($summaryFile, $summary)
+[IO.File]::WriteAllText((Join-Path $OutputPath 'run.json'), ($run | ConvertTo-Json -Depth 4))
+& (Join-Path $PSScriptRoot 'summarize-lad-tests.ps1') -ResultsPath $OutputPath
 
 ''
 "ran $($results.Count) tests in $([Math]::Round($elapsed.TotalMinutes, 1)) minutes"
@@ -399,4 +319,4 @@ foreach ($outcome in 'passed', 'failed', 'skipped', 'trapped', 'crashed', 'timed
 }
 "new entries in watched folders: $($strays.Count)"
 "results: $resultsFile"
-"summary: $summaryFile"
+"summary: $(Join-Path $OutputPath 'summary.md')"
