@@ -1,4 +1,4 @@
-// MeasureTests.cpp: wsu_control_measure gives the size WinUI gives a control
+﻿// MeasureTests.cpp: wsu_control_measure gives the size WinUI gives a control
 // loaded in a window, whether or not the control is, or has been, in one,
 // and whether or not any window exists (work package 3.14D).
 //
@@ -117,7 +117,7 @@ std::string format(WSUSize size)
 /// Equal to within a third of a point: half a pixel at 150%. A text box
 /// holding text, measured with no width proposed, may come out one point
 /// wider before WinUI has drawn it once (its text layout settles after the
-/// first frame; see INTERFACE-NOTES 100), never narrower.
+/// first frame; see INTERFACE-NOTES 139), never narrower.
 bool close(WSUSize a, WSUSize b, bool holds_text = false)
 {
     const double over = a.width - b.width;
@@ -361,10 +361,57 @@ Task scenario_measure()
     check(visible.size() == 1 && visible[0] == find_own_window(nullptr, L"WSU bridge measure test"),
           "the only visible window is the one shown, not the measuring host (%s)", listed.c_str());
 
-    for (auto element : detached) wsu_release(element);
     for (auto element : shown) wsu_release(element);
     wsu_window_close(window);
     wsu_release(window);
+
+    // In a window with a menu bar (which sits above the content) controls
+    // load at the size they are measured at, as in one without.
+    WSUMenu file = wsu_menu_create("File", nullptr);
+    WSUMenuItem quit{};
+    quit.title = "Quit";
+    quit.enabled = true;
+    quit.tag = 1;
+    wsu_menu_set_items(file, &quit, 1);
+    WSUMenu bar = wsu_menu_create("", nullptr);
+    WSUMenuItem top{};
+    top.title = "File";
+    top.enabled = true;
+    top.submenu = file;
+    wsu_menu_set_items(bar, &top, 1);
+    WSUWindow menued = wsu_window_create(WSUWindowStyleTitled, nullptr);
+    wsu_window_set_title(menued, "WSU bridge measure menu test");
+    wsu_window_set_menu_bar(menued, bar);
+    wsu_window_set_content_size(menued, {500, 200});
+    std::vector<std::pair<size_t, WSUElement>> in_menued;
+    double x = 0;
+    for (size_t i = 0; i < looks().size(); ++i)
+    {
+        const char *name = looks()[i].name;
+        if (std::strcmp(name, "button") && std::strcmp(name, "check box") && std::strcmp(name, "slider") &&
+            std::strcmp(name, "picker") && std::strcmp(name, "text field"))
+            continue;
+        WSUElement element = make(looks()[i]);
+        wsu_element_set_frame(element, {x, 10, fresh[i].width, fresh[i].height});
+        x += 100;
+        wsu_element_insert_child(wsu_window_root(menued), element, -1);
+        in_menued.push_back({i, element});
+    }
+    wsu_window_show(menued, false);
+    co_await Delay{600};
+    int same_with_menu = 0;
+    for (auto [i, element] : in_menued)
+    {
+        if (close(fresh[i], measure_in_place()(element, looks()[i].proposal))) ++same_with_menu;
+        wsu_release(element);
+    }
+    check(same_with_menu == static_cast<int>(in_menued.size()), "with a menu bar, controls load as measured (%d of %zu)",
+          same_with_menu, in_menued.size());
+    wsu_window_close(menued);
+    wsu_release(menued);
+    wsu_release(bar);
+    wsu_release(file);
+    for (auto element : detached) wsu_release(element);
     co_await Delay{100};
 }
 
