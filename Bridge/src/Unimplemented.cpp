@@ -66,62 +66,11 @@ extern "C" WSU_API void *wsu_swap_chain_native(WSUElement)
     return nullptr;
 }
 
-// MARK: Scrolling
-
-extern "C" WSU_API void wsu_scroll_set_callbacks(WSUElement, const WSUScrollCallbacks *) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_scroll_set_axes(WSUElement, bool, bool) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_scroll_set_indicators_visible(WSUElement, bool) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API WSUPoint wsu_scroll_offset(WSUElement)
+extern "C" WSU_API WSUStatus wsu_swap_chain_set(WSUElement, void *)
 {
     WSU_NOT_IMPLEMENTED();
-    return {0, 0};
+    return E_NOTIMPL;
 }
-extern "C" WSU_API void wsu_scroll_set_offset(WSUElement, WSUPoint, bool) { WSU_NOT_IMPLEMENTED(); }
-
-// MARK: Stock controls
-
-extern "C" WSU_API void wsu_control_set_callbacks(WSUElement, const WSUControlCallbacks *) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_control_set_title(WSUElement, const char *) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_control_set_image(WSUElement, WSUImage) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_control_set_size(WSUElement, WSUControlSize) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_control_set_prominence(WSUElement, WSUControlProminence) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_control_set_value(WSUElement, double) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API double wsu_control_value(WSUElement)
-{
-    WSU_NOT_IMPLEMENTED();
-    return 0;
-}
-extern "C" WSU_API void wsu_control_set_range(WSUElement, double, double, double) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_control_set_items(WSUElement, const char *const *, int32_t) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_progress_set_style(WSUElement, bool, bool) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_color_well_set(WSUElement, WSUColor, bool) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API WSUSize wsu_control_measure(WSUElement, WSUSize)
-{
-    WSU_NOT_IMPLEMENTED();
-    return {0, 0};
-}
-
-extern "C" WSU_API void wsu_field_set_text(WSUElement, const char *) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_field_read_text(WSUElement, void (*)(void *, const char *), void *) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_field_set_placeholder(WSUElement, const char *) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_field_set_font(WSUElement, WSUFont, WSUColor) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_field_set_editable(WSUElement, bool) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_field_set_plain(WSUElement, bool) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_field_set_alignment(WSUElement, WSUTextAlignment) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_field_set_selection(WSUElement, int32_t, int32_t) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_field_selection(WSUElement, int32_t *location, int32_t *length)
-{
-    if (location) *location = 0;
-    if (length) *length = 0;
-    WSU_NOT_IMPLEMENTED();
-}
-extern "C" WSU_API void wsu_field_insert(WSUElement, const char *) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API double wsu_field_content_height(WSUElement, double)
-{
-    WSU_NOT_IMPLEMENTED();
-    return 0;
-}
-extern "C" WSU_API void wsu_field_scroll_selection_to_visible(WSUElement) { WSU_NOT_IMPLEMENTED(); }
 
 // MARK: Menus
 

@@ -46,6 +46,9 @@ struct Press
     Element *capturer = nullptr;
     /// The press was cancelled: its release reaches no element.
     bool swallowed = false;
+    /// A control handled the press itself (it is the handler and the
+    /// capturer): the bridge delivers nothing until the release.
+    bool by_control = false;
     /// WinUI's pointer, captured by the window's root during the press, so
     /// that its release arrives even outside the window.
     muxi::Pointer pointer{nullptr};
@@ -105,6 +108,8 @@ bool press_is_broken() noexcept
 }
 
 void update_hover(Window *window, bool leaving = false);
+void move_focus(Window *window, Element *element);
+void sync_xaml_focus(Window *window);
 
 /// Ends the press without a release reaching it. While pointer callbacks
 /// run, the cancel waits until they return.
@@ -128,11 +133,13 @@ void cancel_press()
     hold(g_press.handler, nullptr);
     hold(g_press.capturer, nullptr);
     hold(g_drag_source, nullptr);
+    g_press.by_control = false;
     if (g_press.buttons) g_press.swallowed = true;
     Window *window = g_press.window;
     for (Element *element : recipients)
     {
         if (element->has_input && element->input.pointer_canceled) element->input.pointer_canceled(element->input.context);
+        if (element->control) control_press_canceled(element);
         element->release();
     }
     if (window && !window->closed && window->visible && !window->minimized) update_hover(window);
@@ -201,9 +208,13 @@ Element *hit_test_in(Element *element, WSUPoint point, WSUSize root_size)
         size = {element->frame.width, element->frame.height};
     }
     if (!clip_contains(element, local)) return nullptr;
-    for (auto it = element->children.rbegin(); it != element->children.rend(); ++it)
-        if (Element *hit = hit_test_in(*it, local, size)) return hit;
     const bool in_bounds = local.x >= 0 && local.y >= 0 && local.x < size.width && local.y < size.height;
+    // A scroll element shows its content only inside it, scrolled.
+    if (element->kind == WSUElementScroll && !in_bounds) return nullptr;
+    const WSUPoint shift = element_child_shift(element);
+    const WSUPoint inside{local.x + shift.x, local.y + shift.y};
+    for (auto it = element->children.rbegin(); it != element->children.rend(); ++it)
+        if (Element *hit = hit_test_in(*it, inside, size)) return hit;
     return in_bounds && element_takes_pointer_input(element) ? element : nullptr;
 }
 
@@ -327,7 +338,21 @@ void pointer_arrives(Window *window, WSUPoint point)
     if (moved) update_hover(window);
 }
 
-bool pointer_down(Window *window, PointerInput input)
+/// The control that operates a press itself. From WinUI's events it is the
+/// control that marked the press handled (`xaml_handler`, the element whose
+/// XAML did); from the test entry, a control under the pointer, as WinUI's
+/// would. Only the primary button operates a control.
+Element *pressed_control(Window *window, PointerInput const &input, bool from_xaml, Element *xaml_handler)
+{
+    if (input.button != WSUPointerButtonPrimary) return nullptr;
+    Element *control = from_xaml ? xaml_handler : hit_test(window, input.point);
+    while (control && !control->control) control = control->parent;
+    if (!control || !deliverable(control)) return nullptr;
+    if (!from_xaml && (control->kind == WSUElementScroll || control->kind == WSUElementProgress)) return nullptr;
+    return control;
+}
+
+bool pointer_down(Window *window, PointerInput input, bool from_xaml = false, Element *xaml_handler = nullptr)
 {
     pointer_arrives(window, input.point);
     if (g_press.window != window || g_press.buttons == 0 || g_press.swallowed)
@@ -336,12 +361,31 @@ bool pointer_down(Window *window, PointerInput input)
         g_press.window = window;
         g_press.buttons = 0;
         g_press.swallowed = false;
+        g_press.by_control = false;
         hold(g_press.handler, nullptr);
         hold(g_press.capturer, nullptr);
     }
     g_press.buttons |= input.button;
     input.buttons |= input.button;
     count_click(window, input);
+    // A control operates on its own presses and captures them, before the
+    // bridge sees them (note 64); the bridge only keeps the press's state.
+    if (Element *control = g_press.capturer ? nullptr : pressed_control(window, input, from_xaml, xaml_handler))
+    {
+        g_press.by_control = true;
+        hold(g_press.handler, control);
+        hold(g_press.capturer, control);
+        // A click focuses a field, and not a button (WinUI's own focus moved
+        // already when the press came from WinUI).
+        const auto kind = control->kind;
+        if ((kind == WSUElementTextField || kind == WSUElementTextEditor || kind == WSUElementSecureField) &&
+            element_can_take_focus(control))
+        {
+            move_focus(window, control);
+            if (!from_xaml) sync_xaml_focus(window);
+        }
+        return true;
+    }
     if (input.pointer)
     {
         g_press.pointer = input.pointer;
@@ -362,6 +406,7 @@ bool pointer_moved(Window *window, PointerInput input)
     update_hover(window);
     input.button = 0;
     input.click_count = 0;
+    if (g_press.by_control && g_press.window == window) return true;
     return dispatching([&] {
         Element *target = g_press.capturer && g_press.window == window ? g_press.capturer : hit_test(window, input.point);
         return deliver(Phase::Moved, target, input) != nullptr;
@@ -373,6 +418,7 @@ void end_press(Window *window)
     hold(g_press.handler, nullptr);
     hold(g_press.capturer, nullptr);
     g_press.swallowed = false;
+    g_press.by_control = false;
     if (g_press.pointer && window && window->root)
     {
         auto pointer = g_press.pointer;
@@ -394,6 +440,12 @@ bool pointer_up(Window *window, PointerInput input)
         return true;
     }
     input.click_count = g_clicks.button == input.button ? std::max(1, g_clicks.count) : 1;
+    if (g_press.by_control && g_press.window == window)
+    {
+        // The control has its release; the press is over.
+        if (g_press.buttons == 0) end_press(window);
+        return true;
+    }
     const bool handled = dispatching([&] {
         Element *target = g_press.capturer && g_press.window == window ? g_press.capturer : hit_test(window, input.point);
         const bool result = deliver(Phase::Up, target, input) != nullptr;
@@ -416,6 +468,8 @@ void pointer_leaves(Window *window)
     window->has_pointer = false;
 }
 
+/// A scroll element on the way that its callbacks leave the event to scrolls
+/// itself if it can, which handles the event (as in the headless platform).
 bool scrolled(Window *window, WSUPoint point, WSUScrollEvent event)
 {
     pointer_arrives(window, point);
@@ -423,10 +477,14 @@ bool scrolled(Window *window, WSUPoint point, WSUScrollEvent event)
         Element *element = g_press.capturer && g_press.window == window ? g_press.capturer : hit_test(window, point);
         for (; element; element = element->parent)
         {
-            if (!deliverable(element) || !element->input.scrolled) continue;
+            if (!deliverable(element)) continue;
             Ref<Element> keep(element);
-            event.location = element_from_window(element, point);
-            if (element->input.scrolled(element->input.context, &event)) return true;
+            if (element->input.scrolled)
+            {
+                event.location = element_from_window(element, point);
+                if (element->input.scrolled(element->input.context, &event)) return true;
+            }
+            if (element->kind == WSUElementScroll && scroll_element_scroll_by(element, event)) return true;
         }
         return false;
     });
@@ -628,7 +686,9 @@ void sync_xaml_focus(Window *window)
     if (!window || window->closed || !window->root || !window->root->host.XamlRoot()) return;
     try
     {
-        if (window->focused) window->focused->host.Focus(mux::FocusState::Programmatic);
+        auto control = window->focused ? control_focus_target(window->focused) : muxc::Control{nullptr};
+        if (control) control.Focus(mux::FocusState::Programmatic);
+        else if (window->focused) window->focused->host.Focus(mux::FocusState::Programmatic);
         else window->root->host.Focus(mux::FocusState::Programmatic);
     }
     catch (...)
@@ -689,6 +749,8 @@ void on_manipulation(Window *window, muxi::ManipulationDeltaRoutedEventArgs cons
 
 bool element_takes_pointer_input(Element const *element) noexcept
 {
+    // Controls and scroll elements always do.
+    if (element->control) return true;
     if (!element->has_input) return false;
     // As in the headless platform: an element whose callbacks are all NULL
     // is transparent too.
@@ -717,18 +779,25 @@ void input_install(Window *window)
     HostPanel *self = window->root->impl.get();
     // The root always takes pointer input, so that leaving every element
     // for empty space is seen; it has no callbacks unless the shim sets them.
-    root.PointerPressed([self](auto &&, muxi::PointerRoutedEventArgs const &args) {
-        if (Window *w = window_of(self))
-            if (pointer_down(w, input_from(w, args))) args.Handled(true);
-    });
-    root.PointerMoved([self](auto &&, muxi::PointerRoutedEventArgs const &args) {
-        if (Window *w = window_of(self))
-            if (pointer_moved(w, input_from(w, args))) args.Handled(true);
-    });
-    root.PointerReleased([self](auto &&, muxi::PointerRoutedEventArgs const &args) {
-        if (Window *w = window_of(self))
-            if (pointer_up(w, input_from(w, args))) args.Handled(true);
-    });
+    // Controls handle their own presses (note 64): the root hears those too,
+    // to keep the press, hover and cancel state.
+    root.AddHandler(mux::UIElement::PointerPressedEvent(), box_value(muxi::PointerEventHandler(
+        [self](auto &&, muxi::PointerRoutedEventArgs const &args) {
+            Window *w = window_of(self);
+            if (!w) return;
+            Element *handler = args.Handled() ? element_for_xaml(args.OriginalSource().try_as<mux::DependencyObject>()) : nullptr;
+            if (pointer_down(w, input_from(w, args), true, handler)) args.Handled(true);
+        })), true);
+    root.AddHandler(mux::UIElement::PointerMovedEvent(), box_value(muxi::PointerEventHandler(
+        [self](auto &&, muxi::PointerRoutedEventArgs const &args) {
+            if (Window *w = window_of(self))
+                if (pointer_moved(w, input_from(w, args))) args.Handled(true);
+        })), true);
+    root.AddHandler(mux::UIElement::PointerReleasedEvent(), box_value(muxi::PointerEventHandler(
+        [self](auto &&, muxi::PointerRoutedEventArgs const &args) {
+            if (Window *w = window_of(self))
+                if (pointer_up(w, input_from(w, args))) args.Handled(true);
+        })), true);
     root.PointerExited([self](auto &&, muxi::PointerRoutedEventArgs const &args) {
         Window *w = window_of(self);
         if (w && args.OriginalSource() == w->root->host) pointer_leaves(w);
@@ -744,28 +813,8 @@ void input_install(Window *window)
     root.PointerCaptureLost(lost);
     root.PointerCanceled(lost);
     root.PointerWheelChanged([self](auto &&, muxi::PointerRoutedEventArgs const &args) {
-        Window *w = window_of(self);
-        if (!w) return;
-        auto point = args.GetCurrentPoint(w->root->host);
-        auto properties = point.Properties();
-        const int32_t delta = properties.MouseWheelDelta();
-        UINT lines = 3;
-        SystemParametersInfoW(properties.IsHorizontalMouseWheel() ? SPI_GETWHEELSCROLLCHARS : SPI_GETWHEELSCROLLLINES, 0,
-                              &lines, 0);
-        if (lines == WHEEL_PAGESCROLL) lines = 10;
-        // A notch is the system's lines per notch times 16 points.
-        const double points = delta / static_cast<double>(WHEEL_DELTA) * lines * 16.0;
-        WSUScrollEvent event{};
-        const WSUPoint where{point.Position().X, point.Position().Y};
-        event.window_location = where;
-        // Positive deltas move content towards its start: down for a wheel
-        // rolled away from the user, right for a wheel tilted left.
-        if (properties.IsHorizontalMouseWheel()) event.delta_x = -points;
-        else event.delta_y = points;
-        event.is_precise = point.PointerDeviceType() == mui::PointerDeviceType::Touchpad || (delta % WHEEL_DELTA) != 0;
-        event.modifiers = key_modifiers(args.KeyModifiers());
-        event.timestamp = monotonic_seconds();
-        if (scrolled(w, where, event)) args.Handled(true);
+        if (Window *w = window_of(self))
+            if (input_wheel_event(w, args)) args.Handled(true);
     });
     root.ManipulationDelta([self](auto &&, muxi::ManipulationDeltaRoutedEventArgs const &args) {
         if (Window *w = window_of(self)) on_manipulation(w, args);
@@ -790,6 +839,34 @@ void input_install(Window *window)
     root.IsTabStop(true);
     root.AllowFocusOnInteraction(false);
     root.UseSystemFocusVisuals(false);
+}
+
+/// A wheel event at the root, or at a scroll element's content (Scroll.cpp),
+/// which keeps WinUI's scroll viewer from taking it first.
+bool input_wheel_event(Window *w, muxi::PointerRoutedEventArgs const &args)
+{
+    {
+        auto point = args.GetCurrentPoint(w->root->host);
+        auto properties = point.Properties();
+        const int32_t delta = properties.MouseWheelDelta();
+        UINT lines = 3;
+        SystemParametersInfoW(properties.IsHorizontalMouseWheel() ? SPI_GETWHEELSCROLLCHARS : SPI_GETWHEELSCROLLLINES, 0,
+                              &lines, 0);
+        if (lines == WHEEL_PAGESCROLL) lines = 10;
+        // A notch is the system's lines per notch times 16 points.
+        const double points = delta / static_cast<double>(WHEEL_DELTA) * lines * 16.0;
+        WSUScrollEvent event{};
+        const WSUPoint where{point.Position().X, point.Position().Y};
+        event.window_location = where;
+        // Positive deltas move content towards its start: down for a wheel
+        // rolled away from the user, right for a wheel tilted left.
+        if (properties.IsHorizontalMouseWheel()) event.delta_x = -points;
+        else event.delta_y = points;
+        event.is_precise = point.PointerDeviceType() == mui::PointerDeviceType::Touchpad || (delta % WHEEL_DELTA) != 0;
+        event.modifiers = key_modifiers(args.KeyModifiers());
+        event.timestamp = monotonic_seconds();
+        return scrolled(w, where, event);
+    }
 }
 
 void input_tree_changed()
@@ -924,6 +1001,7 @@ extern "C" WSU_API void wsu_element_set_focusable(WSUElement handle, bool focusa
         element->host.AllowFocusOnInteraction(focusable);
         // The shim draws its own focus ring.
         element->host.UseSystemFocusVisuals(false);
+        if (element->control) control_focusable_changed(element);
         input_tree_changed();
     });
 }
@@ -1007,6 +1085,26 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_pointer(WSUWindow handle,
         default:
             return E_INVALIDARG;
         }
+        return 0;
+    });
+}
+
+/// Not part of the interface. A mouse wheel turned over `point`, as WinUI's
+/// wheel event would deliver it, without moving the user's pointer.
+extern "C" __declspec(dllexport) WSUStatus wsu_testing_wheel(WSUWindow handle, WSUPoint point, double delta_x,
+                                                             double delta_y)
+{
+    WSU_UI_THREAD();
+    auto window = from_handle<Window>(handle, __func__);
+    if (!window || window->closed) return E_INVALIDARG;
+    return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        WSUScrollEvent event{};
+        event.window_location = point;
+        event.delta_x = delta_x;
+        event.delta_y = delta_y;
+        event.modifiers = modifiers_now();
+        event.timestamp = monotonic_seconds();
+        scrolled(window, point, event);
         return 0;
     });
 }

@@ -379,6 +379,7 @@ Element::~Element()
         }
         children.clear();
         if (host) host.Children().Clear();
+        if (control) element_children_panel(this).Children().Clear();
     }
     catch (...)
     {
@@ -426,6 +427,8 @@ void apply_frame(Element *element)
     element->host.Height(std::max(0.0, f.height));
     muxc::Canvas::SetLeft(element->host, f.x);
     muxc::Canvas::SetTop(element->host, f.y);
+    // A scroll element's extent is its content's size.
+    if (element->parent && element->parent->control) control_frame_changed(element->parent);
     if (element->shadow_layer) shadow_layer_sync(element);
     if (element->background_layer)
     {
@@ -443,7 +446,8 @@ void detach_from_parent(Element *element)
     auto &list = parent->children;
     auto position = std::find(list.begin(), list.end(), element);
     uint32_t xaml_index = 0;
-    if (parent->host.Children().IndexOf(element->host, xaml_index)) parent->host.Children().RemoveAt(xaml_index);
+    auto panel = element_children_panel(parent).Children();
+    if (panel.IndexOf(element->host, xaml_index)) panel.RemoveAt(xaml_index);
     if (position != list.end()) list.erase(position);
     element->parent = nullptr;
     element->release();
@@ -454,7 +458,7 @@ void detach_from_parent(Element *element)
 void shadow_layer_attach(Element *element)
 {
     if (!element->shadow_layer || !element->parent) return;
-    auto children = element->parent->host.Children();
+    auto children = element_children_panel(element->parent).Children();
     uint32_t index = 0;
     if (children.IndexOf(element->shadow_layer, index)) return;
     if (!children.IndexOf(element->host, index)) return;
@@ -465,7 +469,7 @@ void shadow_layer_attach(Element *element)
 void shadow_layer_detach(Element *element)
 {
     if (!element->shadow_layer || !element->parent) return;
-    auto children = element->parent->host.Children();
+    auto children = element_children_panel(element->parent).Children();
     uint32_t index = 0;
     if (children.IndexOf(element->shadow_layer, index)) children.RemoveAt(index);
 }
@@ -512,6 +516,7 @@ void element_content_frame_changed(Element *element)
     case WSUElementImage: image_element_update(element); break;
     default: break;
     }
+    if (element->control) control_frame_changed(element);
     if (element->has_shadow) element_update_shadow(element);
 }
 
@@ -580,8 +585,8 @@ WSUPoint element_from_window(Element const *element, WSUPoint point) noexcept
     for (auto it = chain.rbegin(); it != chain.rend(); ++it)
     {
         Element const *e = *it;
-        p.x -= e->frame.x;
-        p.y -= e->frame.y;
+        p.x -= e->frame.x - element_child_shift(e->parent).x;
+        p.y -= e->frame.y - element_child_shift(e->parent).y;
         if (e->has_transform)
         {
             auto const &t = e->transform;
@@ -797,13 +802,6 @@ extern "C" WSU_API WSUElement wsu_element_create(WSUElementKind kind)
     WSU_UI_THREAD();
     switch (kind)
     {
-    case WSUElementContainer:
-    case WSUElementText:
-    case WSUElementShape:
-    case WSUElementImage:
-        break;
-    case WSUElementCanvas:
-    case WSUElementSwapChain:
     case WSUElementScroll:
     case WSUElementButton:
     case WSUElementToggle:
@@ -817,6 +815,13 @@ extern "C" WSU_API WSUElement wsu_element_create(WSUElementKind kind)
     case WSUElementProgress:
     case WSUElementColorWell:
     case WSUElementStepper:
+    case WSUElementContainer:
+    case WSUElementText:
+    case WSUElementShape:
+    case WSUElementImage:
+        break;
+    case WSUElementCanvas:
+    case WSUElementSwapChain:
         set_error(E_NOTIMPL, "wsu_element_create: element kind %d is not implemented yet", static_cast<int>(kind));
         return nullptr;
     default:
@@ -832,6 +837,21 @@ extern "C" WSU_API WSUElement wsu_element_create(WSUElementKind kind)
         std::unique_ptr<Element> element(new Element(kind));
         switch (kind)
         {
+        case WSUElementScroll:
+        case WSUElementButton:
+        case WSUElementToggle:
+        case WSUElementCheckBox:
+        case WSUElementSlider:
+        case WSUElementTextField:
+        case WSUElementTextEditor:
+        case WSUElementSecureField:
+        case WSUElementPicker:
+        case WSUElementSegmented:
+        case WSUElementProgress:
+        case WSUElementColorWell:
+        case WSUElementStepper:
+            control_create(element.get());
+            break;
         case WSUElementText: {
             auto block = make_text_block();
             element->content = block;
@@ -896,7 +916,7 @@ extern "C" WSU_API void wsu_element_insert_child(WSUElement parent_handle, WSUEl
         const int32_t at = (index < 0 || index > count) ? count : index;
         // In XAML the child goes before the next element child (or its
         // shadow), or last; the parent's own drawing object stays first.
-        auto xaml_children = parent->host.Children();
+        auto xaml_children = element_children_panel(parent).Children();
         uint32_t xaml_at = xaml_children.Size();
         if (at < count)
         {
@@ -909,6 +929,8 @@ extern "C" WSU_API void wsu_element_insert_child(WSUElement parent_handle, WSUEl
         child->parent = parent;
         xaml_children.InsertAt(xaml_at, child->host);
         shadow_layer_attach(child);
+        if (parent->control) control_frame_changed(parent);
+        control_enabled_changed(child);
         // The element may have left the window of a press or of the focus.
         input_tree_changed();
     });
@@ -1043,6 +1065,7 @@ extern "C" WSU_API void wsu_element_set_enabled(WSUElement handle, bool enabled)
         // A disabled element takes no input: its callbacks stop, and it
         // leaves the tab order.
         element->host.IsTabStop(enabled && element->focusable);
+        control_enabled_changed(element);
         element->host.IsHitTestVisible(element->hit_testable && enabled);
         input_tree_changed();
     });
@@ -1135,8 +1158,8 @@ extern "C" WSU_API WSUPoint wsu_element_convert_to_window(WSUElement handle, WSU
     for (auto e = element; e && e->parent; e = e->parent)
     {
         if (e->has_transform) p = apply_transform(e->transform, p);
-        p.x += e->frame.x;
-        p.y += e->frame.y;
+        p.x += e->frame.x - element_child_shift(e->parent).x;
+        p.y += e->frame.y - element_child_shift(e->parent).y;
     }
     return p;
 }
