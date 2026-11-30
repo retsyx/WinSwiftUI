@@ -29,6 +29,27 @@ final class Buffer: NSObject, MTLBuffer, @unchecked Sendable {
     private var structured: [StructuredKey: ComPtr<ID3D11Buffer>] = [:]
     private var structuredViews: [StructuredViewKey: ComPtr<ID3D11ShaderResourceView>] = [:]
 
+    /// The Direct3D buffers already filled, for a private buffer, whose
+    /// memory the processor cannot change after it is made.
+    private var filled: Set<ObjectIdentifier> = []
+
+    /// Whether `destination` still needs filling: always for a buffer the
+    /// processor can write, once for a private one.
+    func needsUpload(_ destination: ComPtr<ID3D11Buffer>) -> Bool {
+        guard storageMode == .private else { return true }
+        lock.lock()
+        defer { lock.unlock() }
+        return !filled.contains(ObjectIdentifier(destination))
+    }
+
+    /// Notes that an upload into `destination` was made.
+    func noteUploaded(_ destination: ComPtr<ID3D11Buffer>) {
+        guard storageMode == .private else { return }
+        lock.lock()
+        filled.insert(ObjectIdentifier(destination))
+        lock.unlock()
+    }
+
     private struct StructuredKey: Hashable {
         var stride: Int
         /// The binding offset modulo the stride: the structured buffer holds
@@ -199,6 +220,7 @@ struct BufferUpload {
                 context.call.UpdateSubresource(context.pointer, resource, 0, &box, bytes, 0, 0)
             }
         }
+        defer { if !wholeBuffer { source.noteUploaded(destination) } }
         if available == count {
             update(source.memory + start)
         } else {
@@ -212,12 +234,27 @@ struct BufferUpload {
     }
 }
 
+extension ComPtr where Interface == ID3D11Buffer {
+    /// The buffer's size in bytes.
+    var byteWidth: Int {
+        var description = D3D11_BUFFER_DESC()
+        call.GetDesc(pointer, &description)
+        return Int(description.ByteWidth)
+    }
+}
+
 /// The uploads one command buffer needs, one per Direct3D buffer.
 struct UploadSet {
     private var uploads: [ObjectIdentifier: BufferUpload] = [:]
     private var order: [ObjectIdentifier] = []
 
     mutating func add(_ upload: BufferUpload) {
+        // A private buffer's Direct3D buffers are filled once (whole, below).
+        if !upload.wholeBuffer, !upload.source.needsUpload(upload.destination) { return }
+        var upload = upload
+        if !upload.wholeBuffer, upload.source.storageMode == .private {
+            upload.range = 0..<upload.destination.byteWidth
+        }
         let key = ObjectIdentifier(upload.destination)
         if uploads[key] == nil {
             uploads[key] = upload
@@ -232,4 +269,5 @@ struct UploadSet {
     }
 
     var isEmpty: Bool { order.isEmpty }
+    var count: Int { order.count }
 }

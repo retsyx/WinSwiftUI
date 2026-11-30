@@ -101,6 +101,29 @@ final class BufferTests: MetalTestCase {
         XCTAssertEqual(pixel(result, 3, 0, width: 4), [0, 0, 0, 0], "outside both triangles")
     }
 
+    /// A private buffer cannot change after it is made, so it is uploaded
+    /// once however many draws read it; every use still sees its bytes.
+    func testPrivateBuffersAreUploadedOnce() {
+        let state = pipeline(flat, "flat_vertex", "flat_fragment", formats: [.rgba32Float])
+        let target = makeTexture(.rgba32Float, 1, 1)
+        let positions = buffer(fullQuad, options: .storageModePrivate)
+        for round in 0..<3 {
+            let commandBuffer = queue.makeCommandBuffer()!
+            let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass(target))!
+            encoder.setRenderPipelineState(state)
+            encoder.setVertexBuffer(positions, offset: 0, index: 0)
+            var color = SIMD4<Float>(Float(round), 0, 0, 1)
+            encoder.setFragmentBytes(&color, length: 16, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            encoder.endEncoding()
+            // The colour's constant buffer every time, the positions the first time only.
+            XCTAssertEqual((commandBuffer as! CommandBuffer).uploads.count, round == 0 ? 2 : 1)
+            commandBuffer.commit()
+            commandBuffer.waitUntilCompleted()
+            XCTAssertEqual(pixels(target, as: Float.self), [Float(round), 0, 0, 1])
+        }
+    }
+
     /// `setVertexBytes` copies at once: changing the source afterwards
     /// changes nothing.
     func testSetBytesCopiesAtOnce() {
