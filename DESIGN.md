@@ -141,11 +141,11 @@ The options are to leave that file out of the list of files the shim's build com
 
 LAD's manifest cannot drive the Windows build. It has no dependency on the shim modules, and it passes macOS-only linker flags for the thumbnail extension. The shim repository carries its own manifest that points at LAD's source directory.
 
-### 4.4 Bridging casts (to verify)
+### 4.4 Bridging casts (verified)
 
-LAD uses `as NSString` (25 times), `as? NSNumber` (27), `as CFData` (8), `as CFDictionary` (8), `as NSURL` (3) and `as CFString` (2). Bridging through `as` was added to Foundation on Linux in 2018 and should work on Windows, but this has not been confirmed on a current toolchain.
+LAD uses `as NSString` (25 times), `as? NSNumber` (27), `as CFData` (8), `as CFDictionary` (8), `as NSURL` (3) and `as CFString` (2). The casts to `NS` types compile and run on Swift 6.4.3 for Windows, so they need no rewriting.
 
-The CoreFoundation casts additionally need the overlay in section 5.2 to alias `CFData`, `CFDictionary` and `CFString` to their `NS` counterparts. If any form fails to compile, option A's rewriter covers it. Option B would need more compiler work.
+Windows Foundation has no `CoreFoundation` module at all. The shim provides one in which `CFData`, `CFDictionary` and `CFString` alias their `NS` counterparts, which reduces the CoreFoundation casts to the working ones. Full results are in [Docs/toolchain-probe.md](Docs/toolchain-probe.md).
 
 ### 4.5 Run-time assumptions
 

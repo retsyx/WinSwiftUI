@@ -9,8 +9,8 @@ Updated as work lands. Newest state wins over anything written further down.
 | Work package | State | Evidence / notes |
 | --- | --- | --- |
 | 0.1 Repository, checkpointing, conventions | done | `Scripts/checkpoint-loop.sh` commits every 10 minutes |
-| 0.2 Swift toolchain and environment script | in progress | Swift 6.4.3 via winget |
-| 0.3 Toolchain probe | not started | |
+| 0.2 Swift toolchain and environment script | done | Swift 6.4.3; `. .\Scripts\env.ps1; swift --version` |
+| 0.3 Toolchain probe | done | `Docs/toolchain-probe.md`; lowering thunk design ran correctly |
 | 0.4 Package skeleton and LAD adapter | not started | |
 | 1.1 Objective-C compatibility runtime and lowering tool | not started | |
 | 1.2 Platform seam interface | not started | |
