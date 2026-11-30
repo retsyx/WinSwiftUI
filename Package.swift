@@ -167,7 +167,7 @@ let package = Package(
         .testTarget(name: "WSUBridgePlatformTests", dependencies: ["WSUBridgePlatform", "WSUPlatform", "CWSUBridge"]),
         // Scenarios for the bridge platform, run by Scripts/test-bridge-platform.ps1;
         // `run` never returns, so they cannot live in an XCTest case.
-        .executableTarget(name: "WSUBridgePlatformCheck", dependencies: ["WSUBridgePlatform", "WSUPlatform"]),
+        .executableTarget(name: "WSUBridgePlatformCheck", dependencies: ["WSUBridgePlatform", "WSUPlatform", "CWSUBridge"]),
         .testTarget(name: "osTests", dependencies: [shim("os")]),
     ] + systemTests,
     swiftLanguageModes: [.v5]
