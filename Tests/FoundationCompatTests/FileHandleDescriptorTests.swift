@@ -396,6 +396,56 @@ final class FileHandleDescriptorTests: XCTestCase {
         XCTAssertTrue(nothingHasOpen("lease"))
     }
 
+    /// Where Windows differs from Darwin, written down as a test so that it
+    /// is known and stays known. On Darwin a `flock` lock belongs to the open
+    /// file, so a child that inherits the descriptor keeps the file locked
+    /// after its parent has closed its own descriptors, or died. A Windows
+    /// byte-range lock belongs to the process that took it: when this
+    /// process has closed its handles the lock is gone, although the child
+    /// still has the file open. Mac code that leases a folder to a worker
+    /// this way is therefore protected only while it runs itself.
+    func testALockIsNotCarriedIntoAChildProcess() throws {
+        try Data("lease".utf8).write(to: folder.appendingPathComponent("lease"))
+        let descriptor = WSUDarwin.open(path("lease"), WSUDarwin.O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+        let lease = FileHandle(_wsuFileDescriptor: descriptor, closeOnDealloc: true)
+        XCTAssertEqual(flock(descriptor, LOCK_SH | LOCK_NB), 0)
+        let workerInput = FileHandle(_wsuFileDescriptor: fcntl(descriptor, F_DUPFD_CLOEXEC, 3), closeOnDealloc: true)
+
+        // The child holds its inherited standard input open and does nothing else.
+        let process = Process()
+        process.executableURL = try python()
+        process.arguments = ["-I", "-c", "import sys, time; print('ready', flush=True); time.sleep(120)"]
+        let output = Pipe()
+        process.standardInput = workerInput
+        process.standardOutput = output
+        try process.run()
+        defer {
+            kill(process.processIdentifier, SIGKILL)
+            process.waitUntilExit()
+        }
+        XCTAssertEqual(try output.fileHandleForReading.read(upToCount: 5), Data("ready".utf8))
+
+        let early = WSUDarwin.open(path("lease"), WSUDarwin.O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        XCTAssertEqual(flock(early, LOCK_EX | LOCK_NB), -1, "this process still holds the lock")
+        XCTAssertEqual(WSUDarwin.errno, WSUDarwin.EWOULDBLOCK)
+        XCTAssertEqual(WSUDarwin.close(early), 0)
+        try lease.close()
+        try workerInput.close()
+
+        // This process has let go of the file; the child has not.
+        XCTAssertTrue(process.isRunning)
+        XCTAssertFalse(nothingHasOpen("lease"), "the child still has the file open")
+        let probe = WSUDarwin.open(path("lease"), WSUDarwin.O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        defer { WSUDarwin.close(probe) }
+        let afterwards = flock(probe, LOCK_EX | LOCK_NB)
+        if afterwards == 0 {
+            // The difference: on Darwin this would have failed with EWOULDBLOCK.
+            XCTAssertEqual(flock(probe, LOCK_UN), 0)
+        } else {
+            XCTFail("the lock outlived this process's descriptors; the note about Windows in the report is out of date")
+        }
+    }
+
     func testChildSeesEndOfFileWhenTheWriteEndIsClosed() throws {
         XCTAssertEqual(try roundTrip(Data("hello".utf8)), "5")
         XCTAssertEqual(try roundTrip(Data()), "0")
