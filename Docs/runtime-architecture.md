@@ -115,3 +115,42 @@ Everything in steps 1 and 2 except leaf measurement. The runtime reaches the pla
 6. Breadth: controls, menus, dialogs, drag and drop, the long tail of modifiers.
 
 Steps 3 and 4 define the interfaces the rest is written against, so they stay with the lead. Step 2 and most of step 6 are specified well enough to delegate.
+
+## Extending the SwiftUI runtime
+
+The core is in `Sources/SwiftUI/Runtime` and is tested headlessly in `Tests/SwiftUITests/RuntimeLayoutTests.swift`. Every view and modifier declared in the module that has no node yet traps by name when it is shown. Giving one a node follows a few fixed patterns.
+
+**Giving a type its node.** A primitive view or modifier gets a `_makeNode()` in an extension, which returns a new node of the right class:
+
+```swift
+extension Spacer {
+    @MainActor func _makeNode() -> _ViewNode { _SpacerNode() }
+}
+```
+
+The node receives the view value in `update(_:)`, on creation and again on every later update. It reads what it needs from the value there, never in `init`.
+
+**Which class to extend.**
+
+| The view or modifier | Base class | Override |
+| --- | --- | --- |
+| Has no children and measures itself | `_ViewNode` | `update`, `measure` |
+| Is a modifier that changes layout | `_ModifierNode<M>` | `affectsLayout` (true), and `size(of:for:)`, `place(_:at:size:)` as needed |
+| Is a modifier that changes the environment | `_ModifierNode<M>` | `contentEnvironment` |
+| Is a modifier that records something and leaves layout alone | `_ModifierNode<M>` | nothing for layout; keep `affectsLayout` false |
+| Arranges children with a `Layout` | `_LayoutContainerNode<L>` | none; write the `Layout` |
+| Only gives structure (one child or several, no layout) | `_ForwardingNode`, `_ContentNode`, or a `_ViewNode` whose `appendItems` splices its children | `update` |
+| Has a body the runtime evaluates | follow `_CompositeNode` | `update`, `refresh` |
+
+**Rules.**
+
+- A wrapper lays out *one item of its content*, passed in as `base`. Never assume the content is a single view: `Group { A; B }.padding()` gives the padding node two items.
+- `measure` and `size(of:for:)` must be pure functions of the proposal and the node's current state. Results are cached per proposal for the layout pass.
+- Children are created and updated only through `reconcile(_:with:environment:)`, which handles replacement, mounting and unmounting.
+- A node that owns children overrides `children` to list them all, in drawing order (back to front).
+- Side effects belong in `didMount`, `willUnmount`, `treeDidUpdate` and `treeDidLayout`, not in `update` or `measure`. A node that needs the last two registers with `host.observeUpdates(_:)` or `host.observeLayout(_:)` in `didMount`.
+- State changes go through `invalidate()`, which is safe from any thread and takes effect in the host's next pass. Nothing mutates the tree in the middle of a pass.
+- A value that travels up the tree is a preference: override `reducePreference(_:into:)` to write or transform one, and read with `preference(_:)`.
+- Anything that needs the platform goes through `_Platform`. If a view needs a new platform service, add it to the protocol with a doc comment and give the test fake a simple arithmetic implementation.
+
+**Tests.** Each node gets tests in the style of the existing ones: build a view, run a pass with the fake platform, assert exact frames or the order of callbacks. The fake measures text at 10 points per character and 20 per line, so expected frames are computed by hand in a comment.

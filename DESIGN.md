@@ -387,7 +387,7 @@ Track three buckets: passing, failing on a shim gap, and failing by design (exac
 
 | Risk | Consequence | Mitigation |
 | --- | --- | --- |
-| Renderer fidelity and effort | The viewport is LAD's core feature | Spike first; accept plausible rather than identical shading |
+| Renderer fidelity and effort | The viewport is LAD's core feature | The shader half is retired: spike 3.2 translated every one of LAD's Metal shaders to HLSL and ran them on Direct3D 11 (`Docs/shader-translator-spike.md`). Lighting fidelity remains; accept plausible rather than identical shading |
 | Upstream churn | LAD is active (last commit on the analysis date); new API use breaks the build | Pin the submodule; build against upstream in CI to see breaks early |
 | Foundation differences on Windows | Subtle bugs in paths, file attributes and number bridging | LAD's tests; the overlay for targeted fixes |
 | Swift-to-WinRT tooling health | The Browser Company's projections have reported problems on recent Swift versions | The C++ bridge avoids depending on them |

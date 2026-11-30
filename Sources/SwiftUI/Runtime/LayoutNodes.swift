@@ -114,12 +114,44 @@ internal class _ModifierNode<M>: _WrapperNode {
         guard let modified = view as? any _AnyModifiedContent, let modifier = modified._anyModifier as? M else {
             preconditionFailure("WinSwiftUI: \(Swift.type(of: self)) was given \(Swift.type(of: view))")
         }
+        let previous = stored
         stored = modifier
+        modifierDidChange(from: previous)
         content = reconcile(content, with: modified._anyContent, environment: contentEnvironment)
     }
 
+    /// Called on each update after `modifier` is set and before the content
+    /// is reconciled. `previous` is nil the first time.
+    func modifierDidChange(from previous: M?) {}
+
     /// The environment the content is updated with.
     var contentEnvironment: EnvironmentValues { environment }
+}
+
+// MARK: - Identity
+
+/// An `id(_:)` node seen without its identifier's type.
+@MainActor
+internal protocol _AnyIdentityNode: _ViewNode {
+    var anyID: AnyHashable { get }
+}
+
+/// The node of `id(_:)`. When the identifier changes the content is a
+/// different view: its node is replaced and its state starts again.
+@MainActor
+internal final class _IdentityNode<ID: Hashable>: _ModifierNode<_IdentityModifier<ID>>, _AnyIdentityNode {
+    var anyID: AnyHashable { AnyHashable(modifier.id) }
+
+    override func modifierDidChange(from previous: _IdentityModifier<ID>?) {
+        if let previous, previous.id != modifier.id {
+            content?.unmount()
+            content = nil
+        }
+    }
+}
+
+extension _IdentityModifier {
+    @MainActor func _makeNode() -> _ViewNode { _IdentityNode<ID>() }
 }
 
 // MARK: - Environment and traits

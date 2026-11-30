@@ -315,6 +315,20 @@ final class RuntimeStateTests: XCTestCase {
         XCTAssertEqual(host.texts, ["r3-0", "r2-7"])
     }
 
+    func testChangingAnIdentifierRestartsState() {
+        let capture = Capture<Int>()
+        let host = show(Counter(capture: capture).id("a"))
+        capture.binding?.wrappedValue = 4
+        host.update()
+        XCTAssertEqual(host.texts, ["n4"])
+        host.setRoot(Counter(capture: capture).id("a"))
+        host.update()
+        XCTAssertEqual(host.texts, ["n4"], "the same identifier keeps the state")
+        host.setRoot(Counter(capture: capture).id("b"))
+        host.update()
+        XCTAssertEqual(host.texts, ["n0"], "a new identifier is a new view")
+    }
+
     func testObservableObjectChangeRefreshesItsObservers() {
         struct Label: View {
             @ObservedObject var model: Model

@@ -179,6 +179,35 @@ internal class _ViewNode: _LayoutItem {
     func layoutValue(for key: ObjectIdentifier) -> Any? { nil }
     func explicitGuides(for size: CGSize) -> [ObjectIdentifier: CGFloat] { [:] }
 
+    // MARK: Values that travel upward
+
+    /// Folds the preference values set at or under this node into `value`, in
+    /// view order. Nodes that write or transform a preference override this;
+    /// the default visits the children.
+    func reducePreference<K: PreferenceKey>(_ key: K.Type, into value: inout K.Value) {
+        for child in children { child.reducePreference(key, into: &value) }
+    }
+
+    /// The value of a preference for the tree under this node.
+    final func preference<K: PreferenceKey>(_ key: K.Type) -> K.Value {
+        var value = K.defaultValue
+        reducePreference(key, into: &value)
+        return value
+    }
+
+    // MARK: After a pass
+
+    /// Called after every update of the tree, before layout, on nodes that
+    /// registered with `host.observeUpdates(_:)`. A node that reacts to
+    /// values gathered from the tree, such as preferences, does its work here.
+    /// Changing state here causes another round.
+    func treeDidUpdate() {}
+
+    /// Called after every layout on nodes that registered with
+    /// `host.observeLayout(_:)`. A node that reports geometry does its work
+    /// here. Changing state here causes another round.
+    func treeDidLayout() {}
+
     // MARK: Inspection
 
     /// A short description for tests and debugging.
@@ -246,6 +275,8 @@ internal final class _ViewHost {
     private var rootView: (any View)?
     private var dirty: [_ViewNode] = []
     private var isScheduled = false
+    private var updateObservers: [_ViewNode] = []
+    private var layoutObservers: [_ViewNode] = []
     private(set) var needsLayout = true
     private(set) var layoutPass = 0
     private(set) var updateRound = 0
@@ -291,6 +322,18 @@ internal final class _ViewHost {
 
     func forget(_ node: _ViewNode) {
         dirty.removeAll { $0 === node }
+        updateObservers.removeAll { $0 === node }
+        layoutObservers.removeAll { $0 === node }
+    }
+
+    /// Has `treeDidUpdate()` called on `node` after each update, until it is unmounted.
+    func observeUpdates(_ node: _ViewNode) {
+        if !updateObservers.contains(where: { $0 === node }) { updateObservers.append(node) }
+    }
+
+    /// Has `treeDidLayout()` called on `node` after each layout, until it is unmounted.
+    func observeLayout(_ node: _ViewNode) {
+        if !layoutObservers.contains(where: { $0 === node }) { layoutObservers.append(node) }
     }
 
     private func schedule() {
@@ -299,10 +342,31 @@ internal final class _ViewHost {
         scheduleUpdate?()
     }
 
-    /// One pass: brings dirty nodes up to date, parents first, then lays out
-    /// if anything changed.
+    /// One pass: brings dirty nodes up to date, parents first, lets observers
+    /// react, lays out if anything changed, and lets observers react to the
+    /// layout. Observers may change state, which starts the pass again; a
+    /// tree that never settles is cut off.
     func update() {
         isScheduled = false
+        var passes = 0
+        repeat {
+            passes += 1
+            if passes > 20 {
+                assertionFailure("WinSwiftUI: the view tree did not settle after 20 passes")
+                dirty.removeAll()
+                break
+            }
+            refreshDirtyNodes()
+            for observer in updateObservers where observer.isMounted { observer.treeDidUpdate() }
+            if !dirty.isEmpty { continue }
+            if needsLayout {
+                layout()
+                for observer in layoutObservers where observer.isMounted { observer.treeDidLayout() }
+            }
+        } while !dirty.isEmpty
+    }
+
+    private func refreshDirtyNodes() {
         var rounds = 0
         while !dirty.isEmpty {
             rounds += 1
@@ -323,7 +387,6 @@ internal final class _ViewHost {
                 setNeedsLayout()
             }
         }
-        if needsLayout { layout() }
     }
 
     /// Sizes and places the tree in `size`.
