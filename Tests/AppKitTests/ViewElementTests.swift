@@ -112,7 +112,7 @@ final class ViewElementTests: XCTestCase {
             content.addSubview(b)
             content.addSubview(c, positioned: .below, relativeTo: a)
 
-            func order() -> [HeadlessElement] { content.headless.children }
+            @MainActor func order() -> [HeadlessElement] { content.headless.children }
             XCTAssertTrue(order().elementsEqual([c.headless, a.headless, b.headless], by: ===))
             XCTAssertTrue(inner.headless.parent === a.headless, "a subtree gets its elements together")
 
