@@ -358,14 +358,16 @@ internal final class ListenerCore: SocketChannel, @unchecked Sendable {
     /// Reports the end of a cancel: `.cancelled`, unless the listener was
     /// never started or its owner is gone.
     private func endReport() {
-        if callbacks == nil || abandoned {
-            _state = .cancelled
+        if abandoned, let callbacks {
             // Released on the app's queue, so that nothing the handlers
             // hold is torn down on the I/O thread.
             let handlers: [Any?] = [_stateUpdateHandler, _newConnectionHandler]
             _stateUpdateHandler = nil
             _newConnectionHandler = nil
-            callbacks?.async { withExtendedLifetime(handlers) {} }
+            callbacks.async { withExtendedLifetime(handlers) {} }
+        }
+        if callbacks == nil || abandoned {
+            _state = .cancelled
         } else {
             report(.cancelled)
         }
