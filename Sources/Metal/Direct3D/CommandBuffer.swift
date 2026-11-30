@@ -284,15 +284,16 @@ final class CommandBuffer: NSObject, MTLCommandBuffer, @unchecked Sendable {
         condition.unlock()
         queue.slots.signal()
 
-        let foreign = foreignDrawables
-        foreignDrawables = []
-        let keep: [AnyObject] = retained + presentations.map { $0 as AnyObject }
+        // The resources and drawables are let go here, on the submission
+        // queue, so that whatever runs next on it (resizing a swap chain,
+        // which needs every reference to its buffers gone) sees them gone.
         retained = []
         presentations = []
+        let foreign = foreignDrawables
+        foreignDrawables = []
         owner.submission.handlers.async {
             for drawable in foreign { drawable.present() }
             for handler in completed { handler(self) }
-            withExtendedLifetime(keep) {}
         }
     }
 }

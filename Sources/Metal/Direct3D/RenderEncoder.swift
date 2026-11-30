@@ -219,7 +219,9 @@ final class RenderCommandEncoder: NSObject, MTLRenderCommandEncoder, @unchecked 
         let sourceWidth = max(1, target.texture.width >> target.level), sourceHeight = max(1, target.texture.height >> target.level)
         let destinationWidth = max(1, resolve.width >> target.resolveLevel)
         let destinationHeight = max(1, resolve.height >> target.resolveLevel)
-        if sourceWidth == destinationWidth && sourceHeight == destinationHeight {
+        // A swap chain's buffer is typed without sRGB, which Direct3D does
+        // not resolve into in the sRGB format: it goes through the scratch too.
+        if sourceWidth == destinationWidth && sourceHeight == destinationHeight && !resolve.isWrapped {
             context.call.ResolveSubresource(context.pointer, resolve.d3dResource, UINT(target.resolveLevel), source,
                                             UINT(target.level), format)
             return

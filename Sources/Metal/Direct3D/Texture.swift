@@ -33,7 +33,11 @@ final class Texture: NSObject, MTLTexture, @unchecked Sendable {
     private var targetViews: [Int: ComPtr<ID3D11RenderTargetView>] = [:]
     private var depthViews: [Int: ComPtr<ID3D11DepthStencilView>] = [:]
 
-    init?(device: Direct3DDevice, descriptor: MTLTextureDescriptor) {
+    /// Whether the resource is someone else's, typed as they made it (a swap
+    /// chain's buffer), instead of one of this module's typeless textures.
+    let isWrapped: Bool
+
+    init?(device: Direct3DDevice, descriptor: MTLTextureDescriptor, framebufferOnly: Bool = false) {
         switch descriptor.textureType {
         case .type2D, .type2DMultisample: break
         default: unimplemented(case: "MTLTextureType.\(descriptor.textureType) on Direct3D 11")
@@ -79,7 +83,8 @@ final class Texture: NSObject, MTLTexture, @unchecked Sendable {
         storageMode = descriptor.storageMode
         cpuCacheMode = descriptor.cpuCacheMode
         hazardTrackingMode = descriptor.hazardTrackingMode
-        isFramebufferOnly = false
+        isFramebufferOnly = framebufferOnly
+        isWrapped = false
         self.info = info
         parentTexture = nil
         var bytes = 0
@@ -109,6 +114,7 @@ final class Texture: NSObject, MTLTexture, @unchecked Sendable {
         cpuCacheMode = .defaultCache
         hazardTrackingMode = .default
         isFramebufferOnly = framebufferOnly
+        isWrapped = true
         info = PixelFormatInfo.of(pixelFormat)
         parentTexture = nil
         accountedBytes = 0
@@ -131,6 +137,7 @@ final class Texture: NSObject, MTLTexture, @unchecked Sendable {
         cpuCacheMode = parent.cpuCacheMode
         hazardTrackingMode = parent.hazardTrackingMode
         isFramebufferOnly = parent.isFramebufferOnly
+        isWrapped = parent.isWrapped
         self.info = info
         parentTexture = parent
         accountedBytes = 0
