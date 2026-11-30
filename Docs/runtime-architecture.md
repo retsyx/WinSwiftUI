@@ -30,7 +30,7 @@ The bridge shows a tree of elements positioned by frame (see `Bridge/include/WSU
 - An `NSView` that overrides `draw(_:)` also owns a canvas element filling it. `needsDisplay` replays `draw(_:)` into the canvas's command list.
 - An `NSHostingView` owns the element that SwiftUI's nodes attach their elements to.
 - A SwiftUI node owns an element only when it has something to show or intercept: text, a shape, an image, a control, a canvas, a clip, an opacity, a transform, or input handlers. Layout-only nodes own none.
-- An `NSViewRepresentable` node inserts its `NSView` as a subview of the `NSHostingView` and positions it from SwiftUI's layout. The view's element therefore lands inside the hosting view's element, at the right place in the stacking order.
+- An `NSViewRepresentable` node inserts its `NSView` as a subview of the `NSHostingView` and positions it from SwiftUI's layout. The view's element is placed among SwiftUI's own elements, at the node's place in the drawing order.
 
 ## SwiftUI runtime
 
@@ -147,7 +147,7 @@ The node receives the view value in `update(_:)`, on creation and again on every
 - A wrapper lays out *one item of its content*, passed in as `base`. Never assume the content is a single view: `Group { A; B }.padding()` gives the padding node two items.
 - `measure` and `size(of:for:)` must be pure functions of the proposal and the node's current state. Results are cached per proposal for the layout pass.
 - Children are created and updated only through `reconcile(_:with:environment:)`, which handles replacement, mounting and unmounting.
-- A node that owns children overrides `children` to list them all, in drawing order (back to front).
+- A node that owns children overrides `children` to list them all, in view order. If it draws them in another order, it also overrides `drawingChildren`.
 - Side effects belong in `didMount`, `willUnmount`, `treeDidUpdate` and `treeDidLayout`, not in `update` or `measure`. A node that needs the last two registers with `host.observeUpdates(_:)` or `host.observeLayout(_:)` in `didMount`.
 - State changes go through `invalidate()`, which is safe from any thread and takes effect in the host's next pass. Nothing mutates the tree in the middle of a pass.
 - A value that travels up the tree is a preference: override `reducePreference(_:into:)` to write or transform one, and read with `preference(_:)`.
@@ -155,32 +155,43 @@ The node receives the view value in `update(_:)`, on creation and again on every
 
 **Tests.** Each node gets tests in the style of the existing ones: build a view, run a pass with the fake platform, assert exact frames or the order of callbacks. The fake measures text at 10 points per character and 20 per line, so expected frames are computed by hand in a comment.
 
-## From nodes to elements: the commit step (design, not yet built)
+## From nodes to elements: the commit step
 
-The update and layout steps leave every node with a frame in the host's coordinates. The commit step makes the platform's element tree agree with it. It belongs to the lead and is built once the headless platform and the AppKit runtime have landed.
+The update and layout steps leave every node with a frame in the host's coordinates. The commit step makes the platform's element tree agree with it. It is in `Sources/SwiftUI/Runtime/Commit.swift` and is tested against the headless platform in `Tests/SwiftUITests/CommitTests.swift`.
 
-**Which nodes own an element.**
+**The host.** A `_ViewHost` made with `init(services:)` measures through the platform and shows its content in `rootElement`, a container the host's owner supplies. A host with no root element only lays out, which is how most tests use it. `update()` ends with one `commit()`, after the tree has settled.
 
-| Node | Element |
-| --- | --- |
-| Text | A text element, with runs resolved from the environment (font, foreground style, line limit) |
-| Shapes, `Color`, style backgrounds | A shape element: path, fill and stroke |
-| `Image` | An image element |
-| `Canvas` | A canvas element fed the recorded commands |
-| Stock controls | The matching platform control |
-| Opacity, clip, shadow, scale, rotation, hit-testing and gesture modifiers | A container element around their content |
-| `ScrollView` | A scroll element whose content is a container |
-| Everything else | None |
+**Which nodes own an element.** A node that has something to show or to intercept conforms to `_ElementNode`. Everything else owns nothing and costs the platform nothing.
 
-**The pass.** After layout, the host walks the nodes in drawing order with a cursor: the element that is currently the parent, that element's origin in host coordinates, and the next child index.
+| Node | Element | Holds its content's elements |
+| --- | --- | --- |
+| Text | A text element, with runs resolved from the environment | no |
+| Shapes, `Color`, `Divider`, style backgrounds | A shape element: path, fill and stroke | no |
+| Opacity, clip, scale, rotation, hidden, hit testing | A container around the content (`_EffectElementNode`) | yes |
+| `Image`, `Canvas`, stock controls, `ScrollView` | The matching platform element | not yet built |
 
-- A node with an element puts it at the cursor's index in the cursor's parent (inserting or moving only when it is not already there), sets its frame relative to the parent's origin, and pushes whatever appearance changed.
-- If that element is a container, the node's children are walked with it as the new parent; otherwise the walk continues in the same parent.
-- When the walk leaves a parent, children beyond the cursor's index that belong to nodes no longer present are removed. A node being unmounted also removes its own element.
-- Nothing is pushed to the platform that has not changed since the last pass. Each node remembers what it last pushed.
+**The pass.** The host walks the nodes in drawing order with a cursor: the element that is currently the parent, that element's origin in host coordinates, and the children gathered for it so far.
 
-**Representables.** An `NSViewRepresentable` node owns no element of its own. Its `NSView` is a subview of the `NSHostingView`, positioned by setting the view's frame, and AppKit keeps that view's element in step. Its place in the drawing order is fixed by reordering the hosting view's subviews to match the nodes' order. A representable's element therefore always sits directly inside the hosting view's element, and an effect wrapper around a representable does not apply to it in the first version; that is a known gap, to be closed by giving such wrappers a container view of their own.
+- A node with an element has it made the first time (`makeElement`), appended to the cursor's children, and given its frame relative to the cursor's origin. Then `updateElement` pushes what the element shows.
+- If the element holds content, the nodes under it are walked with it as the new parent; otherwise the walk goes on in the same parent.
+- When the walk leaves a parent, its children are arranged: elements no longer wanted are removed, and the rest are inserted or moved only where the order differs.
+- Nothing is pushed that has not changed. The step remembers each element's frame and children; each node remembers what else it last pushed.
+- An unmounted node drops its element, which leaves the platform's tree when its parent is next arranged.
 
-**Input.** A node that handles gestures installs input handlers on its container element and returns "handled" for what it consumes. Everything else bubbles to the window's root element, where AppKit dispatches it (see "AppKit runtime").
+**Drawing order.** `children` is view order, which preferences and state depend on. The walk uses `drawingChildren`, which differs in two places: a background is drawn before its content, and a container draws its items by z-index (`_drawingOrder(of:)`).
 
-**Text measurement** switches from the test fake to the platform's `measureText`, through an adapter that builds runs from a `Text` and its environment. The headless platform's arithmetic text keeps the layout tests exact.
+**Resolving values.** A node resolves what it shows when it is updated, because the answers depend on its environment, and hands the platform plain values. `Runtime/Resolve.swift` turns colours (system colours by colour scheme), shape styles (the foreground style and its levels, tint, separator), fonts (text styles at macOS's sizes), paths and `Text` (runs and layout options) into the platform's types. Measuring uses the same resolved text as drawing, so the two agree.
+
+### Giving a node an element
+
+1. Conform the node class to `_ElementNode` (a leaf) or `_EffectElementNode` (a container around its content).
+2. `makeElement(_:)` returns the right kind from the platform. It is called once.
+3. In `update(_:)`, resolve what will be shown from the view and `environment`, and store it.
+4. `updateElement(_:size:)` compares what is stored with what was last pushed, pushes the difference, and remembers it. It is called on every commit, so it must do nothing when nothing changed.
+5. Handlers that the platform calls (a control's value changing, a pointer event) are installed in `makeElement` and read the node's current state when they fire; they change app state through bindings and actions, which invalidates nodes in the usual way. They never touch the tree directly.
+
+A leaf's frame is the node's `frame`. An effect's is `layoutBounds`: the union of its content's items.
+
+**Representables (not yet built).** An `NSViewRepresentable` node owns no element of its own. Its `NSView` is a subview of the `NSHostingView`, and the view's own element, which AppKit makes, is placed by the commit step at the node's place in the drawing order (`NSView._elementIsPlacedByHost`). An effect around a representable therefore applies to it.
+
+**Input (not yet built).** A node that handles gestures installs input handlers on its element and returns "handled" for what it consumes. Everything else bubbles to the window's root element, where AppKit dispatches it (see "AppKit runtime").
