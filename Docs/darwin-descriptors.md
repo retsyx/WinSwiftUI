@@ -1,15 +1,20 @@
 # File descriptors and the POSIX layer: design
 
-This is the design for the working `WSUDarwin` layer (PLAN.md work package 2.2). It replaces one decision made in phase 1 and settles the security-relevant questions that work package 1.5A raised (`Docs/reports/1.5A-system.md`, decisions 4 to 6).
+This is the design of `WSUDarwin`, the stand-in for Apple's `Darwin` module (PLAN.md work package 2.2), and of the parts of FoundationCompat and the standard overlay that tie it to Foundation. It covers what a Mac app does with POSIX file and process calls, and what those calls mean on Windows.
 
-## Decision reversed: descriptors are the shim's own
+Parts of it are security-relevant: who owns a file, who may use it, how a private file is created, and how a file is found without being led astray by a link. LAD decides whether its folders are private from the answers.
 
-Phase 1 made a descriptor a C runtime descriptor. That cannot be made correct:
+## Descriptors are the shim's own
 
-- Windows Foundation has no `FileHandle.fileDescriptor`. Giving a Foundation handle a C runtime descriptor creates two owners of one Win32 handle; duplicating the handle first keeps a pipe open after the file handle closes it, which hides end-of-file from the other end.
-- Foundation's `FileHandle(fileDescriptor:closeOnDealloc: true)` closes the Win32 handle and never the descriptor, leaking a C runtime descriptor slot each time. LAD does this for every file it reads that way.
+A descriptor is an entry in a table that `WSUDarwin` keeps. It is not a descriptor of the C runtime, and no function in `WSUDarwin` makes, uses or closes one. The reasons:
 
-So `WSUDarwin` keeps its own descriptor table, and no function in it touches the C runtime's.
+- **POSIX keeps state per descriptor that the C runtime does not.** The non-blocking flag, `FD_CLOEXEC`, an advisory lock shared by duplicates, and whether the descriptor owns its file or borrows it all need a place to live.
+- **The files must be opened the POSIX way.** A file that is open can be renamed and removed; a directory can be opened and used as the start of a lookup. The C runtime opens files in a way that allows neither.
+- **Foundation's file handles have no descriptor.** On Windows a `FileHandle` wraps a Win32 handle. Its `fileDescriptor` is marked unavailable, and it has no public initializer that takes a Win32 handle. Its only tie to descriptors is `init(fileDescriptor:closeOnDealloc:)`, which reads the handle out of a C runtime descriptor and then goes its own way:
+  - With `closeOnDealloc: true` it duplicates the descriptor's handle, keeps the duplicate, and closes the descriptor.
+  - With `false` it keeps the descriptor's own handle, and closes that handle when the file handle goes all the same, leaving the descriptor dangling.
+
+  So a descriptor and a file handle cannot simply be two views of one C runtime descriptor. A table of the shim's own can record which of the two owns the file.
 
 ## The table
 
@@ -20,94 +25,175 @@ A descriptor is a small non-negative integer naming an entry:
 | handle | The Win32 handle |
 | kind | Regular file, directory, pipe, FIFO server, character device |
 | access | Read, write or both |
-| status flags | `O_NONBLOCK`, `O_APPEND` |
+| description | What duplicates share, as an open file description does on POSIX: the status flags (`O_NONBLOCK`, `O_APPEND`) and the `flock` lock |
 | descriptor flags | `FD_CLOEXEC` |
-| ownership | Owned by the table, or borrowed from a `FileHandle` (held weakly) |
+| ownership | Owned by the table, borrowed from a `FileHandle` (held weakly), or one of the process's standard handles |
 
 Rules:
 
-- Descriptors 0, 1 and 2 are borrowed entries over the standard handles.
+- Descriptors 0, 1 and 2 are entries over the standard handles. In a process without a console the three numbers are taken all the same, so that the first descriptor opened is 3, and calls on them fail with `EBADF`.
 - A new descriptor is the lowest free number at or above the requested minimum, as POSIX requires.
 - `close` on an owned entry closes the handle. On a borrowed entry it only removes the entry.
-- A borrowed entry whose `FileHandle` has gone is dead: every operation on it fails with `EBADF`, and the number may be reused.
+- A borrowed entry is dead once its `FileHandle` has been closed or has gone: every operation on it fails with `EBADF`, and the number may be reused. Nothing tells the table when that happens. It notices when the descriptor is next used, when its number is wanted, at the next `flock`, and when the app closes the file handle through the pinned `close()`.
+- A call that is working on an entry keeps it alive, so `close` on one thread never pulls a handle from under a `read` on another.
 - The table is safe to use from any thread.
-- Every handle the layer creates is non-inheritable. `FD_CLOEXEC` is recorded and reported, but nothing is inherited either way; child processes get exactly the handles `Process` passes.
+- Every handle the layer creates is non-inheritable. `FD_CLOEXEC` is recorded and reported, but nothing is inherited either way; a child process gets exactly the handles its launcher passes.
 
 ### Working with Foundation
 
-Three members are pinned in the standard overlay and forward to functions in FoundationCompat:
+Members of `FileHandle` are pinned in the standard overlay and forward to FoundationCompat. Inside shim modules the pins do not apply, so shim code calls the FoundationCompat functions directly.
 
-- `FileHandle.fileDescriptor`: returns the descriptor of a borrowed entry for the handle, creating the entry on first use and remembering the `FileHandle` weakly. Asking again returns the same number.
-- `FileHandle(fileDescriptor:closeOnDealloc:)` and `FileHandle(fileDescriptor:)`: make a Foundation handle over the entry's Win32 handle. With `closeOnDealloc: true` the entry becomes borrowed from the new `FileHandle`, which now owns the Win32 handle; with `false` the table stays the owner.
+- **`fileDescriptor`** returns the descriptor of an entry over the file handle's Win32 handle. If the table has none, it makes a borrowed one and remembers the `FileHandle` weakly. Asking again gives the same number, and the standard handles give 0, 1 and 2.
+- **`FileHandle(fileDescriptor:closeOnDealloc: true)`** hands the file over. The entry's handle is wrapped in a C runtime descriptor for the length of Foundation's initializer, which duplicates it and closes the descriptor and the original. The entry is then pointed at the file handle's handle and borrows it. There is one handle before and one after, and nothing is left in the C runtime's table. This transient descriptor is in FoundationCompat; it is the only way Foundation offers.
+- **`FileHandle(fileDescriptor:closeOnDealloc: false)`** gives the file handle a duplicate of its own, on the same open file, and the table keeps its handle. Foundation's own `false` cannot be used, because it closes the handle it was given.
+- **A borrowed descriptor is never handed over.** A file handle made over a `Pipe`'s descriptor, or over 0, 1 or 2, gets a duplicate whatever `closeOnDealloc` says. Otherwise `FileHandle(fileDescriptor: 1, closeOnDealloc: true)` would close the process's standard output at once.
+- **`close()` and `closeFile()`** close the file handle and then tell the table, so that a descriptor borrowed from it, and a lock held through that descriptor, end at once.
 
-Inside shim modules the pins do not apply, so shim code calls those functions directly.
+In the first two cases there is one handle on the file and one owner of it. A pipe therefore closes when its owner closes it, and the other end sees end-of-file.
 
 ## Function by function
 
-Errors are reported the POSIX way: return -1 and set `errno`, mapped from the Win32 error.
+Errors are reported the POSIX way: return -1 and set `errno`, mapped from the Win32 error. `errno` and the `E…` numbers are the C runtime's, so that an error means the same to Foundation.
 
-**`open`, `openat`.** `CreateFileW` for an absolute path; for a path relative to a directory descriptor, `NtCreateFile` with that directory's handle as the root, so that the lookup really is relative to the open directory and cannot be redirected by renaming or replacing an ancestor. LAD uses `openat` with `O_NOFOLLOW` precisely as a defence against that.
+**`open`, `openat`.** `CreateFileW` for a path that is absolute or relative to the working directory. For a path relative to a directory descriptor, `NtCreateFile` with that directory's handle as the root, so that the lookup starts at the directory that is open and cannot be redirected by renaming or replacing an ancestor. LAD uses `openat` with `O_NOFOLLOW` as a defence against exactly that.
 
-- Sharing: read, write and delete, so that an open file can be renamed or removed, as on POSIX.
-- `O_CREAT`, `O_EXCL`, `O_TRUNC` map to the creation disposition.
-- `O_DIRECTORY`: open with backup semantics and fail with `ENOTDIR` if it is not a directory.
-- `O_NOFOLLOW`: open the reparse point itself, and fail with `ELOOP` if the final component is a symbolic link or junction.
-- `O_APPEND`: every write goes to the end of the file.
-- `O_EVTONLY`: open for attribute access only.
+- Sharing: read, write and delete, so that an open file can be renamed or removed.
+- `O_CREAT` and `O_EXCL` map to the creation disposition. `O_EXCL` never creates through a link.
+- `O_TRUNC` is applied through the handle after the checks below, not as part of the open, so that an open with `O_NOFOLLOW` can never truncate through a link and an open that fails changes nothing.
+- `O_DIRECTORY` fails with `ENOTDIR` on anything else. A directory opens for reading only (`EISDIR` otherwise).
+- `O_NOFOLLOW` opens the reparse point itself and fails with `ELOOP` if the final component is a link. Every reparse point that stands for another name counts: symbolic links, junctions, mount points.
+- `O_APPEND`: every write through the descriptor goes to the end of the file.
+- `O_EVTONLY`: attribute access only.
 - The mode argument: see "Ownership and permissions".
+- A lookup relative to a descriptor cannot contain `..`: the system resolves below the handle and cannot climb. It fails with `ENOTSUP`.
 
-**`read`, `write`, `pread`.** `ReadFile` and `WriteFile`. On a pipe with `O_NONBLOCK`, a read with nothing available fails with `EAGAIN`, and a write that cannot proceed fails with `EAGAIN`. A read from a pipe whose writer has gone returns 0. A write to a pipe whose reader has gone fails with `EPIPE`; there is no `SIGPIPE`, so `F_SETNOSIGPIPE` succeeds and does nothing.
+**`read`, `write`, `pread`.** `ReadFile` and `WriteFile`. For a pipe, `O_NONBLOCK` is the pipe end's no-wait mode, which the system keeps with the end as POSIX keeps the flag with the description. A read with nothing available fails with `EAGAIN`; a read from a pipe whose writer has gone returns 0. A write to a pipe whose reader has gone fails with `EPIPE`; there is no `SIGPIPE`, so `F_SETNOSIGPIPE` succeeds and does nothing. A non-blocking write of up to `PIPE_BUF` bytes goes through whole or fails with `EAGAIN`; a longer one is cut to the room the pipe reports.
 
-**`fstat`, `lstat`.** From the handle's information: size, times, link count, file index as `st_ino`, volume serial number as `st_dev`, and the type bits, including `S_IFLNK` for a link under `lstat` and `S_IFIFO` for pipes. Owner and permission bits: see below.
+**`fstat`, `lstat`.** From the handle: size, times, link count (zero for a file removed while open), file index as `st_ino`, volume serial number as `st_dev`, and the type, including `S_IFLNK` for a link under `lstat` and `S_IFIFO` for pipes and FIFOs. Owner and permission bits: see below.
 
-**`fcntl`.** `F_GETFL` and `F_SETFL` (`O_NONBLOCK`, `O_APPEND`), `F_GETFD` and `F_SETFD`, `F_DUPFD` and `F_DUPFD_CLOEXEC` (a duplicated handle in a new owned entry at or above the argument), `F_SETNOSIGPIPE`, `F_FULLFSYNC`. Anything else fails with `EINVAL`.
+**`fcntl`.** `F_GETFL` and `F_SETFL` (`O_NONBLOCK`, `O_APPEND`), `F_GETFD` and `F_SETFD`, `F_DUPFD` and `F_DUPFD_CLOEXEC` (a duplicated handle in a new owned entry at or above the argument, sharing the original's description), `F_SETNOSIGPIPE`, `F_FULLFSYNC`. Anything else fails with `EINVAL`.
 
-**`poll`.** A pipe is readable when it has bytes or its writer has gone (`POLLHUP`). A regular file is always ready. Anonymous pipes cannot be waited on, so a timeout is honoured by re-checking at a short interval; say what interval and why in the code.
+**`fsync`.** `FlushFileBuffers`. Windows flushes only through a handle that may write, and Mac code syncs a directory it opened for reading to make a rename durable. So for a descriptor opened for reading the same file or directory is opened once more for writing and flushed through that.
 
-**`flock`.** A byte-range lock at a fixed offset far beyond any real data, so that the lock is advisory, as on POSIX: it excludes other lockers and never blocks ordinary reads and writes. `LOCK_NB` fails with `EWOULDBLOCK`. Converting between shared and exclusive is unlock then lock, which is not atomic; say so in the code. The exported C symbol `flock` must use the same table.
+**`poll`.** A regular file is always ready. A pipe is readable when it has bytes; a pipe whose other end has gone reports `POLLHUP` on either end, as Darwin does. An anonymous pipe cannot be waited on, so the descriptors are looked at again after a pause that starts at 1 ms and grows to 10 ms.
 
-**`rename`, `renameat`, `renamex_np`.** Rename by handle with POSIX semantics, replacing the destination atomically. `RENAME_EXCL` renames without replacing and fails with `EEXIST`; this must be atomic, because LAD relies on it to publish a design without overwriting another. `RENAME_SWAP` has no atomic equivalent on Windows: do it as three renames through a temporary name, undo the steps already done if one fails, and say in the code that a crash between steps can leave the temporary name behind.
+A pipe's writing end reports no room both when it is full and when a reader is waiting with a large buffer, which is how a child process waits for its input. The two cannot be told apart. So a pipe counts as writable until a write to it has failed, and after that again when it reports more room or a growing pause has passed. A waiting reader is never left waiting, and a full pipe costs its writer an occasional retry instead of a spin.
 
-**`unlinkat`, `mkdirat`.** Relative to the directory handle, as `openat` is. `AT_REMOVEDIR` removes a directory.
+**`flock`.** See its own section.
 
-**`copyfile`.** Implement what LAD's five call sites use; read them. `COPYFILE_CLONE` implies not replacing an existing destination. Where the volume supports block cloning the system does it; elsewhere it is an ordinary copy.
+**`rename`, `renameat`, `renamex_np`.** By handle, with POSIX semantics: the destination is replaced in one atomic step, even while it is open. `RENAME_EXCL` renames without replacing and fails with `EEXIST`; the check and the rename are one step in the file system, which LAD relies on to publish a design without overwriting another. A name that differs from the file's own only by case is not "in the way". `RENAME_SWAP` has no atomic equivalent: it is three renames through a temporary name, undone if one fails, and a crash between steps can leave the temporary name behind.
 
-**`getxattr`.** Windows has no extended attributes, and LAD asks only for Finder information. Fail with `ENOATTR`.
+**`unlinkat`, `mkdirat`.** Relative to the directory handle, as `openat` is. Removal is the POSIX kind: the name goes at once, even while the file is open. `AT_REMOVEDIR` removes a directory; without it a directory fails with `EPERM`. A link to a directory is removed as a file is.
 
-**`kill`.** Signal 0 tests whether the process exists. `SIGKILL` and `SIGTERM` terminate it. Other signals fail with `EINVAL`. A process ID is the Windows process ID, which is what Foundation's `Process` reports. Process groups (negative IDs) are not supported.
+**`copyfile`.** Data copies, with `COPYFILE_CLONE` (never replaces an existing destination; the system clones blocks where the volume can), `COPYFILE_DATA`, `COPYFILE_ALL`, `COPYFILE_EXCL` and `COPYFILE_NOFOLLOW_SRC`. Anything else fails with `ENOTSUP`. The copy takes its access control list from the folder it is made in.
 
-**`mkfifo`.** See the last section.
+**`getxattr`.** Windows has no extended attributes in Darwin's sense. It fails with `ENOATTR`.
 
-**File-system dispatch source.** `DispatchSource.makeFileSystemObjectSource` on a directory descriptor delivers `.write` when the directory's contents change, using the system's directory change notifications. Cancelling the source stops the watch and runs the cancel handler.
+**`kill`.** Signal 0 tests whether the process exists. `SIGKILL` and `SIGTERM` both end it at once, with an exit code that Foundation's `Process` reads back as that signal. Other signals fail with `EINVAL`. A process ID is the Windows process ID. Process groups are not supported (`ENOTSUP`).
+
+**File-system dispatch source.** `DispatchSource.makeFileSystemObjectSource` on a directory descriptor delivers `.write` when an entry is created, removed or renamed in the directory, using the system's directory change notifications on a handle of its own. The watch follows the directory, not its path. Cancelling stops the watch and then runs the cancel handler. A source on a file, or one that does not ask for `.write`, has nothing behind it and traps when started.
+
+**The native API.** `NtCreateFile` and a few of its relatives do what Win32 cannot: open below a handle, rename without replacing in one step, remove the POSIX way. The SDK declares them but names no import library, so they are looked up in `ntdll.dll` at run time.
 
 ## Ownership and permissions
 
-This part is security-relevant. LAD checks that its build folder is private with `st_uid == getuid() && (st_mode & 0o777) == 0o700`, and creates private files with mode `0o600`. A layer that always answers "private" turns those checks off.
+This part is security-relevant. LAD checks that its build folder is private with `st_uid == getuid() && (st_mode & 0o777) == 0o700`, and creates private files with mode `0o600`. A layer that always answers "private" turns those checks off. Nothing here is assumed: every answer is computed from the object's security descriptor, and every doubt is resolved towards "not mine" and "shared".
 
 **User IDs.**
-- `getuid()` is a stable non-zero number for the current user, derived from the user's security identifier.
-- `st_uid` is `getuid()` when the file's owner is the current user. It is also `getuid()` when the owner is the Administrators group and the process is running elevated, because Windows gives files created by an elevated process that owner. Otherwise it is a different number derived from the owner's identifier.
+- `getuid()` is a stable non-zero number for the current user: the last component of the user's security identifier.
+- `st_uid` is `getuid()` when the file's owner is the current user. It is also `getuid()` when the owner is the Administrators group and the process is running elevated, because Windows gives files created by an elevated process that owner. Otherwise it is a number derived from the owner's identifier that is guaranteed to differ from `getuid()`, and is never 0.
 
-**Permission bits** are computed from the access control list, never assumed.
-- The owner's bits come from what the list grants the owner.
-- The "other" bits are the union of what the list grants to anyone outside this set: the owner, the current user, the system account, the Administrators group, and the placeholder identities for creator and owner rights. An identity the code does not recognise counts as "other". This errs towards reporting a file as shared.
+**Permission bits.**
+- The "other" bits are the union of what the list grants to anyone outside this set: the owner, the current user, the system account, the Administrators group, and the placeholder identities for creator and owner rights. An identity the code does not recognise counts as "other".
+- Entries that only pass on to children count for "other" too, and denials are not subtracted. The right to rewrite the list or take ownership counts as everything.
 - The group bits equal the "other" bits.
-- A missing access control list means everyone has full access: `0o777`.
+- The owner's bits come from what the list grants the owner, plus whatever "other" has.
+- A missing access control list means everyone has full access: `0o777`. So does a security descriptor that cannot be read, which is also reported as somebody else's.
 
-So a folder under the user's profile that only the user, the system and administrators can reach reports `0o700`, and a folder that the Users group can read reports `0o755`.
+So a folder that only the user, the system and administrators can reach reports `0o700`, and a folder that the Users group can read reports `0o755`. A user's temporary directory is not necessarily the first kind: on the machine this was developed on it is open to another account and to every packaged application.
 
-**Creating.** When `open` with `O_CREAT`, `mkdirat` or `mkfifo` is given a mode with no group or other bits, the new object gets an explicit, non-inherited access control list granting only the current user, the system account and the Administrators group. Otherwise it inherits from its parent, as Windows does by default.
+**A mode becomes a list by one rule,** at creation and afterwards:
+- A mode with no group or other bits gives an explicit list, protected from inheritance, that grants the current user what the owner's bits say and the system account and the Administrators group everything. Nobody else is named.
+- Any other mode leaves the object with the list its folder passes on, as Windows does by default. Windows has no "group" and "other" to grant to, and naming Everyone would share the object more widely than its folder does. Such a mode without the owner's write bit sets the read-only attribute on a file.
+
+**Creating.** `open` with `O_CREAT`, `mkdirat` and `mkfifo` apply the rule in the creating call, so a private object is never open to others for a moment. If the private list cannot be built, nothing is created.
+
+**A private directory's list passes on to what is created inside it.** POSIX does not need that: nobody can reach into a directory they may not search. Windows does, because by default a user may open a file by its full path without the right to search the folders above it.
+
+**Changing.** `chmod` has no function of its own in the module; FoundationCompat reaches it for `FileManager`. It applies the same rule to an existing object. A directory's change is carried on to whatever inside it inherits from it.
+
+**`FileManager`.** Mac code makes most of its private folders and files through `FileManager`, and Windows Foundation takes `.posixPermissions` for the read-only attribute alone and reports every item as private and owned by user 0. The standard overlay pins the members that take or report a mode:
+
+- `createDirectory(at:…)` and `createDirectory(atPath:…)` with a mode create the directory with its list, as `mkdirat` does. With intermediate directories, every directory the call creates gets the mode and directories already there are left alone, which is what Apple documents ("the new directory and any newly created intermediate directories").
+- `createFile(atPath:contents:attributes:)` with a mode writes the contents to a new file beside the destination, created with its list, and renames it over the destination. The contents are never in a file more open than was asked for.
+- `setAttributes(_:ofItemAtPath:)` with a mode changes the item's list.
+- `attributesOfItem(atPath:)` reports the permissions, owner, group, file number and link count that `lstat` reports.
+- A call that carries no mode goes to Foundation unchanged. On a Mac it would follow the umask; here that is "inherit".
+
+## `flock`
+
+A POSIX lock belongs to the open file description. Every descriptor duplicated from it holds the lock, in whatever process, and the lock lasts until the last of them is closed. LAD leans on that: it gives a worker process a duplicate of a locked descriptor as its standard input, so that a build folder stays leased while the worker lives, even if LAD has crashed.
+
+No single Windows mechanism behaves so. Two are used together.
+
+**A byte-range lock, among the living.** One byte at a fixed offset far beyond any real data is locked, shared or exclusive. The lock is then advisory, as on POSIX: it excludes other lockers and never blocks ordinary reads and writes. The system arbitrates, and a blocking request waits in the system. A process that does not use this layer and locks the same byte with `LockFileEx` takes part. But a byte-range lock belongs to the process that took it. A child that inherits the handle does not hold it, and it is gone when its taker dies.
+
+**A marker, for what the first cannot do.** While a lock is held, its description also holds a handle on a named kernel object. The name is made from the file's identity (volume and file number) and the kind of lock, in the namespace all sessions share. The object exists for as long as anybody has a handle on it.
+
+- To take a lock, the byte is locked first, then markers are looked for. A marker found while the byte is held belongs to nobody living, so it is a lock left with a child, and it counts: an exclusive marker refuses every request, a shared one refuses an exclusive request.
+- To release, the marker is closed first and the byte unlocked after, so a marker of a living holder never exists without its byte.
+- `LOCK_NB` fails with `EWOULDBLOCK`. A blocking request that is refused by a marker looks again after a pause, as `poll` does; a process's end cannot be waited for by name.
+- Duplicates share the description, and so the lock and its marker.
+- Converting between shared and exclusive is unlock then lock, which is not atomic. A failed non-blocking conversion leaves the file unlocked, as on BSD.
+
+**Why a kernel object and not a part of the file.** An alternate data stream of the file, opened with sharing modes that mirror the two kinds of lock, would let the system's sharing check do the arbitration. It was measured and set aside:
+- While a stream is held for an exclusive lock the whole file cannot be copied (`CopyFileEx` fails with a sharing violation). No advisory lock may cause that.
+- Creating the stream changes the file's change time, needs the right to write to the file, and fails on a file with the read-only attribute.
+- Only some file systems have streams.
+
+A kernel object changes nothing on disk and blocks nothing. It follows the file through a rename and outlasts its unlinking, because it is named by the file's identity and not its path. It disappears by itself when its last holder has gone.
+
+**Giving a lock to a child.** A child holds a lock by holding the marker's handle; it needs to do nothing and knows nothing of it. Whoever starts a process calls `_wsuWithLockHandles(heldThrough:_:)` with the descriptors it gives the child as standard streams, and adds the handles it is called with to the handles the child inherits.
+
+- The handles are duplicates that can be inherited, made for the one launch and closed when the call returns.
+- The child should be created with an explicit list of the handles it inherits. A process created with inheritance on and no list gets every inheritable handle in the process, so a lock could end up held by an unrelated child that was started at the same moment. Foundation's `Process` creates children that way.
+
+**Limits.**
+- A child that is not given the handle does not hold the lock.
+- `LOCK_UN` in the parent does not release what a child holds; on Darwin it would. The difference errs towards "locked".
+- A file with no identity on its volume has no marker. Its lock works among the living and cannot be given to a child.
+- A lock held through a descriptor that a `FileHandle` owns ends when the file handle is closed. If the file handle is let go of without being closed, the marker lasts until the table next notices: at the next `open` or `flock` in the process.
+- Anybody on the machine can create an object with a marker's name and so make a file look locked. That can deny a lock; it cannot grant one, and it cannot release one.
+- Only regular files can be locked. A directory or a pipe fails with `ENOTSUP`.
 
 ## FIFOs
 
 LAD starts a Python worker early and hands it its work later through a FIFO: LAD calls `mkfifo(path, 0o600)`, starts the worker with the path as an argument, and later opens the path for writing with `O_NONBLOCK`, retrying while that fails with `ENXIO` (no reader yet).
 
-Windows named pipes live in their own namespace, not at a path in the file system, and the reader here is an ordinary Python process that this layer cannot change. So:
+Windows named pipes live in their own namespace, not at a path in the file system, and the reader is an ordinary process that this layer cannot change. So:
 
-- `mkfifo(path, mode)` creates a named-pipe server with a unique name, outbound from this process, with the access control list the mode asks for. It also creates an empty marker file at `path`, so that the path exists and can be removed with the folder. The layer remembers the pair.
-- `_wsuPipeName(forFIFO:)`, in `WSUDarwin`, returns the Windows pipe name for a FIFO path. Whoever starts the reading process must pass it that name in place of the path. For LAD this is the adapter's process-launch mapping, which already rewrites the worker's command line.
-- `open(path, O_WRONLY | O_NONBLOCK)` on a FIFO path fails with `ENXIO` until a reader has connected, then returns a descriptor over the server end.
+- `mkfifo(path, mode)` creates the server end of a named pipe with a unique, unguessable name, written by this process only, for local clients only, with the access control list the mode asks for. It also creates an empty marker file at `path`, with the same list, so that the path exists and can be removed with its folder. The layer remembers the pair by the marker file's identity.
+- The server end is made with `NtCreateNamedPipeFile`. `CreateNamedPipeW` gives the writing end of an outbound pipe no right to read the pipe's state, and `poll` and a non-blocking `write` need to ask how much room it has and whether its reader has gone.
+- `_wsuPipeName(forFIFO:)` returns the Windows pipe name for a FIFO path. Whoever starts the reading process must pass it that name in place of the path.
+- `open(path, O_WRONLY | O_NONBLOCK)` fails with `ENXIO` until a reader has connected, then returns a descriptor over the server end. Without `O_NONBLOCK` it waits for the reader.
 - `lstat` on the path reports `S_IFIFO`.
-- Closing the descriptor disconnects the pipe, which the reader sees as end-of-file. The server handle is released when the descriptor is closed or the marker file is removed through this layer.
+- Closing the last writing descriptor closes the server end. The reader reads what was written and then sees end-of-file.
+- A FIFO carries one conversation: after that, `open` fails with `ENXIO`. Writers that open it while it is open share one end of the pipe, and with it the non-blocking flag.
+- The record goes when the marker file is removed through this layer, or at the next `mkfifo` after it was removed some other way.
 
-This covers a FIFO written by the shimmed process and read by another process. A FIFO read by the shimmed process, or opened by both ends inside it, is not needed by LAD and fails with `ENOTSUP`.
+This covers a FIFO written by the shimmed process and read by another. A FIFO read by the shimmed process fails with `ENOTSUP`. A FIFO made by another process is not recognised: it looks like an empty file.
+
+## Where Windows differs
+
+What a reader must know that the sections above do not already say:
+
+- **A directory cannot be renamed while a file inside it is open,** by anyone, with any sharing (`EACCES`). The directory itself being open does not matter.
+- **Every file has the execute bit,** because Windows grants it with the rest. A file created with a shared mode reports whatever its folder gives, not the mode asked for.
+- **A path component that is a file** gives `ENOENT`, not `ENOTDIR`.
+- **`O_APPEND` and Foundation.** A `FileHandle` made over an appending descriptor writes at the file position, because Foundation writes for itself.
+- **A non-owning `FileHandle`** has a handle of its own. Closing it does not close the descriptor, as it would on a Mac, and for a pipe it keeps the pipe open until it is closed too.
+- **`SIGTERM` is not a request.** The process ends at once, as for `SIGKILL`.
+- **Making a directory private changes what its contents report,** because the change is carried on to them.
+- **Setting only a date on a file whose mode denies its owner writing** fails in Foundation with "no permission". The owner is granted the right to set attributes; Foundation asks for more than that.
+- **When elevated,** a private file created with `0o600` reads back as `0o700`: administrators are granted everything.
+- **Symbolic links to files** could not be tested on the development machine, which does not let its user create them. Junctions exercise the same code for links to directories.

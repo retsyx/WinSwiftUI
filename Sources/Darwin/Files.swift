@@ -158,6 +158,79 @@ public func mkfifo(_ path: UnsafePointer<CChar>!, _ mode: mode_t) -> Int32 {
     return FIFO.make(path: windowsPath(path), mode: mode)
 }
 
+/// Changes a file's permission bits, as `chmod` does. Not Apple API by this
+/// name: FoundationCompat calls it for `FileManager`'s `.posixPermissions`.
+///
+/// The bits become an access control list by the rule in
+/// Docs/darwin-descriptors.md, "Ownership and permissions": a mode with no
+/// group or other bits gives the private, protected list; any other mode
+/// gives the file back the list its folder passes on. A final symbolic link
+/// is followed. Returns 0, or -1 with `errno` set: `EPERM` when the caller
+/// may not change the file's list, which its owner always may.
+public func _wsuChangeMode(ofItemAtPath path: String, to mode: mode_t) -> Int32 {
+    let text = path.withCString { windowsPath($0) }
+    guard !text.isEmpty else { return fail(ENOENT) }
+    func open(_ access: DWORD) -> HANDLE? {
+        let handle = text.withCString(encodedAs: UTF16.self) {
+            CreateFileW(
+                $0, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
+                DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS), nil)
+        }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { return nil }
+        return handle
+    }
+
+    // The rights to read and rewrite the list are what is needed. The right
+    // to write attributes is wanted too, for the read-only attribute below,
+    // and done without where the file's present list withholds it.
+    let security = DWORD(READ_CONTROL) | DWORD(WRITE_DAC)
+    var writesAttributes = true
+    var handle = open(security | DWORD(FILE_WRITE_ATTRIBUTES))
+    if handle == nil, GetLastError() == DWORD(ERROR_ACCESS_DENIED) {
+        writesAttributes = false
+        handle = open(security)
+    }
+    if handle == nil, GetLastError() == DWORD(ERROR_ACCESS_DENIED) {
+        // Win32 asks for more than was asked of it (see `lstat`). The native
+        // API asks for these two rights and nothing else.
+        if let location = path.withCString({ Location(directory: AT_FDCWD, path: $0) }) {
+            defer { location.close() }
+            if case .success(let found) = Native.open(
+                relativeTo: location.directory, name: location.name, access: security, disposition: FILE_OPEN,
+                options: FILE_OPEN_FOR_BACKUP_INTENT, exactAccess: true)
+            {
+                handle = found.handle
+            }
+        }
+        guard handle != nil else { return fail(EPERM) }
+    }
+    guard let handle else { return failWithLastError() }
+    defer { CloseHandle(handle) }
+
+    var basic = FILE_BASIC_INFO()
+    let size = DWORD(MemoryLayout<FILE_BASIC_INFO>.size)
+    let known = GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, size)
+    let attributes = known ? basic.FileAttributes : text.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+    let isDirectory = attributes != DWORD.max && attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
+    guard CreationSecurity.apply(mode: mode, to: handle, isDirectory: isDirectory) == 0 else { return -1 }
+
+    // A shared mode has nowhere to record that the owner may not write,
+    // except the read-only attribute, as at creation. Every other mode
+    // clears the attribute: a private list says what the owner may do.
+    if known, writesAttributes, !isDirectory {
+        let readOnly = mode & 0o077 != 0 && mode & 0o200 == 0
+        var updated = readOnly ? attributes | DWORD(FILE_ATTRIBUTE_READONLY) : attributes & ~DWORD(FILE_ATTRIBUTE_READONLY)
+        if updated == 0 { updated = DWORD(FILE_ATTRIBUTE_NORMAL) }
+        if updated != attributes {
+            // Times of zero are left as they are.
+            var change = FILE_BASIC_INFO()
+            change.FileAttributes = updated
+            guard SetFileInformationByHandle(handle, FileBasicInfo, &change, size) else { return failWithLastError() }
+        }
+    }
+    return 0
+}
+
 /// Resolves a path to an absolute one with no symbolic links.
 ///
 /// The result is written to `resolved`, which must hold `PATH_MAX` bytes, or

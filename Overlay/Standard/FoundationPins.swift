@@ -29,6 +29,59 @@ extension FileHandle {
     convenience init(fileDescriptor fd: Int32) {
         self.init(_wsuFileDescriptor: fd, closeOnDealloc: false)
     }
+
+    // Closing is pinned so that a descriptor borrowed from the file handle,
+    // and a `flock` lock held through it, end when the file handle is closed
+    // and not when the descriptor table next looks.
+
+    /// Closes the file.
+    func close() throws {
+        try _wsuClose(self)
+    }
+
+    /// Closes the file, without reporting failure.
+    func closeFile() {
+        try? _wsuClose(self)
+    }
+}
+
+extension FileManager {
+    // POSIX permissions. Windows Foundation takes `.posixPermissions` for
+    // the read-only attribute alone and reports every item as private and
+    // owned by user 0. These forward to FoundationCompat, where a mode
+    // becomes an access control list and is read back from one. A call that
+    // carries no mode behaves as Foundation's does. See
+    // Docs/darwin-descriptors.md, "Ownership and permissions".
+
+    /// Creates a directory, with the permissions among `attributes` if there are any.
+    func createDirectory(
+        at url: URL, withIntermediateDirectories createIntermediates: Bool, attributes: [FileAttributeKey: Any]? = nil
+    ) throws {
+        try _wsuCreateDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
+    }
+
+    /// Creates a directory, with the permissions among `attributes` if there are any.
+    func createDirectory(
+        atPath path: String, withIntermediateDirectories createIntermediates: Bool, attributes: [FileAttributeKey: Any]? = nil
+    ) throws {
+        try _wsuCreateDirectory(atPath: path, withIntermediateDirectories: createIntermediates, attributes: attributes)
+    }
+
+    /// Creates a file with the given contents, and with the permissions among `attr` if there are any.
+    @discardableResult
+    func createFile(atPath path: String, contents data: Data?, attributes attr: [FileAttributeKey: Any]? = nil) -> Bool {
+        _wsuCreateFile(atPath: path, contents: data, attributes: attr)
+    }
+
+    /// Sets attributes of an item; `.posixPermissions` changes who may use it.
+    func setAttributes(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
+        try _wsuSetAttributes(attributes, ofItemAtPath: path)
+    }
+
+    /// The attributes of an item, with its real permissions and owner.
+    func attributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {
+        try _wsuAttributesOfItem(atPath: path)
+    }
 }
 
 extension NotificationCenter {

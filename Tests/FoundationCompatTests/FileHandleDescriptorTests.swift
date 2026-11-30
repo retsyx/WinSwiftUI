@@ -396,54 +396,96 @@ final class FileHandleDescriptorTests: XCTestCase {
         XCTAssertTrue(nothingHasOpen("lease"))
     }
 
-    /// Where Windows differs from Darwin, written down as a test so that it
-    /// is known and stays known. On Darwin a `flock` lock belongs to the open
-    /// file, so a child that inherits the descriptor keeps the file locked
-    /// after its parent has closed its own descriptors, or died. A Windows
-    /// byte-range lock belongs to the process that took it: when this
-    /// process has closed its handles the lock is gone, although the child
-    /// still has the file open. Mac code that leases a folder to a worker
-    /// this way is therefore protected only while it runs itself.
-    func testALockIsNotCarriedIntoAChildProcess() throws {
+    /// Starts a child that does nothing for two minutes, with a duplicate of
+    /// a locked descriptor as its standard input, as Mac code gives a worker
+    /// its lease. `launch` is how Foundation's `Process` gets run.
+    private func leaseToAChild(_ launch: (Int32, Process) throws -> Void) throws -> (child: Process, lease: FileHandle, input: FileHandle) {
         try Data("lease".utf8).write(to: folder.appendingPathComponent("lease"))
         let descriptor = WSUDarwin.open(path("lease"), WSUDarwin.O_RDWR | O_NOFOLLOW | O_CLOEXEC)
         let lease = FileHandle(_wsuFileDescriptor: descriptor, closeOnDealloc: true)
         XCTAssertEqual(flock(descriptor, LOCK_SH | LOCK_NB), 0)
-        let workerInput = FileHandle(_wsuFileDescriptor: fcntl(descriptor, F_DUPFD_CLOEXEC, 3), closeOnDealloc: true)
+        let copy = fcntl(descriptor, F_DUPFD_CLOEXEC, 3)
+        let workerInput = FileHandle(_wsuFileDescriptor: copy, closeOnDealloc: true)
 
-        // The child holds its inherited standard input open and does nothing else.
         let process = Process()
-        process.executableURL = try python()
-        process.arguments = ["-I", "-c", "import sys, time; print('ready', flush=True); time.sleep(120)"]
-        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "C:/Windows/System32/ping.exe")
+        process.arguments = ["-n", "120", "127.0.0.1"]
         process.standardInput = workerInput
-        process.standardOutput = output
-        try process.run()
-        defer {
-            kill(process.processIdentifier, SIGKILL)
-            process.waitUntilExit()
-        }
-        XCTAssertEqual(try output.fileHandleForReading.read(upToCount: 5), Data("ready".utf8))
+        process.standardOutput = FileHandle.nullDevice
+        try launch(copy, process)
+        return (process, lease, workerInput)
+    }
 
-        let early = WSUDarwin.open(path("lease"), WSUDarwin.O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        XCTAssertEqual(flock(early, LOCK_EX | LOCK_NB), -1, "this process still holds the lock")
-        XCTAssertEqual(WSUDarwin.errno, WSUDarwin.EWOULDBLOCK)
-        XCTAssertEqual(WSUDarwin.close(early), 0)
-        try lease.close()
-        try workerInput.close()
-
-        // This process has let go of the file; the child has not.
-        XCTAssertTrue(process.isRunning)
-        XCTAssertFalse(nothingHasOpen("lease"), "the child still has the file open")
+    private func lockExclusively() -> Int32 {
         let probe = WSUDarwin.open(path("lease"), WSUDarwin.O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         defer { WSUDarwin.close(probe) }
-        let afterwards = flock(probe, LOCK_EX | LOCK_NB)
-        if afterwards == 0 {
-            // The difference: on Darwin this would have failed with EWOULDBLOCK.
-            XCTAssertEqual(flock(probe, LOCK_UN), 0)
-        } else {
-            XCTFail("the lock outlived this process's descriptors; the note about Windows in the report is out of date")
+        return flock(probe, LOCK_EX | LOCK_NB)
+    }
+
+    /// A child holds its parent's lock only if it is given the lock's
+    /// handle, which is the launcher's business (`_wsuWithLockHandles`).
+    /// Foundation's `Process` used as it comes gives the child the file and
+    /// not the lock: once this process has closed its file handles the lock
+    /// is gone, although the child still has the file open. On Darwin the
+    /// child would hold it. Written down as a test so that it stays known.
+    func testAChildStartedByFoundationAloneDoesNotHoldTheLock() throws {
+        let (child, lease, workerInput) = try leaseToAChild { _, process in try process.run() }
+        defer {
+            kill(child.processIdentifier, SIGKILL)
+            child.waitUntilExit()
         }
+        XCTAssertEqual(lockExclusively(), -1, "this process still holds the lock")
+        XCTAssertEqual(WSUDarwin.errno, WSUDarwin.EWOULDBLOCK)
+        try _wsuClose(lease)
+        try _wsuClose(workerInput)
+
+        // This process has let go of the file; the child has not.
+        XCTAssertTrue(child.isRunning)
+        XCTAssertFalse(nothingHasOpen("lease"), "the child still has the file open")
+        XCTAssertEqual(lockExclusively(), 0, "the child was given no lock handle, so it holds no lock")
+    }
+
+    /// The same launch made inside the launcher's seam: the lock's handle
+    /// can be inherited while `Process` creates the child, the child holds
+    /// it, and the lock lasts until the child exits.
+    func testAChildStartedInsideTheSeamHoldsTheLock() throws {
+        let (child, lease, workerInput) = try leaseToAChild { descriptor, process in
+            try _wsuWithLockHandles(heldThrough: [descriptor]) { handles in
+                XCTAssertEqual(handles.count, 1)
+                try process.run()
+            }
+        }
+        // Closing the file handles is the end of this process's hold, with no
+        // further call needed: the descriptors die and their lock with them.
+        try _wsuClose(lease)
+        try _wsuClose(workerInput)
+        XCTAssertEqual(lockExclusively(), -1, "the child holds the lock")
+        XCTAssertEqual(WSUDarwin.errno, WSUDarwin.EWOULDBLOCK)
+
+        kill(child.processIdentifier, SIGKILL)
+        child.waitUntilExit()
+        XCTAssertEqual(lockExclusively(), 0, "the child has gone: errno \(WSUDarwin.errno)")
+    }
+
+    /// A lock held through a file handle's descriptor ends when the file
+    /// handle is closed, at once, and at the latest when it is let go of.
+    func testALockEndsWithTheFileHandleThatOwnsItsDescriptor() throws {
+        try Data("lease".utf8).write(to: folder.appendingPathComponent("lease"))
+        let descriptor = WSUDarwin.open(path("lease"), WSUDarwin.O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+        var lease: FileHandle? = FileHandle(_wsuFileDescriptor: descriptor, closeOnDealloc: true)
+        XCTAssertEqual(flock(descriptor, LOCK_EX | LOCK_NB), 0)
+        XCTAssertTrue(_wsuLockCanBeInherited(descriptor))
+        XCTAssertEqual(lockExclusively(), -1)
+
+        try _wsuClose(lease!)
+        XCTAssertEqual(lockExclusively(), 0, "errno \(WSUDarwin.errno)")
+
+        // Let go of without being closed: the lock is gone by the next time anybody asks for one.
+        let second = WSUDarwin.open(path("lease"), WSUDarwin.O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+        lease = FileHandle(_wsuFileDescriptor: second, closeOnDealloc: true)
+        XCTAssertEqual(flock(second, LOCK_EX | LOCK_NB), 0)
+        lease = nil
+        XCTAssertEqual(lockExclusively(), 0, "errno \(WSUDarwin.errno)")
     }
 
     func testChildSeesEndOfFileWhenTheWriteEndIsClosed() throws {

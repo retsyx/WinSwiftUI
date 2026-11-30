@@ -53,6 +53,8 @@ internal enum Identity {
     static let creatorOwner = wellKnown(WinCreatorOwnerSid)
     /// The placeholder for the rights of an object's owner, `S-1-3-4`.
     static let ownerRights = wellKnown(WinCreatorOwnerRightsSid)
+    /// Everyone, `S-1-1-0`.
+    static let everyone = wellKnown(WinWorldSid)
 
     /// Whether the process holds the Administrators group enabled, which is
     /// what "running elevated" means. A filtered token carries the group for
@@ -327,15 +329,81 @@ internal final class CreationSecurity {
     }
 
     /// The rights the owner's three bits stand for. The owner always keeps
-    /// the rights to read the object's attributes, to remove it and to change
-    /// its access control list, as the owner of a file does on POSIX.
+    /// the rights to read and set the object's attributes, to remove it and
+    /// to change its access control list: the owner of a file on POSIX may
+    /// stat it, set its times, unlink it and chmod it whatever its mode.
     private static func rights(forOwnerBits bits: mode_t) -> DWORD {
         if bits & 0o7 == 0o7 { return Rights.all }
-        var rights = DWORD(READ_CONTROL | WRITE_DAC | WRITE_OWNER | DELETE) | DWORD(SYNCHRONIZE) | DWORD(FILE_READ_ATTRIBUTES)
+        var rights = DWORD(READ_CONTROL | WRITE_DAC | WRITE_OWNER | DELETE) | DWORD(SYNCHRONIZE)
+            | DWORD(FILE_READ_ATTRIBUTES) | DWORD(FILE_WRITE_ATTRIBUTES)
         if bits & 0o4 != 0 { rights |= Rights.read }
         if bits & 0o2 != 0 { rights |= Rights.write | DWORD(FILE_DELETE_CHILD) }
         if bits & 0o1 != 0 { rights |= Rights.execute }
         return rights
+    }
+
+    /// What `chmod` does: gives the object open as `handle` the access control
+    /// list that `mode` stands for, by the same rule as creation.
+    ///
+    /// - A mode with no group or other bits gets the private list described
+    ///   above, protected from inheritance.
+    /// - Any other mode gives the object back to its folder: its own entries
+    ///   go, the protection goes, and it takes the list the folder passes on,
+    ///   which is what a file newly created with that mode has. Windows has
+    ///   no "group" and "other" to grant to, and naming Everyone here would
+    ///   share the object more widely than its folder does.
+    ///
+    /// The system carries the change on to whatever is inside a directory and
+    /// inherits from it, so the contents of a directory made private become
+    /// private with it.
+    ///
+    /// `handle` needs the rights to read and to write the access control
+    /// list, which an object's owner always has. Returns 0, or -1 with
+    /// `errno` set.
+    static func apply(mode: mode_t, to handle: HANDLE, isDirectory: Bool) -> Int32 {
+        let list: DWORD = 0x4, protected: DWORD = 0x8000_0000, unprotected: DWORD = 0x2000_0000
+        func set(_ entries: UnsafeMutablePointer<ACL>, _ flags: DWORD) -> Int32 {
+            let code = SetSecurityInfo(handle, SE_FILE_OBJECT, list | flags, nil, nil, entries, nil)
+            return code == DWORD(ERROR_SUCCESS) ? 0 : fail(code == DWORD(ERROR_ACCESS_DENIED) ? EPERM : errorNumber(forWindowsError: code))
+        }
+
+        if mode & 0o077 == 0 {
+            guard let security = CreationSecurity(privateMode: mode, isDirectory: isDirectory) else { return fail(EACCES) }
+            return withExtendedLifetime(security) { set(security.list.assumingMemoryBound(to: ACL.self), protected) }
+        }
+
+        var none = ACL()
+        guard InitializeAcl(&none, DWORD(MemoryLayout<ACL>.size), DWORD(ACL_REVISION)) else { return failWithLastError() }
+        guard set(&none, unprotected) == 0 else { return -1 }
+        // A folder that passes nothing on would leave the object with an
+        // empty list, which nobody may use. A new object in such a folder
+        // gets the list the process gives by default; so does this one.
+        var entries: PACL?
+        var descriptor: PSECURITY_DESCRIPTOR?
+        guard GetSecurityInfo(handle, SE_FILE_OBJECT, list, nil, nil, &entries, nil, &descriptor) == DWORD(ERROR_SUCCESS) else { return 0 }
+        defer { LocalFree(descriptor) }
+        var information = ACL_SIZE_INFORMATION()
+        guard let entries, GetAclInformation(entries, &information, DWORD(MemoryLayout<ACL_SIZE_INFORMATION>.size), AclSizeInformation),
+              information.AceCount == 0
+        else { return 0 }
+        return withDefaultList { set($0, unprotected) } ?? 0
+    }
+
+    /// Calls `body` with the access control list the process gives to what it
+    /// creates where nothing is inherited. Returns nil if it cannot be read.
+    private static func withDefaultList(_ body: (UnsafeMutablePointer<ACL>) -> Int32) -> Int32? {
+        var token: HANDLE?
+        guard OpenProcessToken(GetCurrentProcess(), DWORD(TOKEN_QUERY), &token), let token else { return nil }
+        defer { CloseHandle(token) }
+        var size: DWORD = 0
+        GetTokenInformation(token, TokenDefaultDacl, nil, 0, &size)
+        guard size > 0 else { return nil }
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<TOKEN_DEFAULT_DACL>.alignment)
+        defer { buffer.deallocate() }
+        guard GetTokenInformation(token, TokenDefaultDacl, buffer, size, &size),
+              let entries = buffer.assumingMemoryBound(to: TOKEN_DEFAULT_DACL.self).pointee.DefaultDacl
+        else { return nil }
+        return body(entries)
     }
 
     /// Calls `body` with the security descriptor to create an object with.

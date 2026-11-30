@@ -449,6 +449,72 @@ final class AppShapedTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
+    // MARK: FileManager and permissions
+
+    /// A scratch folder made the way LAD makes its own, with `FileManager`
+    /// in the user's temporary directory, passes LAD's check that it is
+    /// private. It must do so whoever else the temporary directory itself is
+    /// open to: on the machine this was written on, that is another account
+    /// and every packaged application.
+    func testFolderMadeByFoundationInThePrivateTemporaryDirectory() throws {
+        let manager = FileManager.default
+        let scratch = manager.temporaryDirectory.appendingPathComponent("LAD-build-\(UUID().uuidString)", isDirectory: true)
+        try manager.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: scratch) }
+
+        // LAD's check before it trusts or reclaims a build folder.
+        let directory = Darwin.open(scratch.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(directory, 0)
+        defer { Darwin.close(directory) }
+        var directoryInfo = stat()
+        XCTAssertTrue(Darwin.fstat(directory, &directoryInfo) == 0 && directoryInfo.st_uid == getuid()
+            && directoryInfo.st_mode & 0o777 == 0o700, "mode \(String(directoryInfo.st_mode & 0o777, radix: 8))")
+
+        // Files staged for an agent: created private, then set private again to be sure.
+        let context = scratch.appendingPathComponent("context", isDirectory: true)
+        try manager.createDirectory(at: context, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: context.path)
+        let model = context.appendingPathComponent("current-model.json")
+        guard manager.createFile(atPath: model.path, contents: Data("{}".utf8), attributes: [.posixPermissions: 0o600]) else {
+            return XCTFail("could not stage a file")
+        }
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: model.path)
+        var info = stat()
+        XCTAssertTrue(lstat(model.path, &info) == 0 && info.st_uid == getuid() && info.st_mode & 0o777 == 0o600)
+        XCTAssertEqual(try Data(contentsOf: model), Data("{}".utf8))
+
+        // A file written by other means, then made private.
+        let image = scratch.appendingPathComponent("Image.png")
+        try Data([1, 2, 3]).write(to: image, options: .atomic)
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: image.path)
+        XCTAssertTrue(lstat(image.path, &info) == 0 && info.st_mode & 0o777 == 0o600)
+
+        // Nested folders made in one call are private at every level.
+        let entry = scratch.appendingPathComponent("cache/entry", isDirectory: true)
+        try manager.createDirectory(at: entry, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for made in [scratch.appendingPathComponent("cache"), entry] {
+            XCTAssertTrue(lstat(made.path, &info) == 0 && info.st_mode & 0o777 == 0o700, made.lastPathComponent)
+        }
+
+        // The forms that carry no mode still work, and inside a private folder their results are private too.
+        try manager.createDirectory(at: scratch.appendingPathComponent("plain/deeper"), withIntermediateDirectories: true)
+        XCTAssertTrue(manager.createFile(atPath: scratch.appendingPathComponent("stderr.log").path, contents: nil))
+        try manager.setAttributes([.modificationDate: Date()], ofItemAtPath: scratch.appendingPathComponent("stderr.log").path)
+        XCTAssertTrue(lstat(scratch.appendingPathComponent("stderr.log").path, &info) == 0 && info.st_mode & 0o077 == 0)
+
+        // What LAD reads back from attributes, and what an app that asked would be told.
+        let attributes = try manager.attributesOfItem(atPath: scratch.path)
+        XCTAssertTrue(attributes[.type] as? FileAttributeType == .typeDirectory)
+        XCTAssertNotNil(attributes[.systemNumber] as? NSNumber)
+        XCTAssertEqual((attributes[.systemFileNumber] as? NSNumber)?.uint64Value, directoryInfo.st_ino)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        XCTAssertEqual((attributes[.ownerAccountID] as? NSNumber)?.uint32Value, getuid())
+        let log = try manager.attributesOfItem(atPath: scratch.appendingPathComponent("stderr.log").path)
+        XCTAssertTrue(log[.type] as? FileAttributeType == .typeRegular)
+        XCTAssertEqual((log[.size] as? NSNumber)?.uint64Value, 0)
+        XCTAssertNotNil(log[.modificationDate] as? Date)
+    }
+
     // MARK: Foundation pins and FoundationCompat
 
     func testSelectorObserversKeyValueObservationAndRunLoopObserver() {
