@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import WSUPlatform
 
 // ScrollView and ScrollViewReader.
 
@@ -205,10 +206,6 @@ internal final class _ScrollContentNode: _ViewNode, _ElementNode {
     private var stack: _ViewNode?
 
     override var children: [_ViewNode] { stack.map { [$0] } ?? [] }
-
-    private var scrollView: (any _ScrollableNode & _ElementNode)? {
-        parent as? any _ScrollableNode & _ElementNode
-    }
 
     override func update(_ view: any View) {
         guard let content = view as? _ScrollContent else { return }
