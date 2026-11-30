@@ -167,7 +167,10 @@ import WSUPlatform
 
     // MARK: Configuration
 
-    open var mainMenu: NSMenu?
+    /// The menu bar of every ordinary window (see Menus/MainMenu.swift).
+    open var mainMenu: NSMenu? {
+        didSet { if mainMenu !== oldValue { _mainMenuDidChange(from: oldValue) } }
+    }
     open var windowsMenu: NSMenu?
     open var helpMenu: NSMenu?
     open var servicesMenu: NSMenu?
@@ -191,8 +194,12 @@ import WSUPlatform
 
     open func activationPolicy() -> ActivationPolicy { _activationPolicy }
 
+    /// Windows has no counterpart to the accessory and prohibited policies:
+    /// an application with a window has a taskbar button. Only `.regular`,
+    /// the policy every application has here, is accepted.
     @discardableResult
     open func setActivationPolicy(_ activationPolicy: ActivationPolicy) -> Bool {
+        guard activationPolicy == .regular else { return false }
         _activationPolicy = activationPolicy
         return true
     }
@@ -313,7 +320,7 @@ import WSUPlatform
 
     open func arrangeInFront(_ sender: Any?) { unimplemented() }
     open func orderFrontStandardAboutPanel(_ sender: Any?) { unimplemented() }
-    open func orderFrontColorPanel(_ sender: Any?) { unimplemented() }
+    open func orderFrontColorPanel(_ sender: Any?) { NSColorPanel.shared.orderFront(sender) }
     open func showHelp(_ sender: Any?) { unimplemented() }
     @discardableResult
     open func requestUserAttention(_ requestType: RequestUserAttentionType) -> Int { unimplemented() }
@@ -451,7 +458,11 @@ extension NSApplicationDelegate {
     open var size: NSSize { unimplemented() }
 
     /// Redraws the tile from the application icon or the content view.
-    open func display() { unimplemented() }
+    ///
+    /// There is no Dock. The taskbar shows the icon the executable carries,
+    /// and the platform has no way to change it, so the tile's image is kept
+    /// (`NSApp.applicationIconImage`, `contentView`) and redrawing does nothing.
+    open func display() {}
 }
 
 /// Access to system services: opening files, icons, power and accessibility

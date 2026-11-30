@@ -1,4 +1,5 @@
 import ShimSupport
+import WSUPlatform
 
 /// An interface item that can be validated: it has an action and a tag.
 @preconcurrency @MainActor public protocol NSValidatedUserInterfaceItem: NSObjectProtocol {
@@ -18,6 +19,10 @@ import ShimSupport
 
 /// A menu: an ordered list of items. Used for the menu bar, pop-up menus and
 /// context menus.
+///
+/// The items are kept here. A menu that is shown has a platform menu, which
+/// Menus/PlatformMenus.swift keeps in step with it and through which the
+/// user's choices arrive.
 @preconcurrency @MainActor open class NSMenu: NSObject {
     public nonisolated static let willSendActionNotification = NSNotification.Name("NSMenuWillSendActionNotification")
     public nonisolated static let didSendActionNotification = NSNotification.Name("NSMenuDidSendActionNotification")
@@ -31,9 +36,21 @@ import ShimSupport
 
     public convenience override init() { self.init(title: "") }
 
-    open var title: String
+    open var title: String {
+        didSet {
+            guard title != oldValue else { return }
+            _menuDidChange()
+            // The menu bar shows a top-level menu by its submenu's title.
+            supermenu?._menuDidChange()
+        }
+    }
+
     open weak var delegate: (any NSMenuDelegate)?
-    open var autoenablesItems: Bool = true
+
+    open var autoenablesItems: Bool = true {
+        didSet { if autoenablesItems != oldValue { _menuDidChange() } }
+    }
+
     open var font: NSFont?
     open var minimumWidth: CGFloat = 0
     open var showsStateColumn: Bool = true
@@ -65,6 +82,8 @@ import ShimSupport
         precondition(newItem.menu == nil, "a menu item can belong to only one menu")
         _items.insert(newItem, at: index)
         newItem._menu = self
+        newItem.submenu?.supermenu = self
+        _menuDidChange()
     }
 
     @discardableResult
@@ -85,16 +104,21 @@ import ShimSupport
         guard item._menu === self else { return }
         _items.removeAll { $0 === item }
         item._menu = nil
+        if item.submenu?.supermenu === self { item.submenu?.supermenu = nil }
+        _menuDidChange()
     }
 
     open func removeItem(at index: Int) {
-        let item = _items.remove(at: index)
-        item._menu = nil
+        removeItem(_items[index])
     }
 
     open func removeAllItems() {
-        for item in _items { item._menu = nil }
+        for item in _items {
+            item._menu = nil
+            if item.submenu?.supermenu === self { item.submenu?.supermenu = nil }
+        }
         _items.removeAll()
+        _menuDidChange()
     }
 
     open func item(at index: Int) -> NSMenuItem? {
@@ -111,24 +135,89 @@ import ShimSupport
         item.submenu = menu
     }
 
+    // MARK: The platform menu
+    //
+    // See Menus/PlatformMenus.swift.
+
+    /// The platform menu that shows this one, made the first time the menu
+    /// is shown.
+    var _platformMenu: (any PlatformMenu)?
+    var _needsPlatformSync = false
+    var _platformSyncScheduled = false
+    /// Between the platform's `willOpen` and `closed`.
+    var _isOpen = false
+    /// Counts changes to the items, so that a change made while the menu
+    /// opens can be noticed.
+    var _changeCount = 0
+    /// The view a context menu was shown for, whose responder chain its
+    /// items' actions travel.
+    weak var _contextView: NSView?
+
     // MARK: Showing a menu
 
     /// Shows the menu as a pop-up at `location` in `view`'s coordinates, or
     /// in screen coordinates when `view` is nil, and tracks it until the user
     /// chooses an item or dismisses it. Returns whether an item was chosen.
+    ///
+    /// The platform opens a menu at a point and cannot place a given item
+    /// there, so `item` is not used.
     @discardableResult
-    open func popUp(positioning item: NSMenuItem?, at location: NSPoint, in view: NSView?) -> Bool { unimplemented() }
+    open func popUp(positioning item: NSMenuItem?, at location: NSPoint, in view: NSView?) -> Bool {
+        guard let (element, point) = _placement(of: location, in: view) else { return false }
+        return _popUpModal(at: point, in: element, contextView: view)
+    }
 
-    /// Shows `menu` as a context menu for an event in `view`.
-    open class func popUpContextMenu(_ menu: NSMenu, with event: NSEvent, for view: NSView) { unimplemented() }
+    /// Shows `menu` as a context menu for an event in `view`, and tracks it
+    /// until the user chooses an item or dismisses it.
+    open class func popUpContextMenu(_ menu: NSMenu, with event: NSEvent, for view: NSView) {
+        let location = view.convert(event.locationInWindow, from: nil)
+        guard let (element, point) = menu._placement(of: location, in: view) else { return }
+        _ = menu._popUpModal(at: point, in: element, contextView: view)
+    }
 
     /// Enables or disables each item by asking its target, when
-    /// `autoenablesItems` is true.
-    open func update() { unimplemented() }
+    /// `autoenablesItems` is true. See `_validate(_:)` for how.
+    open func update() {
+        guard autoenablesItems else { return }
+        for item in _items where !item.isSeparatorItem {
+            let enabled = _validate(item)
+            if item.isEnabled != enabled { item.isEnabled = enabled }
+        }
+    }
 
-    open func performActionForItem(at index: Int) { unimplemented() }
-    open func cancelTracking() { unimplemented() }
-    open func performKeyEquivalent(with event: NSEvent) -> Bool { unimplemented() }
+    /// Sends the item's action to its target, or along the responder chain
+    /// when it has none, posting the will-send and did-send notifications
+    /// around it.
+    open func performActionForItem(at index: Int) {
+        let item = _items[index]
+        guard let action = item.action else { return }
+        let userInfo: [AnyHashable: Any] = ["MenuItem": item]
+        NotificationCenter.default.post(name: NSMenu.willSendActionNotification, object: self, userInfo: userInfo)
+        NSApplication.shared.sendAction(action, to: _target(for: item) ?? item.target, from: item)
+        NotificationCenter.default.post(name: NSMenu.didSendActionNotification, object: self, userInfo: userInfo)
+    }
+
+    /// Closes the menu if it is open. With nothing open there is nothing to
+    /// cancel. The platform cannot close a menu it shows, so cancelling an
+    /// open one stops.
+    open func cancelTracking() {
+        guard _isOpen else { return }
+        unimplemented("closing an open menu from code: the platform has no call for it")
+    }
+
+    /// Performs the action of the enabled item, in this menu or a submenu,
+    /// whose key equivalent the event is. See Menus/KeyEquivalents.swift.
+    open func performKeyEquivalent(with event: NSEvent) -> Bool {
+        _performKeyEquivalent(with: event)
+    }
+
+    /// Something about the items changed: the platform menu, if there is
+    /// one, is brought up to date on the next turn of the loop.
+    func _menuDidChange() {
+        _changeCount += 1
+        _needsPlatformSync = true
+        _schedulePlatformSync()
+    }
 }
 
 /// Is told when a menu opens and closes, and can fill it in on demand.
@@ -154,6 +243,8 @@ extension NSMenuDelegate {
         title = string
         action = selector
         keyEquivalent = charCode
+        NSMenuItem._lastPlatformTag += 1
+        _platformTag = NSMenuItem._lastPlatformTag
         super.init()
     }
 
@@ -171,6 +262,11 @@ extension NSMenuDelegate {
 
     open var isSeparatorItem: Bool { _isSeparator }
 
+    /// The item's tag in the platform's menus. Unique in the process, so
+    /// that an item can be found by it in any menu or submenu.
+    let _platformTag: UInt64
+    private static var _lastPlatformTag: UInt64 = 0
+
     weak var _menu: NSMenu?
 
     /// The menu that holds the item.
@@ -179,23 +275,28 @@ extension NSMenuDelegate {
         set { _menu = newValue }
     }
 
-    open var title: String
-    open var attributedTitle: NSAttributedString?
+    /// Tells the menu that holds the item that the item changed.
+    private func _changed() { _menu?._menuDidChange() }
+
+    open var title: String { didSet { if title != oldValue { _changed() } } }
+    open var attributedTitle: NSAttributedString? { didSet { _changed() } }
     open weak var target: AnyObject?
-    open var action: Selector?
+    open var action: Selector? { didSet { if action != oldValue { _changed() } } }
     open var tag: Int = 0
-    open var keyEquivalent: String
-    open var keyEquivalentModifierMask: NSEvent.ModifierFlags = [.command]
-    open var isEnabled: Bool = true
-    open var isHidden: Bool = false
-    open var isAlternate: Bool = false
-    open var state: NSControl.StateValue = .off
-    open var image: NSImage?
+    open var keyEquivalent: String { didSet { if keyEquivalent != oldValue { _changed() } } }
+    open var keyEquivalentModifierMask: NSEvent.ModifierFlags = [.command] {
+        didSet { if keyEquivalentModifierMask != oldValue { _changed() } }
+    }
+    open var isEnabled: Bool = true { didSet { if isEnabled != oldValue { _changed() } } }
+    open var isHidden: Bool = false { didSet { if isHidden != oldValue { _changed() } } }
+    open var isAlternate: Bool = false { didSet { if isAlternate != oldValue { _changed() } } }
+    open var state: NSControl.StateValue = .off { didSet { if state != oldValue { _changed() } } }
+    open var image: NSImage? { didSet { if image !== oldValue { _changed() } } }
     open var onStateImage: NSImage?
     open var offStateImage: NSImage?
     open var mixedStateImage: NSImage?
     open var indentationLevel: Int = 0
-    open var toolTip: String?
+    open var toolTip: String? { didSet { if toolTip != oldValue { _changed() } } }
     open var representedObject: Any?
     open var view: NSView?
     open var identifier: NSUserInterfaceItemIdentifier?
@@ -203,8 +304,9 @@ extension NSMenuDelegate {
     open var submenu: NSMenu? {
         didSet {
             guard submenu !== oldValue else { return }
-            oldValue?.supermenu = nil
+            if oldValue?.supermenu === _menu { oldValue?.supermenu = nil }
             submenu?.supermenu = _menu
+            _changed()
         }
     }
 

@@ -418,15 +418,15 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
 
     // MARK: Deriving colours
 
-    /// The system colour's values for the current appearance. The accent
-    /// colour is the platform's. The rest of the catalogue has no table yet.
+    /// The system colour's values for the appearance in effect where it is
+    /// used: the current drawing appearance (a view's, while it draws). See
+    /// `_NSSystemColors` for the table.
     private func _resolved() -> NSColor {
-        if case .catalog("controlAccentColor") = _storage {
-            let accent = _onMain { Platform.current.appearance.accent }
-            return NSColor(srgbRed: CGFloat(accent.red), green: CGFloat(accent.green), blue: CGFloat(accent.blue),
-                           alpha: CGFloat(accent.alpha))
+        switch _storage {
+        case .catalog(let name): return _NSSystemColors.resolve(name, in: NSAppearance.currentDrawing())
+        case .named: unimplemented("a colour from an asset catalogue")
+        default: return self
         }
-        unimplemented("resolving a system colour against the appearance")
     }
 
     // Colour space conversion.
@@ -661,5 +661,89 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
             hasher.combine(0)
         }
         return hasher.finalize()
+    }
+}
+
+// MARK: System colours
+
+/// The values of the system colours, light and dark.
+///
+/// The `system…` colours are the macOS values of the colour table in Apple's
+/// Human Interface Guidelines. Apple publishes no values for the semantic
+/// colours (labels, backgrounds, selection, separators); those here are the
+/// ones macOS shows, to the nearest unit, and are this layer's choice. The
+/// high-contrast appearances use the values of the light or dark one they
+/// belong to. The accent colour is the platform's, and the colours macOS
+/// derives from it (keyboard focus, selected content) are derived from the
+/// platform's in the same way.
+enum _NSSystemColors {
+    /// Red, green and blue from 0 to 255, and alpha from 0 to 1.
+    typealias Value = (red: Double, green: Double, blue: Double, alpha: Double)
+
+    private static func gray(_ level: Double, _ alpha: Double = 1) -> Value { (level, level, level, alpha) }
+    private static func rgb(_ red: Double, _ green: Double, _ blue: Double, _ alpha: Double = 1) -> Value {
+        (red, green, blue, alpha)
+    }
+
+    /// Light value, dark value, by catalogue name.
+    static let table: [String: (light: Value, dark: Value)] = [
+        "labelColor": (gray(0, 0.85), gray(255, 0.85)),
+        "secondaryLabelColor": (gray(0, 0.5), gray(255, 0.55)),
+        "tertiaryLabelColor": (gray(0, 0.26), gray(255, 0.25)),
+        "quaternaryLabelColor": (gray(0, 0.1), gray(255, 0.1)),
+        "textColor": (gray(0), gray(255)),
+        "placeholderTextColor": (gray(0, 0.25), gray(255, 0.25)),
+        "selectedTextColor": (gray(0), gray(255)),
+        "textBackgroundColor": (gray(255), gray(30)),
+        "selectedTextBackgroundColor": (rgb(179, 215, 255), rgb(63, 99, 139)),
+        "linkColor": (rgb(0, 104, 218), rgb(65, 156, 255)),
+        "separatorColor": (gray(0, 0.1), gray(255, 0.1)),
+        "gridColor": (gray(230), gray(26)),
+        "unemphasizedSelectedContentBackgroundColor": (gray(220), gray(70)),
+        "windowBackgroundColor": (gray(236), gray(50)),
+        "underPageBackgroundColor": (gray(150), gray(40)),
+        "controlBackgroundColor": (gray(255), gray(30)),
+        "controlColor": (gray(255), gray(255, 0.25)),
+        "controlTextColor": (gray(0, 0.85), gray(255, 0.85)),
+        "disabledControlTextColor": (gray(0, 0.25), gray(255, 0.25)),
+        "selectedControlColor": (rgb(179, 215, 255), rgb(63, 99, 139)),
+        "selectedControlTextColor": (gray(0, 0.85), gray(255, 0.85)),
+        "windowFrameTextColor": (gray(0, 0.85), gray(255, 0.85)),
+        "headerTextColor": (gray(0, 0.85), gray(255)),
+        "shadowColor": (gray(0), gray(0)),
+        "highlightColor": (gray(255), gray(180)),
+        "systemRedColor": (rgb(255, 59, 48), rgb(255, 69, 58)),
+        "systemOrangeColor": (rgb(255, 149, 0), rgb(255, 159, 10)),
+        "systemYellowColor": (rgb(255, 204, 0), rgb(255, 214, 10)),
+        "systemGreenColor": (rgb(40, 205, 65), rgb(50, 215, 75)),
+        "systemMintColor": (rgb(0, 199, 190), rgb(102, 212, 207)),
+        "systemTealColor": (rgb(89, 173, 196), rgb(106, 196, 220)),
+        "systemCyanColor": (rgb(85, 190, 240), rgb(90, 205, 250)),
+        "systemBlueColor": (rgb(0, 122, 255), rgb(10, 132, 255)),
+        "systemIndigoColor": (rgb(88, 86, 214), rgb(94, 92, 230)),
+        "systemPurpleColor": (rgb(175, 82, 222), rgb(191, 90, 242)),
+        "systemPinkColor": (rgb(255, 45, 85), rgb(255, 55, 95)),
+        "systemBrownColor": (rgb(162, 132, 94), rgb(172, 142, 104)),
+        "systemGrayColor": (rgb(142, 142, 147), rgb(152, 152, 157)),
+    ]
+
+    /// The colours that follow the accent colour, as the accent with this alpha.
+    static let accentDerived: [String: Double] = [
+        "controlAccentColor": 1,
+        "selectedContentBackgroundColor": 1,
+        "keyboardFocusIndicatorColor": 0.5,
+    ]
+
+    /// A system colour's value in an appearance, as an sRGB colour.
+    static func resolve(_ name: String, in appearance: NSAppearance) -> NSColor {
+        if let alpha = accentDerived[name] {
+            let accent = _onMain { Platform.current.appearance.accent }
+            return NSColor(srgbRed: CGFloat(accent.red), green: CGFloat(accent.green), blue: CGFloat(accent.blue),
+                           alpha: CGFloat(Double(accent.alpha) * alpha))
+        }
+        guard let values = table[name] else { unimplemented("the system colour \(name)") }
+        let value = appearance._isDark ? values.dark : values.light
+        return NSColor(srgbRed: CGFloat(value.red / 255), green: CGFloat(value.green / 255), blue: CGFloat(value.blue / 255),
+                       alpha: CGFloat(value.alpha))
     }
 }
