@@ -344,7 +344,7 @@ final class EmitterTests: XCTestCase {
             """
         let library = try ShaderTranslator.translate(source)
         let vertex = try XCTUnwrap(library.entryPoint(named: "v"))
-        let members = vertex.hlsl.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.contains(" : ") && $0.hasSuffix(";") }
+        let members = vertex.hlsl.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.contains(" : ") && $0.hasSuffix(";") && !$0.contains("register(") }
         XCTAssertEqual(members, ["float2 uv : TEXCOORD0;", "float3 normal : TEXCOORD1;", "float4 position : SV_Position;"])
         XCTAssertEqual(library.entryPoint(named: "f")?.inputs, [StageField(name: "uv", type: "float2", semantic: "TEXCOORD0")])
     }
