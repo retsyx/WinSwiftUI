@@ -31,9 +31,10 @@ What differs from macOS:
     0: it matters when opening a FIFO, and the Windows file system has none.
   * A new file takes its access list from its directory. The mode argument
     only decides the read-only attribute, as in Windows Python's own os.open.
-  * os.getppid() on Windows names the process that started this one even after
-    it has gone and its number has been given to another. A PROC filter on a
-    parent that is already gone can therefore wait on a stranger.
+  * agent_server waits for the exit of os.getppid(). On Windows that number
+    outlives its process and can be given to another, and when Python is
+    started through a venv it is CPython's redirector, not the agent. The PROC
+    filter accounts for both: see _process.
   * Only the two kqueue filters above exist. Anything else raises
     NotImplementedError naming what was asked for.
 
@@ -47,6 +48,7 @@ import errno
 import msvcrt
 import os
 import struct
+import sys
 import time
 
 O_DIRECTORY = 0x01000000
@@ -68,7 +70,7 @@ _DELETE_ON_CLOSE, _OPEN_REPARSE_POINT = 0x1000, 0x200000
 _ATTRIBUTE_READONLY, _ATTRIBUTE_NORMAL, _ATTRIBUTE_REPARSE_POINT = 0x1, 0x80, 0x400
 _NAME_SURROGATE = 0x20000000            # a reparse point that stands for another name: a link or a junction
 _NOTIFY_NAMES = 0x3                     # FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME
-_SYNCHRONIZE = 0x00100000
+_SYNCHRONIZE, _QUERY_LIMITED = 0x00100000, 0x1000   # the second is PROCESS_QUERY_LIMITED_INFORMATION
 _WAIT_TIMEOUT, _WAIT_FAILED, _INFINITE = 0x102, 0xFFFFFFFF, 0xFFFFFFFF
 _INVALID_HANDLE = wintypes.HANDLE(-1).value
 
@@ -109,6 +111,10 @@ _kernel32.FindFirstChangeNotificationW.restype = wintypes.HANDLE
 _kernel32.FindNextChangeNotification.argtypes = _kernel32.FindCloseChangeNotification.argtypes = [wintypes.HANDLE]
 _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 _kernel32.OpenProcess.restype = wintypes.HANDLE
+_kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.c_void_p] * 4
+_kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+_ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+_ntdll.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG, ctypes.c_void_p]
 _kernel32.WaitForMultipleObjects.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.BOOL, wintypes.DWORD]
 _kernel32.WaitForMultipleObjects.restype = wintypes.DWORD
 
@@ -188,6 +194,58 @@ def unlink(path, *, dir_fd=None):
                                   _OPEN_REPARSE_POINT | _NON_DIRECTORY_FILE | _DELETE_ON_CLOSE))
 
 
+def _open_process(pid):
+    handle = _kernel32.OpenProcess(_SYNCHRONIZE | _QUERY_LIMITED, False, pid)
+    if not handle:
+        code = ctypes.get_last_error()
+        # 87, an invalid parameter, is how OpenProcess says that no process has this number.
+        raise ProcessLookupError(errno.ESRCH, "No such process") if code == 87 else ctypes.WinError(code)
+    return handle
+
+
+def _created(handle):
+    times = (ctypes.c_uint64 * 4)()
+    if not _kernel32.GetProcessTimes(handle, *(ctypes.byref(times, 8 * index) for index in range(4))):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return times[0]
+
+
+def _process(pid):
+    """A handle to wait on for the exit of process `pid`.
+
+    A venv's python.exe on Windows is CPython's redirector: it starts the real
+    interpreter and waits for it, so it never exits first. When agent_server
+    asks about its parent and the parent is that redirector, the process it
+    means is the one that started the redirector: the agent.
+    """
+    handle = _open_process(pid)
+    if pid != os.getppid():
+        return handle
+    try:
+        # os.getppid() names whoever started this process even after it has gone
+        # and its number has been given to another. A parent is never the younger.
+        if _created(handle) > _created(wintypes.HANDLE(-1)):
+            raise ProcessLookupError(errno.ESRCH, "No such process")
+        image, size = ctypes.create_unicode_buffer(32_768), wintypes.DWORD(32_768)
+        if (sys.executable == sys._base_executable
+                or not _kernel32.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(size))
+                or os.path.normcase(image.value) != os.path.normcase(os.path.abspath(sys.executable))):
+            return handle
+        basic = (ctypes.c_void_p * 6)()   # PROCESS_BASIC_INFORMATION; the last field is the parent's number
+        if _ntdll.NtQueryInformationProcess(handle, 0, basic, ctypes.sizeof(basic), None) < 0:
+            return handle
+        starter = _open_process(basic[5] or 0)
+        if _created(starter) > _created(handle):
+            # The number has been given to a younger process: the starter has gone.
+            _kernel32.CloseHandle(starter)
+            raise ProcessLookupError(errno.ESRCH, "No such process")
+    except BaseException:
+        _kernel32.CloseHandle(handle)
+        raise
+    _kernel32.CloseHandle(handle)
+    return starter
+
+
 class kevent:
     def __init__(self, ident, filter=-1, flags=KQ_EV_ADD, fflags=0, data=0, udata=0):
         self.ident = ident if isinstance(ident, int) else ident.fileno()
@@ -229,11 +287,7 @@ class kqueue:
             if handle in (None, _INVALID_HANDLE):
                 raise ctypes.WinError(ctypes.get_last_error())
         elif event.filter == KQ_FILTER_PROC and event.fflags == KQ_NOTE_EXIT:
-            handle = _kernel32.OpenProcess(_SYNCHRONIZE, False, event.ident)
-            if not handle:
-                code = ctypes.get_last_error()
-                # 87, an invalid parameter, is how OpenProcess says that no process has this number.
-                raise ProcessLookupError(errno.ESRCH, "No such process") if code == 87 else ctypes.WinError(code)
+            handle = _process(event.ident)
             if _kernel32.WaitForMultipleObjects(1, (wintypes.HANDLE * 1)(handle), False, 0) == 0:
                 _kernel32.CloseHandle(handle)
                 raise ProcessLookupError(errno.ESRCH, "No such process")
