@@ -125,20 +125,6 @@ extern "C" WSU_API void wsu_field_scroll_selection_to_visible(WSUElement) { WSU_
 
 // MARK: Menus
 
-extern "C" WSU_API WSUMenu wsu_menu_create(const char *, const WSUMenuCallbacks *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return nullptr;
-}
-extern "C" WSU_API void wsu_menu_set_items(WSUMenu, const WSUMenuItem *, int32_t) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_menu_update_item(WSUMenu, uint64_t, const WSUMenuItem *) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_menu_popup(WSUMenu, WSUElement, WSUPoint) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API bool wsu_menu_popup_modal(WSUMenu, WSUElement, WSUPoint)
-{
-    WSU_NOT_IMPLEMENTED();
-    return false;
-}
-extern "C" WSU_API void wsu_element_set_context_menu(WSUElement, WSUMenu) { WSU_NOT_IMPLEMENTED(); }
 extern "C" WSU_API void wsu_button_set_menu(WSUElement, WSUMenu) { WSU_NOT_IMPLEMENTED(); }
 
 // MARK: Popovers, sheets and alerts

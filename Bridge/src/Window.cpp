@@ -90,7 +90,8 @@ WSUSize content_size(Window *window)
 {
     auto size = window->app_window.ClientSize();
     const double scale = dpi_scale(window->hwnd);
-    return {size.Width / scale, size.Height / scale};
+    // A menu bar sits above the content area, inside the client area.
+    return {size.Width / scale, std::max(0.0, size.Height / scale - window_menu_bar_height(window))};
 }
 
 /// The invisible resize border Windows puts around a framed window, in
@@ -151,8 +152,9 @@ LRESULT CALLBACK window_subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
             auto info = reinterpret_cast<MINMAXINFO *>(lparam);
             info->ptMinTrackSize.x = std::max<LONG>(info->ptMinTrackSize.x,
                                                     static_cast<LONG>(std::ceil(window->min_content.width * scale)) + extra_w);
-            info->ptMinTrackSize.y = std::max<LONG>(info->ptMinTrackSize.y,
-                                                    static_cast<LONG>(std::ceil(window->min_content.height * scale)) + extra_h);
+            const double menu_bar = window_menu_bar_height(window);
+            info->ptMinTrackSize.y = std::max<LONG>(
+                info->ptMinTrackSize.y, static_cast<LONG>(std::ceil((window->min_content.height + menu_bar) * scale)) + extra_h);
             return result;
         }
         break;
@@ -186,6 +188,7 @@ void window_closed(Window *window)
     if (window->closed) return;
     // The press in the window is cancelled and its focus dropped first.
     input_window_lost(window, true);
+    layers_window_lost(window, true);
     window->closed = true;
     // Windows this one owns close with it, first.
     auto owned = window->owned;
@@ -225,6 +228,7 @@ void install_events(Window *window)
     window->app_window.Changed([window](muw::AppWindow const &, muw::AppWindowChangedEventArgs const &args) {
         if (window->closed) return;
         auto &callbacks = window->callbacks;
+        if (args.DidSizeChange()) layers_window_resized(window);
         if (args.DidSizeChange() && callbacks.resized) callbacks.resized(callbacks.context, content_size(window));
         if (args.DidPositionChange() && callbacks.moved)
         {
@@ -239,6 +243,7 @@ void install_events(Window *window)
             {
                 window->minimized = minimized;
                 if (minimized) input_window_lost(window, false);
+                if (minimized) layers_window_lost(window, false);
                 if (callbacks.minimized_changed) callbacks.minimized_changed(callbacks.context, minimized);
             }
         }
@@ -292,6 +297,7 @@ void windows_apply_theme(WSUTheme theme)
         if (window->closed) continue;
         window->theme = theme;
         if (window->root) window->root->host.RequestedTheme(element_theme(theme));
+        menus_theme_changed(window);
         apply_title_bar_theme(window);
     }
 }
@@ -405,7 +411,7 @@ extern "C" WSU_API double wsu_window_title_bar_height(WSUWindow handle)
         POINT content{0, 0};
         ClientToScreen(window->hwnd, &content);
         const RECT insets = invisible_border(window);
-        return std::max(0.0, (content.y - (outer.top + insets.top)) / dpi_scale(window->hwnd));
+        return std::max(0.0, (content.y - (outer.top + insets.top)) / dpi_scale(window->hwnd)) + window_menu_bar_height(window);
     });
 }
 
@@ -430,7 +436,7 @@ extern "C" WSU_API void wsu_window_set_content_size(WSUWindow handle, WSUSize si
     guarded_void(__func__, [&] {
         const double scale = dpi_scale(window->hwnd);
         window->app_window.ResizeClient({static_cast<int32_t>(std::lround(size.width * scale)),
-                                         static_cast<int32_t>(std::lround(size.height * scale))});
+                                         static_cast<int32_t>(std::lround((size.height + window_menu_bar_height(window)) * scale))});
     });
 }
 
@@ -448,7 +454,7 @@ extern "C" WSU_API void wsu_window_set_min_content_size(WSUWindow handle, WSUSiz
             const double scale = dpi_scale(window->hwnd);
             window->app_window.ResizeClient(
                 {static_cast<int32_t>(std::lround(std::max(current.width, size.width) * scale)),
-                 static_cast<int32_t>(std::lround(std::max(current.height, size.height) * scale))});
+                 static_cast<int32_t>(std::lround((std::max(current.height, size.height) + window_menu_bar_height(window)) * scale))});
         }
     });
 }
@@ -480,6 +486,7 @@ extern "C" WSU_API void wsu_window_hide(WSUWindow handle)
     guarded_void(__func__, [&] {
         window->app_window.Hide();
         input_window_lost(window, false);
+        layers_window_lost(window, false);
     });
 }
 
@@ -631,16 +638,6 @@ extern "C" WSU_API void wsu_window_set_opacity(WSUWindow handle, double opacity)
     });
 }
 
-extern "C" WSU_API void wsu_window_set_menu_bar(WSUWindow handle, WSUMenu menu)
-{
-    WSU_UI_THREAD();
-    auto window = checked(handle, __func__);
-    if (!window) return;
-    // Menus are not implemented yet, so there is never a menu bar to remove
-    // and no menu handle can exist to set.
-    if (menu) set_not_implemented("wsu_window_set_menu_bar with a menu");
-}
-
 extern "C" WSU_API void wsu_window_set_drag_region(WSUWindow handle, const WSURect *rects, int32_t count)
 {
     WSU_UI_THREAD();
@@ -653,11 +650,12 @@ extern "C" WSU_API void wsu_window_set_drag_region(WSUWindow handle, const WSURe
     }
     guarded_void(__func__, [&] {
         const double scale = dpi_scale(window->hwnd);
+        const double top = window_menu_bar_height(window);
         std::vector<winrt::Windows::Graphics::RectInt32> pixels;
         for (int32_t i = 0; i < count; ++i)
         {
             auto &r = rects[i];
-            pixels.push_back({static_cast<int32_t>(std::floor(r.x * scale)), static_cast<int32_t>(std::floor(r.y * scale)),
+            pixels.push_back({static_cast<int32_t>(std::floor(r.x * scale)), static_cast<int32_t>(std::floor((r.y + top) * scale)),
                               static_cast<int32_t>(std::ceil(r.width * scale)),
                               static_cast<int32_t>(std::ceil(r.height * scale))});
         }

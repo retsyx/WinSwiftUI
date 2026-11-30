@@ -213,9 +213,16 @@ Element *hit_test_in(Element *element, WSUPoint point, WSUSize root_size)
 Element *hit_test(Window *window, WSUPoint point)
 {
     if (!window || window->closed || !window->root) return nullptr;
+    // Popovers are above a sheet, which is above the root; while a sheet is
+    // shown, points outside it reach nothing.
+    Element *layer = nullptr;
+    WSUPoint origin{};
+    WSUSize layer_size{};
+    if (layer_at(window, point, &layer, &origin, &layer_size))
+        return layer ? hit_test_in(layer, {point.x - origin.x, point.y - origin.y}, layer_size) : nullptr;
     auto client = window->app_window.ClientSize();
     const double scale = window_scale(window);
-    return hit_test_in(window->root, point, {client.Width / scale, client.Height / scale});
+    return hit_test_in(window->root, point, {client.Width / scale, client.Height / scale - window_menu_bar_height(window)});
 }
 WSUPointerEvent make_event(Element const *element, PointerInput const &input)
 {
@@ -347,6 +354,12 @@ bool pointer_down(Window *window, PointerInput input)
         g_press.pointer = input.pointer;
         window->root->host.CapturePointer(input.pointer);
     }
+    // A press outside every popover dismisses them, and goes nowhere.
+    if (popovers_dismiss_for_press(window, input.point))
+    {
+        g_press.swallowed = true;
+        return true;
+    }
     return dispatching([&] {
         Element *target = g_press.capturer ? g_press.capturer : hit_test(window, input.point);
         Element *handler = deliver(Phase::Down, target, input);
@@ -394,6 +407,7 @@ bool pointer_up(Window *window, PointerInput input)
         return true;
     }
     input.click_count = g_clicks.button == input.button ? std::max(1, g_clicks.count) : 1;
+    const bool press_handled = g_press.window == window && g_press.handler != nullptr;
     const bool handled = dispatching([&] {
         Element *target = g_press.capturer && g_press.window == window ? g_press.capturer : hit_test(window, input.point);
         const bool result = deliver(Phase::Up, target, input) != nullptr;
@@ -406,6 +420,9 @@ bool pointer_up(Window *window, PointerInput input)
         return result;
     });
     if (g_press.window != window || g_press.buttons == 0) end_press(window);
+    // A secondary click no callback handled shows the nearest context menu.
+    if (input.button == WSUPointerButtonSecondary && !handled && !press_handled)
+        context_menu_after_release(window, hit_test(window, input.point), input.point);
     return handled;
 }
 
@@ -546,7 +563,10 @@ void fill_key_event(WSUKeyEvent &event, uint32_t virtual_key, uint32_t scan_code
 /// focused.
 Element *key_target(Window *window)
 {
-    if (window->focused && element_can_take_focus(window->focused)) return window->focused;
+    Element *focused = window->focused && element_can_take_focus(window->focused) ? window->focused : nullptr;
+    // A sheet takes the keys unless focus is in it or in a popover.
+    if (Element *layer = layer_key_target(window, focused)) return layer;
+    if (focused) return focused;
     return window->root;
 }
 
@@ -581,17 +601,21 @@ void on_key(Window *window, muxi::KeyRoutedEventArgs const &args, bool down)
             return;
         }
     }
+    // An unhandled Escape dismisses the front popover.
+    if (down && key == VK_ESCAPE && popover_dismiss_front(window)) args.Handled(true);
 }
 
 void on_preview_key(Window *window, muxi::KeyRoutedEventArgs const &args, bool down)
 {
-    if (!window->key_preview) return;
+    if (!window->key_preview && !(down && window_has_menu_shortcuts(window))) return;
     auto status = args.KeyStatus();
     WSUKeyEvent event{};
     std::string characters, unmodified;
     fill_key_event(event, static_cast<uint32_t>(args.Key()), status.ScanCode, down && status.WasKeyDown, characters,
                    unmodified);
     if (window_preview_key(window, &event, down)) args.Handled(true);
+    // Then the menu bar's shortcuts, before the focused control's own handling.
+    else if (down && menu_bar_perform_shortcut(window, &event)) args.Handled(true);
 }
 
 // MARK: Focus
@@ -689,6 +713,7 @@ void on_manipulation(Window *window, muxi::ManipulationDeltaRoutedEventArgs cons
 
 bool element_takes_pointer_input(Element const *element) noexcept
 {
+    if (element->context_menu) return true;
     if (!element->has_input) return false;
     // As in the headless platform: an element whose callbacks are all NULL
     // is transparent too.
