@@ -64,11 +64,26 @@ public struct TranslatedEntryPoint: Sendable {
     public var inputs: [StageField]
     public var outputs: [StageField]
     /// Set when the vertex function writes `[[point_size]]`. Direct3D 11 has
-    /// no point size: the member is left out of the HLSL output, and the Metal
-    /// layer must expand points to quads itself. The value is the member name.
+    /// no point size: the value travels as `PSIZE`, after the position where
+    /// no fragment input reaches it, and the Metal layer expands points to
+    /// squares with `pointExpansion`. The value is the member name.
     public var pointSizeMember: String?
 
+    /// With `pointSizeMember`, a geometry shader (profile `gs_5_0`, entry
+    /// point `ShaderTranslator.pointExpansionEntryPoint`) that turns each
+    /// point into a square of its size in pixels. Its constant buffer `b0`
+    /// holds the size of one pixel in normalized device coordinates, as a
+    /// `float2`: (2 / viewport width, 2 / viewport height).
+    public var pointExpansion: String?
+
     public var needsPointExpansion: Bool { pointSizeMember != nil }
+
+    /// Set when the function reads `[[vertex_id]]`. Metal counts vertex ids
+    /// from the draw's first vertex and Direct3D from 0, so the Metal layer
+    /// binds a raw buffer holding the first vertex, as a `uint`, at shader
+    /// resource register `ShaderTranslator.drawParametersRegister` for draws
+    /// that do not start at 0. Unbound, it reads as 0.
+    public var usesDrawParameters: Bool = false
 
     /// The `fxc`/`D3DCompile` target profile.
     public var profile: String { stage == .vertex ? "vs_5_0" : "ps_5_0" }
@@ -95,6 +110,14 @@ public enum ShaderTranslator {
 
     /// Direct3D 11 has 14 constant-buffer slots per stage.
     public static let constantBufferSlotCount = 14
+
+    /// The shader resource register of the draw parameters a vertex function
+    /// that reads `[[vertex_id]]` takes: the last of Direct3D 11's 128, above
+    /// every texture and buffer index.
+    public static let drawParametersRegister = 127
+
+    /// The entry point of `TranslatedEntryPoint.pointExpansion`.
+    public static let pointExpansionEntryPoint = "mtl_expand_points"
 
     /// Translates every vertex and fragment function in `source`.
     /// Throws `TranslationError` on anything outside the supported subset.

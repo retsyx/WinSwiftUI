@@ -605,7 +605,8 @@ final class HLSLEmitter {
         return TranslatedEntryPoint(name: entry.name, stage: stage, hlslEntryPoint: plumbing.entryName,
                                     hlsl: text.joined(separator: "\n") + "\n", bindings: plumbing.bindings,
                                     inputs: plumbing.inputs, outputs: plumbing.outputs,
-                                    pointSizeMember: plumbing.pointSizeMember)
+                                    pointSizeMember: plumbing.pointSizeMember, pointExpansion: plumbing.pointExpansion,
+                                    usesDrawParameters: plumbing.usesDrawParameters)
     }
 
     // MARK: Stage plumbing
@@ -619,6 +620,8 @@ final class HLSLEmitter {
         var inputs: [StageField] = []
         var outputs: [StageField] = []
         var pointSizeMember: String?
+        var pointExpansion: String?
+        var usesDrawParameters = false
         var entryName = ""
 
         private let emitter: HLSLEmitter
@@ -708,7 +711,19 @@ final class HLSLEmitter {
                 let semantic = attribute.name == "vertex_id" ? "SV_VertexID" : "SV_InstanceID"
                 let wrapperName = "mtl_\(attribute.name)"
                 wrapperParameters.append("uint \(wrapperName) : \(semantic)")
-                callArguments.append(parameter.type == .uint ? wrapperName : "int(\(wrapperName))")
+                var value = wrapperName
+                if attribute.name == "vertex_id" {
+                    // Metal counts vertex ids from the draw's first vertex;
+                    // Direct3D's SV_VertexID counts from 0. The Metal layer
+                    // binds the first vertex here when it is not 0. An
+                    // unbound resource reads as 0.
+                    usesDrawParameters = true
+                    lines.append("// The draw's first vertex, which Metal's vertex ids count from.")
+                    lines.append("ByteAddressBuffer mtl_draw_parameters : register(t\(ShaderTranslator.drawParametersRegister));")
+                    lines.append("")
+                    value = "(\(wrapperName) + mtl_draw_parameters.Load(0))"
+                }
+                callArguments.append(parameter.type == .uint ? value : "int(\(value))")
                 inputs.append(StageField(name: parameter.name, type: parameter.type.description, semantic: semantic))
             case "front_facing":
                 guard stage == .fragment, parameter.type == .bool, parameter.passing == .value else {
@@ -720,6 +735,50 @@ final class HLSLEmitter {
             default:
                 throw error("unsupported attribute '\(attribute.name)' on parameter '\(parameter.name)'", at: attribute.location)
             }
+        }
+
+        /// A geometry shader that turns each point into a square of its
+        /// `[[point_size]]` in pixels, centred on the point, carrying every
+        /// varying. `vertexOutput` is the vertex function's output struct,
+        /// `varyings` the same without the point size.
+        static func pointExpansionShader(vertexOutput: [String], varyings: [String], position: String) -> String {
+            func memberName(_ declaration: String) -> String {
+                let beforeSemantic = declaration.split(separator: ":")[0]
+                return String(beforeSemantic.split(separator: " ").last!)
+            }
+            var text = [
+                "// Expands points to squares of their [[point_size]] in pixels, for the Metal layer.",
+                "struct mtl_point_in {",
+            ]
+            text += vertexOutput.map { "    " + $0 }
+            text += ["};", "", "struct mtl_point_out {"]
+            text += varyings.map { "    " + $0 }
+            text += [
+                "};",
+                "",
+                "cbuffer mtl_point_viewport : register(b0) {",
+                "    // One pixel of the viewport in normalized device coordinates.",
+                "    float2 mtl_pixel_extent : packoffset(c0);",
+                "};",
+                "",
+                "[maxvertexcount(4)]",
+                "void \(ShaderTranslator.pointExpansionEntryPoint)(point mtl_point_in mtl_in[1], inout TriangleStream<mtl_point_out> mtl_stream) {",
+                "    mtl_point_out mtl_vertex;",
+            ]
+            for declaration in varyings {
+                let name = memberName(declaration)
+                text.append("    mtl_vertex.\(name) = mtl_in[0].\(name);")
+            }
+            text += [
+                "    float4 mtl_center = mtl_in[0].\(position);",
+                "    float2 mtl_half = 0.5 * mtl_in[0].mtl_point_size * mtl_pixel_extent * mtl_center.w;",
+            ]
+            for (x, y) in [("-", ""), ("", ""), ("-", "-"), ("", "-")] {
+                text.append("    mtl_vertex.\(position) = mtl_center + float4(\(x)mtl_half.x, \(y)mtl_half.y, 0.0, 0.0);")
+                text.append("    mtl_stream.Append(mtl_vertex);")
+            }
+            text.append("}")
+            return text.joined(separator: "\n") + "\n"
         }
 
         private func requireVarying(_ field: StructField) throws {
@@ -903,6 +962,7 @@ final class HLSLEmitter {
                 let stageStruct = "mtl_\(entry.name)_out"
                 var members: [String] = []
                 var position: String?
+                var positionField = ""
                 var copies: [String] = []
                 var texcoord = 0
                 for field in info.fields {
@@ -915,10 +975,17 @@ final class HLSLEmitter {
                             throw error("a vertex output needs exactly one float4 [[position]] member", at: field.location)
                         }
                         position = "float4 \(fieldName) : SV_Position;"
+                        positionField = fieldName
                         outputs.append(StageField(name: field.name, type: "float4", semantic: "SV_Position"))
                     } else if field.attribute("point_size") != nil {
-                        // Direct3D 11 has no point size. The caller expands points to quads.
+                        // Direct3D 11 has no point size. It travels after the
+                        // position, where no fragment input reaches it, to the
+                        // geometry shader that expands points to squares.
+                        guard field.type == .float, pointSizeMember == nil else {
+                            throw error("a vertex output may have one float [[point_size]] member", at: field.location)
+                        }
                         pointSizeMember = field.name
+                        copies.append("mtl_out.mtl_point_size = mtl_result.\(fieldName);")
                         continue
                     } else {
                         try requireVarying(field)
@@ -933,10 +1000,15 @@ final class HLSLEmitter {
                     throw error("vertex function '\(entry.name)' returns '\(structName)', which has no [[position]] member", at: entry.location)
                 }
                 members.append(position)
+                let varyings = members
+                if pointSizeMember != nil { members.append("float mtl_point_size : PSIZE;") }
                 lines.append("struct \(stageStruct) {")
                 lines.append(contentsOf: members.map { "    " + $0 })
                 lines.append("};")
                 lines.append("")
+                if pointSizeMember != nil {
+                    pointExpansion = Self.pointExpansionShader(vertexOutput: members, varyings: varyings, position: positionField)
+                }
                 signature = "\(stageStruct) \(entryName)(\(parameters))"
                 body.append("\(emitter.global(structName)) mtl_result = \(call);")
                 body.append("\(stageStruct) mtl_out;")

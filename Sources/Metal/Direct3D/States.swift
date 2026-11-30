@@ -156,18 +156,18 @@ final class StateCache: @unchecked Sendable {
             case .front: description.CullMode = D3D11_CULL_FRONT
             case .back: description.CullMode = D3D11_CULL_BACK
             }
-            description.FrontCounterClockwise = key.frontFacing == .counterClockwise ? 1 : 0
+            description.FrontCounterClockwise = windowsBool(key.frontFacing == .counterClockwise)
             // Direct3D's constant bias is an integer number of the smallest
             // depth steps, the unit Metal's is in.
             description.DepthBias = INT(key.depthBias.rounded())
             description.DepthBiasClamp = key.clamp
             description.SlopeScaledDepthBias = key.slopeScale
-            description.DepthClipEnable = key.depthClipMode == .clip ? 1 : 0
+            description.DepthClipEnable = windowsBool(key.depthClipMode == .clip)
             // Metal always clips to its scissor rectangle, which defaults to
             // the whole render target.
-            description.ScissorEnable = 1
-            description.MultisampleEnable = key.multisample ? 1 : 0
-            description.AntialiasedLineEnable = 0
+            description.ScissorEnable = true
+            description.MultisampleEnable = windowsBool(key.multisample)
+            description.AntialiasedLineEnable = false
             return comMake("ID3D11Device::CreateRasterizerState") { device.call.CreateRasterizerState(device.pointer, &description, $0) }
         }
     }
@@ -176,10 +176,10 @@ final class StateCache: @unchecked Sendable {
         cached(\.depthStencils, key) {
             var description = D3D11_DEPTH_STENCIL_DESC()
             let depthTested = key.depthCompare != .always || key.depthWrite
-            description.DepthEnable = depthTested ? 1 : 0
+            description.DepthEnable = windowsBool(depthTested)
             description.DepthWriteMask = key.depthWrite ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO
             description.DepthFunc = key.depthCompare.d3d
-            description.StencilEnable = key.stencilEnabled ? 1 : 0
+            description.StencilEnable = windowsBool(key.stencilEnabled)
             description.StencilReadMask = key.readMask
             description.StencilWriteMask = key.writeMask
             func face(_ face: StencilFaceKey) -> D3D11_DEPTH_STENCILOP_DESC {
@@ -230,14 +230,14 @@ final class StateCache: @unchecked Sendable {
     func blend(_ key: BlendKey) -> ComPtr<ID3D11BlendState> {
         cached(\.blends, key) {
             var description = D3D11_BLEND_DESC()
-            description.AlphaToCoverageEnable = key.alphaToCoverage ? 1 : 0
-            description.IndependentBlendEnable = 1
+            description.AlphaToCoverageEnable = windowsBool(key.alphaToCoverage)
+            description.IndependentBlendEnable = true
             withUnsafeMutableBytes(of: &description.RenderTarget) { raw in
                 let targets = raw.bindMemory(to: D3D11_RENDER_TARGET_BLEND_DESC.self)
                 for index in 0..<targets.count {
                     let attachment = index < key.attachments.count ? key.attachments[index] : BlendAttachmentKey()
                     var target = D3D11_RENDER_TARGET_BLEND_DESC()
-                    target.BlendEnable = attachment.enabled ? 1 : 0
+                    target.BlendEnable = windowsBool(attachment.enabled)
                     // Direct3D validates the factors even when blending is off.
                     target.SrcBlend = attachment.enabled ? attachment.sourceRGB.d3dColor : D3D11_BLEND_ONE
                     target.DestBlend = attachment.enabled ? attachment.destinationRGB.d3dColor : D3D11_BLEND_ZERO

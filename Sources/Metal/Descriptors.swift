@@ -224,9 +224,10 @@ open class MTLRenderPassDescriptor: NSObject, NSCopying {
         super.init()
     }
 
-    private var colors = MTLRenderPassColorAttachmentDescriptorArray()
-    private var depth: MTLRenderPassDepthAttachmentDescriptor?
-    private var stencil: MTLRenderPassStencilAttachmentDescriptor?
+    // Internal so that the device reads what was set without creating defaults.
+    var colors = MTLRenderPassColorAttachmentDescriptorArray()
+    var depth: MTLRenderPassDepthAttachmentDescriptor?
+    var stencil: MTLRenderPassStencilAttachmentDescriptor?
 
     open var colorAttachments: MTLRenderPassColorAttachmentDescriptorArray { colors }
 

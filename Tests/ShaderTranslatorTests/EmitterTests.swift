@@ -297,17 +297,42 @@ final class EmitterTests: XCTestCase {
         XCTAssertFalse(maskVertex.needsPointExpansion)
     }
 
-    func testPointSizeIsDroppedAndReported() throws {
+    func testPointSizeTravelsAfterThePositionAndIsReported() throws {
         let library = try ShaderTranslator.translate(Fixtures.text("shaderSource.metal"))
         let pointVertex = try XCTUnwrap(library.entryPoint(named: "cad_point_vertex"))
         XCTAssertTrue(pointVertex.needsPointExpansion)
         XCTAssertEqual(pointVertex.pointSizeMember, "size")
-        // The function still assigns it; the stage output no longer carries it.
         XCTAssertTrue(pointVertex.hlsl.contains("out_.size = 1.0;"))
-        XCTAssertFalse(pointVertex.hlsl.contains("mtl_out.size"))
-        XCTAssertFalse(pointVertex.hlsl.contains("PSIZE"))
-        // With the point size gone, the point pipeline's varyings line up with cad_mask_fragment's.
+        // The stage output carries it as PSIZE after the position, where no fragment input reaches it.
+        XCTAssertTrue(pointVertex.hlsl.contains("""
+            struct mtl_cad_point_vertex_out {
+                float sectionDistance : TEXCOORD0;
+                float4 position : SV_Position;
+                float mtl_point_size : PSIZE;
+            };
+            """))
+        XCTAssertTrue(pointVertex.hlsl.contains("mtl_out.mtl_point_size = mtl_result.size;"))
+        // The varyings still line up with cad_mask_fragment's.
         XCTAssertEqual(pointVertex.outputs, library.entryPoint(named: "cad_mask_fragment")?.inputs)
+        // A geometry shader expands the points.
+        let expansion = try XCTUnwrap(pointVertex.pointExpansion)
+        XCTAssertTrue(expansion.contains("void mtl_expand_points(point mtl_point_in mtl_in[1], inout TriangleStream<mtl_point_out> mtl_stream) {"))
+        XCTAssertTrue(expansion.contains("mtl_vertex.sectionDistance = mtl_in[0].sectionDistance;"))
+        XCTAssertFalse(expansion.contains("mtl_vertex.mtl_point_size"))
+        let result = try FXC.compile(hlsl: expansion, entryPoint: ShaderTranslator.pointExpansionEntryPoint, profile: "gs_5_0",
+                                     label: "cad_point_vertex-expansion")
+        XCTAssertEqual(result.exitCode, 0, result.output)
+        XCTAssertEqual(result.warnings, [])
+        XCTAssertNil(library.entryPoint(named: "cad_mask_vertex")?.pointExpansion)
+    }
+
+    func testVertexIDCountsFromTheDrawsFirstVertex() throws {
+        let library = try ShaderTranslator.translate(Fixtures.text("shaderSource.metal"))
+        let maskVertex = try XCTUnwrap(library.entryPoint(named: "cad_mask_vertex"))
+        XCTAssertTrue(maskVertex.usesDrawParameters)
+        XCTAssertTrue(maskVertex.hlsl.contains("ByteAddressBuffer mtl_draw_parameters : register(t127);"))
+        XCTAssertTrue(maskVertex.hlsl.contains("(mtl_vertex_id + mtl_draw_parameters.Load(0))"))
+        XCTAssertFalse(try XCTUnwrap(library.entryPoint(named: "cad_contour")).usesDrawParameters)
     }
 
     func testPositionGoesLastSoThatAFragmentInputMayOmitMembers() throws {

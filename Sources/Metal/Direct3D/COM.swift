@@ -40,6 +40,7 @@ extension ID3D11RasterizerState: COMInterface {}
 extension ID3D11DepthStencilState: COMInterface {}
 extension ID3D11SamplerState: COMInterface {}
 extension ID3DBlob: COMInterface {}
+extension ID3DUserDefinedAnnotation: COMInterface {}
 extension IDXGIDevice: COMInterface {}
 extension IDXGIAdapter: COMInterface {}
 extension IDXGIFactory2: COMInterface {}
@@ -99,6 +100,13 @@ func comRelease(_ raw: UnsafeMutableRawPointer) {
     _ = unknown.pointee.lpVtbl.pointee.Release(unknown)
 }
 
+/// A Win32 `BOOL` field's value.
+@inline(__always)
+func windowsBool(_ value: Bool) -> WindowsBool { value ? true : false }
+
+/// `E_POINTER`: a call that reported success and returned no object.
+let comNoObject = HRESULT(bitPattern: 0x8000_4003)
+
 /// A Direct3D or DXGI call that failed.
 struct Direct3DError: Error, CustomStringConvertible {
     var call: String
@@ -135,7 +143,7 @@ func comCreate<Interface>(_ call: @autoclosure () -> String,
         if let result { comRelease(UnsafeMutableRawPointer(result)) }
         throw Direct3DError(call: call(), status: status)
     }
-    guard let result else { throw Direct3DError(call: call() + " (no object)", status: E_POINTER) }
+    guard let result else { throw Direct3DError(call: call() + " (no object)", status: comNoObject) }
     return ComPtr(owning: result)
 }
 

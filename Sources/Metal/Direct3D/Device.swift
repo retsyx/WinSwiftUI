@@ -12,7 +12,7 @@ final class Direct3DDevice: NSObject, MTLDevice, @unchecked Sendable {
     /// device at all can be made.
     static let shared: Direct3DDevice? = {
         do {
-            return try Direct3DDevice()
+            return try Direct3DDevice(environment: ProcessInfo.processInfo.environment)
         } catch {
             FileHandle.standardError.write(Data("WSUMetal: no Direct3D 11 device: \(error)\n".utf8))
             return nil
@@ -44,8 +44,8 @@ final class Direct3DDevice: NSObject, MTLDevice, @unchecked Sendable {
     private let contextLock = NSLock()
     private var idleDeferredContexts: [ComPtr<ID3D11DeviceContext>] = []
 
-    private init() throws {
-        let wantWARP = ProcessInfo.processInfo.environment["WSU_METAL_DEVICE"]?.lowercased() == "warp"
+    private init(environment: [String: String]) throws {
+        let wantWARP = environment["WSU_METAL_DEVICE"]?.lowercased() == "warp"
         let levels: [D3D_FEATURE_LEVEL] = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]
         func create(_ driver: D3D_DRIVER_TYPE) throws -> (ComPtr<ID3D11Device>, ComPtr<ID3D11DeviceContext>, D3D_FEATURE_LEVEL) {
             var device: UnsafeMutablePointer<ID3D11Device>?
@@ -58,7 +58,7 @@ final class Direct3DDevice: NSObject, MTLDevice, @unchecked Sendable {
             let ownedDevice = device.map { ComPtr(owning: $0) }
             let ownedContext = context.map { ComPtr(owning: $0) }
             try check(status, "D3D11CreateDevice")
-            guard let ownedDevice, let ownedContext else { throw Direct3DError(call: "D3D11CreateDevice", status: E_POINTER) }
+            guard let ownedDevice, let ownedContext else { throw Direct3DError(call: "D3D11CreateDevice", status: comNoObject) }
             return (ownedDevice, ownedContext, level)
         }
         var made: (ComPtr<ID3D11Device>, ComPtr<ID3D11DeviceContext>, D3D_FEATURE_LEVEL)?
@@ -108,6 +108,74 @@ final class Direct3DDevice: NSObject, MTLDevice, @unchecked Sendable {
         contextLock.lock()
         idleDeferredContexts.append(context)
         contextLock.unlock()
+    }
+
+    // MARK: Shared resources for encoders
+
+    private let resourceLock = NSLock()
+    private var drawParameterViews: [UInt32: ComPtr<ID3D11ShaderResourceView>] = [:]
+    private var resolveScratches: [ScratchKey: ComPtr<ID3D11Texture2D>] = [:]
+
+    private struct ScratchKey: Hashable {
+        var format: Int32
+        var width: Int
+        var height: Int
+    }
+
+    /// A raw buffer holding a draw's first vertex, for vertex functions that
+    /// read `[[vertex_id]]` (see `TranslatedEntryPoint.usesDrawParameters`).
+    func drawParameters(firstVertex: UInt32) -> ComPtr<ID3D11ShaderResourceView> {
+        resourceLock.lock()
+        defer { resourceLock.unlock() }
+        if let view = drawParameterViews[firstVertex] { return view }
+        var values: [UInt32] = [firstVertex, 0, 0, 0]
+        var description = D3D11_BUFFER_DESC()
+        description.ByteWidth = 16
+        description.Usage = D3D11_USAGE_IMMUTABLE
+        description.BindFlags = flags(D3D11_BIND_SHADER_RESOURCE)
+        description.MiscFlags = flags(D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS)
+        let buffer: ComPtr<ID3D11Buffer> = values.withUnsafeMutableBytes { bytes in
+            var initial = D3D11_SUBRESOURCE_DATA(pSysMem: bytes.baseAddress, SysMemPitch: 0, SysMemSlicePitch: 0)
+            return comMake("ID3D11Device::CreateBuffer(draw parameters)") {
+                d3d.call.CreateBuffer(d3d.pointer, &description, &initial, $0)
+            }
+        }
+        var viewDescription = D3D11_SHADER_RESOURCE_VIEW_DESC()
+        viewDescription.Format = DXGI_FORMAT_R32_TYPELESS
+        viewDescription.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX
+        viewDescription.BufferEx.FirstElement = 0
+        viewDescription.BufferEx.NumElements = 4
+        viewDescription.BufferEx.Flags = flags(D3D11_BUFFEREX_SRV_FLAG_RAW)
+        let resource = buffer.raw.assumingMemoryBound(to: ID3D11Resource.self)
+        let view: ComPtr<ID3D11ShaderResourceView> = comMake("ID3D11Device::CreateShaderResourceView(draw parameters)") {
+            d3d.call.CreateShaderResourceView(d3d.pointer, resource, &viewDescription, $0)
+        }
+        drawParameterViews[firstVertex] = view
+        return view
+    }
+
+    /// A single-sample texture to resolve a multisample texture into when
+    /// the resolve texture has another size. Shared: within a command list
+    /// each use is a resolve followed at once by a copy out.
+    func resolveScratch(format: PixelFormatInfo, width: Int, height: Int) -> ComPtr<ID3D11Texture2D> {
+        let key = ScratchKey(format: format.resource.rawValue, width: width, height: height)
+        resourceLock.lock()
+        defer { resourceLock.unlock() }
+        if let texture = resolveScratches[key] { return texture }
+        var description = D3D11_TEXTURE2D_DESC()
+        description.Width = UINT(width)
+        description.Height = UINT(height)
+        description.MipLevels = 1
+        description.ArraySize = 1
+        description.Format = format.resource
+        description.SampleDesc = DXGI_SAMPLE_DESC(Count: 1, Quality: 0)
+        description.Usage = D3D11_USAGE_DEFAULT
+        description.BindFlags = 0
+        let texture: ComPtr<ID3D11Texture2D> = comMake("ID3D11Device::CreateTexture2D(resolve scratch)") {
+            d3d.call.CreateTexture2D(d3d.pointer, &description, nil, $0)
+        }
+        resolveScratches[key] = texture
+        return texture
     }
 
     // MARK: MTLDevice
