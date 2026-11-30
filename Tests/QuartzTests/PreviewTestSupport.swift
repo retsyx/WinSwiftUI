@@ -148,6 +148,15 @@ extension XCTestCase {
     }
 }
 
+/// A count that any thread may add to.
+final class LoadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
+}
+
 /// An item with a title and display state of its own.
 final class TitledItem: NSObject, QLPreviewItem {
     let url: URL

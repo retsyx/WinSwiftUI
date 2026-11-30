@@ -133,7 +133,6 @@ open class QLPreviewView: NSView {
             let sameFile = newValue != nil && _item != nil && newValue.previewItemURL == _item?.previewItemURL
             _item = newValue
             _displayState = newValue?.previewItemDisplayState
-            setAccessibilityLabel(newValue.flatMap(Self._label(for:)))
             // The same file again keeps what is shown until the new load
             // arrives, as a refresh does; another file shows nothing until then.
             _startLoading(keepingContent: sameFile)
@@ -200,6 +199,8 @@ open class QLPreviewView: NSView {
     private func _startLoading(keepingContent: Bool) {
         _generation &+= 1
         _pendingSharperPixels = nil
+        // The label follows the item, whose title may have changed.
+        setAccessibilityLabel(_item.flatMap(Self._label(for:)))
         guard let item = _item else {
             _content = .nothing
             needsDisplay = true

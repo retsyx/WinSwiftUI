@@ -226,9 +226,12 @@ final class PreviewViewTests: XCTestCase {
         let notes = folder.appendingPathComponent("notes.txt")
         try Data("Some words.".utf8).write(to: notes)
 
-        // The first file's load waits until the test lets it go.
+        // The first file's load waits until the test lets it go. Every load
+        // says whether it ran on the main thread.
         let gate = DispatchSemaphore(value: 0)
+        let loadsOnMain = LoadCounter()
         _QLPreviewLoader._willLoad = { url in
+            if Thread.isMainThread { loadsOnMain.increment() }
             if url == first { gate.wait() }
         }
         defer {
@@ -271,6 +274,7 @@ final class PreviewViewTests: XCTestCase {
             platform.runPostedWork()
             XCTAssertNil(view.headlessCanvas)
             XCTAssertNil(view.previewItem)
+            XCTAssertEqual(loadsOnMain.value, 0, "no file is read on the main thread")
         }
     }
 
