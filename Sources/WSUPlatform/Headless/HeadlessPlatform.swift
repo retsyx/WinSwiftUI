@@ -10,11 +10,14 @@ import Foundation
 /// controls, fields, menus, presentations and drag sessions.
 ///
 /// Changes made through the protocols call no handler, with the exceptions
-/// the protocols' comments state: `focus()` calls `focusChanged`, a scroll
-/// element's `setOffset` calls `offsetChanged`, showing a menu calls its
-/// `willOpen`, dismissing a popover calls its `dismissed`, and window
-/// changes are reported to the window's delegate. Only the simulated user
-/// calls the other handlers.
+/// the protocols' comments state or imply: `focus()` calls `focusChanged`; a
+/// focused element that is hidden, disabled, made unfocusable or taken out of
+/// its window loses focus (`focusChanged(false)`, and a field's open edit
+/// session ends); a scroll element's `setOffset` and `setAxes` call
+/// `offsetChanged` when the offset moves; showing a menu calls its
+/// `willOpen`; dismissing a popover calls its `dismissed`; and window changes
+/// are reported to the window's delegate. Only the simulated user calls the
+/// other handlers.
 @MainActor
 public final class HeadlessPlatform: PlatformServices {
     public init() {}
@@ -113,7 +116,9 @@ public final class HeadlessPlatform: PlatformServices {
         while true {
             runPostedWork()
             self.delegate?.applicationWillWait()
-            _ = RunLoop.main.run(mode: .default, before: .distantFuture)
+            // The main queue is served inside the run loop, which does not
+            // return for it, so each wait is bounded to come back to the top.
+            _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
         }
     }
 

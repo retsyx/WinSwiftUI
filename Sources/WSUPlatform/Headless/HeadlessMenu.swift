@@ -9,10 +9,13 @@ import Foundation
 /// closes itself; its submenus do.
 ///
 /// Choosing an enabled item: every menu on the way to it opens (outermost
-/// first), a toggle item's state flips (mixed becomes on), the menu holding
-/// the item gets `chosen(tag)`, and the opened menus close (innermost
-/// first). Choosing a disabled item or a separator does nothing more than
-/// the opening: the menus stay open until dismissed.
+/// first, calling `willOpen` on those not open yet), a toggle item's state
+/// flips (mixed becomes on), the menu holding the item gets `chosen(tag)`,
+/// and the opened menus close (innermost first). Choosing a disabled item
+/// does nothing. If `willOpen` disables the item, the choice does nothing
+/// further and the menus stay open, as they would for a user who sees the
+/// item disabled; `userDismisses()` closes them. To let `willOpen` enable
+/// an item before it is chosen, open the menu first with `userOpens()`.
 @MainActor
 public final class HeadlessMenu: PlatformMenu {
     public var title: String
@@ -96,9 +99,11 @@ public final class HeadlessMenu: PlatformMenu {
         guard let path = path(toItemTagged: tag) else {
             preconditionFailure("HeadlessMenu.userChooses: menu \"\(title)\" has no item with tag \(tag)")
         }
+        let holder = path[path.count - 1]
+        guard holder.item(tagged: tag)?.isEnabled == true else { return false }
         let opened = path.filter { !$0.isMenuBar }
         for menu in opened { menu.open() }
-        return Self.choose(tag: tag, in: path[path.count - 1], closing: opened)
+        return Self.choose(tag: tag, in: holder, closing: opened)
     }
 
     /// Chooses the item if it is enabled, then closes `menus` innermost first.
@@ -125,12 +130,12 @@ public final class HeadlessMenu: PlatformMenu {
         return nil
     }
 
-    /// The first item, depth first, whose shortcut is `shortcut`, with the
-    /// menus leading to it.
+    /// The first enabled item, depth first, whose shortcut is `shortcut`,
+    /// with the menus leading to it.
     func path(toShortcut shortcut: KeyShortcut, depth: Int = 0) -> ([HeadlessMenu], UInt64)? {
         guard depth < 64 else { return nil }
         for item in items where !item.isSeparator {
-            if let itemShortcut = item.shortcut,
+            if item.isEnabled, let itemShortcut = item.shortcut,
                itemShortcut.virtualKey == shortcut.virtualKey,
                itemShortcut.modifiers.subtracting(.capsLock) == shortcut.modifiers {
                 return ([self], item.tag)

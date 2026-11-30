@@ -631,9 +631,11 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     /// The user presses a key. It goes to `keyPreview`, then to the shortcut
-    /// of an enabled item in the menu bar, then to the focused element (a
-    /// control's own handling first, then its `keyDown`) and up its
-    /// ancestors. An unhandled Tab moves focus to the next focusable element
+    /// of an enabled item in the menu bar (which is chosen as
+    /// `HeadlessMenu.userChooses` would; if the submenus' `willOpen` disables
+    /// it, they close again and the key goes on), then to the focused
+    /// element (a control's own handling first, then its `keyDown`) and up
+    /// its ancestors. An unhandled Tab moves focus to the next focusable element
     /// in tree order (Shift+Tab: the previous), and an unhandled Escape
     /// dismisses the front popover. Returns whether something handled it.
     @discardableResult

@@ -273,6 +273,9 @@ final class MenuTests: XCTestCase {
         let f = Fixture()
         let menu = f.menu("File", [MenuItem(title: "Save", tag: 1, isEnabled: false), .separator])
         f.logMenu(menu)
+        XCTAssertFalse(menu.userChooses(tag: 1))
+        XCTAssertEqual(f.log.entries, [])
+        XCTAssertFalse(menu.isOpen)
         menu.userOpens()
         XCTAssertFalse(menu.userChooses(tag: 1))
         XCTAssertEqual(f.log.entries, ["File.open"])
@@ -281,16 +284,24 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(f.log.entries, ["File.open", "File.closed"])
     }
 
-    func testWillOpenCanRefreshTheItemsBeforeTheChoice() {
+    func testWillOpenRefreshesTheItemsTheUserThenSees() {
         let f = Fixture()
         let menu = f.menu("File", [MenuItem(title: "Save", tag: 1, isEnabled: false)])
         f.logMenu(menu)
+        var enables = true
         menu.willOpen = { [log = f.log] in
             log.add("File.open")
-            menu.updateItem(tag: 1, to: MenuItem(title: "Save", tag: 1, isEnabled: true))
+            menu.updateItem(tag: 1, to: MenuItem(title: "Save", tag: 1, isEnabled: enables))
         }
+        menu.userOpens()
         XCTAssertTrue(menu.userChooses(tag: 1))
         XCTAssertEqual(f.log.entries, ["File.open", "File.chosen(1)", "File.closed"])
+
+        f.log.clear()
+        enables = false
+        XCTAssertFalse(menu.userChooses(tag: 1), "willOpen disabled the item on the way")
+        XCTAssertEqual(f.log.entries, ["File.open"])
+        XCTAssertTrue(menu.isOpen)
     }
 
     func testChoosingFromASubmenuOpensTheWayToIt() {
@@ -336,7 +347,18 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(f.log.entries, ["File.open", "File.chosen(5)", "File.closed"])
         f.log.clear()
         XCTAssertFalse(f.window.userPressesKey(0x50, modifiers: .control), "a disabled item's shortcut does nothing")
-        XCTAssertEqual(f.log.entries, ["File.open", "File.closed", "root.key(80)"])
+        XCTAssertEqual(f.log.entries, ["root.key(80)"])
+        f.log.clear()
+        file.willOpen = { [log = f.log] in
+            log.add("File.open")
+            file.updateItem(tag: 5, to: MenuItem(title: "Save", tag: 5, isEnabled: false,
+                                                 shortcut: KeyShortcut(virtualKey: 0x53, modifiers: .control)))
+        }
+        XCTAssertFalse(f.window.userPressesKey(0x53, modifiers: .control))
+        XCTAssertEqual(f.log.entries, ["File.open", "File.closed", "root.key(83)"],
+                       "willOpen disabled the item, so the key goes on")
+        file.updateItem(tag: 5, to: MenuItem(title: "Save", tag: 5, shortcut: KeyShortcut(virtualKey: 0x53, modifiers: .control)))
+        f.logMenu(file)
         f.log.clear()
         f.window.userPressesKey(0x53, modifiers: [.control, .shift])
         XCTAssertEqual(f.log.entries, ["root.key(83)"], "the modifiers must match")
