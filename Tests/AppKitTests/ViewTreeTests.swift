@@ -31,7 +31,65 @@ private final class RecordingView: NSView {
     override func willRemoveSubview(_ subview: NSView) { log.append("willRemoveSubview") }
 }
 
+/// Shaped like SwiftUI's hosting view: generic, with a designated initializer
+/// of its own that calls `super.init(frame:)`.
+private final class HostingLikeView<Content>: NSView {
+    var rootView: Content
+
+    init(rootView: Content) {
+        self.rootView = rootView
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+/// An application delegate that implements nothing: every requirement has a
+/// default.
+private final class SilentDelegate: NSObject, NSApplicationDelegate {}
+
 final class ViewTreeTests: XCTestCase {
+    /// What the SwiftUI shim builds on: `NSView`'s initializers, the
+    /// application delegate protocol, and colour components.
+    func testWhatSwiftUIBuildsOn() {
+        onMain {
+            XCTAssertEqual(NSView().frame, .zero)
+            XCTAssertEqual(NSView(frame: rect(1, 2, 3, 4)).bounds, rect(0, 0, 3, 4))
+            XCTAssertEqual(HostingLikeView(rootView: 7).rootView, 7)
+
+            let delegate = SilentDelegate()
+            let application = NSApplication.shared
+            application.delegate = delegate
+            XCTAssertEqual(delegate.applicationShouldTerminate(application), .terminateNow)
+            XCTAssertFalse(delegate.applicationShouldTerminateAfterLastWindowClosed(application))
+            delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+            application.delegate = nil
+        }
+
+        let gray = NSColor(white: 0.25, alpha: 0.5)
+        XCTAssertEqual(gray.whiteComponent, 0.25)
+        XCTAssertEqual(gray.alphaComponent, 0.5)
+
+        let calibrated = NSColor(calibratedRed: 0.1, green: 0.2, blue: 0.3, alpha: 0.4)
+        XCTAssertEqual([calibrated.redComponent, calibrated.greenComponent, calibrated.blueComponent, calibrated.alphaComponent],
+                       [0.1, 0.2, 0.3, 0.4])
+        XCTAssertEqual(calibrated.colorSpace, .genericRGB)
+
+        // sRGB and extended sRGB share their component values; leaving the
+        // extended space clips to the unit range.
+        let extended = NSColor(red: 1.5, green: -0.25, blue: 0.5, alpha: 1)
+        XCTAssertTrue(extended.usingColorSpace(.extendedSRGB) === extended)
+        let clipped = extended.usingColorSpace(.sRGB)
+        XCTAssertEqual([clipped?.redComponent, clipped?.greenComponent, clipped?.blueComponent], [1, 0, 0.5])
+        let widened = NSColor(srgbRed: 0.92, green: 0.61, blue: 0.24, alpha: 1).usingColorSpace(.extendedSRGB)
+        XCTAssertEqual([widened?.redComponent, widened?.greenComponent, widened?.blueComponent], [0.92, 0.61, 0.24])
+
+        let faded = extended.withAlphaComponent(0.3)
+        XCTAssertEqual(faded.alphaComponent, 0.3)
+        XCTAssertEqual(faded.redComponent, 1.5)
+        XCTAssertEqual(faded.colorSpace, .extendedSRGB)
+    }
+
     private func onMain(_ body: @MainActor () -> Void) {
         MainActor.assumeIsolated(body)
     }
