@@ -21,6 +21,10 @@ Thumbs.db
 # Checkpoint loop
 .checkpoint.lock
 build.log
+build-tests.log
+
+# Raw results of running a target app's tests (Scripts/run-lad-tests.ps1)
+/Apps/*/test-results/
 
 # Agent worktrees
 .worktrees/

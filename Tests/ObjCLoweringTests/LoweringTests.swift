@@ -199,6 +199,66 @@ final class LoweringTests: XCTestCase {
         XCTAssertTrue(text.contains("#if (!(os(macOS)))\n        WSUObjectiveC._objcRegisterMethod(C.self, \"other\")"), text)
     }
 
+    // MARK: Overrides of NSObject category methods
+
+    func testOverrideOfAnObjectCategoryMethodLosesOverrideAndIsRegistered() {
+        let source = """
+            @MainActor
+            private final class Info: NSObject, NSDraggingInfo {
+                func slideDraggedImage(to screenPoint: NSPoint) {}
+                nonisolated override func namesOfPromisedFilesDropped(atDestination dropDestination: URL) -> [String]? { nil }
+                override func isEqual(_ object: Any?) -> Bool { false }
+            }
+            """
+        let (text, module) = lowerOne(source)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        // `override` is blanked in place, so the columns after it do not move.
+        XCTAssertTrue(text.contains("    nonisolated          func namesOfPromisedFilesDropped(atDestination dropDestination: URL) -> [String]? { nil }"), text)
+        // An override of a real member of NSObject is left alone.
+        XCTAssertTrue(text.contains("    override func isEqual(_ object: Any?) -> Bool { false }"), text)
+        XCTAssertTrue(text.contains(#"_objcRegisterMethod(Info.self, "namesOfPromisedFilesDroppedAtDestination:") { o, a in o.namesOfPromisedFilesDropped(atDestination: a[0] as URL) }"#), text)
+        XCTAssertTrue(text.contains("private final class Info: NSObject, NSDraggingInfo { private let __objcToken:"), text)
+        XCTAssertFalse(text.contains("\"isEqual:\""), text)
+    }
+
+    func testCategoryOverrideIsFoundThroughTheModulesOwnSuperclasses() {
+        let module = lower([
+            "A.swift": """
+                final class Leaf: Middle {
+                    override func draggingSourceOperationMask(forLocal flag: Bool) -> NSDragOperation { .copy }
+                }
+                """,
+            "B.swift": "class Middle: Base {}\nclass Base: Foundation.NSObject {}\n",
+        ])
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        let leaf = module.sources[0].text
+        XCTAssertTrue(leaf.contains("             func draggingSourceOperationMask(forLocal flag: Bool)"), leaf)
+        XCTAssertTrue(leaf.contains(#""draggingSourceOperationMaskForLocal:") { o, a in o.draggingSourceOperationMask(forLocal: a[0] as Bool) }"#), leaf)
+    }
+
+    func testCategoryOverrideUnderAnotherFrameworkClassIsLeftToTheCompiler() {
+        // The shim's own class may declare the member, in which case
+        // `override` is right; if it does not, the compiler says so.
+        for source in [
+            "final class V: NSView { override func namesOfPromisedFilesDropped(atDestination d: URL) -> [String]? { nil } }",
+            "class Mid: NSView {}\nfinal class V: Mid { override func ignoreModifierKeysWhileDragging() -> Bool { true } }",
+            "extension NSObject { func helper() {} }\nfinal class V: NSView { override func ignoreModifierKeysWhileDragging() -> Bool { true } }",
+        ] {
+            let (text, module) = lowerOne(source)
+            XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+            XCTAssertTrue(text.contains("{ override func "), text)
+            XCTAssertNil(module.sources[0].registrationFunction, text)
+        }
+    }
+
+    func testMethodWithACategoryNameButNoOverrideIsLeftAlone() {
+        let source = "final class Info: NSObject {\n    func namesOfPromisedFilesDropped(atDestination d: URL) -> [String]? { nil }\n}\n"
+        let (text, module) = lowerOne(source)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertTrue(text.hasSuffix(source), text)
+        XCTAssertNil(module.sources[0].registrationFunction)
+    }
+
     func testKeyPath() {
         let (text, module) = lowerOne("let a = #keyPath(Person.address.city); let b = #keyPath(name)")
         XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")

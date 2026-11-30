@@ -67,7 +67,8 @@ public func lowerModule(_ inputs: [SourceInput], options: LoweringOptions = .ini
 
     let indexer = IndexVisitor()
     for (_, tree) in parsed { indexer.walk(tree) }
-    let index = indexer.index
+    var index = indexer.index
+    index.resolveCategoryOverrides()
 
     var sources: [LoweredSource] = []
     var diagnostics: [LoweringDiagnostic] = []
@@ -366,11 +367,36 @@ private final class LoweringPass: SyntaxVisitor {
     // MARK: Members
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
-        if memberIsInType, isExposed(node.attributes, modifiers: node.modifiers) {
+        if memberIsInType, overridesObjectCategoryMethod(node) {
+            lower(categoryOverride: node)
+        } else if memberIsInType, isExposed(node.attributes, modifiers: node.modifiers) {
             lower(function: node)
         }
         context.push(.init(isLocalScope: true))
         return .visitChildren
+    }
+
+    /// Whether `node` overrides a method that Apple declares in a category on
+    /// `NSObject`, in a class that hangs directly from `NSObject`. When the
+    /// class hangs from another framework class, that class in the shim may
+    /// declare the member itself, so the source is left for the compiler.
+    private func overridesObjectCategoryMethod(_ node: FunctionDeclSyntax) -> Bool {
+        guard Exposure.overridesObjectCategoryMethod(node), let type = context.qualifiedTypeName else { return false }
+        return index.inheritsDirectlyFromRootObject(type)
+    }
+
+    /// On macOS the overridden member comes from a category on `NSObject`,
+    /// which Windows Foundation's `NSObject` does not have, so here there is
+    /// nothing to override. The method becomes an ordinary one, and is
+    /// registered under its selector as the `@objc` method that it implicitly
+    /// is on macOS; callers reach it by selector, or through a protocol that
+    /// the class adopts.
+    private func lower(categoryOverride node: FunctionDeclSyntax) {
+        for modifier in node.modifiers where modifier.name.text == "override" {
+            // Same width, so columns on the line do not move.
+            replace(modifier, with: String(repeating: " ", count: modifier.trimmedDescription.utf8.count))
+        }
+        lower(function: node)
     }
     override func visitPost(_ node: FunctionDeclSyntax) { context.pop() }
 
