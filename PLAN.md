@@ -32,6 +32,7 @@ Updated as work lands. Newest state wins over anything written further down.
 | 3.8 AppKit runtime core | in progress | Brief `Docs/briefs/3.8-appkit-runtime.md`. Fable agent in `.worktrees/3.8-appkit-runtime` on `wp/3.8-appkit-runtime`, started 2026-11-30. Connects `WSUAppKit` to the platform protocols, tested on the headless platform: application and termination, windows, view elements and drawing, input dispatch, tracking areas, dragging destinations |
 | 3.9 Bridge: in line with header version 1 | in progress | Brief `Docs/briefs/3.9-bridge-v1.md`. The Opus agent that wrote the bridge, in `.worktrees/3.9-bridge-v1` on `wp/3.9-bridge-v1`, started 2026-11-30. The sources implement version 0 and do not build against the header until this lands. Then, in parallel: controls and fields; menus and dialogs; canvas and swap chain; and the Swift platform over the bridge |
 | 3.10 SwiftUI elements (A: leaves and interaction; B: controls and menus) | in progress | Brief `Docs/briefs/3.10-swiftui-elements.md`. Two Opus 5.5 agents at Extra High, started 2026-11-30: A in `.worktrees/3.10A-swiftui-leaves` (`Image`, `ScrollView`, `Canvas`, `help`, `onHover`, accessibility); B in `.worktrees/3.10B-swiftui-controls` (`Button` and styles, `Toggle`, `TextField`, `Picker`, `Slider`, `ProgressView`, `Menu`, context menus, focus, shortcuts). After them the only SwiftUI views and modifiers without a node are the presentations (alert, sheet, popover), drag and drop, and window content |
+| 4.1 Metal over Direct3D 11 | in progress | Design `Docs/renderer-architecture.md`; brief `Docs/briefs/4.1-metal-direct3d.md`. Opus 5.5 at Extra High in `.worktrees/4.1-metal` on `wp/4.1-metal`, started 2026-11-30. The Metal shim owns the Direct3D device and calls Direct3D from Swift (probed: `import WinSDK.DirectX.Direct3D11` works); the shader translator moves from the spike into the general layer. 136 of LAD's tests wait on `MTLCreateSystemDefaultDevice()` |
 | 2.7 Windows Python runtime | availability confirmed | All 21 platform-specific pinned wheels and Python 3.14.10 exist for Windows x64. Provisioning itself not started |
 
 ## Ground rules
@@ -144,9 +145,38 @@ Goal: LAD's tests that need no UI or graphics pass (133 files, 832 tests).
 
 The spikes settle the two interfaces most likely to change: `WSUPlatform` and the Metal object model.
 
+## Phase 3 proper: first window (milestone 3)
+
+Goal: LAD's workspace window appears with real layout, menus and settings. The design is `Docs/runtime-architecture.md`.
+
+| # | Work | Owner |
+| --- | --- | --- |
+| 3.3, 3.9 | Native bridge: first slice, then in line with header version 1 | Opus Extra High |
+| 3.4 | SwiftUI runtime core and commit step | Fable |
+| 3.5, 3.6 | SwiftUI layout views; lifecycle and data flow | Opus Extra High |
+| 3.7 | Headless platform | Opus Extra High |
+| 3.8 | AppKit runtime core | Fable peer |
+| 3.10 | SwiftUI elements: leaves and interaction; controls and menus | Opus Extra High |
+| 3.11 | SwiftUI on AppKit: `NSHostingView`, representables, scenes, `App.main()`, the menu bar | Fable |
+| 3.12 | SwiftUI presentations: alerts, sheets, popovers; drag and drop | Opus Extra High |
+| 3.13 | AppKit breadth: stock controls, menus, alerts, panels, text | Opus Extra High, after 3.8 |
+| 3.14 | Bridge slices: controls and fields; menus, dialogs, drag and drop; canvas and swap chain | Opus Extra High, after 3.9 |
+| 3.15 | The Swift platform over the bridge (`WSUPlatform` implemented on `WSUBridge.dll`) | Opus Extra High, after 3.9; Fable reviews the callback and lifetime model |
+
+## Phase 4: viewport (milestone 4)
+
+Goal: a design renders in LAD's viewport; orbit, pan, zoom, selection highlights, section view and translucency work. The design is `Docs/renderer-architecture.md`.
+
+| # | Work | Owner |
+| --- | --- | --- |
+| 4.1 | Metal over Direct3D 11, with the shader translator brought into the general layer and `CAMetalLayer` | Opus Extra High |
+| 4.2 | SceneKit: camera and projection mathematics, bounding volumes, hit testing on the CPU | Opus Extra High |
+| 4.3 | SceneKit renderer on Metal: passes, materials and lighting, shader modifiers, renderer delegates | Opus Extra High, after 4.1 |
+| 4.4 | The layer in a window: `CAMetalLayer` in an `NSView`, the render thread, resize and scale | Fable, after 3.8 and 4.1 |
+
 ## Later phases
 
-They follow DESIGN.md section 7: first window (3), viewport (4), interaction (5), end to end (6), product (7). Each gets its own work-package table here when phase 2 is under way, because the spikes will reshape them.
+They follow DESIGN.md section 7: interaction (5), end to end (6), product (7). Each gets its own work-package table here when the phase before it is under way.
 
 ## Briefing rules for delegated work
 
