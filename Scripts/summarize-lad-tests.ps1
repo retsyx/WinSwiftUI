@@ -76,7 +76,9 @@ function Get-AppCaller([string]$test) {
         $frame = [regex]::Match($line, '^\s*\d+\s+(?:\[\w+\]\s+)?0x[0-9a-fA-F]+\s+(.+?) \+ \d+ in \S+ at (.+?):(\d+):\d+\s*$')
         if (-not $frame.Success) { continue }
         $path = $frame.Groups[2].Value
-        if ($path -match '[\\/]Upstream[\\/]Sources[\\/]') {
+        # The app's sources, wherever its checkout is; the shim's own sources
+        # are under this repository's root.
+        if ($path -match '[\\/]Sources[\\/]' -and -not $path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
             $name = $frame.Groups[1].Value -replace '^(?:closure #\d+ (?:@Sendable )?in )+', ''
             return "$name ($(Split-Path -Leaf $path):$($frame.Groups[3].Value))"
         }
