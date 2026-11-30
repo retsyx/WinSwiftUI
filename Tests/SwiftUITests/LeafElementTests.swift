@@ -139,8 +139,8 @@ final class ImageElementTests: XCTestCase {
         let template = NSImage(cgImage: try redThenBlue(), size: NSSize(width: 2, height: 1))
         template.isTemplate = true
         let tinted = elementsShow(Image(nsImage: template))
-        XCTAssertTrue(try image(in: tinted).image.isTemplate)
-        XCTAssertNotNil(try image(in: tinted).element.tint)
+        XCTAssertTrue(try self.image(in: tinted).image.isTemplate)
+        XCTAssertNotNil(try self.image(in: tinted).element.tint)
 
         // An empty image shows nothing.
         let empty = elementsShow(Image(nsImage: NSImage(size: NSSize(width: 4, height: 4))))
