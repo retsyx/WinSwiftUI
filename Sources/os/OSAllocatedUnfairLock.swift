@@ -35,7 +35,7 @@ public struct OSAllocatedUnfairLock<State>: @unchecked Sendable {
         }
 
         func release() {
-            precondition(owner == GetCurrentThreadId(), "OSAllocatedUnfairLock: unlocked by a thread that does not hold it")
+            Swift.precondition(owner == GetCurrentThreadId(), "OSAllocatedUnfairLock: unlocked by a thread that does not hold it")
             owner = 0
             ReleaseSRWLockExclusive(&lock)
         }
