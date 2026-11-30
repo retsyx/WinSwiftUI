@@ -1,4 +1,5 @@
 import Foundation
+import ShimSupport
 import WSUPlatform
 import WSUUniformTypeIdentifiers
 

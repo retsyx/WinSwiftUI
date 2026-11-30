@@ -1,3 +1,4 @@
+import ShimSupport
 import WSUPlatform
 
 // Cursors from images. A cursor made with `NSCursor(image:hotSpot:)` is shown
