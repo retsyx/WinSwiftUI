@@ -19,7 +19,8 @@ Updated as work lands. Newest state wins over anything written further down.
 | 1.6 Integration: LAD type-checks and links | not started | Measure: `Scripts/build-lad.ps1` error count |
 | 2.x Headless core implementations | not started | |
 | 3.1 Spike: WinUI bridge | done | `Spikes/WinUIBridge/run-autotest.ps1`: 10 of 10 checks pass. Findings in `Docs/winui-bridge-spike.md` |
-| 3.2 Spike: renderer | not started | |
+| 3.2 Spike: renderer, part one (shader translator) | in progress | Brief `Docs/briefs/3.2-shader-translator.md`; Fable agent in `.worktrees/3.2-shader-translator` on `wp/3.2-shader-translator`, started 2026-11-30 00:05 |
+| 2.7 Windows Python runtime | availability confirmed | All 21 platform-specific pinned wheels and Python 3.14.10 exist for Windows x64. Provisioning itself not started |
 
 ## Ground rules
 

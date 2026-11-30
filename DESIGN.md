@@ -287,7 +287,7 @@ Shading will be plausible, not identical to SceneKit. Tests that assert exact pi
 
 ### 6.6 Engine and agents
 
-- **Runtime.** Provision a Windows Python 3.14 with CadQuery and point LAD at it through its existing custom-runtime setting, bypassing the built-in macOS installer. Windows x64 wheels for the pinned CadQuery/OCP versions need confirming.
+- **Runtime.** Provision a Windows Python 3.14 with CadQuery and point LAD at it through its existing custom-runtime setting, bypassing the built-in macOS installer. All 21 of LAD's platform-specific pinned wheels, CadQuery's OpenCascade binding included, have Windows x64 builds at the same versions, and the same Python 3.14.10 standalone build exists for Windows x64 (checked 2026-11-30). Six of them, including the OpenCascade binding and VTK, have no Windows ARM64 build, which is one more reason x64 comes first.
 - **Sandbox.** Map `script.sb` to an AppContainer plus a Job Object: no network, no child processes, read access to the runtime only, write access to the build directory only. This matters. The worker executes agent-written Python, and running it unsandboxed would be a real security regression from the macOS app.
 - **Python shims.** A `sitecustomize` module supplies `resource` and a pipe-capable `select`.
 - **Agents.** Codex and Claude Code are located through the overlay, since LAD's search paths are macOS ones.
@@ -392,7 +392,7 @@ Track three buckets: passing, failing on a shim gap, and failing by design (exac
 | Foundation differences on Windows | Subtle bugs in paths, file attributes and number bridging | LAD's tests; the overlay for targeted fixes |
 | Swift-to-WinRT tooling health | The Browser Company's projections have reported problems on recent Swift versions | The C++ bridge avoids depending on them |
 | Sandbox parity | Agent-written Python running with user privileges | Treat AppContainer isolation as a release requirement |
-| Windows Python stack | CadQuery/OCP wheels for the pinned versions may not exist for Windows | Check in milestone 0 |
+| Windows Python stack | Resolved: every pinned wheel exists for Windows x64 | None needed for x64; ARM64 would have to run x64 Python under emulation |
 | Path semantics | LAD manipulates POSIX-style paths as strings | Find the cases through tests; virtualise in the overlay where needed |
 | Lowering limits | A later app uses an Objective-C form the rewriter cannot handle | Fail the build with a clear error; extend the rewriter; a patched compiler remains the long-term option |
 
