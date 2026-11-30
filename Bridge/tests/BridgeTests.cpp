@@ -869,8 +869,8 @@ Task scenario_images()
     check(symbol != nullptr, "a Segoe Fluent Icons symbol is created: %s", symbol ? "" : wsu_last_error_message());
     WSUImage by_code = wsu_image_create_symbol("U+E710", 16, 400);
     check(by_code != nullptr, "a symbol by code point is created");
-    check(wsu_image_create_symbol("NoSuchSymbolName", 16, 400) == nullptr, "an unknown symbol name fails: %s",
-          wsu_last_error_message());
+    WSUImage unknown_symbol = wsu_image_create_symbol("NoSuchSymbolName", 16, 400);
+    check(unknown_symbol == nullptr, "an unknown symbol name fails: %s", wsu_last_error_message());
     wsu_image_set(view, symbol, WSUImageInterpolationDefault, red);
     wsu_element_set_frame(view, {0, 0, 16, 16});
     p = co_await Render{board, 40};
@@ -1624,7 +1624,8 @@ Task scenario_system()
     check(wsu_screen_info(0, &info) == 0 && info.is_primary && info.scale >= 1 && info.frame.width > 0 &&
               info.work_area.height <= info.frame.height,
           "screen 0 is primary: %.0f x %.0f points at %.2f", info.frame.width, info.frame.height, info.scale);
-    check(wsu_screen_info(screens, &info) != 0, "an out-of-range screen fails: %s", wsu_last_error_message());
+    const WSUStatus out_of_range = wsu_screen_info(screens, &info);
+    check(out_of_range != 0, "an out-of-range screen fails: %s", wsu_last_error_message());
     WSUPoint pointer = wsu_pointer_location();
     log("  pointer at (%.1f, %.1f), modifiers 0x%x, buttons 0x%x\n", pointer.x, pointer.y, wsu_current_modifiers(),
         wsu_current_pointer_buttons());
@@ -1694,7 +1695,8 @@ Task scenario_errors()
     wsu_release(path);
 
     // Element kinds of later slices.
-    check(wsu_element_create(WSUElementButton) == nullptr && std::strstr(wsu_last_error_message(), "not implemented"),
+    WSUElement button = wsu_element_create(WSUElementButton);
+    check(button == nullptr && std::strstr(wsu_last_error_message(), "not implemented"),
           "an unimplemented element kind gives NULL: %s", wsu_last_error_message());
 
     // Every unimplemented function fails and says so.
