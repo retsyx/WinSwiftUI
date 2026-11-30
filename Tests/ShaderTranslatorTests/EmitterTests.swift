@@ -1,5 +1,5 @@
 import XCTest
-@testable import ShaderTranslator
+@testable import WSUShaderTranslator
 
 /// What the HLSL looks like, and what the translator reports beside it.
 final class EmitterTests: XCTestCase {
@@ -297,17 +297,64 @@ final class EmitterTests: XCTestCase {
         XCTAssertFalse(maskVertex.needsPointExpansion)
     }
 
-    func testPointSizeIsDroppedAndReported() throws {
+    func testPointSizeTravelsAfterThePositionAndIsReported() throws {
         let library = try ShaderTranslator.translate(Fixtures.text("shaderSource.metal"))
         let pointVertex = try XCTUnwrap(library.entryPoint(named: "cad_point_vertex"))
         XCTAssertTrue(pointVertex.needsPointExpansion)
         XCTAssertEqual(pointVertex.pointSizeMember, "size")
-        // The function still assigns it; the stage output no longer carries it.
         XCTAssertTrue(pointVertex.hlsl.contains("out_.size = 1.0;"))
-        XCTAssertFalse(pointVertex.hlsl.contains("mtl_out.size"))
-        XCTAssertFalse(pointVertex.hlsl.contains("PSIZE"))
-        // With the point size gone, the point pipeline's varyings line up with cad_mask_fragment's.
+        // The stage output carries it as PSIZE after the position, where no fragment input reaches it.
+        XCTAssertTrue(pointVertex.hlsl.contains("""
+            struct mtl_cad_point_vertex_out {
+                float sectionDistance : TEXCOORD0;
+                float4 position : SV_Position;
+                float mtl_point_size : PSIZE;
+            };
+            """))
+        XCTAssertTrue(pointVertex.hlsl.contains("mtl_out.mtl_point_size = mtl_result.size;"))
+        // The varyings still line up with cad_mask_fragment's.
         XCTAssertEqual(pointVertex.outputs, library.entryPoint(named: "cad_mask_fragment")?.inputs)
+        // A geometry shader expands the points.
+        let expansion = try XCTUnwrap(pointVertex.pointExpansion)
+        XCTAssertTrue(expansion.contains("void mtl_expand_points(point mtl_point_in mtl_in[1], inout TriangleStream<mtl_point_out> mtl_stream) {"))
+        XCTAssertTrue(expansion.contains("mtl_vertex.sectionDistance = mtl_in[0].sectionDistance;"))
+        XCTAssertFalse(expansion.contains("mtl_vertex.mtl_point_size"))
+        let result = try FXC.compile(hlsl: expansion, entryPoint: ShaderTranslator.pointExpansionEntryPoint, profile: "gs_5_0",
+                                     label: "cad_point_vertex-expansion")
+        XCTAssertEqual(result.exitCode, 0, result.output)
+        XCTAssertEqual(result.warnings, [])
+        XCTAssertNil(library.entryPoint(named: "cad_mask_vertex")?.pointExpansion)
+    }
+
+    func testSamplersAndSample() throws {
+        let source = """
+            struct V { float4 position [[position]]; float2 uv; };
+            fragment float4 f(V in [[stage_in]], texture2d<float> image [[texture(2)]], sampler filter [[sampler(3)]]) {
+                return image.sample(filter, in.uv);
+            }
+            vertex V v(uint id [[vertex_id]], texture2d<float> image [[texture(0)]], sampler filter [[sampler(0)]]) {
+                V out; out.position = image.sample(filter, float2(0.0)); out.uv = float2(0.0); return out;
+            }
+            """
+        XCTAssertEqual(translationError(source)?.message, "'sample' is only available in a fragment function, but vertex function 'v' reaches it")
+        let library = try ShaderTranslator.translate(source.components(separatedBy: "vertex V v")[0])
+        let entry = try XCTUnwrap(library.entryPoint(named: "f"))
+        XCTAssertEqual(entry.bindings.map(\.kind), [.texture2D(elementType: "float"), .sampler])
+        XCTAssertEqual(entry.bindings.map(\.register), ["t2", "s3"])
+        XCTAssertTrue(entry.hlsl.contains("SamplerState mtl_sampler3 : register(s3);"))
+        XCTAssertTrue(entry.hlsl.contains("image.Sample(filter, in_.uv)"), entry.hlsl)
+        try FXC.assertCompiles(entry, label: "sampler-fragment")
+        XCTAssertEqual(translationError("fragment float4 f(sampler s [[sampler(16)]]) { return float4(0.0); }")?.message,
+                       "sampler index 16 exceeds Direct3D 11's 16 sampler slots")
+    }
+
+    func testVertexIDCountsFromTheDrawsFirstVertex() throws {
+        let library = try ShaderTranslator.translate(Fixtures.text("shaderSource.metal"))
+        let maskVertex = try XCTUnwrap(library.entryPoint(named: "cad_mask_vertex"))
+        XCTAssertTrue(maskVertex.usesDrawParameters)
+        XCTAssertTrue(maskVertex.hlsl.contains("ByteAddressBuffer mtl_draw_parameters : register(t127);"))
+        XCTAssertTrue(maskVertex.hlsl.contains("(mtl_vertex_id + mtl_draw_parameters.Load(0))"))
+        XCTAssertFalse(try XCTUnwrap(library.entryPoint(named: "cad_contour")).usesDrawParameters)
     }
 
     func testPositionGoesLastSoThatAFragmentInputMayOmitMembers() throws {
@@ -319,7 +366,7 @@ final class EmitterTests: XCTestCase {
             """
         let library = try ShaderTranslator.translate(source)
         let vertex = try XCTUnwrap(library.entryPoint(named: "v"))
-        let members = vertex.hlsl.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.contains(" : ") && $0.hasSuffix(";") }
+        let members = vertex.hlsl.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.contains(" : ") && $0.hasSuffix(";") && !$0.contains("register(") }
         XCTAssertEqual(members, ["float2 uv : TEXCOORD0;", "float3 normal : TEXCOORD1;", "float4 position : SV_Position;"])
         XCTAssertEqual(library.entryPoint(named: "f")?.inputs, [StageField(name: "uv", type: "float2", semantic: "TEXCOORD0")])
     }

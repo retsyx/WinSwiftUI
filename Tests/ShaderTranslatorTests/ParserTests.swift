@@ -1,5 +1,5 @@
 import XCTest
-@testable import ShaderTranslator
+@testable import WSUShaderTranslator
 
 /// Writes an expression as a fully parenthesised prefix form, so that a test
 /// can see the tree the parser built.

@@ -1,5 +1,5 @@
 import XCTest
-@testable import ShaderTranslator
+@testable import WSUShaderTranslator
 
 /// LAD's own shaders: every entry point of `shaderSource` must translate and
 /// pass `fxc` with no errors and no warnings.

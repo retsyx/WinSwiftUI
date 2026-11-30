@@ -223,7 +223,13 @@ extension NSView {
     }
 
     /// Connects the layer of a view that has its element: a Metal layer gets
-    /// a swap chain, and every layer is read at each commit from now on.
+    /// a swap-chain element to show its drawables in, and every layer is
+    /// read at each commit from now on.
+    ///
+    /// The element only shows: the layer makes the swap chain, on the Metal
+    /// device, and hands it over (`CAMetalLayer._attach(to:)`). Out of a
+    /// window the layer renders into textures of its own, so an app's render
+    /// loop need not know whether its view is on screen.
     private func _attachLayer() {
         guard let element = _element, let layer, let window = _window else { return }
         window._registerLayerBackedView(self)
@@ -233,19 +239,20 @@ extension NSView {
             swapChain.frame = CGRect(origin: .zero, size: _frame.size)
             element.insertChild(swapChain, at: 0)
             _swapChain = swapChain
-            let surface = _NSMetalLayerSurface(swapChain: swapChain)
-            _metalSurface = surface
-            metalLayer._surface = surface
+            _attachedMetalLayer = metalLayer
+            metalLayer._attach(to: swapChain)
         }
         _syncLayerToElement()
     }
 
     private func _detachSwapChain() {
         guard let swapChain = _swapChain else { return }
+        // The layer first, so that it stops presenting to a swap chain the
+        // element no longer shows and goes back to its own textures.
+        _attachedMetalLayer?._attach(to: nil)
+        _attachedMetalLayer = nil
         swapChain.removeFromParent()
         _swapChain = nil
-        // The layer holds its surface weakly, so this disconnects it.
-        _metalSurface = nil
     }
 
     /// Pushes the layer's appearance to the element if it changed since the
@@ -436,39 +443,5 @@ struct _NSLayerState: Equatable {
                                      blue: Float(components[0]), alpha: Float(components[1]))
         default: return .clear
         }
-    }
-}
-
-/// Connects a `CAMetalLayer` to the swap chain element of the view it backs.
-final class _NSMetalLayerSurface: _CAMetalLayerSurface, @unchecked Sendable {
-    private let swapChain: any PlatformSwapChainElement
-
-    init(swapChain: any PlatformSwapChainElement) {
-        self.swapChain = swapChain
-    }
-
-    /// The `DXGI_FORMAT` of a Metal pixel format, for the formats a swap
-    /// chain can have.
-    private static func dxgiFormat(_ format: MTLPixelFormat) -> UInt32? {
-        switch format.rawValue {
-        case 80: return 87   // bgra8Unorm: DXGI_FORMAT_B8G8R8A8_UNORM
-        case 81: return 91   // bgra8Unorm_srgb: DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
-        case 70: return 28   // rgba8Unorm: DXGI_FORMAT_R8G8B8A8_UNORM
-        case 71: return 29   // rgba8Unorm_srgb: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
-        case 115: return 10  // rgba16Float: DXGI_FORMAT_R16G16B16A16_FLOAT
-        case 90: return 24   // rgb10a2Unorm: DXGI_FORMAT_R10G10B10A2_UNORM
-        default: return nil
-        }
-    }
-
-    func configure(pixelWidth: Int, pixelHeight: Int, pixelFormat: MTLPixelFormat) -> Bool {
-        guard let format = _NSMetalLayerSurface.dxgiFormat(pixelFormat) else { return false }
-        return swapChain.configure(pixelWidth: pixelWidth, pixelHeight: pixelHeight, dxgiFormat: format)
-    }
-
-    var nativeSwapChain: UnsafeMutableRawPointer? { swapChain.nativeSwapChain }
-
-    var nativeDevice: UnsafeMutableRawPointer? {
-        _UncheckedBox(_onMain { Platform.current.graphicsDevice }).value
     }
 }

@@ -1,5 +1,5 @@
 import XCTest
-@testable import ShaderTranslator
+@testable import WSUShaderTranslator
 
 // Swift structs shaped the way an app shapes the buffers it hands to Metal.
 // `MemoryLayout` of these is the ground truth the layout calculator must match.
