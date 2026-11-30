@@ -53,7 +53,7 @@ public final class CGColorSpace: Hashable, Sendable {
         "kCGColorSpaceExtendedLinearGray", "kCGColorSpaceGenericGray", "kCGColorSpaceDeviceGray",
     ]
 
-    private let identifier: String
+    let identifier: String
 
     /// The family of the colour space.
     public let model: CGColorSpaceModel
@@ -173,9 +173,18 @@ public final class CGColor: Hashable, Sendable {
     }
 
     /// The colour converted to another colour space. Apple's `options` is a
-    /// CFDictionary.
+    /// CFDictionary. The conversion is by the spaces' mathematics, without
+    /// gamut mapping, so `intent` makes no difference; see ColorMath.
     public func converted(to space: CGColorSpace, intent: CGColorRenderingIntent, options: NSDictionary?) -> CGColor? {
-        unimplemented()
+        let (red, green, blue) = ColorMath.linearSRGB(of: self)
+        let converted = ColorMath.components(fromLinearSRGB: red, green, blue, in: space)
+        return CGColor(space: space, values: converted + [alpha])
+    }
+
+    /// The colour as sRGB components, unclamped, and alpha.
+    package var sRGBComponents: (red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) {
+        let (red, green, blue) = ColorMath.linearSRGB(of: self)
+        return (ColorMath.sRGBEncode(red), ColorMath.sRGBEncode(green), ColorMath.sRGBEncode(blue), alpha)
     }
 
     public static func == (lhs: CGColor, rhs: CGColor) -> Bool {
