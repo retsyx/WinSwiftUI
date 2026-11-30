@@ -213,6 +213,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--lad", required=True, type=Path, help="LAD's checkout; only its Engine folder is read, from a copy")
     parser.add_argument("--build", type=Path, default=Path(__file__).resolve().parent / "build")
+    # Windows loads no DLL from a path longer than 259 characters, and the build
+    # directory of a worktree is deep. LAD's own root is %LOCALAPPDATA%\LAD\Runtimes;
+    # the default here is as short, and is not the user's real one.
+    parser.add_argument("--root", type=Path, default=Path(os.environ["LOCALAPPDATA"]) / "Temp/lad-rt",
+                        help="the installation root to use in place of %%LOCALAPPDATA%%\\LAD\\Runtimes")
     parser.add_argument("--no-utf8", action="store_true", help="leave PYTHONUTF8 out of the worker's environment")
     options = parser.parse_args()
     utf8 = not options.no_utf8
@@ -228,9 +233,17 @@ if __name__ == "__main__":
         shutil.rmtree(scratch)
 
     print("1. LAD's installer (CADRuntimeInstaller.install)")
-    python, destination = install(build_directory / "payload", build_directory / "installed")
+    python, destination = install(build_directory / "payload", options.root.resolve())
     print(f"  returns {python}")
     assert os.path.isfile(executable(python))
+    files = [path for path in destination.rglob("*") if path.is_file() and "__pycache__" not in path.parts]
+    longest = max(files, key=lambda path: len(str(path)))
+    native = max((path for path in files if path.suffix.lower() in (".dll", ".pyd", ".exe")), key=lambda path: len(str(path)))
+    print(f"  {len(files)} files, {sum(path.stat().st_size for path in files) / 1e6:.0f} MB installed")
+    print(f"  longest path {len(str(longest))} characters, {len(str(longest.relative_to(destination)))} of them inside the runtime: "
+          f"{longest.relative_to(destination)}")
+    print(f"  longest path of a native image {len(str(native))}, {len(str(native.relative_to(destination)))} inside: "
+          f"{native.relative_to(destination)}")
 
     print("\n2. A build as LAD starts one outside the sandbox: <venv python> worker.py --request ...")
     folder = scratch / "direct"
