@@ -17,7 +17,11 @@ Updated as work lands. Newest state wins over anything written further down.
 | 1.3 / 1.4 Cross-module spine | done | Type names shared between modules, in each module's main file |
 | 1.5 Module API declarations (A system, B graphics, C AppKit, D SwiftUI) | done | All four merged into `main` on 2026-11-30. Reports in `Docs/reports/`; each lists decisions still to review. About 30,000 lines of declarations across 17 modules |
 | 1.6 Integration: LAD type-checks and links | **done: milestone 1 reached** (2026-11-30 00:53) | `Scripts/build-lad.ps1`: 0 errors (from 4,076), `LAD.exe` links (81 MB). Run, it stops at the first unimplemented member, by name: "WinSwiftUI: main() is not implemented yet". `swift test` on `main`: 268 tests in 35 suites, 0 failures |
-| 2.x Headless core implementations | not started | |
+| 2.1 `simd` implementation | done | Completed inside work package 1.5B, with 37 tests |
+| 2.2 POSIX layer on its own descriptor table | in progress | Design `Docs/darwin-descriptors.md`, brief `Docs/briefs/2.2-darwin-descriptors.md`. Fable agent (security-relevant, so not delegated down) in `.worktrees/2.2-darwin` on `wp/2.2-darwin`, started 2026-11-30 01:05 |
+| 2.6 LAD's tests compile, run in isolation, triage | in progress | Brief `Docs/briefs/2.6-lad-tests.md`. Fable agent in `.worktrees/2.6-lad-tests` on `wp/2.6-lad-tests`, started 2026-11-30 01:05. Produces `Docs/reports/lad-tests-triage.md`: the ranked list of unimplemented members by tests blocked |
+| 2.3 Image decode and encode, 2.4 Network over Winsock, 2.5 process launch and sandbox | not started | 2.3 and 2.4 are specified well enough for Opus; 2.5 stays with Fable |
+| 3.4 SwiftUI runtime core, headless | started by the lead | Design `Docs/runtime-architecture.md`; code under `Sources/SwiftUI/Runtime` |
 | 3.1 Spike: WinUI bridge | done | `Spikes/WinUIBridge/run-autotest.ps1`: 10 of 10 checks pass. Findings in `Docs/winui-bridge-spike.md` |
 | 3.2 Spike: renderer, part one (shader translator) | in progress | Brief `Docs/briefs/3.2-shader-translator.md`; Fable agent in `.worktrees/3.2-shader-translator` on `wp/3.2-shader-translator`, started 2026-11-29 23:59 |
 | 3.3 Native bridge, first slice | in progress | Brief `Docs/briefs/3.3-bridge-core.md`; Opus 5.5 at Extra High in `.worktrees/3.3-bridge-core` on `wp/3.3-bridge-core`, started 2026-11-30 00:55. Implements windows, elements, input, text, shapes, images and render checks from `Bridge/include/WSUBridge.h`; must not edit the header |
