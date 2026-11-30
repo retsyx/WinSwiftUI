@@ -201,6 +201,11 @@ final class SCNNodeTests: XCTestCase {
         XCTAssertEqual(parent.simdWorldTransform, parent.simdTransform)
         XCTAssertEqual(Float(child.worldPosition.y), 1, accuracy: 1e-5)
         assertEqual(child.simdWorldOrientation.act(SIMD3(1, 0, 0)), SIMD3(0, 1, 0))
+        assertEqual(child.simdWorldRight, SIMD3(0, 1, 0))
+        assertEqual(child.simdWorldUp, SIMD3(-1, 0, 0))
+        assertEqual(child.simdWorldFront, SIMD3(0, 0, -1))
+        XCTAssertEqual(SCNNode.simdLocalFront, SIMD3(0, 0, -1))
+        XCTAssertEqual(Float(child.worldRight.y), 1, accuracy: 1e-5)
 
         child.simdWorldPosition = SIMD3(10, 5, 0)
         assertEqual(child.simdPosition, SIMD3(5, 0, 0))

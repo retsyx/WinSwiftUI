@@ -128,6 +128,15 @@ extension SCNNodeRendererDelegate {
 
 // MARK: Scene renderer
 
+/// How many samples a renderer takes for each pixel to smooth edges.
+public enum SCNAntialiasingMode: UInt, Sendable {
+    case none = 0
+    case multisampling2X = 1
+    case multisampling4X = 2
+    case multisampling8X = 3
+    case multisampling16X = 4
+}
+
 /// What every object that renders a scene offers.
 ///
 /// Where Apple's requirement has a default argument, the protocol declares
@@ -229,9 +238,14 @@ open class SCNRenderer: NSObject, SCNSceneRenderer {
         unimplemented()
     }
 
+    /// An image of the scene as it is at `time`, `size` points in extent.
+    open func snapshot(atTime time: TimeInterval, with size: CGSize,
+                       antialiasingMode: SCNAntialiasingMode) -> NSImage {
+        unimplemented()
+    }
+
     // MARK: Preparing resources
 
-    @discardableResult
     open func prepare(_ object: Any, shouldAbortBlock block: (() -> Bool)? = nil) -> Bool {
         unimplemented()
     }

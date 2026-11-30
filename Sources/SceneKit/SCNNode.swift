@@ -205,6 +205,34 @@ open class SCNNode: NSObject, NSCopying {
         set { simdWorldOrientation = simd_quatf(vector: SIMD4<Float>(newValue)) }
     }
 
+    // MARK: Axes
+
+    /// The right-hand direction in a node's own coordinates: positive X.
+    open class var simdLocalRight: SIMD3<Float> { SIMD3(1, 0, 0) }
+
+    /// The upward direction in a node's own coordinates: positive Y.
+    open class var simdLocalUp: SIMD3<Float> { SIMD3(0, 1, 0) }
+
+    /// The direction a camera or light on a node faces, in the node's own
+    /// coordinates: negative Z.
+    open class var simdLocalFront: SIMD3<Float> { SIMD3(0, 0, -1) }
+
+    /// The node's right-hand direction in the scene's coordinates.
+    open var simdWorldRight: SIMD3<Float> { simdWorldOrientation.act(SCNNode.simdLocalRight) }
+
+    /// The node's upward direction in the scene's coordinates.
+    open var simdWorldUp: SIMD3<Float> { simdWorldOrientation.act(SCNNode.simdLocalUp) }
+
+    /// The direction the node faces in the scene's coordinates.
+    open var simdWorldFront: SIMD3<Float> { simdWorldOrientation.act(SCNNode.simdLocalFront) }
+
+    open class var localRight: SCNVector3 { SCNVector3(simdLocalRight) }
+    open class var localUp: SCNVector3 { SCNVector3(simdLocalUp) }
+    open class var localFront: SCNVector3 { SCNVector3(simdLocalFront) }
+    open var worldRight: SCNVector3 { SCNVector3(simdWorldRight) }
+    open var worldUp: SCNVector3 { SCNVector3(simdWorldUp) }
+    open var worldFront: SCNVector3 { SCNVector3(simdWorldFront) }
+
     // MARK: Hierarchy
 
     /// The node this one is a child of.
