@@ -82,6 +82,27 @@ final class SandboxTests: XCTestCase {
 
     private func path(_ folder: URL, _ name: String) -> String { Probe.windows(folder.appendingPathComponent(name)) }
 
+    func testZZWhichVariablesAnAppContainerNeeds() throws {
+        let real = ProcessInfo.processInfo.environment
+        func value(_ name: String) -> String { real.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value ?? "" }
+        let base = ["PATH": "/usr/bin:/bin", "HOME": writable.path, "TMPDIR": writable.appendingPathComponent("tmp").path]
+        var findings: [String] = []
+        for extra in [[], ["LOCALAPPDATA"], ["APPDATA"], ["USERPROFILE"], ["SystemDrive"], ["windir"], ["ProgramData"], ["LOCALAPPDATA", "APPDATA", "USERPROFILE"], ["ALL"]] {
+            var environment = base
+            if extra == ["ALL"] { environment = real } else { for name in extra { environment[name] = value(name) } }
+            do {
+                let (report, process) = try Probe.run(URL(fileURLWithPath: "/usr/bin/sandbox-exec"), sandboxArguments(["--write=\(path(writable, "w.txt"))", "--read=\(path(readable, "in.txt"))"])) {
+                    $0.currentDirectoryURL = self.writable
+                    $0.environment = environment
+                }
+                findings.append("\(extra): started, status \(process.terminationStatus), write \(report.outcome("write", "w.txt") ?? "?"), read \(report.outcome("read", "in.txt") ?? "?"), TEMP=\(report.environment["TEMP"] ?? "-") LOCALAPPDATA=\(report.environment["LOCALAPPDATA"] ?? "-") caps=\(report.capabilities) done=\(report.finished)")
+            } catch {
+                findings.append("\(extra): \(error.localizedDescription.suffix(60))")
+            }
+        }
+        XCTFail(findings.joined(separator: " || "))
+    }
+
     // MARK: Read and write only the listed directories
 
     func testFilesAreReachableOnlyWhereTheProfileSays() throws {
