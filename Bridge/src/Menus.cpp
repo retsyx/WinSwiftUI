@@ -424,7 +424,6 @@ std::shared_ptr<MenuHost> popup(Menu *menu, Element *anchor, WSUPoint location)
         if (auto h = weak.lock(); h && h->root) guarded_void("menu will_open", [&] { view_open(h->root.get()); });
     });
     host->flyout.Closed([weak](auto &&, auto &&) {
-        std::fprintf(stderr, "TRACE flyout closed\n");
         // After the turn in which it closed: a Click raised in that turn is
         // reported before the menus close.
         post_to_ui([weak] {
@@ -537,7 +536,14 @@ void ensure_menu_bar_frame(Window *window)
     state->frame = frame;
     state->bar = bar;
     window->menu_bar_view = state;
-    // WinUI's focus follows the interface's again.
+    // Moving the root lost WinUI's focus: once the root is loaded again,
+    // WinUI's focus follows the interface's (the root, with nothing focused).
+    auto root = window->root->host;
+    auto token = std::make_shared<event_token>();
+    *token = root.Loaded([window = Ref<Window>(window), token](wf::IInspectable const &sender, auto &&) {
+        sender.as<muxc::Canvas>().Loaded(*token);
+        if (!window->closed) input_window_shown(window.get());
+    });
     input_window_shown(window);
 }
 
@@ -930,7 +936,6 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_menu(WSUMenu handle, int3
     return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
         if (action == 2)
         {
-            std::fprintf(stderr, "TRACE dismiss %zu popups\n", g_popups.size());
             for (auto const &host : std::vector<std::shared_ptr<MenuHost>>(g_popups))
                 if (host->flyout) host->flyout.Hide();
             for (auto window : app().windows)
