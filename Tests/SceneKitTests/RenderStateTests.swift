@@ -185,6 +185,33 @@ final class RenderStateTests: RenderTestCase {
         XCTAssertEqual(blend { $0.blendMode = .multiply; $0.diffuse.contents = NSNumber(value: 0.5) }, [0.125, 0.25, 0.375, 1])
     }
 
+    func testSingleLayerTransparencyShowsOnlyTheNearestLayer() {
+        // One geometry of two unit quads at the origin, the far one (z = 0)
+        // first in the element and the near one (z = 0.5) second; red at
+        // opacity 0.5, (0.5, 0, 0, 0.5) premultiplied, over (0, 0, 1, 1).
+        // aOne: the far layer, then the near one over it:
+        //   (0.5, 0, 0.5, 1), then (0.5 + 0.25, 0, 0.25, 0.5 + 0.5).
+        // singleLayer: depth first, then colour where the nearest layer is:
+        //   (0.5, 0, 0.5, 1).
+        for (mode, expected) in [(SCNTransparencyMode.aOne, [Float(0.75), 0, 0.25, 1]),
+                                 (.singleLayer, [Float(0.5), 0, 0.5, 1])] {
+            let (scene, _, renderer) = scene(orthographicScale: 1)
+            let h: Float = 0.5
+            var positions: [SIMD3<Float>] = []
+            for z: Float in [0, 0.5] { positions += [SIMD3(-h, -h, z), SIMD3(h, -h, z), SIMD3(h, h, z), SIMD3(-h, h, z)] }
+            let geometry = triangles(positions, indices: [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7])
+            let material = constant(1, 0, 0)
+            material.transparency = 0.5
+            material.transparencyMode = mode
+            add(geometry, material, to: scene)
+            let target = target(.rgba16Float)
+            render(renderer, into: target, clear: MTLClearColor(red: 0, green: 0, blue: 1, alpha: 1))
+            let values = halves(target.readable, channels: 4)
+            let index = (32 * 64 + 32) * 4
+            XCTAssertEqual(Array(values[index..<index + 4]), expected, "\(mode)")
+        }
+    }
+
     // MARK: Order and categories
 
     func testRenderingOrderDecidesBetweenEqualDepths() {
