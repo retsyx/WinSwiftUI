@@ -426,6 +426,7 @@ std::shared_ptr<TextDrawing> layout_text(TextSpec const &spec, WSURect bounds)
     auto &layout = drawing->layout;
     auto layout1 = layout.try_as<IDWriteTextLayout1>();
     UINT32 position = 0;
+    const UINT32 total = static_cast<UINT32>(text.size());
     for (auto const &run : shown.runs)
     {
         const DWRITE_TEXT_RANGE range{position, static_cast<UINT32>(run.text.size())};
@@ -439,9 +440,13 @@ std::shared_ptr<TextDrawing> layout_text(TextSpec const &spec, WSURect bounds)
         layout->SetFontStyle(style(font), range);
         if (run.underline) layout->SetUnderline(TRUE, range);
         if (run.strikethrough) layout->SetStrikethrough(TRUE, range);
-        // XAML spaces characters in whole thousandths of an em.
+        // XAML spaces characters in whole thousandths of an em, and puts no
+        // space after the text's last character.
         const double spacing = std::lround(run.tracking / size * 1000.0) / 1000.0 * size;
-        if (spacing != 0 && layout1) layout1->SetCharacterSpacing(0, static_cast<float>(spacing), 0, range);
+        DWRITE_TEXT_RANGE spaced = range;
+        if (spaced.startPosition + spaced.length == total) --spaced.length;
+        if (spacing != 0 && layout1 && spaced.length > 0)
+            layout1->SetCharacterSpacing(0, static_cast<float>(spacing), 0, spaced);
         if (font.description.monospaced_digits)
         {
             com_ptr<IDWriteTypography> typography;
@@ -459,6 +464,15 @@ std::shared_ptr<TextDrawing> layout_text(TextSpec const &spec, WSURect bounds)
         layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
                                static_cast<float>(plan.line_height + shown.options.line_spacing),
                                static_cast<float>(plan.first_baseline));
+    }
+    else if (auto layout3 = layout.try_as<IDWriteTextLayout3>())
+    {
+        // XAML stacks lines by their fonts' ascent and descent, leaving out
+        // the fonts' line gap, which DirectWrite adds by default.
+        DWRITE_LINE_SPACING spacing{};
+        spacing.method = DWRITE_LINE_SPACING_METHOD_DEFAULT;
+        spacing.fontLineGapUsage = DWRITE_FONT_LINE_GAP_USAGE_DISABLED;
+        layout3->SetLineSpacing(&spacing);
     }
     if (plan.trim)
     {

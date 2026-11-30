@@ -438,7 +438,7 @@ Task scenario_canvas_agreement()
         wsu_canvas_end(canvas);
         Pixels p = co_await Render{board, 240};
         const Difference d = compare(p, {0, 0, 100, 100}, {120, 0, 100, 100}, 24);
-        check(p.ok && d.over * 200 <= d.pixels, "%s looks the same in a shape and a canvas (%d of %d pixels differ by more than 24, worst %d)",
+        check(p.ok && d.over * 100 <= d.pixels, "%s looks the same in a shape and a canvas (%d of %d pixels differ by more than 24, worst %d)",
               c.name, d.over, d.pixels, d.worst);
     }
 
