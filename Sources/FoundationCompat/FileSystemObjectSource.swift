@@ -38,7 +38,62 @@ extension DispatchSourceFileSystemObject {
     }
 }
 
+extension DispatchSourceFileSystemObject {
+    // Dispatch gives `DispatchSourceProtocol` these conveniences as extension
+    // methods that assume the receiver is a `DispatchSource`. The same methods
+    // on this more specific protocol take their place for a file-system source.
+
+    private var implementation: FileSystemObjectSource {
+        guard let source = self as? FileSystemObjectSource else {
+            fatalError("(type(of: self)) is not a source made by makeFileSystemObjectSource")
+        }
+        return source
+    }
+
+    /// Sets the block to run on the source's queue when an event arrives.
+    public func setEventHandler(
+        qos: DispatchQoS = .unspecified, flags: DispatchWorkItemFlags = [], handler: DispatchSourceHandler?
+    ) {
+        implementation.set(.event, handler)
+    }
+
+    /// Sets the block to run once, on the source's queue, after the source is cancelled.
+    public func setCancelHandler(
+        qos: DispatchQoS = .unspecified, flags: DispatchWorkItemFlags = [], handler: DispatchSourceHandler?
+    ) {
+        implementation.set(.cancel, handler)
+    }
+
+    /// Sets the block to run once the source has started watching.
+    public func setRegistrationHandler(
+        qos: DispatchQoS = .unspecified, flags: DispatchWorkItemFlags = [], handler: DispatchSourceHandler?
+    ) {
+        implementation.set(.registration, handler)
+    }
+
+    /// Starts a source that has not been started; the same as `resume()` then.
+    public func activate() {
+        implementation.resume()
+    }
+}
+
 private final class FileSystemObjectSource: DispatchSourceFileSystemObject, @unchecked Sendable {
+    enum Handler {
+        case event
+        case cancel
+        case registration
+    }
+
+    func set(_ kind: Handler, _ handler: (() -> Void)?) {
+        lock.withLock {
+            switch kind {
+            case .event: eventHandler = handler
+            case .cancel: cancelHandler = handler
+            case .registration: registrationHandler = handler
+            }
+        }
+    }
+
     private let descriptor: Int32
     private let events: DispatchSource.FileSystemEvent
     private let queue: DispatchQueue
@@ -63,31 +118,27 @@ private final class FileSystemObjectSource: DispatchSourceFileSystemObject, @unc
     var isCancelled: Bool { lock.withLock { cancelled } }
 
     func setEventHandler(qos: DispatchQoS, flags: DispatchWorkItemFlags, handler: DispatchSourceHandler?) {
-        lock.withLock { eventHandler = handler }
+        set(.event, handler)
     }
 
     func setEventHandler(handler: DispatchWorkItem) {
-        lock.withLock { eventHandler = { handler.perform() } }
+        set(.event) { handler.perform() }
     }
 
     func setCancelHandler(qos: DispatchQoS, flags: DispatchWorkItemFlags, handler: DispatchSourceHandler?) {
-        lock.withLock { cancelHandler = handler }
+        set(.cancel, handler)
     }
 
     func setCancelHandler(handler: DispatchWorkItem) {
-        lock.withLock { cancelHandler = { handler.perform() } }
+        set(.cancel) { handler.perform() }
     }
 
     func setRegistrationHandler(qos: DispatchQoS, flags: DispatchWorkItemFlags, handler: DispatchSourceHandler?) {
-        lock.withLock { registrationHandler = handler }
+        set(.registration, handler)
     }
 
     func setRegistrationHandler(handler: DispatchWorkItem) {
-        lock.withLock { registrationHandler = { handler.perform() } }
-    }
-
-    func activate() {
-        resume()
+        set(.registration) { handler.perform() }
     }
 
     func resume() {
