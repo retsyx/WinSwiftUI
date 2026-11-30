@@ -67,9 +67,26 @@ LAD's worker and agent server are written for macOS. Three modules give this Pyt
 The shim's `Process` and the sandbox (work package 2.5) start these programs. For this payload they must:
 
 1. Start `python3` and `venv/bin/python` as the same path with `.exe`.
-2. Give the child `SystemRoot`, and `PYTHONUTF8=1`. Without the second, Python 3.14 on Windows reads the request and writes text files in the ANSI code page, and a design that contains `Ø` or `×` is misread.
-3. In the sandbox, start `<home>\python.exe` (`home` from `venv\pyvenv.cfg`) with `__PYVENV_LAUNCHER__` set to the venv's `python.exe`, not the venv's `python.exe` itself. That file is CPython's redirector: it starts the interpreter as a second process, which the sandbox forbids.
-4. Pass a FIFO argument as the Windows pipe name. The worker opens it like a file.
-5. Bound the size of what the worker writes, and end the worker with the app. The worker's own two mechanisms for these (a file size limit, and noticing that its parent has gone) do not exist on Windows.
+2. Give the child `SystemRoot`, and `USERPROFILE` from `HOME`: CadQuery cannot be imported when Python cannot name a home directory, and Windows Python does not read `HOME`.
+3. Give the worker `PYTHONUTF8=1`. LAD starts it with `LC_ALL=C`, under which Python on macOS runs in UTF-8 mode. Python 3.14 on Windows reads the request and writes text files in the ANSI code page unless told otherwise, and a design that contains `Ø` or `×` is misread.
+4. In the sandbox, start `<home>\python.exe` (`home` from `venv\pyvenv.cfg`) with `__PYVENV_LAUNCHER__` set to the venv's `python.exe`, not the venv's `python.exe` itself. That file is CPython's redirector: it starts the interpreter as a second process, which the sandbox forbids. Outside the sandbox the redirector works, and ending it ends the interpreter.
+5. Pass a FIFO argument as the Windows pipe name. The worker opens it like a file.
+6. Bound the size of what the worker writes, and end the worker with the app. The worker's own two mechanisms for these (a file size limit, and noticing that its parent has gone) do not exist on Windows.
 
-`prove_runtime.py` does each of these by hand and prints what came back.
+One thing no payload can supply: the worker reports `brepPath` as Windows Python writes a path, `C:\…\model.brep`, and LAD compares it for equality with Foundation's `C:/…/model.brep`.
+
+## Checking a built payload
+
+```powershell
+$python = (Get-ChildItem Apps\LAD\Runtime\build\driver-*\python\python.exe).FullName
+& $python -I -B Apps\LAD\Runtime\prove_runtime.py --lad Apps\LAD\Upstream
+```
+
+`prove_runtime.py` performs LAD's installer steps and its worker launches by hand, with the commands and environment LAD would use, and prints what came back. It installs under `%LOCALAPPDATA%\Temp\lad-rt`, a root as short as LAD's own, because Windows loads no DLL from a path longer than 259 characters and a build directory is deep; remove that folder afterwards. With the runtime it leaves there:
+
+```powershell
+$runtime = (Get-ChildItem $env:LOCALAPPDATA\Temp\lad-rt\cpython-*\python\bin\python3.exe).FullName
+& $runtime -I -B -m unittest discover -s Apps\LAD\Runtime\tests -v          # the shims
+# LAD's own engine tests, from a copy of LAD's Engine, Scripts and Examples folders:
+$env:PYTHONUTF8 = '1'; & $runtime -m unittest discover -s Engine/tests -v
+```
