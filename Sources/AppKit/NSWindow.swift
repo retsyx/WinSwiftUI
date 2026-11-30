@@ -1,4 +1,5 @@
 import ShimSupport
+import WSUPlatform
 
 /// Gives `NSWindow` a `delegate` that a subclass can redeclare with another
 /// type.
@@ -23,9 +24,9 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
 /// A window on screen: a frame, a tree of views, and a first responder.
 ///
-/// The view tree, the frame and the first responder are kept here. Ordering,
-/// key status, closing and everything else the window server does call into
-/// the platform layer.
+/// The view tree, the frame and the first responder are kept here. Each
+/// window owns a platform window, which shows it and reports what the user
+/// does to it; WindowRuntime.swift keeps the two in step.
 @preconcurrency @MainActor open class NSWindow: NSResponder, NSUserInterfaceItemIdentification,
     NSAppearanceCustomization, _NSWindowDelegateSlot
 {
@@ -164,18 +165,39 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     // MARK: Creating a window
 
+    /// Creates the window and, with it, its platform window. The platform
+    /// window is made at once whatever `defer` says: the height of the title
+    /// bar, which the frame depends on, is the platform window's to tell.
     public init(contentRect: NSRect, styleMask style: StyleMask, backing backingStoreType: BackingStoreType, defer flag: Bool) {
+        let platformWindow = Platform.current.makeWindow(style: NSWindow._platformStyle(style))
+        NSWindow._titlebarHeights[NSWindow._platformStyle(style).rawValue] = CGFloat(platformWindow.titleBarHeight)
+        _platformWindow = platformWindow
         styleMask = style
         backingType = backingStoreType
         _frame = NSWindow.frameRect(forContentRect: contentRect, styleMask: style)
         NSWindow._lastWindowNumber += 1
         windowNumber = NSWindow._lastWindowNumber
         super.init()
+        _bridge.window = self
         _frameView.frame = NSRect(origin: .zero, size: _frame.size)
         _frameView.nextResponder = self
+        _configurePlatformWindow()
         _frameView._setWindow(self)
+        _installTitlebar()
         contentView = NSView(frame: NSRect(origin: .zero, size: contentRect.size))
         NSApplication.shared._windows.append(_WeakWindow(self))
+    }
+
+    /// A window that is released without being closed takes its platform
+    /// window with it.
+    deinit {
+        guard let platformWindow = _platformWindow else { return }
+        let box = _UncheckedBox(platformWindow)
+        let close: @MainActor @Sendable () -> Void = {
+            box.value.delegate = nil
+            box.value.close()
+        }
+        if Thread.isMainThread { _onMain(close) } else { DispatchQueue.main.async(execute: close) }
     }
 
     public convenience init(contentRect: NSRect, styleMask style: StyleMask, backing backingStoreType: BackingStoreType, defer flag: Bool, screen: NSScreen?) {
@@ -196,15 +218,37 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     // MARK: Chrome metrics
 
-    /// The height of the title bar the platform draws for a window style. The
-    /// platform layer sets this; until it does, only borderless windows can
-    /// be measured.
-    public static var _titlebarHeight: ((StyleMask) -> CGFloat)?
+    /// The platform's style for an AppKit style mask. A mask without
+    /// `.titled` is AppKit's borderless window.
+    static func _platformStyle(_ style: StyleMask) -> WindowStyle {
+        var result: WindowStyle = []
+        if style.contains(.titled) { result.insert(.titled) } else { result.insert(.borderless) }
+        if style.contains(.closable) { result.insert(.closable) }
+        if style.contains(.miniaturizable) { result.insert(.minimizable) }
+        if style.contains(.resizable) { result.insert(.resizable) }
+        if style.contains(.fullSizeContentView) { result.insert(.fullSizeContent) }
+        if style.contains(.utilityWindow) || style.contains(.hudWindow) { result.insert(.utility) }
+        return result
+    }
 
+    /// Title bar heights the platform has reported, by platform style.
+    static var _titlebarHeights: [UInt32: CGFloat] = [:]
+
+    static func _forgetPlatformMetrics() { _titlebarHeights = [:] }
+
+    /// The height of the title bar the platform draws above the content of a
+    /// window with a style. The platform tells this of a window, not of a
+    /// style, so a style no window has had yet is measured by making a window
+    /// with it and closing it again.
     private static func _chromeHeight(_ style: StyleMask) -> CGFloat {
         guard style.contains(.titled) else { return 0 }
-        guard let measure = _titlebarHeight else { unimplemented("title bar metrics for a titled window") }
-        return measure(style)
+        let platformStyle = _platformStyle(style)
+        if let known = _titlebarHeights[platformStyle.rawValue] { return known }
+        let probe = Platform.current.makeWindow(style: platformStyle)
+        let height = CGFloat(probe.titleBarHeight)
+        probe.close()
+        _titlebarHeights[platformStyle.rawValue] = height
+        return height
     }
 
     open class func frameRect(forContentRect cRect: NSRect, styleMask style: StyleMask) -> NSRect {
@@ -215,12 +259,21 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         NSRect(x: fRect.minX, y: fRect.minY, width: fRect.width, height: max(0, fRect.height - _chromeHeight(style)))
     }
 
+    /// The height of this window's title bar: its platform window's, or for a
+    /// closed window its style's.
+    var _titlebarHeight: CGFloat {
+        if let platformWindow = _platformWindow { return CGFloat(platformWindow.titleBarHeight) }
+        return NSWindow._chromeHeight(styleMask)
+    }
+
     open func frameRect(forContentRect contentRect: NSRect) -> NSRect {
-        NSWindow.frameRect(forContentRect: contentRect, styleMask: styleMask)
+        NSRect(x: contentRect.minX, y: contentRect.minY, width: contentRect.width,
+               height: contentRect.height + _titlebarHeight)
     }
 
     open func contentRect(forFrameRect frameRect: NSRect) -> NSRect {
-        NSWindow.contentRect(forFrameRect: frameRect, styleMask: styleMask)
+        NSRect(x: frameRect.minX, y: frameRect.minY, width: frameRect.width,
+               height: max(0, frameRect.height - _titlebarHeight))
     }
 
     /// The part of the window that the title bar does not cover, in window
@@ -231,17 +284,41 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     // MARK: Configuration
 
-    open var styleMask: StyleMask
+    /// Changing the style keeps the window's frame; the content area takes
+    /// up whatever the new title bar leaves.
+    open var styleMask: StyleMask {
+        didSet {
+            guard styleMask != oldValue else { return }
+            _platformWindow?.style = NSWindow._platformStyle(styleMask)
+            _chromeDidChange()
+        }
+    }
+
     open var backingType: BackingStoreType
     public let windowNumber: Int
-    open var title: String = ""
+
+    open var title: String = "" {
+        didSet { _platformWindow?.title = title }
+    }
+
     open var subtitle: String = ""
     open var titleVisibility: TitleVisibility = .visible
     open var titlebarAppearsTransparent: Bool = false
     open var representedURL: URL?
-    open var isDocumentEdited: Bool = false
+
+    open var isDocumentEdited: Bool = false {
+        didSet { _platformWindow?.isDocumentEdited = isDocumentEdited }
+    }
+
     open var identifier: NSUserInterfaceItemIdentifier?
-    open var level: Level = .normal
+
+    /// A window above the normal level stays above the other applications'
+    /// windows too: Windows has one "always on top" band where AppKit has
+    /// several levels.
+    open var level: Level = .normal {
+        didSet { _platformWindow?.isAlwaysOnTop = level > .normal }
+    }
+
     open var collectionBehavior: CollectionBehavior = []
     open var tabbingMode: TabbingMode = .automatic
     open var animationBehavior: AnimationBehavior = .default
@@ -252,16 +329,37 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     open var isRestorable: Bool = true
     open var isExcludedFromWindowsMenu: Bool = false
     open var acceptsMouseMovedEvents: Bool = false
-    open var ignoresMouseEvents: Bool = false
+
+    open var ignoresMouseEvents: Bool = false {
+        didSet { _platformWindow?.root.isHitTestable = !ignoresMouseEvents }
+    }
+
     open var isOpaque: Bool = true
     open var hasShadow: Bool = true
-    open var alphaValue: CGFloat = 1
+
+    open var alphaValue: CGFloat = 1 {
+        didSet { _platformWindow?.opacity = Double(alphaValue) }
+    }
+
     open var backgroundColor: NSColor! = .windowBackgroundColor
-    open var contentMinSize: NSSize = .zero
+
+    open var contentMinSize: NSSize = .zero {
+        didSet { _platformWindow?.minimumContentSize = _minimumContentSize }
+    }
+
+    /// The platform has no largest size for a window, so the user can resize
+    /// past this.
     open var contentMaxSize: NSSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-    open var minSize: NSSize = .zero
+
+    open var minSize: NSSize = .zero {
+        didSet { _platformWindow?.minimumContentSize = _minimumContentSize }
+    }
+
     open var maxSize: NSSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-    open var appearance: NSAppearance?
+
+    open var appearance: NSAppearance? {
+        didSet { if appearance != oldValue { _effectiveAppearanceDidChange() } }
+    }
     open weak var windowController: NSWindowController?
     open weak var initialFirstResponder: NSView?
 
@@ -308,21 +406,54 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     // MARK: Frame
 
-    private var _frame: NSRect
+    var _frame: NSRect
 
+    /// The window's frame in screen coordinates, whose origin is the
+    /// bottom-left corner of the primary screen.
     open var frame: NSRect { _frame }
 
+    /// Moves and resizes the window. The platform may give a different frame
+    /// from the one asked for (a size under its minimum, say); `frame` is
+    /// what it gave. Views are redisplayed on the next display pass whatever
+    /// `display` says: drawing never happens inside this call.
     open func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        var target = frameRect
+        if let platformWindow = _platformWindow {
+            let primary = _NSGeometry.primaryScreenFrame(Platform.current.screens)
+            // The platform reports the change back while it is being made.
+            // It is recorded once, below, so that the resize is announced
+            // before the move, as AppKit announces them.
+            _isApplyingFrame = true
+            platformWindow.frame = _NSGeometry.platformScreenRect(frameRect, primary: primary)
+            _isApplyingFrame = false
+            target = _NSGeometry.appKitScreenRect(platformWindow.frame, primary: primary)
+        }
+        _recordFrame(target)
+    }
+
+    /// Takes a new frame as the window's and tells the views, the delegate
+    /// and observers what changed.
+    ///
+    /// A frame the application set has moved when its origin changed. A
+    /// frame the platform reports has moved when its top-left corner did:
+    /// the user dragging the bottom edge changes the origin in AppKit's
+    /// coordinates, and AppKit calls that a resize and not a move.
+    func _recordFrame(_ newFrame: NSRect, fromPlatform: Bool = false) {
         let old = _frame
-        guard frameRect != old else { return }
-        _frame = frameRect
-        if frameRect.size != old.size {
-            _frameView.frame = NSRect(origin: .zero, size: frameRect.size)
+        guard newFrame != old else { return }
+        _frame = newFrame
+        let moved = fromPlatform
+            ? newFrame.minX != old.minX || newFrame.maxY != old.maxY
+            : newFrame.origin != old.origin
+        if newFrame.size != old.size {
+            _frameView.frame = NSRect(origin: .zero, size: newFrame.size)
+            _layoutChrome()
             _announce(NSWindow.didResizeNotification) { $0.windowDidResize($1) }
         }
-        if frameRect.origin != old.origin {
+        if moved {
             _announce(NSWindow.didMoveNotification) { $0.windowDidMove($1) }
         }
+        _updateScreen()
     }
 
     open func setFrame(_ frameRect: NSRect, display displayFlag: Bool, animate animateFlag: Bool) {
@@ -345,29 +476,48 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
                  display: true)
     }
 
-    /// Places the window in the upper middle of its screen.
-    open func center() { unimplemented() }
+    /// Places the window in the upper middle of its screen's visible area:
+    /// centred across it, with twice as much room below as above. Apple
+    /// says only "somewhat above center"; the proportion is this layer's.
+    open func center() {
+        guard let visible = (screen ?? _screen ?? NSScreen.main)?.visibleFrame else { return }
+        let x = visible.minX + ((visible.width - _frame.width) / 2).rounded()
+        let y = visible.minY + ((visible.height - _frame.height) * 2 / 3).rounded()
+        setFrameOrigin(NSPoint(x: x, y: y))
+    }
 
     @discardableResult
     open func setFrameAutosaveName(_ name: FrameAutosaveName) -> Bool { unimplemented() }
 
-    private func _announce(_ name: NSNotification.Name, _ tellDelegate: (any NSWindowDelegate, Notification) -> Void) {
-        let notification = Notification(name: name, object: self)
+    /// Tells the delegate, then posts the notification.
+    func _announce(_ name: NSNotification.Name, userInfo: [AnyHashable: Any]? = nil,
+                   _ tellDelegate: (any NSWindowDelegate, Notification) -> Void) {
+        let notification = Notification(name: name, object: self, userInfo: userInfo)
         if let delegate { tellDelegate(delegate, notification) }
         NotificationCenter.default.post(notification)
     }
 
     // MARK: Screen and coordinates
 
+    /// The screen the window was created for. Kept for a window that is on
+    /// no screen yet.
     weak var _screen: NSScreen?
+    private weak var _lastScreen: NSScreen?
 
     /// The screen that shows most of the window, or nil while it is off screen.
-    open var screen: NSScreen? { _screen }
-    open var deepestScreen: NSScreen? { _screen }
+    open var screen: NSScreen? { NSScreen._screen(showing: _frame) }
+    open var deepestScreen: NSScreen? { screen }
 
-    /// Pixels per point of the window's display. The platform layer updates
-    /// it when the window moves to a screen; before that it is 1.
-    public var _backingScaleFactor: CGFloat = 1
+    private func _updateScreen() {
+        let current = screen
+        guard current !== _lastScreen else { return }
+        let hadScreen = _lastScreen != nil
+        _lastScreen = current
+        if hadScreen { _announce(NSWindow.didChangeScreenNotification) { $0.windowDidChangeScreen($1) } }
+    }
+
+    /// Pixels per point of the window's display, as the platform reports it.
+    var _backingScaleFactor: CGFloat = 1
 
     open var backingScaleFactor: CGFloat { _backingScaleFactor }
 
@@ -399,17 +549,21 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     /// The pointer's position in window coordinates, read from the system and
     /// not from the event being handled.
-    open var mouseLocationOutsideOfEventStream: NSPoint { unimplemented() }
+    open var mouseLocationOutsideOfEventStream: NSPoint {
+        let platform = Platform.current
+        let onScreen = _NSGeometry.appKitScreenPoint(platform.pointerLocation,
+                                                     primary: _NSGeometry.primaryScreenFrame(platform.screens))
+        return convertPoint(fromScreen: onScreen)
+    }
 
     // MARK: State the window server reports
     //
-    // The platform layer sets the underscored properties as the native window
-    // changes.
+    // Kept in step with the platform window by WindowRuntime.swift.
 
     /// Mac code observes `isVisible` by key path, and nothing intercepts a
     /// setter here, so the change is announced as manual key-value observing
     /// announces it.
-    public var _isVisible: Bool {
+    var _isVisible: Bool {
         get { _visible }
         set {
             guard newValue != _visible else { return }
@@ -420,18 +574,18 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     }
 
     private var _visible = false
-    public var _isKeyWindow = false
-    public var _isMainWindow = false
-    public var _isMiniaturized = false
-    public var _isZoomed = false
-    public var _inLiveResize = false
-    public var _occlusionState: OcclusionState = []
+    var _isKeyWindow = false
+    var _isMainWindow = false
+    var _isMiniaturized = false
+    var _inLiveResize = false
+    var _occlusionState: OcclusionState = []
 
+    /// Whether the window is on screen. A miniaturized window is not.
     open var isVisible: Bool { _isVisible }
     open var isKeyWindow: Bool { _isKeyWindow }
     open var isMainWindow: Bool { _isMainWindow }
     open var isMiniaturized: Bool { _isMiniaturized }
-    open var isZoomed: Bool { _isZoomed }
+    open var isZoomed: Bool { _platformWindow?.isMaximized ?? false }
     open var inLiveResize: Bool { _inLiveResize }
     open var occlusionState: OcclusionState { _occlusionState }
     open var isOnActiveSpace: Bool { _isVisible }
@@ -445,34 +599,153 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     // MARK: Ordering, key status and closing
 
-    open func makeKeyAndOrderFront(_ sender: Any?) { unimplemented() }
-    open func orderFront(_ sender: Any?) { unimplemented() }
-    open func orderBack(_ sender: Any?) { unimplemented() }
-    open func orderOut(_ sender: Any?) { unimplemented() }
-    open func orderFrontRegardless() { unimplemented() }
-    open func order(_ place: OrderingMode, relativeTo otherWin: Int) { unimplemented() }
-    open func makeKey() { unimplemented() }
-    open func makeMain() { unimplemented() }
-    open func becomeKey() {}
-    open func resignKey() {}
-    open func becomeMain() {}
-    open func resignMain() {}
-    open func close() { unimplemented() }
-    open func performClose(_ sender: Any?) { unimplemented() }
-    open func miniaturize(_ sender: Any?) { unimplemented() }
-    open func deminiaturize(_ sender: Any?) { unimplemented() }
-    open func performMiniaturize(_ sender: Any?) { unimplemented() }
-    open func zoom(_ sender: Any?) { unimplemented() }
-    open func performZoom(_ sender: Any?) { unimplemented() }
+    /// Shows the window in front and makes it key, if it can become key.
+    open func makeKeyAndOrderFront(_ sender: Any?) {
+        _show(activating: canBecomeKey)
+    }
+
+    open func orderFront(_ sender: Any?) { _show(activating: false) }
+
+    /// Shows the window. The platform cannot put a window behind the
+    /// others, so a window ordered back is only shown, without activation.
+    open func orderBack(_ sender: Any?) { _show(activating: false) }
+
+    open func orderOut(_ sender: Any?) {
+        _platformWindow?.hide()
+        _syncVisibility()
+    }
+
+    open func orderFrontRegardless() { _show(activating: false) }
+
+    /// Orders the window out, or shows it. The platform cannot order one
+    /// window against another, so `otherWin` is not used.
+    open func order(_ place: OrderingMode, relativeTo otherWin: Int) {
+        if place == .out { orderOut(nil) } else { _show(activating: false) }
+    }
+
+    /// Makes the window key, if it is on screen and can become key.
+    open func makeKey() {
+        guard isVisible, canBecomeKey else { return }
+        _show(activating: true)
+    }
+
+    /// Makes the window main, if it can become main.
+    open func makeMain() {
+        guard canBecomeMain else { return }
+        NSApplication.shared._setMainWindow(self)
+    }
+
+    /// Called when the window has become key. Tells the delegate and
+    /// observers; an override calls `super`.
+    open func becomeKey() {
+        _announce(NSWindow.didBecomeKeyNotification) { $0.windowDidBecomeKey($1) }
+        _activationDidChange()
+    }
+
+    open func resignKey() {
+        _announce(NSWindow.didResignKeyNotification) { $0.windowDidResignKey($1) }
+        _activationDidChange()
+    }
+
+    open func becomeMain() {
+        _announce(NSWindow.didBecomeMainNotification) { $0.windowDidBecomeMain($1) }
+    }
+
+    open func resignMain() {
+        _announce(NSWindow.didResignMainNotification) { $0.windowDidResignMain($1) }
+    }
+
+    /// Closes the window without asking the delegate. It can be shown again
+    /// afterwards, which gives it a new platform window.
+    open func close() {
+        guard let platformWindow = _platformWindow else { return }
+        _announceWillClose()
+        platformWindow.close()
+        // A platform that reports the close while closing has already been
+        // through this; one that reports it later, or never, has not.
+        _platformDidClose()
+    }
+
+    /// Does what a click on the close button does: asks the delegate, and
+    /// closes unless it refuses. A window without a close button beeps.
+    open func performClose(_ sender: Any?) {
+        guard styleMask.contains(.closable) else {
+            NSSound.beep()
+            return
+        }
+        if _shouldClose() { close() }
+    }
+
+    open func miniaturize(_ sender: Any?) {
+        guard let platformWindow = _platformWindow, !platformWindow.isMinimized else { return }
+        _announceWillMiniaturize()
+        platformWindow.minimize()
+        _platformDidChangeMinimized(platformWindow.isMinimized)
+    }
+
+    open func deminiaturize(_ sender: Any?) {
+        guard let platformWindow = _platformWindow, platformWindow.isMinimized else { return }
+        platformWindow.restore()
+        _platformDidChangeMinimized(platformWindow.isMinimized)
+    }
+
+    /// Does what a click on the minimize button does. A window without one beeps.
+    open func performMiniaturize(_ sender: Any?) {
+        guard styleMask.contains(.miniaturizable) else {
+            NSSound.beep()
+            return
+        }
+        miniaturize(sender)
+    }
+
+    /// Toggles between the window's own frame and the largest the screen
+    /// allows, which on Windows is the maximized state. The delegate may
+    /// refuse with `windowShouldZoom(_:toFrame:)`.
+    open func zoom(_ sender: Any?) {
+        guard let platformWindow = _platformWindow else { return }
+        if !platformWindow.isMaximized, let delegate {
+            let available = (screen ?? NSScreen.main)?.visibleFrame ?? _frame
+            let standard = delegate.windowWillUseStandardFrame(self, defaultFrame: available)
+            guard delegate.windowShouldZoom(self, toFrame: standard) else { return }
+        }
+        platformWindow.toggleMaximize()
+        _syncFrameFromPlatform()
+    }
+
+    /// Does what a click on the zoom button does. A window that cannot be
+    /// resized beeps.
+    open func performZoom(_ sender: Any?) {
+        guard styleMask.contains(.resizable) else {
+            NSSound.beep()
+            return
+        }
+        zoom(sender)
+    }
+
     open func toggleFullScreen(_ sender: Any?) { unimplemented() }
     open func print(_ sender: Any?) { unimplemented() }
 
     /// Starts moving the window with the pointer, as a drag in the title bar does.
-    open func performDrag(with event: NSEvent) { unimplemented() }
+    open func performDrag(with event: NSEvent) {
+        _platformWindow?.beginDrag()
+    }
 
-    open func display() { unimplemented() }
-    open func displayIfNeeded() { unimplemented() }
-    open var viewsNeedDisplay: Bool = false
+    /// Draws every view in the window now, whether or not it needs it.
+    open func display() {
+        _frameView._setNeedsDisplayInSubtree()
+        displayIfNeeded()
+    }
+
+    /// Lays out and draws the views that need it. Display passes that views
+    /// ask for by setting `needsDisplay` end up here, from the main queue.
+    open func displayIfNeeded() {
+        _runDisplayPass()
+    }
+
+    open var viewsNeedDisplay: Bool = false {
+        didSet { if viewsNeedDisplay { _scheduleDisplayPass() } }
+    }
+
     open func invalidateShadow() {}
 
     // MARK: The first responder
@@ -484,8 +757,8 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     open var firstResponder: NSResponder? { _firstResponder ?? self }
 
     /// Makes `responder` the first responder, or the window when it is nil.
-    /// The current first responder may refuse to resign and the new one may
-    /// refuse to accept; either way the result is false.
+    /// The current first responder may refuse to resign, which leaves it in
+    /// place and makes the result false.
     @discardableResult
     open func makeFirstResponder(_ responder: NSResponder?) -> Bool {
         let target = responder ?? self
@@ -493,18 +766,41 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         if target === current { return true }
         if current !== self, !current.resignFirstResponder() { return false }
         _firstResponder = nil
+        defer { _syncPlatformFocus() }
         if target === self { return true }
-        guard target.becomeFirstResponder() else { return false }
-        _firstResponder = target
+        // Apple documents that when the new responder refuses, the window
+        // becomes first responder and the result is still true: only a
+        // refusal to resign makes it false.
+        if target.becomeFirstResponder() { _firstResponder = target }
         return true
     }
 
     /// Gives up the first responder if it is `view` or inside it. Called
     /// before `view` leaves the window.
     func _viewWillLeave(_ view: NSView) {
+        _forgetMouseTargets(in: view)
         guard let responder = _firstResponder as? NSView, responder.isDescendant(of: view) else { return }
         _ = responder.resignFirstResponder()
         _firstResponder = nil
+        _syncPlatformFocus()
+    }
+
+    /// The view whose element holds the platform's keyboard focus on the
+    /// first responder's behalf.
+    weak var _focusedView: NSView?
+
+    /// Moves the platform's keyboard focus to the first responder. A view
+    /// that is first responder holds focus in its own element, so that keys
+    /// are no longer typed into whichever native control had focus before;
+    /// with the window as first responder the root element holds it.
+    func _syncPlatformFocus() {
+        guard let platformWindow = _platformWindow else { return }
+        let view = _firstResponder as? NSView
+        if let old = _focusedView, old !== view { old._element?.isFocusable = false }
+        _focusedView = view
+        let element = view?._element ?? platformWindow.root
+        element.isFocusable = true
+        element.focus()
     }
 
     /// The shared text object that edits a field's text.
@@ -518,15 +814,81 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     open var currentEvent: NSEvent? { NSApplication.shared.currentEvent }
 
     /// Dispatches an event to the view it belongs to or to the first responder.
-    open func sendEvent(_ event: NSEvent) { unimplemented() }
+    open func sendEvent(_ event: NSEvent) {
+        _dispatch(event)
+    }
+
+    /// Offers a key-down to the views as a key equivalent, front to back
+    /// down the view tree. True when one of them took it.
+    open override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        _frameView.performKeyEquivalent(with: event)
+    }
+
+    /// A key nobody in the responder chain took ends here. AppKit's window
+    /// moves the key view on Tab and cancels on Escape before giving up.
+    /// Here the platform owns the focus order and dismisses its own popovers,
+    /// so those two keys are left to it, without the alert sound.
+    open override func keyDown(with event: NSEvent) {
+        let shortcut: NSEvent.ModifierFlags = [.command, .control, .option]
+        if event.modifierFlags.isDisjoint(with: shortcut), event.keyCode == _NSKey.tab || event.keyCode == _NSKey.escape {
+            NSApplication.shared._eventWentUnhandled = true
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    // MARK: Cursor rectangles
+
+    var _cursorRectsAreValid = false
+    var _cursorRectsDisabled = 0
+    weak var _cursorRectView: NSView?
+
+    open var areCursorRectsEnabled: Bool { _cursorRectsDisabled == 0 }
+    open func enableCursorRects() { _cursorRectsDisabled = max(0, _cursorRectsDisabled - 1) }
+    open func disableCursorRects() { _cursorRectsDisabled += 1 }
+
+    /// Throws away every view's cursor rectangles.
+    open func discardCursorRects() {
+        _frameView._discardCursorRectsInSubtree()
+    }
+
+    /// Marks a view's cursor rectangles as out of date. They are rebuilt,
+    /// with every other view's, before the pointer next moves.
+    open func invalidateCursorRects(for view: NSView) {
+        _cursorRectsAreValid = false
+    }
+
+    /// Rebuilds every view's cursor rectangles by asking each view to
+    /// `resetCursorRects()`.
+    open func resetCursorRects() {
+        discardCursorRects()
+        _frameView._resetCursorRectsInSubtree()
+        _cursorRectsAreValid = true
+    }
 
     // MARK: Title bar buttons
 
-    /// One of the window's close, minimize and zoom buttons, or nil when the
-    /// window's style has none.
-    open func standardWindowButton(_ b: ButtonType) -> NSButton? { unimplemented() }
+    /// The view AppKit keeps the title bar's own views in. Its superview is
+    /// the frame view, as code that walks up from a title bar button expects.
+    var _titlebarContainer: _NSTitlebarContainerView?
+    var _titlebarButtons: [ButtonType: NSButton] = [:]
 
-    open class func standardWindowButton(_ b: ButtonType, for styleMask: StyleMask) -> NSButton? { unimplemented() }
+    /// One of the window's close, minimize and zoom buttons, or nil when the
+    /// window's style has no title bar.
+    ///
+    /// The buttons exist as objects so that code which disables, hides or
+    /// moves them runs. They show nothing and do nothing: Windows draws the
+    /// caption buttons itself, where and how it draws them for every window.
+    open func standardWindowButton(_ b: ButtonType) -> NSButton? {
+        guard styleMask.contains(.titled) else { return nil }
+        return _titlebarButtons[b]
+    }
+
+    /// A title bar button that belongs to no window. See the instance method.
+    open class func standardWindowButton(_ b: ButtonType, for styleMask: StyleMask) -> NSButton? {
+        guard styleMask.contains(.titled), _NSTitlebarContainerView.buttonTypes.contains(b) else { return nil }
+        return _NSTitlebarContainerView.makeButton(b, index: _NSTitlebarContainerView.buttonTypes.firstIndex(of: b) ?? 0)
+    }
 
     // MARK: Sheets and child windows
 
@@ -551,18 +913,111 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     open func endSheet(_ sheetWindow: NSWindow) { endSheet(sheetWindow, returnCode: .stop) }
     open func endSheet(_ sheetWindow: NSWindow, returnCode: NSApplication.ModalResponse) { unimplemented() }
 
+    /// The window this one is a child of. Setting it attaches or detaches
+    /// the window as `addChildWindow(_:ordered:)` and
+    /// `removeChildWindow(_:)` do.
     open var parent: NSWindow? {
         get { _parent }
-        set { _parent = newValue }
+        set {
+            guard newValue !== _parent else { return }
+            _parent?.removeChildWindow(self)
+            newValue?.addChildWindow(self, ordered: .above)
+        }
     }
 
     open var childWindows: [NSWindow]? { _childWindows.isEmpty ? nil : _childWindows }
-    open func addChildWindow(_ childWin: NSWindow, ordered place: OrderingMode) { unimplemented() }
-    open func removeChildWindow(_ childWin: NSWindow) { unimplemented() }
+
+    /// Attaches a window that stays with this one: it floats above it and
+    /// closes with it. The platform keeps an owned window above its owner,
+    /// so a child ordered `.below` is above its parent all the same.
+    open func addChildWindow(_ childWin: NSWindow, ordered place: OrderingMode) {
+        guard childWin !== self, childWin._parent !== self else { return }
+        childWin._parent?.removeChildWindow(childWin)
+        _childWindows.append(childWin)
+        childWin._parent = self
+        childWin._platformWindow?.owner = _platformWindow
+    }
+
+    open func removeChildWindow(_ childWin: NSWindow) {
+        guard childWin._parent === self else { return }
+        _childWindows.removeAll { $0 === childWin }
+        childWin._parent = nil
+        childWin._platformWindow?.owner = nil
+    }
+
+    // MARK: The platform window
+    //
+    // See WindowRuntime.swift for how these are used.
+
+    /// The platform window, or nil once the window is closed. Showing a
+    /// closed window makes a new one.
+    var _platformWindow: (any PlatformWindow)?
+    let _bridge = _NSWindowPlatformDelegate()
+    var _isApplyingFrame = false
+    var _willCloseAnnounced = false
+    var _willMiniaturizeAnnounced = false
+    var _platformReportsVisible = true
+    var _displayPassScheduled = false
+    var _input = _NSWindowInputState()
+    /// Views with a backing layer, whose layers are read at each commit.
+    var _layerBackedViews: [_WeakView] = []
 }
 
-/// The root view of a window. Its coordinates are the window's.
-final class _NSWindowFrameView: NSView {}
+/// The root view of a window. Its coordinates are the window's, and its
+/// element is the platform window's root, which fills the content area: the
+/// title bar's strip at the top of the frame is outside it.
+final class _NSWindowFrameView: NSView {
+    override var _elementSpace: _NSGeometry.ViewSpace {
+        let content = window?.contentLayoutRect ?? bounds
+        return _NSGeometry.ViewSpace(bounds: content, elementSize: content.size, isFlipped: false)
+    }
+}
+
+/// Stands where AppKit's title bar container does, at the top of the frame
+/// view, holding the title bar view and in it the standard buttons. None of
+/// these views is shown: they own no elements, because Windows draws the
+/// title bar. Their frames are AppKit's customary ones (a 28-point bar, 14 by
+/// 16 point buttons 20 points apart) so that code which measures them gets
+/// sensible numbers.
+final class _NSTitlebarContainerView: NSView {
+    static let height: CGFloat = 28
+    static let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+
+    let titlebarView = _NSTitlebarView(frame: .zero)
+
+    override var _ownsPlatformElement: Bool { false }
+    /// The title bar is the platform's: pointer events over it never reach
+    /// these views.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    static func makeButton(_ type: NSWindow.ButtonType, index: Int) -> NSButton {
+        let button = _NSTitlebarButton(frame: NSRect(x: 7 + CGFloat(index) * 20, y: (height - 16) / 2, width: 14, height: 16))
+        button.isBordered = false
+        return button
+    }
+}
+
+final class _NSTitlebarView: NSView {
+    override var _ownsPlatformElement: Bool { false }
+}
+
+final class _NSTitlebarButton: NSButton {
+    override var _ownsPlatformElement: Bool { false }
+}
+
+/// An entry in a list of views that does not keep the view alive.
+struct _WeakView {
+    weak var view: NSView?
+    init(_ view: NSView) { self.view = view }
+}
+
+/// A value that crosses to the main queue although its type is not
+/// `Sendable`. Whoever makes one vouches that it is used from one thread at
+/// a time.
+struct _UncheckedBox<Value>: @unchecked Sendable {
+    let value: Value
+    init(_ value: Value) { self.value = value }
+}
 
 /// An entry in the application's window list that does not keep the window alive.
 struct _WeakWindow {

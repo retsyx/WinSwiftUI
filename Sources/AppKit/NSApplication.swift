@@ -1,4 +1,5 @@
 import ShimSupport
+import WSUPlatform
 
 /// The shared application object. Nil until `NSApplication.shared` is first read.
 @preconcurrency @MainActor public var NSApp: NSApplication!
@@ -103,12 +104,41 @@ import ShimSupport
     //
     // The platform layer sets the underscored properties.
 
-    public var _isActive = false
-    public var _isHidden = false
-    public var _isRunning = false
-    public var _currentEvent: NSEvent?
-    public var _occlusionState: OcclusionState = []
+    var _isActive = false
+    var _isHidden = false
+    var _isRunning = false
+    var _currentEvent: NSEvent?
+    var _occlusionState: OcclusionState = []
     var _windows: [_WeakWindow] = []
+    /// Windows that are ordered in. AppKit keeps a window alive while it is
+    /// on screen or in the Dock, whoever else holds it.
+    var _orderedInWindows: [NSWindow] = []
+    weak var _keyWindow: NSWindow?
+    weak var _mainWindow: NSWindow?
+    /// Whether the platform was started for this application, by `run()` or
+    /// by a test that launched it.
+    var _didStartPlatform = false
+    var _didFinishLaunching = false
+    var _isAwaitingTerminationReply = false
+    var _activeCheckScheduled = false
+    var _lastWindowCheckScheduled = false
+    /// Whether an event was dispatched since the windows were last updated.
+    var _eventsSinceUpdate = false
+    /// Set when an event travelled the whole responder chain and nobody
+    /// took it. Read after a dispatch to tell the platform whether the event
+    /// was handled.
+    var _eventWentUnhandled = false
+    var _eventNumber = 0
+    var _dragSequenceNumber = 0
+    let _platformBridge = _NSApplicationPlatformDelegate()
+
+    /// The object through which the platform reports the application's life
+    /// cycle. `run()` passes it to the platform; a test that launches a
+    /// headless platform itself passes it to `launch`.
+    public var _platformDelegate: any PlatformApplicationDelegate {
+        _didStartPlatform = true
+        return _platformBridge
+    }
 
     open var isActive: Bool { _isActive }
     open var isHidden: Bool { _isHidden }
@@ -124,9 +154,12 @@ import ShimSupport
         return _windows.compactMap(\.window)
     }
 
-    open var keyWindow: NSWindow? { windows.first { $0.isKeyWindow } }
-    open var mainWindow: NSWindow? { windows.first { $0.isMainWindow } }
-    open var modalWindow: NSWindow? { unimplemented() }
+    open var keyWindow: NSWindow? { _keyWindow }
+    open var mainWindow: NSWindow? { _mainWindow }
+
+    /// The window of the modal session in progress. Modal sessions are not
+    /// implemented (`runModal(for:)` traps), so there never is one.
+    open var modalWindow: NSWindow? { nil }
 
     open func window(withWindowNumber windowNum: Int) -> NSWindow? {
         windows.first { $0.windowNumber == windowNum }
@@ -139,7 +172,13 @@ import ShimSupport
     open var helpMenu: NSMenu?
     open var servicesMenu: NSMenu?
     open var applicationIconImage: NSImage!
-    open var appearance: NSAppearance?
+    open var appearance: NSAppearance? {
+        didSet {
+            guard appearance != oldValue else { return }
+            if _didStartPlatform { Platform.current.setTheme(_platformTheme) }
+            _effectiveAppearanceDidChange()
+        }
+    }
     open var presentationOptions: PresentationOptions = []
     open var userInterfaceLayoutDirection: NSUserInterfaceLayoutDirection = .leftToRight
 
@@ -160,33 +199,118 @@ import ShimSupport
 
     // MARK: The event loop
 
-    open func run() { unimplemented() }
-    open func finishLaunching() { unimplemented() }
+    /// Starts the platform's loop, which calls back as the application
+    /// launches, receives input and terminates. Does not return: the process
+    /// exits when the application terminates.
+    open func run() {
+        _isRunning = true
+        _didStartPlatform = true
+        let options = ApplicationOptions(theme: _platformTheme, displayName: ProcessInfo.processInfo.processName,
+                                         // AppKit decides this itself, by asking the delegate
+                                         // `applicationShouldTerminateAfterLastWindowClosed`.
+                                         keepsRunningWithoutWindows: true)
+        Platform.current.run(options, delegate: _platformDelegate)
+    }
+
+    /// Tells the delegate and observers that launching is about to finish and
+    /// then that it has. `run()` does this when the platform is up; a second
+    /// call does nothing.
+    open func finishLaunching() {
+        guard !_didFinishLaunching else { return }
+        _didFinishLaunching = true
+        _announce(NSApplication.willFinishLaunchingNotification) { $0.applicationWillFinishLaunching($1) }
+        _announce(NSApplication.didFinishLaunchingNotification) { $0.applicationDidFinishLaunching($1) }
+    }
+
     open func stop(_ sender: Any?) { unimplemented() }
-    open func terminate(_ sender: Any?) { unimplemented() }
+
+    /// Asks the delegate whether to quit, and quits unless it refuses. A
+    /// delegate that answers `.terminateLater` is waited for: the loop keeps
+    /// running until `reply(toApplicationShouldTerminate:)`.
+    open func terminate(_ sender: Any?) {
+        guard !_isAwaitingTerminationReply else { return }
+        switch delegate?.applicationShouldTerminate(self) ?? .terminateNow {
+        case .terminateCancel: return
+        case .terminateLater: _isAwaitingTerminationReply = true
+        case .terminateNow: _terminateNow()
+        }
+    }
 
     /// Answers an `applicationShouldTerminate(_:)` that returned `.terminateLater`.
-    open func reply(toApplicationShouldTerminate shouldTerminate: Bool) { unimplemented() }
+    open func reply(toApplicationShouldTerminate shouldTerminate: Bool) {
+        guard _isAwaitingTerminationReply else { return }
+        _isAwaitingTerminationReply = false
+        if shouldTerminate { _terminateNow() }
+    }
 
-    open func sendEvent(_ event: NSEvent) { unimplemented() }
+    /// Passes an event through the local event monitors and then to its
+    /// window, or to the key window when it names none. A key-down is first
+    /// offered to the window's views as a key equivalent.
+    open func sendEvent(_ event: NSEvent) {
+        let outer = _currentEvent
+        _currentEvent = event
+        defer { _currentEvent = outer }
+        _eventsSinceUpdate = true
+        guard let event = NSEvent._applyLocalMonitors(to: event) else {
+            _eventWentUnhandled = false
+            return
+        }
+        _currentEvent = event
+        guard let window = event.window ?? _keyWindow else {
+            _eventWentUnhandled = true
+            return
+        }
+        // The main menu's key equivalents are not tried here: the platform's
+        // menu bar matches its own shortcuts, after the views have had theirs.
+        if event.type == .keyDown, window.performKeyEquivalent(with: event) {
+            _eventWentUnhandled = false
+            return
+        }
+        window.sendEvent(event)
+    }
+
     open func postEvent(_ event: NSEvent, atStart: Bool) { unimplemented() }
 
     open func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?, inMode mode: RunLoop.Mode, dequeue deqFlag: Bool) -> NSEvent? {
         unimplemented()
     }
 
-    open func updateWindows() { unimplemented() }
+    /// Redisplays the windows whose views need it and tells observers that
+    /// the windows were updated. The loop does this after handling events.
+    open func updateWindows() {
+        NotificationCenter.default.post(name: NSApplication.willUpdateNotification, object: self)
+        delegate?.applicationWillUpdate(Notification(name: NSApplication.willUpdateNotification, object: self))
+        for window in windows where window.isVisible {
+            window.displayIfNeeded()
+            window._announce(NSWindow.didUpdateNotification) { $0.windowDidUpdate($1) }
+        }
+        delegate?.applicationDidUpdate(Notification(name: NSApplication.didUpdateNotification, object: self))
+        NotificationCenter.default.post(name: NSApplication.didUpdateNotification, object: self)
+    }
 
     // MARK: Activation
 
-    open func activate(ignoringOtherApps flag: Bool) { unimplemented() }
-    open func activate() { unimplemented() }
+    /// Brings the application forward. Windows activates windows, not
+    /// applications, so this activates the main window, or failing that the
+    /// key window or the last window shown. With no visible window there is
+    /// nothing to bring forward.
+    open func activate(ignoringOtherApps flag: Bool) {
+        guard let window = _mainWindow ?? _keyWindow ?? _orderedInWindows.last(where: { $0.isVisible }) else { return }
+        window._platformWindow?.show(activating: true)
+        window._syncVisibility()
+    }
+
+    open func activate() { activate(ignoringOtherApps: false) }
     open func deactivate() { unimplemented() }
     open func hide(_ sender: Any?) { unimplemented() }
     open func unhide(_ sender: Any?) { unimplemented() }
     open func hideOtherApplications(_ sender: Any?) { unimplemented() }
     open func unhideAllApplications(_ sender: Any?) { unimplemented() }
-    open func miniaturizeAll(_ sender: Any?) { unimplemented() }
+
+    open func miniaturizeAll(_ sender: Any?) {
+        for window in windows where window.isVisible { window.miniaturize(sender) }
+    }
+
     open func arrangeInFront(_ sender: Any?) { unimplemented() }
     open func orderFrontStandardAboutPanel(_ sender: Any?) { unimplemented() }
     open func orderFrontColorPanel(_ sender: Any?) { unimplemented() }
@@ -360,15 +484,36 @@ open class NSWorkspace: NSObject {
 
     /// Opens a file, folder or URL with the application registered for it.
     @discardableResult
-    open func open(_ url: URL) -> Bool { unimplemented() }
+    open func open(_ url: URL) -> Bool {
+        _onMain { Platform.current.open(url) }
+    }
 
-    /// Shows files in the file manager with them selected.
-    open func activateFileViewerSelecting(_ fileURLs: [URL]) { unimplemented() }
+    /// Shows files in the file manager with them selected. File Explorer
+    /// selects one file per window, so each file is revealed on its own.
+    open func activateFileViewerSelecting(_ fileURLs: [URL]) {
+        _onMain {
+            for url in fileURLs where url.isFileURL { _ = Platform.current.revealInFileManager(url.path) }
+        }
+    }
 
+    /// Shows a file in the file manager with it selected, or opens the root
+    /// folder when no file is named.
     @discardableResult
-    open func selectFile(_ fullPath: String?, inFileViewerRootedAtPath rootFullPath: String) -> Bool { unimplemented() }
+    open func selectFile(_ fullPath: String?, inFileViewerRootedAtPath rootFullPath: String) -> Bool {
+        _onMain {
+            if let fullPath { return Platform.current.revealInFileManager(fullPath) }
+            return Platform.current.open(URL(fileURLWithPath: rootFullPath))
+        }
+    }
 
-    open func icon(forFile fullPath: String) -> NSImage { unimplemented() }
+    /// The icon the system shows for a file, at the 32 points of an AppKit
+    /// file icon.
+    open func icon(forFile fullPath: String) -> NSImage {
+        guard let icon = _onMain({ Platform.current.makeFileIcon(forPath: fullPath, pointSize: 32) }) else {
+            unimplemented("an icon for a file the platform has none for")
+        }
+        return NSImage(_platformImage: icon)
+    }
 
     /// Gives a file or folder a custom icon, or removes it when `image` is nil.
     @discardableResult
@@ -379,9 +524,9 @@ open class NSWorkspace: NSObject {
     open func urlForApplication(withBundleIdentifier bundleIdentifier: String) -> URL? { unimplemented() }
     open func urlForApplication(toOpen url: URL) -> URL? { unimplemented() }
 
-    open var accessibilityDisplayShouldReduceMotion: Bool { unimplemented() }
+    open var accessibilityDisplayShouldReduceMotion: Bool { _onMain { Platform.current.appearance.reducesMotion } }
     open var accessibilityDisplayShouldReduceTransparency: Bool { unimplemented() }
-    open var accessibilityDisplayShouldIncreaseContrast: Bool { unimplemented() }
+    open var accessibilityDisplayShouldIncreaseContrast: Bool { _onMain { Platform.current.appearance.isHighContrast } }
     open var accessibilityDisplayShouldDifferentiateWithoutColor: Bool { unimplemented() }
     open var isVoiceOverEnabled: Bool { unimplemented() }
 }
@@ -397,13 +542,54 @@ open class NSScreen: NSObject {
         super.init()
     }
 
-    /// The screen with the key window.
-    open class var main: NSScreen? { unimplemented() }
+    /// The screen with the key window, or the primary screen when no window
+    /// is key.
+    open class var main: NSScreen? {
+        _onMain { NSApplication.shared.keyWindow?.screen } ?? screens.first
+    }
 
-    /// Every screen; the first holds the menu bar.
-    open class var screens: [NSScreen] { unimplemented() }
+    /// Every screen; the first is the primary one, whose bottom-left corner
+    /// is the origin of screen coordinates.
+    open class var screens: [NSScreen] {
+        let infos = _onMain { Platform.current.screens }
+        _cacheLock.lock()
+        defer { _cacheLock.unlock() }
+        if infos != _cachedInfos {
+            let primary = _NSGeometry.primaryScreenFrame(infos)
+            // The primary screen first, then the others in the platform's order.
+            let ordered = infos.filter(\.isPrimary) + infos.filter { !$0.isPrimary }
+            _cachedScreens = ordered.enumerated().map { index, info in
+                NSScreen(_frame: _NSGeometry.appKitScreenRect(info.frame, primary: primary),
+                         visibleFrame: _NSGeometry.appKitScreenRect(info.workArea, primary: primary),
+                         backingScaleFactor: CGFloat(info.scale),
+                         // The platform does not name its screens.
+                         localizedName: index == 0 ? "Display" : "Display \(index + 1)")
+            }
+            _cachedInfos = infos
+        }
+        return _cachedScreens
+    }
 
-    open class var deepest: NSScreen? { unimplemented() }
+    /// The screen with the most colours. The platform does not report colour
+    /// depth, so this is the primary screen.
+    open class var deepest: NSScreen? { screens.first }
+
+    private static let _cacheLock = NSLock()
+    private nonisolated(unsafe) static var _cachedInfos: [ScreenInfo] = []
+    private nonisolated(unsafe) static var _cachedScreens: [NSScreen] = []
+
+    /// The screen that shows most of a rectangle in screen coordinates, or
+    /// nil when none shows any of it.
+    static func _screen(showing rect: NSRect) -> NSScreen? {
+        var best: (screen: NSScreen, area: CGFloat)?
+        for screen in screens {
+            let overlap = screen.frame.intersection(rect)
+            guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { continue }
+            let area = overlap.width * overlap.height
+            if best == nil || area > best!.area { best = (screen, area) }
+        }
+        return best?.screen
+    }
 
     public static let colorSpaceDidChangeNotification = NSNotification.Name("NSScreenColorSpaceDidChangeNotification")
 
