@@ -103,15 +103,9 @@ bool is_field_kind(WSUElementKind kind) noexcept;
 double control_font_size(WSUControlSize size) noexcept;
 /// Applies the font of the control size to a control.
 void control_apply_size(ControlState &state);
-/// A key event for `command`, as Input.cpp builds them.
-void make_key_event(WSUKeyEvent &event, uint32_t virtual_key, uint32_t scan_code, std::string &characters,
-                    std::string &unmodified);
 
 // Fields.cpp
 mux::FrameworkElement field_create(Element *element, std::shared_ptr<ControlState> const &state);
-/// Shows the text of `wsu_control_set_value`-less fields: nothing; fields
-/// report their own text.
-void field_focus_lost(ControlState &state);
 
 // Scroll.cpp
 mux::FrameworkElement scroll_create(Element *element, std::shared_ptr<ControlState> const &state);

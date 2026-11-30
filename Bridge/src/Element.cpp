@@ -930,6 +930,7 @@ extern "C" WSU_API void wsu_element_insert_child(WSUElement parent_handle, WSUEl
         xaml_children.InsertAt(xaml_at, child->host);
         shadow_layer_attach(child);
         if (parent->control) control_frame_changed(parent);
+        control_enabled_changed(child);
         // The element may have left the window of a press or of the focus.
         input_tree_changed();
     });
@@ -1064,7 +1065,7 @@ extern "C" WSU_API void wsu_element_set_enabled(WSUElement handle, bool enabled)
         // A disabled element takes no input: its callbacks stop, and it
         // leaves the tab order.
         element->host.IsTabStop(enabled && element->focusable);
-        if (element->control) control_enabled_changed(element);
+        control_enabled_changed(element);
         element->host.IsHitTestVisible(element->hit_testable && enabled);
         input_tree_changed();
     });

@@ -582,7 +582,11 @@ void control_enabled_changed(Element *element)
     if (element->control)
     {
         // A disabled control is dimmed, also inside a disabled container.
-        element->control->view.IsEnabled(element_effectively_enabled(element));
+        auto &s = *element->control;
+        const bool enabled = element_effectively_enabled(element);
+        if (auto control = s.view.try_as<muxc::Control>()) control.IsEnabled(enabled);
+        for (auto const &part : {s.up, s.down})
+            if (part) part.IsEnabled(enabled);
         control_focusable_changed(element);
     }
     for (auto child : element->children) control_enabled_changed(child);
