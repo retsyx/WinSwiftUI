@@ -147,7 +147,7 @@ void place(Layer &layer)
     }
 }
 
-std::vector<std::shared_ptr<Layer>> g_layers;
+std::vector<std::shared_ptr<Layer>> &g_layers = *new std::vector<std::shared_ptr<Layer>>();
 
 std::shared_ptr<Layer> shown_layer(Element const *content, Layer::Kind kind)
 {

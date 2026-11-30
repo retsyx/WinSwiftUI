@@ -386,9 +386,9 @@ wf::IAsyncAction load_view(Ref<DragSession> session)
 // MARK: Sessions
 
 /// The drag the app started, while it lasts.
-Ref<DragSession> g_outgoing;
+Ref<DragSession> &g_outgoing = *new Ref<DragSession>();
 /// A drag from another app over the app's windows.
-Ref<DragSession> g_incoming;
+Ref<DragSession> &g_incoming = *new Ref<DragSession>();
 /// The next wsu_drag_begin makes a drag the tests move (wsu_testing_drag).
 bool g_virtual_next = false;
 

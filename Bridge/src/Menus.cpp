@@ -156,7 +156,7 @@ struct MenuHost : std::enable_shared_from_this<MenuHost>
 };
 
 /// Pop-ups showing now. Each stays here until its flyout has closed.
-std::vector<std::shared_ptr<MenuHost>> g_popups;
+std::vector<std::shared_ptr<MenuHost>> &g_popups = *new std::vector<std::shared_ptr<MenuHost>>();
 
 /// A menu shown in one place: the items of a flyout, of a submenu, of one
 /// of the menu bar's menus, or the menu bar's own menus.

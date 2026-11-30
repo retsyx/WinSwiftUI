@@ -98,8 +98,8 @@ struct Alert : std::enable_shared_from_this<Alert>
     mux::Window own_window{nullptr};
 };
 
-std::shared_ptr<Alert> g_alert_showing;
-std::vector<std::shared_ptr<Alert>> g_alerts_waiting;
+std::shared_ptr<Alert> &g_alert_showing = *new std::shared_ptr<Alert>();
+std::vector<std::shared_ptr<Alert>> &g_alerts_waiting = *new std::vector<std::shared_ptr<Alert>>();
 
 void show_next_alert();
 
@@ -355,7 +355,7 @@ void show_alert_now(std::shared_ptr<Alert> const &alert)
 }
 
 /// Timers waiting to fire: a timer nothing holds never fires.
-std::vector<mud::DispatcherQueueTimer> g_timers;
+std::vector<mud::DispatcherQueueTimer> &g_timers = *new std::vector<mud::DispatcherQueueTimer>();
 
 /// Runs `function` on the UI thread after `milliseconds`.
 void run_later(int milliseconds, std::function<void()> function)
@@ -486,8 +486,9 @@ struct ColorPanel
 
 ColorPanel &color_panel()
 {
-    static ColorPanel panel;
-    return panel;
+    // Never destroyed: its WinUI objects must not outlive WinUI at exit.
+    static ColorPanel *panel = new ColorPanel();
+    return *panel;
 }
 
 WSUColor from_color(winrt::Windows::UI::Color c)
