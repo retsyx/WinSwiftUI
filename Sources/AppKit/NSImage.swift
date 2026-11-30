@@ -1,4 +1,5 @@
 import ShimSupport
+import WSUPlatform
 
 /// One representation of an image, such as a bitmap at a given resolution.
 open class NSImageRep: NSObject {
@@ -127,6 +128,11 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
     private var _size: NSSize
     private var _cgImage: CGImage?
     private var _representations: [NSImageRep] = []
+    /// The platform's image: what the image was decoded into, or what its
+    /// `CGImage` became the first time it was drawn.
+    private var _platform: (any PlatformImage)?
+    /// Draws the image, for one made with a drawing handler.
+    private var _drawingHandler: (flipped: Bool, draw: (NSRect) -> Bool)?
 
     // MARK: Creating images
 
@@ -146,11 +152,34 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
         super.init()
     }
 
+    /// An image the platform made: a decoded file, a file's icon.
+    init(_platformImage image: any PlatformImage) {
+        _size = _onMain { image.size }
+        _platform = image
+        super.init()
+    }
+
     /// Decodes image data, or returns nil if it is not a readable image.
-    public convenience init?(data: Data) { unimplemented() }
-    public convenience init?(contentsOf url: URL) { unimplemented() }
-    public convenience init?(contentsOfFile fileName: String) { unimplemented() }
-    public convenience init?(byReferencing url: URL) { unimplemented() }
+    public convenience init?(data: Data) {
+        guard let image = _onMain({ Platform.current.makeImage(encoded: data) }) else { return nil }
+        self.init(_platformImage: image)
+    }
+
+    /// Reads and decodes an image file. Only file URLs are read.
+    public convenience init?(contentsOf url: URL) {
+        guard url.isFileURL, let data = try? Data(contentsOf: url) else { return nil }
+        self.init(data: data)
+    }
+
+    public convenience init?(contentsOfFile fileName: String) {
+        self.init(contentsOf: URL(fileURLWithPath: fileName))
+    }
+
+    /// As `init(contentsOf:)`. AppKit reads the file when the image is first
+    /// used; this reads it now.
+    public convenience init?(byReferencing url: URL) {
+        self.init(contentsOf: url)
+    }
 
     /// The image with a given name in the main bundle or the system's set.
     public convenience init?(named name: Name) { unimplemented() }
@@ -160,22 +189,24 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
 
     /// An image drawn on demand by a closure.
     public convenience init(size: NSSize, flipped drawingHandlerShouldBeCalledWithFlippedContext: Bool, drawingHandler: @escaping (NSRect) -> Bool) {
-        unimplemented()
+        self.init(size: size)
+        _drawingHandler = (drawingHandlerShouldBeCalledWithFlippedContext, drawingHandler)
     }
 
     // MARK: Properties
 
     open var size: NSSize {
         get {
-            if _size == .zero, _cgImage != nil {
-                unimplemented("the pixel size of a CGImage-backed image")
-            }
+            // An image made from a CGImage with no size is one point per pixel.
+            if _size == .zero, let _cgImage { return NSSize(width: _cgImage.width, height: _cgImage.height) }
             return _size
         }
         set { _size = newValue }
     }
 
-    open var isValid: Bool { _cgImage != nil || !_representations.isEmpty }
+    open var isValid: Bool {
+        _cgImage != nil || _platform != nil || _drawingHandler != nil || !_representations.isEmpty
+    }
     open var isTemplate: Bool = false
     open var accessibilityDescription: String?
     open var resizingMode: ResizingMode = .stretch
@@ -216,22 +247,115 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
         unimplemented()
     }
 
-    open var tiffRepresentation: Data? { unimplemented() }
+    open var tiffRepresentation: Data? {
+        guard let image = _platformImage() else { return nil }
+        return _onMain { image.encoded(as: "public.tiff", quality: 1) }
+    }
+
+    /// The image as the platform draws it. A `CGImage` is handed over the
+    /// first time: its pixels must be 8 bits a channel with premultiplied
+    /// alpha, in RGBA or BGRA order, which is what the platform takes.
+    func _platformImage() -> (any PlatformImage)? {
+        if let _platform { return _platform }
+        guard let cgImage = _cgImage else { return nil }
+        guard cgImage.bitsPerComponent == 8, cgImage.bitsPerPixel == 32, let pixels = cgImage.dataProvider?.data else {
+            unimplemented("drawing a CGImage that is not 8 bits a channel in 32-bit pixels")
+        }
+        let format: PixelFormat
+        switch (cgImage.alphaInfo, cgImage.byteOrderInfo) {
+        case (.premultipliedLast, .orderDefault), (.premultipliedLast, .order32Big), (.noneSkipLast, .orderDefault),
+             (.noneSkipLast, .order32Big):
+            format = .rgba8Premultiplied
+        case (.premultipliedFirst, .order32Little), (.noneSkipFirst, .order32Little):
+            format = .bgra8Premultiplied
+        default:
+            unimplemented("drawing a CGImage whose pixels are neither premultiplied RGBA nor premultiplied BGRA")
+        }
+        let (width, height, bytesPerRow) = (cgImage.width, cgImage.height, cgImage.bytesPerRow)
+        // One pixel per point: the size the image is drawn at is the caller's.
+        _platform = _onMain {
+            Platform.current.makeImage(pixels: pixels as Data, width: width, height: height, bytesPerRow: bytesPerRow,
+                                       format: format, scale: 1)
+        }
+        return _platform
+    }
 
     // MARK: Drawing
+    //
+    // These record into the current graphics context. With no context, or
+    // one that does not record, they draw nothing, as on macOS.
 
-    open func draw(in rect: NSRect) { unimplemented() }
+    /// Draws the whole image in `rect`, the right way up whether or not the
+    /// context is flipped.
+    open func draw(in rect: NSRect) {
+        draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
 
+    /// Draws part of the image in a rectangle. This form does not allow for
+    /// a flipped context: in one, the image comes out upside down, as it
+    /// does on macOS.
     open func draw(in dstSpacePortionRect: NSRect, from srcSpacePortionRect: NSRect, operation op: NSCompositingOperation, fraction requestedAlpha: CGFloat) {
-        unimplemented()
+        draw(in: dstSpacePortionRect, from: srcSpacePortionRect, operation: op, fraction: requestedAlpha,
+             respectFlipped: false, hints: nil)
     }
 
+    /// Draws part of the image at its own size, with its bottom-left corner
+    /// at `point`.
     open func draw(at point: NSPoint, from fromRect: NSRect, operation op: NSCompositingOperation, fraction delta: CGFloat) {
-        unimplemented()
+        let portion = fromRect == .zero ? NSRect(origin: .zero, size: size) : fromRect
+        draw(in: NSRect(origin: point, size: portion.size), from: fromRect, operation: op, fraction: delta)
     }
 
+    /// Draws the part of the image in `srcSpacePortionRect` (the whole image
+    /// when that is the zero rectangle) scaled into `dstSpacePortionRect`.
+    /// Only source-over compositing is recorded; `copy` is treated as it.
     open func draw(in dstSpacePortionRect: NSRect, from srcSpacePortionRect: NSRect, operation op: NSCompositingOperation, fraction requestedAlpha: CGFloat, respectFlipped respectContextIsFlipped: Bool, hints: [NSImageRep.HintKey: Any]?) {
-        unimplemented()
+        guard let (recorder, contextIsFlipped) = NSGraphicsContext._recording else { return }
+        guard op == .sourceOver || op == .copy else { unimplemented("drawing an image with this compositing operation") }
+        let whole = NSRect(origin: .zero, size: size)
+        let source = srcSpacePortionRect == .zero ? whole : srcSpacePortionRect
+        let target = dstSpacePortionRect
+        guard source.width > 0, source.height > 0, whole.width > 0, whole.height > 0 else { return }
+        // The image is upright when the context is unflipped, or when it is
+        // flipped and the caller asked for that to be allowed for.
+        let upright = !contextIsFlipped || respectContextIsFlipped
+
+        recorder.saveState()
+        defer { recorder.restoreState() }
+        if requestedAlpha < 1 { recorder.append(.setOpacity(Double(max(0, requestedAlpha)))) }
+        // Where the whole image falls when `source` is scaled onto `target`:
+        // drawing all of it there, clipped to `target`, draws the part. The
+        // source rectangle is measured from the image's bottom-left corner.
+        // An upright image in a flipped context has its bottom edge at the
+        // larger y, so the part's bottom edge is placed from `target.maxY`.
+        let sx = target.width / source.width, sy = target.height / source.height
+        let fullHeight = whole.height * sy
+        let fullMinY = contextIsFlipped && upright
+            ? target.maxY + source.minY * sy - fullHeight
+            : target.minY - source.minY * sy
+        let full = NSRect(x: target.minX - source.minX * sx, y: fullMinY, width: whole.width * sx, height: fullHeight)
+        if source != whole { recorder.append(.clip(.rect(target), usesEvenOddRule: false)) }
+
+        if let handler = _drawingHandler {
+            // The handler draws in a space of the image's size, flipped or
+            // not as it asked. Map that space onto where the image falls.
+            let sameSense = handler.flipped == contextIsFlipped
+            let transform = sameSense == upright
+                ? PlatformTransform(a: Double(sx), b: 0, c: 0, d: Double(sy), tx: Double(full.minX), ty: Double(full.minY))
+                : PlatformTransform(a: Double(sx), b: 0, c: 0, d: Double(-sy), tx: Double(full.minX), ty: Double(full.maxY))
+            recorder.append(.concatenate(transform))
+            NSGraphicsContext._withCurrent(NSGraphicsContext(_recorder: recorder, flipped: handler.flipped)) {
+                _ = handler.draw(whole)
+            }
+            return
+        }
+        guard let image = _platformImage() else { return }
+        if contextIsFlipped && !upright {
+            // Mirror the image about the horizontal midline of where it falls.
+            recorder.append(.concatenate(_NSGeometry.uprightTransform(in: full)))
+        }
+        recorder.appendUpright(in: full, contextIsFlipped: contextIsFlipped,
+                               .image(image, in: full, interpolation: .default, tint: nil))
     }
 
     open func lockFocus() { unimplemented() }
@@ -239,6 +363,8 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
 
     open func copy(with zone: NSZone? = nil) -> Any {
         let copy = _cgImage.map { NSImage(cgImage: $0, size: _size) } ?? NSImage(size: _size)
+        copy._platform = _platform
+        copy._drawingHandler = _drawingHandler
         copy._representations = _representations
         copy.isTemplate = isTemplate
         copy.accessibilityDescription = accessibilityDescription

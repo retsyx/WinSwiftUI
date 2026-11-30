@@ -1,10 +1,12 @@
 import ShimSupport
+import WSUPlatform
 
 /// A rectangular area of a window that draws, handles events and holds
 /// subviews.
 ///
 /// The view tree, frames, bounds and coordinate conversion are implemented
-/// here. Drawing and display call into the platform layer.
+/// here. While a view is in a window it is shown by platform elements, which
+/// Runtime/ViewElements.swift keeps in step with it.
 @preconcurrency @MainActor open class NSView: NSResponder, NSUserInterfaceItemIdentification,
     NSAppearanceCustomization, NSDraggingDestination, NSAccessibilityProtocol
 {
@@ -56,9 +58,9 @@ import ShimSupport
 
     // MARK: The view tree
 
-    private weak var _superview: NSView?
-    private var _subviews: [NSView] = []
-    private weak var _window: NSWindow?
+    weak var _superview: NSView?
+    var _subviews: [NSView] = []
+    weak var _window: NSWindow?
 
     open var superview: NSView? { _superview }
     open var window: NSWindow? { _window }
@@ -70,6 +72,7 @@ import ShimSupport
             for view in newValue where view._superview !== self { addSubview(view) }
             // Every element of `newValue` is now a subview; adopt its order.
             _subviews = newValue
+            _syncSubviewElementOrder()
         }
     }
 
@@ -96,24 +99,37 @@ import ShimSupport
         if view._superview === self {
             _subviews.removeAll { $0 === view }
             place(&_subviews)
+            _syncSubviewElementOrder()
             needsDisplay = true
             return
         }
         let newWindow = _window
-        let windowChanges = view._window !== newWindow
-        if windowChanges { view._subtree { $0.viewWillMove(toWindow: newWindow) } }
+        let oldWindow = view._window
+        let windowChanges = oldWindow !== newWindow
+        if windowChanges {
+            oldWindow?._viewWillLeave(view)
+            view._subtree { $0.viewWillMove(toWindow: newWindow) }
+        }
         view.viewWillMove(toSuperview: self)
         if let old = view._superview {
             old.willRemoveSubview(view)
             old._subviews.removeAll { $0 === view }
             old.needsDisplay = true
+            // A host that was placing the view's element loses it with the view.
+            view._elementIsPlacedByHost = false
         }
+        // A view that changes windows gets new elements; one that only
+        // changes superviews keeps its own and has it moved.
+        if windowChanges { view._detachSubtreeFromPlatform() }
         view._superview = self
         view._linkResponder(to: self)
         place(&_subviews)
         if windowChanges {
             view._subtree { $0._window = newWindow }
+            view._attachSubtreeToPlatform()
             view._subtree { $0.viewDidMoveToWindow() }
+        } else {
+            view._moveElementToSuperview()
         }
         view.viewDidMoveToSuperview()
         didAddSubview(view)
@@ -133,6 +149,9 @@ import ShimSupport
         parent._subviews.removeAll { $0 === self }
         _superview = nil
         _linkResponder(to: nil)
+        _detachSubtreeFromPlatform()
+        // A host that was placing the view's element loses it with the view.
+        _elementIsPlacedByHost = false
         if oldWindow != nil {
             _subtree { $0._window = nil }
             _subtree { $0.viewDidMoveToWindow() }
@@ -168,12 +187,14 @@ import ShimSupport
     func _setWindow(_ window: NSWindow?) {
         guard _window !== window else { return }
         _subtree { $0.viewWillMove(toWindow: window) }
+        if window == nil { for view in _subviews { view._detachSubtreeFromPlatform() } }
         _subtree { $0._window = window }
+        if window != nil { for view in _subviews { view._attachSubtreeToPlatform() } }
         _subtree { $0.viewDidMoveToWindow() }
     }
 
     /// Calls `body` on this view and then on every descendant.
-    private func _subtree(_ body: (NSView) -> Void) {
+    func _subtree(_ body: (NSView) -> Void) {
         body(self)
         for view in _subviews { view._subtree(body) }
     }
@@ -237,8 +258,8 @@ import ShimSupport
 
     // MARK: Frame and bounds
 
-    private var _frame: NSRect
-    private var _bounds: NSRect
+    var _frame: NSRect
+    var _bounds: NSRect
 
     open var frame: NSRect {
         get { _frame }
@@ -252,9 +273,17 @@ import ShimSupport
                 let scaleX = oldFrameSize.width != 0 ? _bounds.width / oldFrameSize.width : 1
                 let scaleY = oldFrameSize.height != 0 ? _bounds.height / oldFrameSize.height : 1
                 _bounds.size = NSSize(width: newValue.width * scaleX, height: newValue.height * scaleY)
+                _syncElementFrame()
                 if autoresizesSubviews { resizeSubviews(withOldSize: oldBoundsSize) }
+                // A subview's element is placed from this view's top edge,
+                // so every subview's element moves when the size changes,
+                // whether or not autoresizing changed its frame.
+                _syncSubviewElementFrames()
                 needsLayout = true
+            } else {
+                _syncElementFrame()
             }
+            _geometryDidChange()
             needsDisplay = true
             _superview?.needsDisplay = true
             if postsFrameChangedNotifications {
@@ -268,6 +297,8 @@ import ShimSupport
         set {
             guard newValue != _bounds else { return }
             _bounds = newValue
+            _syncSubviewElementFrames()
+            _geometryDidChange()
             needsDisplay = true
             if postsBoundsChangedNotifications {
                 NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: self)
@@ -287,15 +318,18 @@ import ShimSupport
     open var isOpaque: Bool { false }
 
     open var alphaValue: CGFloat = 1 {
-        didSet { if alphaValue != oldValue { needsDisplay = true } }
+        didSet { if alphaValue != oldValue { _syncElementAppearance() } }
     }
 
     open var isHidden: Bool = false {
         didSet {
             guard isHidden != oldValue else { return }
+            _syncElementAppearance()
             // Descendants hidden by an ancestor of their own do not change state.
             let ancestorHidden = _superview?.isHiddenOrHasHiddenAncestor ?? false
             if !ancestorHidden { _notifyHiddenChanged(hidden: isHidden) }
+            // A view hidden while it needed display draws when it is shown.
+            if !isHidden { _window?.viewsNeedDisplay = true }
             _superview?.needsDisplay = true
         }
     }
@@ -497,7 +531,17 @@ import ShimSupport
     open var canBecomeKeyView: Bool { acceptsFirstResponder && !isHiddenOrHasHiddenAncestor }
     open var needsPanelToBecomeKey: Bool { false }
     open var focusRingType: NSFocusRingType = .default
-    open var toolTip: String?
+
+    open var toolTip: String? {
+        didSet { _element?.tooltip = toolTip }
+    }
+
+    /// Offers a key-down to the subviews as a key equivalent. A view that
+    /// has key equivalents of its own overrides this and asks `super` last.
+    open override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        for view in _subviews where view.performKeyEquivalent(with: event) { return true }
+        return false
+    }
 
     /// The menu to show for a context click. The default is the view's menu.
     open func menu(for event: NSEvent) -> NSMenu? { menu }
@@ -518,6 +562,9 @@ import ShimSupport
 
     open func addTrackingArea(_ trackingArea: NSTrackingArea) {
         guard !_trackingAreas.contains(where: { $0 === trackingArea }) else { return }
+        // An area that assumes the pointer is inside reports an exit, and no
+        // entry, if the pointer turns out to be elsewhere.
+        trackingArea._isInside = trackingArea.options.contains(.assumeInside)
         _trackingAreas.append(trackingArea)
     }
 
@@ -526,16 +573,45 @@ import ShimSupport
     }
 
     /// Called when the view's geometry changes so that it can replace its
-    /// tracking areas.
+    /// tracking areas. AppKit calls it before the next display, and so does
+    /// this layer.
     open func updateTrackingAreas() {}
+
+    var _trackingAreasNeedUpdate = false
+
+    // MARK: Cursor rectangles
+
+    var _cursorRects: [(rect: NSRect, cursor: NSCursor)] = []
+
+    /// Makes `cursor` the cursor while the pointer is in `rect`, in the
+    /// view's coordinates. Called from `resetCursorRects()`.
+    open func addCursorRect(_ rect: NSRect, cursor object: NSCursor) {
+        _cursorRects.append((rect, object))
+    }
+
+    open func removeCursorRect(_ rect: NSRect, cursor object: NSCursor) {
+        _cursorRects.removeAll { $0.rect == rect && $0.cursor === object }
+    }
+
+    open func discardCursorRects() { _cursorRects.removeAll() }
+
+    /// Override to add the view's cursor rectangles with
+    /// `addCursorRect(_:cursor:)`. The window calls it whenever they may be
+    /// out of date.
+    open func resetCursorRects() {}
 
     // MARK: Drawing and display
 
-    private var _needsDisplay = false
+    var _needsDisplay = false
 
+    /// Whether the view is to be redrawn. Setting it draws nothing: the
+    /// window draws every view that needs it in its next display pass.
     open var needsDisplay: Bool {
         get { _needsDisplay }
-        set { _needsDisplay = newValue }
+        set {
+            _needsDisplay = newValue
+            if newValue { _window?.viewsNeedDisplay = true }
+        }
     }
 
     open func setNeedsDisplay(_ invalidRect: NSRect) {
@@ -545,8 +621,18 @@ import ShimSupport
     /// Draws the view's content. The base class draws nothing.
     open func draw(_ dirtyRect: NSRect) {}
 
-    open func display() { unimplemented() }
-    open func displayIfNeeded() { unimplemented() }
+    /// Draws the view and its subviews now, whether or not they need it.
+    open func display() {
+        guard canDraw else { return }
+        _setNeedsDisplayInSubtree()
+        _displayIfNeededInSubtree()
+    }
+
+    /// Draws the view and those of its subviews that need it, now.
+    open func displayIfNeeded() {
+        guard canDraw else { return }
+        _displayIfNeededInSubtree()
+    }
 
     /// A bitmap of the right size and format to hold the view's drawing of
     /// `rect`, for `cacheDisplay(in:to:)`.
@@ -569,16 +655,108 @@ import ShimSupport
         }
     }
 
-    open var layer: CALayer?
+    /// The view's layer. Its background, border, corner radius, clipping,
+    /// opacity and hidden state are shown by the view's element; they are
+    /// read when layer changes are committed, at the end of a turn of the
+    /// loop. A `CAMetalLayer` is shown by a swap chain.
+    open var layer: CALayer? {
+        didSet {
+            guard layer !== oldValue else { return }
+            _layerDidChange(from: oldValue)
+        }
+    }
+
     open func makeBackingLayer() -> CALayer { CALayer() }
     open var layerContentsRedrawPolicy: LayerContentsRedrawPolicy = .duringViewResize
     open var wantsUpdateLayer: Bool { false }
     open func updateLayer() {}
     open var canDrawSubviewsIntoLayer: Bool = false
 
+    // MARK: Platform elements
+    //
+    // A view in a window owns a container element. What is kept in it, and
+    // when, is in Runtime/ViewElements.swift.
+
+    var _element: (any PlatformElement)?
+    /// Shows what `draw(_:)` recorded. Exists only while that is something.
+    var _canvas: (any PlatformCanvasElement)?
+    /// Shows the view's `CAMetalLayer`, when its layer is one.
+    var _swapChain: (any PlatformSwapChainElement)?
+    var _metalSurface: _NSMetalLayerSurface?
+    /// What of the layer was last pushed to the element.
+    var _committedLayerState: _NSLayerState?
+    /// Drawing commands for the layer's background and border, which go
+    /// under what `draw(_:)` records.
+    var _layerDecoration: [DrawCommand] = []
+    var _recordedDrawing: [DrawCommand] = []
+
+    /// The view's container element, or nil while the view is in no window.
+    /// For the SwiftUI runtime.
+    public var _platformElement: (any PlatformElement)? { _element }
+
+    /// An extra element the view shows behind its subviews' elements and
+    /// in front of its own drawing, filling its bounds. AppKit keeps it in
+    /// the view's element whenever that exists and keeps its frame equal to
+    /// the bounds; whoever sets it owns what is inside it. The SwiftUI
+    /// runtime puts a hosting view's content here.
+    public var _hostedElement: (any PlatformElement)? {
+        didSet {
+            guard _hostedElement !== oldValue else { return }
+            oldValue?.removeFromParent()
+            _syncHostedElement()
+        }
+    }
+
+    /// When true, the view's element is placed by its host: AppKit makes
+    /// and releases the element as usual and keeps its size equal to the
+    /// frame's, but does not insert it into the superview's element, does
+    /// not reorder it and does not set its position. The SwiftUI runtime
+    /// sets this on a representable's view and puts the element among its
+    /// own. Everything else about the view is unchanged: it is still a
+    /// subview for hit testing, conversion and the responder chain, and its
+    /// `frame` is still what those use.
+    ///
+    /// Turning it off takes the element back: it is removed from wherever
+    /// the host put it and placed in the superview's element like any other
+    /// subview's. Removing the view from its superview turns it off.
+    public var _elementIsPlacedByHost: Bool = false {
+        didSet {
+            guard _elementIsPlacedByHost != oldValue, let element = _element else { return }
+            if !_elementIsPlacedByHost {
+                element.removeFromParent()
+                _superview?._insertElement(ofSubview: self)
+            }
+            _syncElementFrame()
+        }
+    }
+
+    /// Called when the view's element is made or released (entering or
+    /// leaving a window), so that a host can place it or let go of it.
+    ///
+    /// It is called on the main actor, like everything else of a view. The
+    /// type does not say `@MainActor`: in a member of this class, which is
+    /// `@preconcurrency @MainActor`, the compiler (6.4.3) mangles such a
+    /// function type without the actor here and with it in the modules that
+    /// use it, and nothing links.
+    public var _platformElementDidChange: (() -> Void)?
+
+    /// Whether the view is given an element when it enters a window. The
+    /// views that stand in for the title bar are not: the platform draws it.
+    var _ownsPlatformElement: Bool { true }
+
+    /// The coordinate space the view's subviews are placed in, and the size
+    /// of its element.
+    var _elementSpace: _NSGeometry.ViewSpace {
+        _NSGeometry.ViewSpace(bounds: _bounds, elementSize: _frame.size, isFlipped: isFlipped)
+    }
+
     // MARK: Layout
 
-    open var needsLayout: Bool = false
+    /// Whether `layout()` is to be called. Setting it lays out nothing: the
+    /// window does that in its next display pass, before drawing.
+    open var needsLayout: Bool = false {
+        didSet { if needsLayout { _window?._scheduleDisplayPass() } }
+    }
 
     /// Positions subviews. A view with constraints needs the Auto Layout
     /// solver, which does not exist yet.
@@ -667,7 +845,10 @@ import ShimSupport
 
     // MARK: Identification and appearance
 
-    open var identifier: NSUserInterfaceItemIdentifier?
+    open var identifier: NSUserInterfaceItemIdentifier? {
+        didSet { _syncElementIdentifier() }
+    }
+
     open var appearance: NSAppearance? {
         didSet { _subtree { $0.viewDidChangeEffectiveAppearance() } }
     }
@@ -687,12 +868,23 @@ import ShimSupport
 
     open func registerForDraggedTypes(_ newTypes: [NSPasteboard.PasteboardType]) {
         for type in newTypes where !_registeredDraggedTypes.contains(type) { _registeredDraggedTypes.append(type) }
+        _syncDropTarget()
     }
 
-    open func unregisterDraggedTypes() { _registeredDraggedTypes.removeAll() }
+    open func unregisterDraggedTypes() {
+        _registeredDraggedTypes.removeAll()
+        _syncDropTarget()
+    }
 
     open func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { [] }
-    open func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { [] }
+    /// What the view would do with a drop where the drag is now. AppKit
+    /// treats a destination that does not implement this as giving the
+    /// answer it gave when the drag entered, so that is what a view that
+    /// does not override it answers.
+    open func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard let drag = _window?._input.drag, drag.destination === self else { return [] }
+        return drag.enteredOperation
+    }
     open func draggingExited(_ sender: (any NSDraggingInfo)?) {}
     open func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { true }
     open func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { false }
@@ -722,7 +914,10 @@ import ShimSupport
     open func accessibilityHelp() -> String? { _accessibility.help }
     open func setAccessibilityHelp(_ accessibilityHelp: String?) { _accessibility.help = accessibilityHelp }
     open func accessibilityIdentifier() -> String { _accessibility.identifier ?? identifier?.rawValue ?? "" }
-    open func setAccessibilityIdentifier(_ accessibilityIdentifier: String?) { _accessibility.identifier = accessibilityIdentifier }
+    open func setAccessibilityIdentifier(_ accessibilityIdentifier: String?) {
+        _accessibility.identifier = accessibilityIdentifier
+        _syncElementIdentifier()
+    }
     open func isAccessibilityEnabled() -> Bool { _accessibility.isEnabled }
     open func setAccessibilityEnabled(_ accessibilityEnabled: Bool) { _accessibility.isEnabled = accessibilityEnabled }
     open func isAccessibilityFocused() -> Bool { _accessibility.isFocused ?? (_window?.firstResponder === self) }
@@ -785,6 +980,10 @@ open class NSTrackingArea: NSObject {
     public let options: Options
     public private(set) weak var owner: AnyObject?
     public let userInfo: [AnyHashable: Any]?
+
+    /// Whether the pointer was in the area, and the area active, when the
+    /// window last looked. Read and written on the main thread only.
+    var _isInside = false
 
     public init(rect: NSRect, options: Options = [], owner: Any?, userInfo: [AnyHashable: Any]? = nil) {
         self.rect = rect

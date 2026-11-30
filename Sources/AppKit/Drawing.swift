@@ -1,11 +1,11 @@
 import ShimSupport
+import WSUPlatform
 
 /// A path of straight and curved segments that can be stroked, filled and
 /// used for clipping.
 ///
-/// The path's elements and its stroke settings are stored here. Appending
-/// curves for ovals, rounded rectangles and arcs, hit testing and drawing are
-/// the renderer's.
+/// The path's elements and its stroke settings are stored here. Stroking,
+/// filling and clipping record into the current graphics context.
 open class NSBezierPath: NSObject, NSCopying {
     /// One element of a path with its points: one for a move or a line, three
     /// for a curve (two control points, then the end point), none for a close.
@@ -37,7 +37,26 @@ open class NSBezierPath: NSObject, NSCopying {
         appendRoundedRect(rect, xRadius: xRadius, yRadius: yRadius)
     }
 
-    public convenience init(cgPath: CGPath) { unimplemented() }
+    public convenience init(cgPath: CGPath) {
+        self.init()
+        cgPath.applyWithBlock { pointer in
+            let element = pointer.pointee
+            switch element.type {
+            case .moveToPoint: move(to: element.points[0])
+            case .addLineToPoint: line(to: element.points[0])
+            case .addQuadCurveToPoint:
+                // The cubic with the same shape as a quadratic curve.
+                let from = currentPoint, control = element.points[0], end = element.points[1]
+                curve(to: end,
+                      controlPoint1: NSPoint(x: from.x + 2 / 3 * (control.x - from.x), y: from.y + 2 / 3 * (control.y - from.y)),
+                      controlPoint2: NSPoint(x: end.x + 2 / 3 * (control.x - end.x), y: end.y + 2 / 3 * (control.y - end.y)))
+            case .addCurveToPoint:
+                curve(to: element.points[2], controlPoint1: element.points[0], controlPoint2: element.points[1])
+            case .closeSubpath: close()
+            @unknown default: break
+            }
+        }
+    }
 
     // MARK: Stroke and fill settings
 
@@ -156,11 +175,83 @@ open class NSBezierPath: NSObject, NSCopying {
         close()
     }
 
-    open func appendOval(in rect: NSRect) { unimplemented() }
-    open func appendRoundedRect(_ rect: NSRect, xRadius: CGFloat, yRadius: CGFloat) { unimplemented() }
+    /// The distance of a cubic Bézier's control points from its end points
+    /// that makes it the closest fit to a quarter circle of radius 1.
+    private static let _kappa: CGFloat = 0.552_284_749_830_793_4
 
+    /// Appends an ellipse as a closed subpath of four curves, starting at
+    /// its rightmost point and going counterclockwise.
+    open func appendOval(in rect: NSRect) {
+        let rx = rect.width / 2, ry = rect.height / 2
+        let cx = rect.midX, cy = rect.midY
+        let ox = rx * NSBezierPath._kappa, oy = ry * NSBezierPath._kappa
+        move(to: NSPoint(x: cx + rx, y: cy))
+        curve(to: NSPoint(x: cx, y: cy + ry), controlPoint1: NSPoint(x: cx + rx, y: cy + oy), controlPoint2: NSPoint(x: cx + ox, y: cy + ry))
+        curve(to: NSPoint(x: cx - rx, y: cy), controlPoint1: NSPoint(x: cx - ox, y: cy + ry), controlPoint2: NSPoint(x: cx - rx, y: cy + oy))
+        curve(to: NSPoint(x: cx, y: cy - ry), controlPoint1: NSPoint(x: cx - rx, y: cy - oy), controlPoint2: NSPoint(x: cx - ox, y: cy - ry))
+        curve(to: NSPoint(x: cx + rx, y: cy), controlPoint1: NSPoint(x: cx + ox, y: cy - ry), controlPoint2: NSPoint(x: cx + rx, y: cy - oy))
+        close()
+    }
+
+    /// Appends a rectangle with elliptical corners as a closed subpath. A
+    /// radius larger than half the rectangle's side is reduced to it.
+    open func appendRoundedRect(_ rect: NSRect, xRadius: CGFloat, yRadius: CGFloat) {
+        let rx = min(max(0, xRadius), rect.width / 2), ry = min(max(0, yRadius), rect.height / 2)
+        guard rx > 0, ry > 0 else {
+            appendRect(rect)
+            return
+        }
+        let ox = rx * (1 - NSBezierPath._kappa), oy = ry * (1 - NSBezierPath._kappa)
+        move(to: NSPoint(x: rect.minX + rx, y: rect.minY))
+        line(to: NSPoint(x: rect.maxX - rx, y: rect.minY))
+        curve(to: NSPoint(x: rect.maxX, y: rect.minY + ry),
+              controlPoint1: NSPoint(x: rect.maxX - ox, y: rect.minY), controlPoint2: NSPoint(x: rect.maxX, y: rect.minY + oy))
+        line(to: NSPoint(x: rect.maxX, y: rect.maxY - ry))
+        curve(to: NSPoint(x: rect.maxX - rx, y: rect.maxY),
+              controlPoint1: NSPoint(x: rect.maxX, y: rect.maxY - oy), controlPoint2: NSPoint(x: rect.maxX - ox, y: rect.maxY))
+        line(to: NSPoint(x: rect.minX + rx, y: rect.maxY))
+        curve(to: NSPoint(x: rect.minX, y: rect.maxY - ry),
+              controlPoint1: NSPoint(x: rect.minX + ox, y: rect.maxY), controlPoint2: NSPoint(x: rect.minX, y: rect.maxY - oy))
+        line(to: NSPoint(x: rect.minX, y: rect.minY + ry))
+        curve(to: NSPoint(x: rect.minX + rx, y: rect.minY),
+              controlPoint1: NSPoint(x: rect.minX, y: rect.minY + oy), controlPoint2: NSPoint(x: rect.minX + ox, y: rect.minY))
+        close()
+    }
+
+    /// Appends an arc of a circle, with a line to its start from the current
+    /// point if there is one. Angles are in degrees, counterclockwise from
+    /// the positive x axis. The arc is made of curves of a quarter circle or
+    /// less.
     open func appendArc(withCenter center: NSPoint, radius: CGFloat, startAngle: CGFloat, endAngle: CGFloat, clockwise: Bool) {
-        unimplemented()
+        let start = startAngle * .pi / 180
+        let raw = (endAngle - startAngle) * .pi / 180
+        // The arc runs from the start angle to the end angle in the asked
+        // direction, never more than a full turn.
+        let turn = 2 * CGFloat.pi
+        let sweep: CGFloat
+        if abs(raw) >= turn {
+            sweep = clockwise ? -turn : turn
+        } else if clockwise {
+            sweep = raw > 0 ? raw - turn : raw
+        } else {
+            sweep = raw < 0 ? raw + turn : raw
+        }
+        func point(_ angle: CGFloat) -> NSPoint {
+            NSPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle))
+        }
+        let first = point(start)
+        if _current == nil { move(to: first) } else { line(to: first) }
+        let segments = max(1, Int((abs(sweep) / (.pi / 2)).rounded(.up)))
+        let step = sweep / CGFloat(segments)
+        // The control distance for an arc of `step` radians.
+        let handle = 4 / 3 * tan(step / 4) * radius
+        for index in 0..<segments {
+            let a0 = start + CGFloat(index) * step, a1 = a0 + step
+            let p0 = point(a0), p1 = point(a1)
+            curve(to: p1,
+                  controlPoint1: NSPoint(x: p0.x - handle * sin(a0), y: p0.y + handle * cos(a0)),
+                  controlPoint2: NSPoint(x: p1.x + handle * sin(a1), y: p1.y - handle * cos(a1)))
+        }
     }
 
     open func appendArc(withCenter center: NSPoint, radius: CGFloat, startAngle: CGFloat, endAngle: CGFloat) {
@@ -231,22 +322,135 @@ open class NSBezierPath: NSObject, NSCopying {
     /// The smallest rectangle that holds the path itself. For a path with no
     /// curves this is the control point bounds.
     open var bounds: NSRect {
-        if _elements.contains(where: { $0.type == .curveTo }) { unimplemented("bounds of a path with curves") }
-        return controlPointBounds
+        guard _elements.contains(where: { $0.type == .curveTo }) else { return controlPointBounds }
+        // A curve lies inside its control points but need not reach them:
+        // its extent is its end points and the points where its derivative
+        // is zero on either axis.
+        var points: [NSPoint] = []
+        var current = NSPoint.zero, start = NSPoint.zero
+        for element in _elements {
+            switch element.type {
+            case .moveTo:
+                current = element.points[0]
+                start = current
+                points.append(current)
+            case .lineTo:
+                current = element.points[0]
+                points.append(current)
+            case .curveTo:
+                let p0 = current, p1 = element.points[0], p2 = element.points[1], p3 = element.points[2]
+                func at(_ t: CGFloat) -> NSPoint {
+                    let u = 1 - t
+                    let a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t
+                    return NSPoint(x: a * p0.x + b * p1.x + c * p2.x + d * p3.x, y: a * p0.y + b * p1.y + c * p2.y + d * p3.y)
+                }
+                func extrema(_ v0: CGFloat, _ v1: CGFloat, _ v2: CGFloat, _ v3: CGFloat) -> [CGFloat] {
+                    let a = 3 * (-v0 + 3 * v1 - 3 * v2 + v3), b = 6 * (v0 - 2 * v1 + v2), c = 3 * (v1 - v0)
+                    if abs(a) < 1e-12 { return abs(b) < 1e-12 ? [] : [-c / b] }
+                    let discriminant = b * b - 4 * a * c
+                    guard discriminant >= 0 else { return [] }
+                    let root = discriminant.squareRoot()
+                    return [(-b + root) / (2 * a), (-b - root) / (2 * a)]
+                }
+                for t in extrema(p0.x, p1.x, p2.x, p3.x) + extrema(p0.y, p1.y, p2.y, p3.y) where t > 0 && t < 1 {
+                    points.append(at(t))
+                }
+                points.append(p3)
+                current = p3
+            case .closePath:
+                current = start
+            }
+        }
+        guard let first = points.first else { return .zero }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for point in points.dropFirst() {
+            minX = min(minX, point.x); maxX = max(maxX, point.x)
+            minY = min(minY, point.y); maxY = max(maxY, point.y)
+        }
+        return NSRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
-    /// Whether filling the path would paint `point`.
-    open func contains(_ point: NSPoint) -> Bool { unimplemented() }
+    /// The path's subpaths as polygons, each curve replaced by 32 chords.
+    private func _flattened() -> [[NSPoint]] {
+        var polygons: [[NSPoint]] = []
+        var polygon: [NSPoint] = []
+        var start = NSPoint.zero, current = NSPoint.zero
+        for element in _elements {
+            switch element.type {
+            case .moveTo:
+                if polygon.count > 1 { polygons.append(polygon) }
+                start = element.points[0]
+                current = start
+                polygon = [start]
+            case .lineTo:
+                current = element.points[0]
+                polygon.append(current)
+            case .curveTo:
+                let p0 = current, p1 = element.points[0], p2 = element.points[1], p3 = element.points[2]
+                for step in 1...32 {
+                    let t = CGFloat(step) / 32, u = 1 - t
+                    let a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t
+                    polygon.append(NSPoint(x: a * p0.x + b * p1.x + c * p2.x + d * p3.x,
+                                           y: a * p0.y + b * p1.y + c * p2.y + d * p3.y))
+                }
+                current = p3
+            case .closePath:
+                current = start
+            }
+        }
+        if polygon.count > 1 { polygons.append(polygon) }
+        return polygons
+    }
 
-    open var cgPath: CGPath { unimplemented() }
+    /// Whether filling the path would paint `point`, by the path's winding
+    /// rule. Open subpaths count as closed, as they do when filled.
+    open func contains(_ point: NSPoint) -> Bool {
+        var winding = 0
+        for polygon in _flattened() {
+            for index in polygon.indices {
+                let a = polygon[index], b = polygon[(index + 1) % polygon.count]
+                guard (a.y <= point.y) != (b.y <= point.y) else { continue }
+                // Where the edge crosses the horizontal line through the point.
+                let x = a.x + (point.y - a.y) / (b.y - a.y) * (b.x - a.x)
+                if x > point.x { winding += b.y > a.y ? 1 : -1 }
+            }
+        }
+        return windingRule == .evenOdd ? winding % 2 != 0 : winding != 0
+    }
+
+    open var cgPath: CGPath {
+        let path = CGMutablePath()
+        for element in _elements {
+            switch element.type {
+            case .moveTo: path.move(to: element.points[0])
+            case .lineTo: path.addLine(to: element.points[0])
+            case .curveTo: path.addCurve(to: element.points[2], control1: element.points[0], control2: element.points[1])
+            case .closePath: path.closeSubpath()
+            }
+        }
+        return path
+    }
 
     // MARK: Drawing
+    //
+    // These record into the current graphics context. With no context, or
+    // one that does not record, they draw nothing, as on macOS.
 
-    open func stroke() { unimplemented() }
-    open func fill() { unimplemented() }
+    open func stroke() {
+        guard let (recorder, _) = NSGraphicsContext._recording, !isEmpty else { return }
+        recorder.append(.stroke(_platformPath, .color(recorder.state.stroke), _strokeStyle))
+    }
+
+    open func fill() {
+        guard let (recorder, _) = NSGraphicsContext._recording, !isEmpty else { return }
+        recorder.append(.fill(_platformPath, .color(recorder.state.fill), usesEvenOddRule: windingRule == .evenOdd))
+    }
 
     /// Intersects the current clipping path with this path.
-    open func addClip() { unimplemented() }
+    open func addClip() {
+        guard let (recorder, _) = NSGraphicsContext._recording else { return }
+        recorder.append(.clip(_platformPath, usesEvenOddRule: windingRule == .evenOdd))
+    }
 
     /// Replaces the current clipping path with this path.
     open func setClip() { unimplemented() }
@@ -279,14 +483,35 @@ open class NSBezierPath: NSObject, NSCopying {
 }
 
 /// A destination for drawing, with a stack of saved graphics states.
+///
+/// The context a view draws in records the platform's draw commands for the
+/// view's canvas. It has no Core Graphics context behind it.
 open class NSGraphicsContext: NSObject {
     public init(cgContext graphicsPort: CGContext, flipped initialFlippedState: Bool) {
-        cgContext = graphicsPort
+        _cgContext = graphicsPort
+        _recorder = nil
         isFlipped = initialFlippedState
         super.init()
     }
 
-    public let cgContext: CGContext
+    /// A context that records what is drawn in it.
+    init(_recorder recorder: _NSDrawingRecorder, flipped: Bool) {
+        _cgContext = nil
+        _recorder = recorder
+        isFlipped = flipped
+        super.init()
+    }
+
+    private let _cgContext: CGContext?
+    let _recorder: _NSDrawingRecorder?
+
+    /// The Core Graphics context this one draws through. A view's drawing
+    /// context has none: Core Graphics has no drawing backend here yet.
+    public var cgContext: CGContext {
+        guard let _cgContext else { unimplemented("the Core Graphics context of a view's drawing context") }
+        return _cgContext
+    }
+
     public let isFlipped: Bool
     open var shouldAntialias: Bool = true
     open var compositingOperation: NSCompositingOperation = .sourceOver
@@ -294,24 +519,40 @@ open class NSGraphicsContext: NSObject {
 
     /// The context that drawing on this thread goes to.
     open class var current: NSGraphicsContext? {
-        get { unimplemented() }
-        set { unimplemented() }
+        get { _current }
+        set { _current = newValue }
     }
 
-    /// Saves the current context's graphics state.
-    open class func saveGraphicsState() { unimplemented() }
+    /// Saves the current context's graphics state, and which context is current.
+    open class func saveGraphicsState() { _saveCurrent() }
 
-    /// Restores the current context's most recently saved graphics state.
-    open class func restoreGraphicsState() { unimplemented() }
+    /// Makes the context that was current at the matching save current
+    /// again and restores its graphics state.
+    open class func restoreGraphicsState() { _restoreCurrent() }
 
-    open func saveGraphicsState() { unimplemented() }
-    open func restoreGraphicsState() { unimplemented() }
-    open func flushGraphics() { unimplemented() }
+    open func saveGraphicsState() {
+        if let _recorder { _recorder.saveState() } else { cgContext.saveGState() }
+    }
+
+    open func restoreGraphicsState() {
+        if let _recorder { _recorder.restoreState() } else { cgContext.restoreGState() }
+    }
+
+    /// Sends buffered drawing on its way. A recording context has nothing
+    /// buffered: its commands reach the canvas when the view is done.
+    open func flushGraphics() {
+        if _recorder == nil { cgContext.flush() }
+    }
 }
 
 extension NSAffineTransform {
     /// Appends this transform to the current graphics context's.
-    public func concat() { unimplemented() }
+    public func concat() {
+        guard let (recorder, _) = NSGraphicsContext._recording else { return }
+        let matrix = transformStruct
+        recorder.append(.concatenate(PlatformTransform(a: Double(matrix.m11), b: Double(matrix.m12), c: Double(matrix.m21),
+                                                       d: Double(matrix.m22), tx: Double(matrix.tX), ty: Double(matrix.tY))))
+    }
 
     /// Replaces the current graphics context's transform with this one.
     public func set() { unimplemented() }
@@ -365,7 +606,42 @@ extension NSAffineTransform {
     public static let iBeamCursorForVerticalLayout = NSCursor("iBeamCursorForVerticalLayout")
 
     /// The cursor the application last set.
-    open class var current: NSCursor { unimplemented() }
+    open class var current: NSCursor { _current }
+
+    private static var _current: NSCursor = .arrow
+    private static var _stack: [NSCursor] = []
+
+    static func _reset() {
+        _current = .arrow
+        _stack = []
+    }
+
+    /// The platform's cursor for this one. The platform has nine cursors;
+    /// AppKit's that have no counterpart are shown as the nearest one.
+    var _platformCursor: PlatformCursor {
+        guard case .system(let name) = _kind else {
+            unimplemented("a cursor made from an image: the platform has only its own cursors")
+        }
+        switch name {
+        case "iBeam", "iBeamCursorForVerticalLayout": return .iBeam
+        case "crosshair": return .crosshair
+        case "closedHand": return .closedHand
+        case "openHand": return .openHand
+        case "pointingHand": return .pointingHand
+        case "resizeLeft", "resizeRight", "resizeLeftRight": return .resizeLeftRight
+        case "resizeUp", "resizeDown", "resizeUpDown": return .resizeUpDown
+        case "operationNotAllowed": return .notAllowed
+        // The arrow with a badge (copy, link, context menu, poof) is the
+        // plain arrow here.
+        default: return .arrow
+        }
+    }
+
+    /// Shows the current cursor over an element: a window's root, whose
+    /// cursor is the cursor wherever nothing inside it has its own.
+    static func _apply(to root: any PlatformElement) {
+        root.cursor = _current._platformCursor
+    }
 
     open var image: NSImage {
         guard case .custom(let image, _) = _kind else { unimplemented("the image of a system cursor") }
@@ -377,15 +653,29 @@ extension NSAffineTransform {
         return point
     }
 
-    /// Makes this the current cursor.
-    open func set() { unimplemented() }
+    /// Makes this the current cursor. AppKit has one cursor for the whole
+    /// application; the platform has one per element. So the cursor is set
+    /// on every window's root element, and shows over whichever window the
+    /// pointer is in.
+    open func set() {
+        let cursor = _platformCursor
+        NSCursor._current = self
+        for window in NSApplication.shared.windows { window._platformWindow?.root.cursor = cursor }
+    }
 
     /// Makes this the current cursor and remembers the one it replaces.
-    open func push() { unimplemented() }
+    open func push() {
+        NSCursor._stack.append(NSCursor._current)
+        set()
+    }
 
     /// Restores the cursor that the last `push()` replaced.
-    open func pop() { unimplemented() }
-    open class func pop() { unimplemented() }
+    open func pop() { NSCursor.pop() }
+
+    open class func pop() {
+        guard let previous = _stack.popLast() else { return }
+        previous.set()
+    }
     open class func hide() { unimplemented() }
     open class func unhide() { unimplemented() }
     open class func setHiddenUntilMouseMoves(_ flag: Bool) { unimplemented() }
