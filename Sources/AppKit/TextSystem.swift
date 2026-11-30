@@ -1,0 +1,353 @@
+import ShimSupport
+
+// MARK: Attributes
+
+extension NSAttributedString.Key {
+    public static let font = NSAttributedString.Key("NSFont")
+    public static let paragraphStyle = NSAttributedString.Key("NSParagraphStyle")
+    public static let foregroundColor = NSAttributedString.Key("NSColor")
+    public static let backgroundColor = NSAttributedString.Key("NSBackgroundColor")
+    public static let ligature = NSAttributedString.Key("NSLigature")
+    public static let kern = NSAttributedString.Key("NSKern")
+    public static let tracking = NSAttributedString.Key("NSTracking")
+    public static let strikethroughStyle = NSAttributedString.Key("NSStrikethrough")
+    public static let underlineStyle = NSAttributedString.Key("NSUnderline")
+    public static let strokeColor = NSAttributedString.Key("NSStrokeColor")
+    public static let strokeWidth = NSAttributedString.Key("NSStrokeWidth")
+    public static let shadow = NSAttributedString.Key("NSShadow")
+    public static let attachment = NSAttributedString.Key("NSAttachment")
+    public static let link = NSAttributedString.Key("NSLink")
+    public static let baselineOffset = NSAttributedString.Key("NSBaselineOffset")
+    public static let underlineColor = NSAttributedString.Key("NSUnderlineColor")
+    public static let strikethroughColor = NSAttributedString.Key("NSStrikethroughColor")
+    public static let obliqueness = NSAttributedString.Key("NSObliqueness")
+    public static let expansion = NSAttributedString.Key("NSExpansion")
+    public static let writingDirection = NSAttributedString.Key("NSWritingDirection")
+    public static let cursor = NSAttributedString.Key("NSCursor")
+    public static let toolTip = NSAttributedString.Key("NSToolTip")
+    public static let superscript = NSAttributedString.Key("NSSuperScript")
+}
+
+/// The style of an underline or a strikethrough.
+public struct NSUnderlineStyle: OptionSet, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+
+    public static let single = NSUnderlineStyle(rawValue: 0x01)
+    public static let thick = NSUnderlineStyle(rawValue: 0x02)
+    public static let double = NSUnderlineStyle(rawValue: 0x09)
+    public static let patternDot = NSUnderlineStyle(rawValue: 0x0100)
+    public static let patternDash = NSUnderlineStyle(rawValue: 0x0200)
+    public static let patternDashDot = NSUnderlineStyle(rawValue: 0x0300)
+    public static let patternDashDotDot = NSUnderlineStyle(rawValue: 0x0400)
+    public static let byWord = NSUnderlineStyle(rawValue: 0x8000)
+}
+
+// MARK: Paragraph style
+
+/// The paragraph attributes of a run of text: spacing, indents, alignment and
+/// line breaking. Immutable; see `NSMutableParagraphStyle`.
+open class NSParagraphStyle: NSObject, NSCopying, NSMutableCopying, @unchecked Sendable {
+    public override init() { super.init() }
+
+    /// The style used when text has none.
+    open class var `default`: NSParagraphStyle { NSParagraphStyle() }
+
+    var _lineSpacing: CGFloat = 0
+    var _paragraphSpacing: CGFloat = 0
+    var _paragraphSpacingBefore: CGFloat = 0
+    var _alignment: NSTextAlignment = .natural
+    var _headIndent: CGFloat = 0
+    var _tailIndent: CGFloat = 0
+    var _firstLineHeadIndent: CGFloat = 0
+    var _minimumLineHeight: CGFloat = 0
+    var _maximumLineHeight: CGFloat = 0
+    var _lineHeightMultiple: CGFloat = 0
+    var _lineBreakMode: NSLineBreakMode = .byWordWrapping
+    var _baseWritingDirection: NSWritingDirection = .natural
+    var _hyphenationFactor: Float = 0
+    var _defaultTabInterval: CGFloat = 0
+    var _allowsDefaultTighteningForTruncation = false
+
+    open var lineSpacing: CGFloat { _lineSpacing }
+    open var paragraphSpacing: CGFloat { _paragraphSpacing }
+    open var paragraphSpacingBefore: CGFloat { _paragraphSpacingBefore }
+    open var alignment: NSTextAlignment { _alignment }
+    open var headIndent: CGFloat { _headIndent }
+    open var tailIndent: CGFloat { _tailIndent }
+    open var firstLineHeadIndent: CGFloat { _firstLineHeadIndent }
+    open var minimumLineHeight: CGFloat { _minimumLineHeight }
+    open var maximumLineHeight: CGFloat { _maximumLineHeight }
+    open var lineHeightMultiple: CGFloat { _lineHeightMultiple }
+    open var lineBreakMode: NSLineBreakMode { _lineBreakMode }
+    open var baseWritingDirection: NSWritingDirection { _baseWritingDirection }
+    open var hyphenationFactor: Float { _hyphenationFactor }
+    open var defaultTabInterval: CGFloat { _defaultTabInterval }
+    open var allowsDefaultTighteningForTruncation: Bool { _allowsDefaultTighteningForTruncation }
+
+    func _copyValues(to other: NSParagraphStyle) {
+        other._lineSpacing = _lineSpacing
+        other._paragraphSpacing = _paragraphSpacing
+        other._paragraphSpacingBefore = _paragraphSpacingBefore
+        other._alignment = _alignment
+        other._headIndent = _headIndent
+        other._tailIndent = _tailIndent
+        other._firstLineHeadIndent = _firstLineHeadIndent
+        other._minimumLineHeight = _minimumLineHeight
+        other._maximumLineHeight = _maximumLineHeight
+        other._lineHeightMultiple = _lineHeightMultiple
+        other._lineBreakMode = _lineBreakMode
+        other._baseWritingDirection = _baseWritingDirection
+        other._hyphenationFactor = _hyphenationFactor
+        other._defaultTabInterval = _defaultTabInterval
+        other._allowsDefaultTighteningForTruncation = _allowsDefaultTighteningForTruncation
+    }
+
+    open func copy(with zone: NSZone? = nil) -> Any {
+        let copy = NSParagraphStyle()
+        _copyValues(to: copy)
+        return copy
+    }
+
+    open func mutableCopy(with zone: NSZone? = nil) -> Any {
+        let copy = NSMutableParagraphStyle()
+        _copyValues(to: copy)
+        return copy
+    }
+
+    open override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? NSParagraphStyle else { return false }
+        return _lineSpacing == other._lineSpacing && _paragraphSpacing == other._paragraphSpacing
+            && _paragraphSpacingBefore == other._paragraphSpacingBefore && _alignment == other._alignment
+            && _headIndent == other._headIndent && _tailIndent == other._tailIndent
+            && _firstLineHeadIndent == other._firstLineHeadIndent && _minimumLineHeight == other._minimumLineHeight
+            && _maximumLineHeight == other._maximumLineHeight && _lineHeightMultiple == other._lineHeightMultiple
+            && _lineBreakMode == other._lineBreakMode && _baseWritingDirection == other._baseWritingDirection
+            && _hyphenationFactor == other._hyphenationFactor && _defaultTabInterval == other._defaultTabInterval
+            && _allowsDefaultTighteningForTruncation == other._allowsDefaultTighteningForTruncation
+    }
+}
+
+/// A paragraph style whose attributes can be changed.
+open class NSMutableParagraphStyle: NSParagraphStyle, @unchecked Sendable {
+    open override var lineSpacing: CGFloat { get { _lineSpacing } set { _lineSpacing = newValue } }
+    open override var paragraphSpacing: CGFloat { get { _paragraphSpacing } set { _paragraphSpacing = newValue } }
+    open override var paragraphSpacingBefore: CGFloat { get { _paragraphSpacingBefore } set { _paragraphSpacingBefore = newValue } }
+    open override var alignment: NSTextAlignment { get { _alignment } set { _alignment = newValue } }
+    open override var headIndent: CGFloat { get { _headIndent } set { _headIndent = newValue } }
+    open override var tailIndent: CGFloat { get { _tailIndent } set { _tailIndent = newValue } }
+    open override var firstLineHeadIndent: CGFloat { get { _firstLineHeadIndent } set { _firstLineHeadIndent = newValue } }
+    open override var minimumLineHeight: CGFloat { get { _minimumLineHeight } set { _minimumLineHeight = newValue } }
+    open override var maximumLineHeight: CGFloat { get { _maximumLineHeight } set { _maximumLineHeight = newValue } }
+    open override var lineHeightMultiple: CGFloat { get { _lineHeightMultiple } set { _lineHeightMultiple = newValue } }
+    open override var lineBreakMode: NSLineBreakMode { get { _lineBreakMode } set { _lineBreakMode = newValue } }
+    open override var baseWritingDirection: NSWritingDirection { get { _baseWritingDirection } set { _baseWritingDirection = newValue } }
+    open override var hyphenationFactor: Float { get { _hyphenationFactor } set { _hyphenationFactor = newValue } }
+    open override var defaultTabInterval: CGFloat { get { _defaultTabInterval } set { _defaultTabInterval = newValue } }
+    open override var allowsDefaultTighteningForTruncation: Bool {
+        get { _allowsDefaultTighteningForTruncation }
+        set { _allowsDefaultTighteningForTruncation = newValue }
+    }
+
+    /// Replaces every attribute with those of `obj`.
+    open func setParagraphStyle(_ obj: NSParagraphStyle) {
+        obj._copyValues(to: self)
+    }
+}
+
+// MARK: The text system
+
+/// The attributed text that layout managers lay out, and that tells them
+/// when it is edited.
+open class NSTextStorage: NSMutableAttributedString {
+    public struct EditActions: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+        public static let editedAttributes = EditActions(rawValue: 1 << 0)
+        public static let editedCharacters = EditActions(rawValue: 1 << 1)
+    }
+
+    public static let willProcessEditingNotification = NSNotification.Name("NSTextStorageWillProcessEditingNotification")
+    public static let didProcessEditingNotification = NSNotification.Name("NSTextStorageDidProcessEditingNotification")
+
+    private var _layoutManagers: [NSLayoutManager] = []
+
+    open var layoutManagers: [NSLayoutManager] { _layoutManagers }
+
+    open func addLayoutManager(_ aLayoutManager: NSLayoutManager) {
+        guard !_layoutManagers.contains(where: { $0 === aLayoutManager }) else { return }
+        aLayoutManager.textStorage?.removeLayoutManager(aLayoutManager)
+        _layoutManagers.append(aLayoutManager)
+        aLayoutManager._textStorage = self
+    }
+
+    open func removeLayoutManager(_ aLayoutManager: NSLayoutManager) {
+        _layoutManagers.removeAll { $0 === aLayoutManager }
+        if aLayoutManager._textStorage === self { aLayoutManager._textStorage = nil }
+    }
+}
+
+/// A region in which text is laid out.
+open class NSTextContainer: NSObject {
+    public init(size: NSSize) {
+        self.size = size
+        super.init()
+    }
+
+    public convenience override init() {
+        self.init(size: NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+    }
+
+    @available(*, deprecated, renamed: "init(size:)")
+    public convenience init(containerSize aContainerSize: NSSize) {
+        self.init(size: aContainerSize)
+    }
+
+    open var size: NSSize
+
+    /// The older name of `size`.
+    open var containerSize: NSSize {
+        get { size }
+        set { size = newValue }
+    }
+
+    /// The space left empty at each end of a line. Five points by default.
+    open var lineFragmentPadding: CGFloat = 5
+    open var widthTracksTextView: Bool = false
+    open var heightTracksTextView: Bool = false
+    open var maximumNumberOfLines: Int = 0
+    open var lineBreakMode: NSLineBreakMode = .byWordWrapping
+    open var exclusionPaths: [NSBezierPath] = []
+
+    weak var _layoutManager: NSLayoutManager?
+    weak var _textView: NSTextView?
+
+    open var layoutManager: NSLayoutManager? { _layoutManager }
+
+    /// The text view that displays the container.
+    @preconcurrency @MainActor open var textView: NSTextView? { _textView }
+
+    open var isSimpleRectangularTextContainer: Bool { exclusionPaths.isEmpty }
+}
+
+/// Lays out the glyphs of a text storage in text containers.
+///
+/// The connections between the three text system objects are kept here.
+/// Layout itself needs a text shaping engine.
+open class NSLayoutManager: NSObject {
+    public override init() { super.init() }
+
+    weak var _textStorage: NSTextStorage?
+    private var _textContainers: [NSTextContainer] = []
+
+    open var textStorage: NSTextStorage? { _textStorage }
+    open var textContainers: [NSTextContainer] { _textContainers }
+
+    open func addTextContainer(_ container: NSTextContainer) {
+        insertTextContainer(container, at: _textContainers.count)
+    }
+
+    open func insertTextContainer(_ container: NSTextContainer, at index: Int) {
+        container._layoutManager?._textContainers.removeAll { $0 === container }
+        _textContainers.insert(container, at: min(index, _textContainers.count))
+        container._layoutManager = self
+    }
+
+    open func removeTextContainer(at index: Int) {
+        let container = _textContainers.remove(at: index)
+        container._layoutManager = nil
+    }
+
+    open var allowsNonContiguousLayout: Bool = false
+    open var usesFontLeading: Bool = true
+    open var showsInvisibleCharacters: Bool = false
+    open var showsControlCharacters: Bool = false
+
+    open var numberOfGlyphs: Int { unimplemented() }
+    open func ensureLayout(for container: NSTextContainer) { unimplemented() }
+    open func ensureLayout(forCharacterRange charRange: NSRange) { unimplemented() }
+    open func usedRect(for container: NSTextContainer) -> NSRect { unimplemented() }
+    open func glyphRange(for container: NSTextContainer) -> NSRange { unimplemented() }
+
+    open func glyphRange(forCharacterRange charRange: NSRange, actualCharacterRange actualCharRange: NSRangePointer?) -> NSRange {
+        unimplemented()
+    }
+
+    open func characterRange(forGlyphRange glyphRange: NSRange, actualGlyphRange: NSRangePointer?) -> NSRange {
+        unimplemented()
+    }
+
+    open func lineFragmentRect(forGlyphAt glyphIndex: Int, effectiveRange effectiveGlyphRange: NSRangePointer?) -> NSRect {
+        unimplemented()
+    }
+
+    open func lineFragmentUsedRect(forGlyphAt glyphIndex: Int, effectiveRange effectiveGlyphRange: NSRangePointer?) -> NSRect {
+        unimplemented()
+    }
+
+    open func boundingRect(forGlyphRange glyphRange: NSRange, in container: NSTextContainer) -> NSRect { unimplemented() }
+    open func location(forGlyphAt glyphIndex: Int) -> NSPoint { unimplemented() }
+    open func glyphIndex(for point: NSPoint, in container: NSTextContainer) -> Int { unimplemented() }
+
+    open func characterIndex(for point: NSPoint, in container: NSTextContainer, fractionOfDistanceBetweenInsertionPoints partialFraction: UnsafeMutablePointer<CGFloat>?) -> Int {
+        unimplemented()
+    }
+
+    open func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) { unimplemented() }
+    open func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) { unimplemented() }
+}
+
+// MARK: String drawing
+
+/// How a string is measured and drawn.
+public struct NSStringDrawingOptions: OptionSet, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+
+    public static let usesLineFragmentOrigin = NSStringDrawingOptions(rawValue: 1 << 0)
+    public static let usesFontLeading = NSStringDrawingOptions(rawValue: 1 << 1)
+    public static let usesDeviceMetrics = NSStringDrawingOptions(rawValue: 1 << 3)
+    public static let truncatesLastVisibleLine = NSStringDrawingOptions(rawValue: 1 << 5)
+}
+
+/// Measurements that string drawing reports back.
+open class NSStringDrawingContext: NSObject {
+    open var minimumScaleFactor: CGFloat = 0
+    open var actualScaleFactor: CGFloat = 1
+    open var totalBounds: NSRect = .zero
+}
+
+extension NSAttributedString {
+    /// The size the string takes when drawn on one line.
+    public func size() -> NSSize { unimplemented() }
+
+    /// Draws the string with its origin at `point` in the current graphics context.
+    public func draw(at point: NSPoint) { unimplemented() }
+
+    /// Draws the string, wrapped, inside `rect`.
+    public func draw(in rect: NSRect) { unimplemented() }
+
+    public func draw(with rect: NSRect, options: NSStringDrawingOptions = [], context: NSStringDrawingContext? = nil) { unimplemented() }
+
+    public func boundingRect(with size: NSSize, options: NSStringDrawingOptions = [], context: NSStringDrawingContext? = nil) -> NSRect {
+        unimplemented()
+    }
+}
+
+extension NSString {
+    public func size(withAttributes attrs: [NSAttributedString.Key: Any]? = nil) -> NSSize {
+        NSAttributedString(string: self as String, attributes: attrs).size()
+    }
+
+    public func draw(at point: NSPoint, withAttributes attrs: [NSAttributedString.Key: Any]? = nil) {
+        NSAttributedString(string: self as String, attributes: attrs).draw(at: point)
+    }
+
+    public func draw(in rect: NSRect, withAttributes attrs: [NSAttributedString.Key: Any]? = nil) {
+        NSAttributedString(string: self as String, attributes: attrs).draw(in: rect)
+    }
+
+    public func boundingRect(with size: NSSize, options: NSStringDrawingOptions = [], attributes: [NSAttributedString.Key: Any]? = nil, context: NSStringDrawingContext? = nil) -> NSRect {
+        NSAttributedString(string: self as String, attributes: attributes).boundingRect(with: size, options: options, context: context)
+    }
+}
