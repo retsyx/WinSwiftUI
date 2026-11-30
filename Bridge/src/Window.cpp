@@ -56,14 +56,28 @@ void apply_style(Window *window, uint32_t style)
     window->style = style;
     const bool borderless = style & WSUWindowStyleBorderless;
     const bool utility = style & WSUWindowStyleUtility;
+    // The presenter is attached first: settings made before attaching do
+    // not all reach the window.
     auto overlapped = utility ? muw::OverlappedPresenter::CreateForToolWindow() : muw::OverlappedPresenter::Create();
+    window->app_window.SetPresenter(overlapped);
     overlapped.IsResizable((style & WSUWindowStyleResizable) != 0);
     overlapped.IsMaximizable((style & WSUWindowStyleResizable) != 0);
     overlapped.IsMinimizable((style & WSUWindowStyleMinimizable) != 0 && !utility);
-    if (borderless) overlapped.SetBorderAndTitleBar(false, false);
-    else overlapped.SetBorderAndTitleBar(true, (style & WSUWindowStyleTitled) != 0 || !(style & WSUWindowStyleFullSizeContent));
-    window->app_window.SetPresenter(overlapped);
+    // A window without the titled style has no title bar, as in AppKit; with
+    // full-size content the title bar stays and the content runs under it.
+    overlapped.SetBorderAndTitleBar(!borderless, !borderless && (style & WSUWindowStyleTitled) != 0);
     window->app_window.IsShownInSwitchers(!utility);
+    // A tool window's small caption.
+    LONG_PTR ex_style = GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE);
+    ex_style = utility ? (ex_style | WS_EX_TOOLWINDOW) : (ex_style & ~WS_EX_TOOLWINDOW);
+    SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, ex_style);
+    if (borderless)
+    {
+        // The presenter leaves a dialog frame; borderless means none.
+        const LONG_PTR frame = WS_CAPTION | WS_THICKFRAME | WS_DLGFRAME | WS_BORDER;
+        SetWindowLongPtrW(window->hwnd, GWL_STYLE, (GetWindowLongPtrW(window->hwnd, GWL_STYLE) & ~frame) | WS_POPUP);
+    }
+    SetWindowPos(window->hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     window->xaml.ExtendsContentIntoTitleBar((style & WSUWindowStyleFullSizeContent) != 0);
 
     // There is no presenter switch for the close button: grey out the system
@@ -84,6 +98,11 @@ LRESULT CALLBACK window_subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
     auto window = reinterpret_cast<Window *>(data);
     switch (message)
     {
+    case WM_NCCALCSIZE:
+        // Borderless: the client area is the whole window, with no
+        // non-client border left over from the presenter.
+        if (wparam && (window->style & WSUWindowStyleBorderless)) return 0;
+        break;
     case WM_GETMINMAXINFO:
         if (window->min_content.width > 0 || window->min_content.height > 0)
         {

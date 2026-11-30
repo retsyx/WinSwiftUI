@@ -1137,7 +1137,12 @@ Task scenario_windows()
     check(menu && (GetMenuState(menu, SC_CLOSE, MF_BYCOMMAND) & MF_GRAYED), "not closable: Close is greyed out");
     check(!(GetWindowLongPtrW(owner_hwnd, GWL_STYLE) & WS_THICKFRAME), "not resizable: no sizing frame");
     wsu_window_set_style(owner, WSUWindowStyleBorderless);
-    check(!(GetWindowLongPtrW(owner_hwnd, GWL_STYLE) & WS_CAPTION), "borderless: no caption");
+    RECT outer{}, inner{};
+    GetWindowRect(owner_hwnd, &outer);
+    GetClientRect(owner_hwnd, &inner);
+    check(outer.right - outer.left == inner.right && outer.bottom - outer.top == inner.bottom,
+          "borderless: no frame at all (window %ldx%ld, client %ldx%ld)", outer.right - outer.left, outer.bottom - outer.top,
+          inner.right, inner.bottom);
     wsu_window_set_style(owner, WSUWindowStyleTitled | WSUWindowStyleClosable | WSUWindowStyleFullSizeContent);
     check((GetWindowLongPtrW(owner_hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION, "full-size content keeps the frame");
     check(GetWindowLongPtrW(tool_hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW, "utility: a tool window");
@@ -1163,25 +1168,25 @@ Task scenario_windows()
     wsu_release(tool);
 
     // Minimise and restore a small window shown without activation.
-    WSUWindow small = wsu_window_create(WSUWindowStyleTitled | WSUWindowStyleMinimizable, nullptr);
-    wsu_window_set_title(small, "WSU minimise test");
-    wsu_window_set_content_size(small, {160, 80});
-    wsu_window_show(small, false);
+    WSUWindow mini = wsu_window_create(WSUWindowStyleTitled | WSUWindowStyleMinimizable, nullptr);
+    wsu_window_set_title(mini, "WSU minimise test");
+    wsu_window_set_content_size(mini, {160, 80});
+    wsu_window_show(mini, false);
     co_await Delay{200};
-    wsu_window_minimize(small);
+    wsu_window_minimize(mini);
     co_await Delay{200};
-    check(wsu_window_is_minimized(small), "minimize minimises");
-    wsu_window_restore(small);
+    check(wsu_window_is_minimized(mini), "minimize minimises");
+    wsu_window_restore(mini);
     co_await Delay{200};
-    check(!wsu_window_is_minimized(small), "restore restores");
-    wsu_window_close(small);
+    check(!wsu_window_is_minimized(mini), "restore restores");
+    wsu_window_close(mini);
 
     // Operations on a closed window fail cleanly.
-    wsu_window_set_title(small, "x");
+    wsu_window_set_title(mini, "x");
     check(std::strstr(wsu_last_error_message(), "closed") != nullptr, "a closed window is rejected: %s",
           wsu_last_error_message());
-    check(!wsu_window_is_visible(small), "a closed window is not visible");
-    wsu_release(small);
+    check(!wsu_window_is_visible(mini), "a closed window is not visible");
+    wsu_release(mini);
 }
 
 struct AccessibilityProbe
@@ -1823,6 +1828,41 @@ void check_exports()
 Task scenario_probe()
 {
     // Not part of the suite: questions about WinUI, answered by running.
+    {
+        WSUWindow shown = wsu_window_create(WSUWindowStyleTitled, nullptr);
+        wsu_window_set_title(shown, "WSU shadow probe");
+        wsu_window_set_content_size(shown, {120, 80});
+        WSUElement root = wsu_window_root(shown);
+        wsu_element_set_background(root, white);
+        WSUElement disc = wsu_element_create(WSUElementShape);
+        wsu_element_set_frame(disc, {20, 20, 30, 30});
+        WSUPath circle = wsu_path_create();
+        wsu_path_add_ellipse(circle, {0, 0, 30, 30});
+        WSUPaint fill = solid(red);
+        wsu_shape_set(disc, circle, &fill, false, nullptr, nullptr);
+        WSUShadow shadow{{0, 0, 0, 0.8f}, 2, {10, 10}};
+        wsu_element_set_shadow(disc, &shadow);
+        wsu_element_insert_child(root, disc, -1);
+        wsu_window_show(shown, false);
+        co_await Delay{500};
+        Pixels p = co_await Render{root, 120};
+        log("  shape shadow in a shown window: %s\n", describe(p.at(45, 55)).c_str());
+        HWND hwnd = FindWindowW(nullptr, L"WSU shadow probe");
+        log("  style 0x%08llX ex 0x%08llX\n", static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_STYLE)),
+            static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)));
+        wsu_window_set_style(shown, WSUWindowStyleBorderless);
+        co_await Delay{200};
+        RECT w{}, c{};
+        GetWindowRect(hwnd, &w);
+        GetClientRect(hwnd, &c);
+        log("  borderless: style 0x%08llX window %ldx%ld client %ldx%ld\n",
+            static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_STYLE)), w.right - w.left, w.bottom - w.top, c.right,
+            c.bottom);
+        wsu_window_close(shown);
+        wsu_release(shown);
+        wsu_release(disc);
+        wsu_release(circle);
+    }
     WSUElement detached = container({0, 0, 20, 20}, red);
     Pixels p = co_await Render{detached, 20};
     log("  detached element: ok=%d %dx%d %s\n", p.ok, p.width, p.height, describe(p.at(10, 10)).c_str());

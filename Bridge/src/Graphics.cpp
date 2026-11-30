@@ -449,6 +449,152 @@ void shape_element_update(Element *element)
 
 // MARK: Shadows
 
+namespace {
+
+/// Blurs an 8-bit coverage map in place with three box blurs, which
+/// approximate a Gaussian of standard deviation `sigma` pixels.
+void blur(std::vector<uint8_t> &alpha, int32_t width, int32_t height, double sigma)
+{
+    if (sigma < 0.5) return;
+    // Box widths for three passes (after Kovesi, "Fast almost-Gaussian filtering").
+    const double ideal = std::sqrt(12 * sigma * sigma / 3 + 1);
+    int lower = static_cast<int>(std::floor(ideal));
+    if (lower % 2 == 0) --lower;
+    const int upper = lower + 2;
+    const int m = static_cast<int>(std::lround((12 * sigma * sigma - 3 * lower * lower - 12 * lower - 9) / (-4.0 * lower - 4)));
+    std::vector<uint8_t> scratch(alpha.size());
+    auto pass = [&](std::vector<uint8_t> &from, std::vector<uint8_t> &to, int radius, bool horizontal) {
+        const int lines = horizontal ? height : width, length = horizontal ? width : height;
+        for (int line = 0; line < lines; ++line)
+        {
+            auto at = [&](int i) -> uint8_t & {
+                return horizontal ? from[static_cast<size_t>(line) * width + i] : from[static_cast<size_t>(i) * width + line];
+            };
+            auto out = [&](int i) -> uint8_t & {
+                return horizontal ? to[static_cast<size_t>(line) * width + i] : to[static_cast<size_t>(i) * width + line];
+            };
+            int sum = 0;
+            for (int i = -radius; i <= radius; ++i) sum += (i >= 0 && i < length) ? at(i) : 0;
+            for (int i = 0; i < length; ++i)
+            {
+                out(i) = static_cast<uint8_t>(sum / (2 * radius + 1));
+                const int leaving = i - radius, entering = i + radius + 1;
+                if (leaving >= 0) sum -= at(leaving);
+                if (entering < length) sum += at(entering);
+            }
+        }
+    };
+    for (int i = 0; i < 3; ++i)
+    {
+        const int radius = ((i < m) ? lower : upper) / 2;
+        if (radius <= 0) continue;
+        pass(alpha, scratch, radius, true);
+        pass(scratch, alpha, radius, false);
+    }
+}
+
+/// Draws what a shape or image element covers, as coverage, at `scale`
+/// pixels per point, into a map whose top-left corner is `origin` points.
+std::vector<uint8_t> coverage(Element *element, double scale, WSURect area, int32_t width, int32_t height)
+{
+    com_ptr<IWICBitmap> bitmap;
+    check_hresult(wic_factory()->CreateBitmap(width, height, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, bitmap.put()));
+    com_ptr<ID2D1RenderTarget> target;
+    auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                                                   D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    check_hresult(d2d_factory()->CreateWicBitmapRenderTarget(bitmap.get(), properties, target.put()));
+    target->BeginDraw();
+    target->Clear(D2D1::ColorF(0, 0, 0, 0));
+    target->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(-area.x), static_cast<float>(-area.y)) *
+                         D2D1::Matrix3x2F::Scale(static_cast<float>(scale), static_cast<float>(scale)));
+    if (element->kind == WSUElementShape && element->shape_path)
+    {
+        auto geometry = make_d2d_geometry(*element->shape_path.get(), element->even_odd);
+        com_ptr<ID2D1SolidColorBrush> brush;
+        if (element->fill.kind != WSUPaintNone)
+        {
+            const float alpha = element->fill.kind == WSUPaintColor ? element->fill.color.alpha : 1.0f;
+            check_hresult(target->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, alpha), brush.put()));
+            target->FillGeometry(geometry.get(), brush.get());
+        }
+        if (element->stroke.kind != WSUPaintNone && element->stroke_style.line_width > 0)
+        {
+            brush = nullptr;
+            const float alpha = element->stroke.kind == WSUPaintColor ? element->stroke.color.alpha : 1.0f;
+            check_hresult(target->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, alpha), brush.put()));
+            target->DrawGeometry(geometry.get(), brush.get(), static_cast<float>(element->stroke_style.line_width));
+        }
+    }
+    else if (element->kind == WSUElementImage && element->image)
+    {
+        auto &image = *element->image.get();
+        com_ptr<ID2D1Bitmap> source;
+        check_hresult(target->CreateBitmap(D2D1::SizeU(image.width, image.height), image.pixels.data(), image.width * 4,
+                                           D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                                                    D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                                           source.put()));
+        target->DrawBitmap(source.get(), D2D1::RectF(0, 0, static_cast<float>(element->frame.width),
+                                                     static_cast<float>(element->frame.height)));
+    }
+    check_hresult(target->EndDraw());
+    std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
+    check_hresult(bitmap->CopyPixels(nullptr, width * 4, static_cast<UINT>(pixels.size()), pixels.data()));
+    std::vector<uint8_t> alpha(static_cast<size_t>(width) * height);
+    for (size_t i = 0; i < alpha.size(); ++i) alpha[i] = pixels[i * 4 + 3];
+    return alpha;
+}
+
+/// A shape's or image's shadow, drawn by the bridge: its exact coverage,
+/// blurred and tinted, shown as an image behind the content. (XAML's own
+/// alpha masks do not appear in RenderTargetBitmap captures, so a shadow
+/// built on them could not be verified.)
+void software_shadow(Element *element)
+{
+    auto const &s = element->shadow;
+    double scale = GetDpiForSystem() / 96.0;
+    if (auto window = element_window(element)) scale = window_scale(window);
+    WSURect area{0, 0, std::max(0.0, element->frame.width), std::max(0.0, element->frame.height)};
+    if (element->kind == WSUElementShape && element->shape_path)
+    {
+        area = path_bounds(*element->shape_path.get());
+        const double half = element->stroke.kind != WSUPaintNone ? element->stroke_style.line_width / 2 : 0;
+        area = {area.x - half, area.y - half, area.width + 2 * half, area.height + 2 * half};
+    }
+    // Room for the blur: three standard deviations either side.
+    const double sigma = std::max(0.0, s.radius) / 2;
+    const double reach = std::ceil(3 * sigma + 1);
+    area = {area.x - reach, area.y - reach, area.width + 2 * reach, area.height + 2 * reach};
+    const int32_t width = std::max(1, static_cast<int32_t>(std::ceil(area.width * scale)));
+    const int32_t height = std::max(1, static_cast<int32_t>(std::ceil(area.height * scale)));
+    auto alpha = coverage(element, scale, area, width, height);
+    blur(alpha, width, height, sigma * scale);
+    muxm::Imaging::WriteableBitmap bitmap(width, height);
+    uint8_t *out = bitmap.PixelBuffer().data();
+    const auto color = to_color(s.color);
+    for (size_t i = 0; i < alpha.size(); ++i)
+    {
+        const unsigned a = alpha[i] * color.A / 255;
+        out[i * 4 + 0] = static_cast<uint8_t>(color.B * a / 255);
+        out[i * 4 + 1] = static_cast<uint8_t>(color.G * a / 255);
+        out[i * 4 + 2] = static_cast<uint8_t>(color.R * a / 255);
+        out[i * 4 + 3] = static_cast<uint8_t>(a);
+    }
+    bitmap.Invalidate();
+    muxc::Image view;
+    view.Source(bitmap);
+    view.Stretch(muxm::Stretch::Fill);
+    view.Width(width / scale);
+    view.Height(height / scale);
+    view.IsHitTestVisible(false);
+    view.UseLayoutRounding(false);
+    muxc::Canvas::SetLeft(view, area.x + s.offset.x);
+    muxc::Canvas::SetTop(view, area.y + s.offset.y);
+    element->shadow_host.Children().Clear();
+    element->shadow_host.Children().Append(view);
+}
+
+} // namespace
+
 void element_update_shadow(Element *element)
 {
     auto &host = element->host;
@@ -466,7 +612,14 @@ void element_update_shadow(Element *element)
     {
         element->shadow_host = muxc::Canvas();
         element->shadow_host.IsHitTestVisible(false);
+        element->shadow_host.UseLayoutRounding(false);
         host.Children().InsertAt(0, element->shadow_host);
+    }
+    if (element->kind == WSUElementShape || element->kind == WSUElementImage)
+    {
+        mux::Hosting::ElementCompositionPreview::SetElementChildVisual(element->shadow_host, nullptr);
+        software_shadow(element);
+        return;
     }
     auto compositor = mux::Hosting::ElementCompositionPreview::GetElementVisual(host).Compositor();
     auto sprite = compositor.CreateSpriteVisual();
@@ -1120,5 +1273,6 @@ extern "C" WSU_API void wsu_image_set(WSUElement handle, WSUImage image_handle, 
         element->interpolation = interpolation;
         element->tint = tint;
         image_element_update(element);
+        if (element->has_shadow) element_update_shadow(element);
     });
 }
