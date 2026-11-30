@@ -981,7 +981,9 @@ Task scenario_swap_chain()
     status = wsu_swap_chain_set(other, owner.device.p);
     check(status != 0 && std::strstr(wsu_last_error_message(), "IDXGISwapChain1") != nullptr,
           "a Direct3D device is not a swap chain: %s", wsu_last_error_message());
-    check(wsu_swap_chain_set(nullptr, chain) != 0, "a NULL element fails: %s", wsu_last_error_message());
+    status = wsu_swap_chain_set(nullptr, chain);
+    check(status != 0 && std::strstr(wsu_last_error_message(), "NULL") != nullptr, "a NULL element fails: %s",
+          wsu_last_error_message());
     wsu_release(other);
     wsu_release(canvas);
 
