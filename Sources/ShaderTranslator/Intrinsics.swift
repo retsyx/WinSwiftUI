@@ -154,6 +154,9 @@ struct Intrinsic {
 /// Texture member functions.
 enum TextureMethod: String {
     case read
+    /// `sample(sampler, float2)`: a filtered read through a sampler, with
+    /// the level of detail from the fragment's derivatives.
+    case sample
     case getWidth = "get_width"
     case getHeight = "get_height"
 }

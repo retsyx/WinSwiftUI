@@ -14,6 +14,8 @@ public struct ShaderBinding: Equatable, Sendable {
         case structuredBuffer(elementType: String, stride: Int)
         /// `texture2d<T>` with `[[texture(n)]]`.
         case texture2D(elementType: String)
+        /// `sampler` with `[[sampler(n)]]`.
+        case sampler
     }
 
     /// The Metal parameter's name.
@@ -110,6 +112,10 @@ public enum ShaderTranslator {
 
     /// Direct3D 11 has 14 constant-buffer slots per stage.
     public static let constantBufferSlotCount = 14
+
+    /// Direct3D 11 has 16 sampler slots per stage; Metal's sampler indices
+    /// 0 to 15 are registers `s0` to `s15`.
+    public static let samplerSlotCount = 16
 
     /// The shader resource register of the draw parameters a vertex function
     /// that reads `[[vertex_id]]` takes: the last of Direct3D 11's 128, above

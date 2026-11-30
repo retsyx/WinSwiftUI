@@ -297,6 +297,8 @@ final class HLSLEmitter {
         case .read:
             let level = call.arguments.count > 1 ? try emit(call.arguments[1]) : "0"
             return "\(base).Load(int3(\(try emit(call.arguments[0])), \(level)))"
+        case .sample:
+            return "\(base).Sample(\(try emit(call.arguments[0])), \(try emit(call.arguments[1])))"
         case .getWidth, .getHeight:
             let helper = "mtl_\(call.method)_\(kind.rawValue)"
             let result = method == .getWidth ? "width" : "height"
@@ -700,6 +702,22 @@ final class HLSLEmitter {
                 lines.append("")
                 bindings.append(ShaderBinding(name: parameter.name, kind: .texture2D(elementType: kind.rawValue),
                                               metalIndex: slot, register: register))
+                callArguments.append(globalName)
+            case "sampler":
+                let slot = try index()
+                guard parameter.type == .sampler, parameter.passing == .value else {
+                    throw error("[[sampler]] parameter '\(parameter.name)' must be a sampler", at: parameter.location)
+                }
+                guard slot < ShaderTranslator.samplerSlotCount else {
+                    throw error("sampler index \(slot) exceeds Direct3D 11's \(ShaderTranslator.samplerSlotCount) sampler slots",
+                                at: attribute.location)
+                }
+                let register = "s\(slot)"
+                try claim(register: register, for: parameter)
+                let globalName = "mtl_sampler\(slot)"
+                lines.append("SamplerState \(globalName) : register(\(register));")
+                lines.append("")
+                bindings.append(ShaderBinding(name: parameter.name, kind: .sampler, metalIndex: slot, register: register))
                 callArguments.append(globalName)
             case "vertex_id", "instance_id":
                 guard stage == .vertex else {

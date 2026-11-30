@@ -448,14 +448,12 @@ final class RenderCommandEncoder: NSObject, MTLRenderCommandEncoder, @unchecked 
             appliedTopology = topology
         }
 
-        bind(pipeline.vertexBindings, stage: .vertex, buffers: vertexBuffers, textures: vertexTextures,
+        bind(pipeline.vertexBindings, stage: .vertex, buffers: vertexBuffers, textures: vertexTextures, samplers: vertexSamplers,
              function: pipeline.vertex.name)
         if let fragment = pipeline.fragment {
             bind(pipeline.fragmentBindings, stage: .pixel, buffers: fragmentBuffers, textures: fragmentTextures,
-                 function: fragment.name)
+                 samplers: fragmentSamplers, function: fragment.name)
         }
-        for (index, sampler) in vertexSamplers { setSampler(.vertex, index, sampler.state) }
-        for (index, sampler) in fragmentSamplers { setSampler(.pixel, index, sampler.state) }
 
         for slot in pipeline.vertexBuffers {
             guard let binding = vertexBuffers[slot.index] else {
@@ -498,7 +496,7 @@ final class RenderCommandEncoder: NSObject, MTLRenderCommandEncoder, @unchecked 
 
     /// Binds what one stage's function reads, through its binding map.
     private func bind(_ bindings: [ShaderBinding], stage: Stage, buffers: [Int: BufferBinding], textures: [Int: Texture],
-                      function: String) {
+                      samplers: [Int: SamplerState], function: String) {
         for binding in bindings {
             switch binding.kind {
             case .constantBuffer(let layout):
@@ -520,6 +518,11 @@ final class RenderCommandEncoder: NSObject, MTLRenderCommandEncoder, @unchecked 
                 }
                 commandBuffer.retain(texture)
                 setResource(stage, binding.slot, texture.shaderResourceView())
+            case .sampler:
+                guard let sampler = samplers[binding.metalIndex] else {
+                    preconditionFailure("'\(function)' reads sampler(\(binding.metalIndex)) '\(binding.name)', and none is set")
+                }
+                setSampler(stage, binding.slot, sampler.state)
             }
         }
     }

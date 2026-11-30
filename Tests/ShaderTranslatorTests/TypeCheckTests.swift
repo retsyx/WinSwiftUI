@@ -8,7 +8,8 @@ final class TypeCheckTests: XCTestCase {
     static let parameters = """
         float f, int i, uint u, bool b, float2 v2, float3 v3, float4 v4, int2 i2, int4 i4, uint2 u2, bool2 b2, \
         float4x4 m4, float3x3 m3, float4x3 m43, float2x2 m2, packed_float3 p3, S s, \
-        texture2d<float, access::read> tex, texture2d<uint> utex, constant S &cs, thread float3 &ref
+        texture2d<float, access::read> tex, texture2d<uint> utex, texture2d<float> stex, sampler smp, constant S &cs, \
+        thread float3 &ref
         """
 
     static let prelude = "struct S { float4 color; float2 uv[4]; int count; };\nconstant int kCount = 3;\n"
@@ -283,7 +284,13 @@ final class TypeCheckTests: XCTestCase {
         XCTAssertEqual(try type("tex.get_height(0)"), "uint")
         XCTAssertEqual(error("tex.read(i2)"), "'read' takes a uint2 coordinate")
         XCTAssertEqual(error("tex.read(v2)"), "'read' takes a uint2 coordinate")
-        XCTAssertEqual(error("tex.sample(f, v2)"), "unknown texture function 'sample'")
+        XCTAssertEqual(try type("stex.sample(smp, v2)"), "float4")
+        XCTAssertEqual(try type("stex.sample(smp, v3.xy).a"), "float")
+        XCTAssertEqual(error("tex.sample(smp, v2)"), "'sample' needs a texture with access::sample")
+        XCTAssertEqual(error("utex.sample(smp, v2)"), "'sample' needs a texture of float")
+        XCTAssertEqual(error("stex.sample(f, v2)"), "'sample' takes a sampler and a float2 coordinate; options are not supported")
+        XCTAssertEqual(error("stex.sample(smp, v3)"), "'sample' takes a float2 coordinate")
+        XCTAssertEqual(error("stex.gather(smp, v2)"), "unknown texture function 'gather'")
         XCTAssertEqual(error("f.read(u2)"), "no member function 'read' on type 'float'")
         XCTAssertEqual(error("tex = tex"), "left side of '=' is not assignable")
     }
