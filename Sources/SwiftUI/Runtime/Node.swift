@@ -14,6 +14,14 @@ internal protocol _Platform: AnyObject {
     /// The size `string` takes when drawn in `font`, wrapped to `width` (nil
     /// for no wrapping) and limited to `lineLimit` lines (nil for no limit).
     func measureText(_ string: String, font: Font?, lineLimit: Int?, width: CGFloat?) -> CGSize
+    /// The size of the system symbol `name` drawn in `font` (nil for the
+    /// body style) at `scale`. Added for `Image(systemName:)`; a default in
+    /// `Runtime/ImageNode.swift` derives it from the font's line height.
+    func symbolSize(_ name: String, font: Font?, scale: Image.Scale) -> CGSize
+    /// The size in points of the image named `name` in `bundle` (nil for the
+    /// main bundle), or nil if there is none. Added for `Image(_:bundle:)`;
+    /// the default in `Runtime/ImageNode.swift` finds none.
+    func imageSize(named name: String, bundle: Bundle?) -> CGSize?
 }
 
 /// Something a container lays out: a unary node, or a wrapper's view of one.
