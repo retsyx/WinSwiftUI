@@ -1819,7 +1819,6 @@ Task scenario_errors()
     expect("wsu_graphics_device", wsu_graphics_device() == nullptr);
     expect("wsu_swap_chain_configure", wsu_swap_chain_configure(nullptr, 1, 1, 87) != 0);
     expect("wsu_swap_chain_native", wsu_swap_chain_native(nullptr) == nullptr);
-    wsu_button_set_menu(nullptr, nullptr); expect("wsu_button_set_menu", true);
     check(failures == 0, "every unimplemented function fails and says it is not implemented (%d wrong)", failures);
     co_return;
 }

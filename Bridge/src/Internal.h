@@ -246,6 +246,9 @@ bool window_has_menu_shortcuts(Window const *window) noexcept;
 void context_menu_after_release(Window *window, Element *target, WSUPoint point);
 /// The window's theme changed: menus and presentations follow.
 void menus_theme_changed(Window *window);
+/// A button was pressed: true when it has a menu, which drops down instead
+/// of the button activating.
+bool button_menu_pressed(Element *button);
 
 /// When a sheet or popover covers `point` (content coordinates), the layer
 /// that decides what is hit there: `layer` is its content (NULL when a sheet
@@ -435,6 +438,8 @@ struct Element : Object
     // Menus, popovers, sheets and drag and drop.
     /// A Menu, shown for a secondary click.
     Ref<Object> context_menu;
+    /// A button's Menu, which drops down when it is pressed.
+    Ref<Object> button_menu;
     /// Set on the content of a shown popover or sheet: the window it is in,
     /// and where its origin is in that window's content coordinates.
     Window *layer_window = nullptr;

@@ -31,8 +31,9 @@ namespace wsu {
 
 namespace {
 
-constexpr int32_t sheet_z = 1000000;
-constexpr int32_t popover_z = 1000100;
+// Above every element (which have none); Canvas.ZIndex stays within ±1,000,000.
+constexpr int32_t sheet_z = 999000;
+constexpr int32_t popover_z = 999100;
 /// The width of the surface's border around the content.
 constexpr double border = 1;
 
@@ -157,7 +158,7 @@ std::shared_ptr<Layer> shown_layer(Element const *content, Layer::Kind kind)
 
 /// Takes the layer off screen. A popover's `dismissed` is called at once,
 /// or on a later turn when `later`.
-void end_layer(std::shared_ptr<Layer> const &layer, bool later)
+void end_layer(std::shared_ptr<Layer> layer, bool later)
 {
     if (!layer->shown) return;
     layer->shown = false;

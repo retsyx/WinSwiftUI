@@ -703,6 +703,15 @@ void context_menu_after_release(Window *window, Element *target, WSUPoint point)
     }
 }
 
+bool button_menu_pressed(Element *button)
+{
+    Menu *menu = button ? as_menu(button->button_menu.get()) : nullptr;
+    if (!menu) return false;
+    // Drops down from the button's bottom-left corner.
+    guarded_void("button menu", [&] { popup(menu, button, {0, button->frame.height}); });
+    return true;
+}
+
 void menus_theme_changed(Window *window)
 {
     if (!window->menu_bar_view) return;
@@ -869,6 +878,25 @@ extern "C" WSU_API void wsu_element_set_context_menu(WSUElement handle, WSUMenu 
         // An element with a context menu takes pointer input.
         element_update_hit_testing(element);
     });
+}
+
+extern "C" WSU_API void wsu_button_set_menu(WSUElement handle, WSUMenu menu_handle)
+{
+    WSU_UI_THREAD();
+    auto element = from_handle<Element>(handle, __func__);
+    if (!element) return;
+    if (element->kind != WSUElementButton)
+    {
+        set_error(E_INVALIDARG, "wsu_button_set_menu: the element is not a button");
+        return;
+    }
+    Menu *menu = nullptr;
+    if (menu_handle)
+    {
+        menu = checked_menu(menu_handle, __func__);
+        if (!menu) return;
+    }
+    element->button_menu = Ref<Object>(menu);
 }
 
 extern "C" WSU_API void wsu_window_set_menu_bar(WSUWindow handle, WSUMenu menu_handle)

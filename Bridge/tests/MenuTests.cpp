@@ -317,6 +317,41 @@ Task scenario_menus()
         wsu_release(plain);
     }
 
+    // A button with a menu shows it, from its bottom-left corner, instead of
+    // activating.
+    using TestingControl = WSUStatus (*)(WSUElement, int32_t, double);
+    auto testing_control =
+        reinterpret_cast<TestingControl>(GetProcAddress(GetModuleHandleW(L"WSUBridge.dll"), "wsu_testing_control"));
+    if (testing_control)
+    {
+        LoggedMenu *options = logged_menu("Options");
+        WSUMenuItem one = item("One", 1);
+        wsu_menu_set_items(options->menu, &one, 1);
+        WSUElement button = wsu_element_create(WSUElementButton);
+        wsu_element_set_frame(button, {20, 120, 80, 30});
+        wsu_control_set_title(button, "Options");
+        static int activations = 0;
+        WSUControlCallbacks control{};
+        control.activated = [](void *) { ++activations; };
+        wsu_control_set_callbacks(button, &control);
+        wsu_element_insert_child(root, button, -1);
+        wsu_button_set_menu(anchor, options->menu);
+        check(std::strstr(wsu_last_error_message(), "not a button") != nullptr, "only a button takes a menu");
+        wsu_button_set_menu(button, options->menu);
+        co_await Delay{200};
+        testing_control(button, 0, 0);
+        check(take_log() == "Options.open" && activations == 0, "pressing the button opens its menu instead of activating");
+        co_await Delay{300};
+        testing_menu()(options->menu, 0, 1);
+        co_await wait_until([] { return g_log.size() >= 2; }, 2000);
+        check(take_log() == "Options.chosen(1),Options.closed", "its item is chosen");
+        wsu_button_set_menu(button, nullptr);
+        testing_control(button, 0, 0);
+        check(take_log().empty() && activations == 1, "without the menu the button activates again");
+        wsu_element_remove_from_parent(button);
+        wsu_release(button);
+    }
+
     // The menu bar: the content area keeps its size, and the window grows.
     LoggedMenu *file = logged_menu("File");
     LoggedMenu *bar = logged_menu("Bar");

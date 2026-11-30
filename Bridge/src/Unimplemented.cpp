@@ -64,6 +64,3 @@ extern "C" WSU_API WSUStatus wsu_swap_chain_set(WSUElement, void *)
     return E_NOTIMPL;
 }
 
-// MARK: Menus
-
-extern "C" WSU_API void wsu_button_set_menu(WSUElement, WSUMenu) { WSU_NOT_IMPLEMENTED(); }
