@@ -30,9 +30,16 @@ private final class CommandsModel: ObservableObject {
     }
 }
 
-/// The selection state of each document window, by the window's name.
+/// An object a document window publishes for its scene.
+private final class Flag: ObservableObject {
+    @Published var isOn = false
+}
+
+/// The selection state and the flag of each document window, by the
+/// window's name.
 private final class Selections {
     var bindings: [String: Binding<String?>] = [:]
+    var flags: [String: Flag] = [:]
 
     func set(_ selection: String?, in window: String) {
         bindings[window]?.wrappedValue = selection
@@ -42,14 +49,18 @@ private final class Selections {
 private var model = CommandsModel()
 private let selections = Selections()
 
-/// A document window: it publishes its selection for the scene.
+/// A document window: it publishes its selection and its flag for the scene.
 private struct DocumentView: View {
     @Binding var name: String?
     @State private var selection: String?
+    @StateObject private var flag = Flag()
 
     var body: some View {
         selections.bindings[name ?? "untitled"] = $selection
-        return Text(name ?? "untitled").focusedSceneValue(\.commandsTestSelection, selection)
+        selections.flags[name ?? "untitled"] = flag
+        return Text(name ?? "untitled")
+            .focusedSceneValue(\.commandsTestSelection, selection)
+            .focusedSceneObject(flag)
     }
 }
 
@@ -57,6 +68,7 @@ private struct DocumentCommands: Commands {
     @ObservedObject var model: CommandsModel
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.commandsTestSelection) private var selection: String?
+    @FocusedObject private var flag: Flag?
 
     var body: some Commands {
         CommandMenu("Items") {
@@ -69,9 +81,17 @@ private struct DocumentCommands: Commands {
                     Button(name) { model.log.append("open \(name)") }
                 }
             }
+            Divider()
+            Toggle("Flag", isOn: Binding(get: { flag?.isOn ?? false }, set: { flag?.isOn = $0 }))
+                .disabled(flag == nil)
         }
         if model.showsTools {
             CommandMenu("Tools") { Button("Hammer") {} }
+        }
+        if model.showsTools {
+            EmptyCommands()
+        } else {
+            CommandGroup(before: .help) { Button("Tips") {} }
         }
     }
 }
@@ -117,6 +137,43 @@ private struct GroupsApp: App {
                 CommandGroup(replacing: .appTermination) { Button("Quit Now") {} }
                 EmptyCommands()
             }
+    }
+}
+
+/// The focus state of the focus app's window.
+private final class FocusCapture {
+    var binding: FocusState<Int?>.Binding?
+}
+
+private let focusCapture = FocusCapture()
+
+/// Two views that each publish a value while they have focus.
+private struct FocusContent: View {
+    @FocusState private var focused: Int?
+
+    var body: some View {
+        focusCapture.binding = $focused
+        return VStack {
+            Text("one").focused($focused, equals: 1).focusedValue(\.commandsTestSelection, "one")
+            Text("two").focused($focused, equals: 2).focusedValue(\.commandsTestSelection, "two")
+        }
+    }
+}
+
+private struct FocusCommands: Commands {
+    @FocusedValue(\.commandsTestSelection) private var selection: String?
+
+    var body: some Commands {
+        CommandMenu("Focus") {
+            Button("Selected: \(selection ?? "none")") {}
+        }
+    }
+}
+
+private struct FocusApp: App {
+    var body: some Scene {
+        WindowGroup("Focus") { FocusContent() }
+            .commands { FocusCommands() }
     }
 }
 
@@ -317,31 +374,46 @@ final class CommandsTests: XCTestCase {
         let bar = try bar(of: window)
         XCTAssertEqual(bar.items.map(\.title), ["File", "Edit", "Items", "Window", "Help"])
         let items = try menu("Items", of: window)
-        XCTAssertEqual(outline(items), ["Use Selection (off)", "Open Inspector", "Recent []"])
+        XCTAssertEqual(outline(items), ["Use Selection (off)", "Open Inspector", "Recent []", "---", "Flag"])
         XCTAssertEqual(item("Use Selection", in: items)?.shortcut, KeyShortcut(virtualKey: 0x55, modifiers: [.control]))
         XCTAssertFalse(bar.userChooses(tag: try tag("Use Selection", in: items)), "a disabled item cannot be chosen")
 
         // The item follows the focused value the window's content publishes.
         selections.set("a", in: "untitled")
         settle(runtime, platform)
-        XCTAssertEqual(outline(items), ["Use Selection", "Open Inspector", "Recent []"])
+        XCTAssertEqual(outline(items), ["Use Selection", "Open Inspector", "Recent []", "---", "Flag"])
         XCTAssertTrue(bar.userChooses(tag: try tag("Use Selection", in: items)))
         XCTAssertEqual(model.take(), ["use a"])
 
         // A submenu filled by `ForEach` follows the observed model.
         model.recent = ["one", "two"]
         settle(runtime, platform)
-        XCTAssertEqual(outline(items), ["Use Selection", "Open Inspector", "Recent [one, two]"])
+        XCTAssertEqual(outline(items), ["Use Selection", "Open Inspector", "Recent [one, two]", "---", "Flag"])
         XCTAssertTrue(bar.userChooses(tag: try tag("two", in: items)))
         XCTAssertEqual(model.take(), ["open two"])
 
-        // Optional commands add a menu to the bar, and take it away again.
+        // A toggle bound to the focused object sets it, and shows a change
+        // the window makes to it.
+        let flag = try XCTUnwrap(selections.flags["untitled"])
+        XCTAssertTrue(bar.userChooses(tag: try tag("Flag", in: items)))
+        XCTAssertTrue(flag.isOn)
+        settle(runtime, platform)
+        XCTAssertEqual(outline(items).last, "Flag (on)")
+        flag.isOn = false
+        settle(runtime, platform)
+        XCTAssertEqual(outline(items).last, "Flag", "the commands observe the focused object")
+
+        // Optional and conditional commands: a menu comes and goes, and so
+        // does an item of the Help menu.
+        XCTAssertEqual(outline(try menu("Help", of: window)), ["Tips", "---", "About \(processName)"])
         model.showsTools = true
         settle(runtime, platform)
         XCTAssertEqual(bar.items.map(\.title), ["File", "Edit", "Items", "Tools", "Window", "Help"])
+        XCTAssertEqual(outline(try menu("Help", of: window)), ["About \(processName)"])
         model.showsTools = false
         settle(runtime, platform)
         XCTAssertEqual(bar.items.map(\.title), ["File", "Edit", "Items", "Window", "Help"])
+        XCTAssertEqual(outline(try menu("Help", of: window)), ["Tips", "---", "About \(processName)"])
 
         // `openWindow` from a command opens a window.
         XCTAssertTrue(bar.userChooses(tag: try tag("Open Inspector", in: items)))
@@ -374,6 +446,25 @@ final class CommandsTests: XCTestCase {
         settle(runtime, platform)
         XCTAssertEqual(outline(try menu("Items", of: first)).first, "Use Selection")
         XCTAssertEqual(outline(try menu("Items", of: second)).first, "Use Selection (off)")
+    }
+
+    func testCommandsReadTheValuesOfTheFocusedView() throws {
+        let platform = install()
+        let runtime = launch(FocusApp(), platform)
+        let window = try XCTUnwrap(runtime.windows.first)
+        let focus = try menu("Focus", of: window)
+        XCTAssertEqual(outline(focus), ["Selected: none"])
+        let binding = try XCTUnwrap(focusCapture.binding)
+
+        binding.wrappedValue = 1
+        settle(runtime, platform)
+        XCTAssertEqual(outline(focus), ["Selected: one"])
+        binding.wrappedValue = 2
+        settle(runtime, platform)
+        XCTAssertEqual(outline(focus), ["Selected: two"])
+        binding.wrappedValue = nil
+        settle(runtime, platform)
+        XCTAssertEqual(outline(focus), ["Selected: none"])
     }
 
     func testAShortcutPerformsAnEnabledItemThroughTheWindowsKeys() throws {
