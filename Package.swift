@@ -1,60 +1,86 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// The general layer: shim modules that carry Apple's module names, so that an
-// unmodified macOS app's `import` lines resolve on Windows. See DESIGN.md.
+// The general layer: shim modules that stand in for Apple's frameworks, so
+// that an unmodified macOS app compiles on Windows. See DESIGN.md.
+//
+// A shim's real module name is Apple's name with a `WSU` prefix: `WSUAppKit`,
+// `WSUDarwin`. An app target sees it under Apple's name through the compiler
+// flag `-module-alias AppKit=WSUAppKit`, which the app's adapter manifest
+// passes. Third-party packages in the same build never see a module called
+// `Darwin` or `AppKit`, so their `#if canImport(Darwin)` checks stay false and
+// they take their normal Windows code paths. See Docs/toolchain-probe.md.
 
-/// A shim module: a library target plus a product of the same name.
+/// A shim for the Apple module `apple`. Sources live in `Sources/<apple>`.
 struct Shim {
-    var name: String
+    var apple: String
     var dependencies: [Target.Dependency] = []
+    var name: String { "WSU" + apple }
+    var path: String { "Sources/" + apple }
 }
 
-let shims: [Shim] = [
-    Shim(name: "ShimSupport"),
+/// Dependency on another shim, by Apple name.
+func shim(_ apple: String) -> Target.Dependency { .target(name: "WSU" + apple) }
 
+let shims: [Shim] = [
     // Language-runtime layer.
-    Shim(name: "ObjectiveC", dependencies: ["ShimSupport"]),
-    Shim(name: "CoreFoundation", dependencies: ["ShimSupport"]),
-    Shim(name: "FoundationCompat", dependencies: ["ObjectiveC", "CoreFoundation", "Darwin", "ShimSupport"]),
-    Shim(name: "Darwin", dependencies: ["ShimSupport"]),
+    Shim(apple: "ObjectiveC", dependencies: ["ShimSupport"]),
+    Shim(apple: "Darwin", dependencies: ["ShimSupport"]),
+    Shim(apple: "CoreFoundation", dependencies: ["ShimSupport"]),
 
     // Leaf frameworks.
-    Shim(name: "simd"),
-    Shim(name: "CoreGraphics", dependencies: ["ShimSupport"]),
-    Shim(name: "UniformTypeIdentifiers", dependencies: ["ShimSupport"]),
-    Shim(name: "Network", dependencies: ["ShimSupport"]),
-    Shim(name: "Combine", dependencies: [
+    Shim(apple: "simd"),
+    Shim(apple: "CoreGraphics", dependencies: ["ShimSupport"]),
+    Shim(apple: "UniformTypeIdentifiers", dependencies: ["ShimSupport"]),
+    Shim(apple: "Network", dependencies: ["ShimSupport"]),
+    Shim(apple: "Combine", dependencies: [
         .product(name: "OpenCombine", package: "OpenCombine"),
         .product(name: "OpenCombineDispatch", package: "OpenCombine"),
         .product(name: "OpenCombineFoundation", package: "OpenCombine"),
     ]),
-    Shim(name: "CryptoKit", dependencies: [.product(name: "Crypto", package: "swift-crypto")]),
-
-    // The seam to the native bridge (WinUI 3, Direct3D 11, system services).
-    Shim(name: "WSUPlatform", dependencies: ["ShimSupport"]),
+    Shim(apple: "CryptoKit", dependencies: [.product(name: "Crypto", package: "swift-crypto")]),
 
     // Graphics.
-    Shim(name: "ImageIO", dependencies: ["CoreGraphics", "CoreFoundation", "UniformTypeIdentifiers", "ShimSupport"]),
-    Shim(name: "Metal", dependencies: ["ShimSupport"]),
-    Shim(name: "QuartzCore", dependencies: ["CoreGraphics", "Metal", "ObjectiveC", "ShimSupport"]),
+    Shim(apple: "ImageIO", dependencies: [
+        shim("CoreGraphics"), shim("CoreFoundation"), shim("UniformTypeIdentifiers"), "ShimSupport",
+    ]),
+    Shim(apple: "Metal", dependencies: ["ShimSupport"]),
+    Shim(apple: "QuartzCore", dependencies: [
+        shim("CoreGraphics"), shim("Metal"), shim("ObjectiveC"), "ShimSupport",
+    ]),
 
     // UI frameworks.
-    Shim(name: "AppKit", dependencies: [
-        "ObjectiveC", "CoreFoundation", "FoundationCompat", "CoreGraphics", "QuartzCore",
-        "UniformTypeIdentifiers", "WSUPlatform", "ShimSupport",
+    Shim(apple: "AppKit", dependencies: [
+        "FoundationCompat", shim("ObjectiveC"), shim("CoreFoundation"), shim("CoreGraphics"),
+        shim("QuartzCore"), shim("UniformTypeIdentifiers"), "WSUPlatform", "ShimSupport",
     ]),
-    Shim(name: "SceneKit", dependencies: ["AppKit", "Metal", "QuartzCore", "CoreGraphics", "simd", "ShimSupport"]),
-    Shim(name: "Quartz", dependencies: ["AppKit", "ShimSupport"]),
-    Shim(name: "SwiftUI", dependencies: [
-        "AppKit", "Combine", "CoreGraphics", "UniformTypeIdentifiers", "ObjectiveC",
-        "FoundationCompat", "WSUPlatform", "ShimSupport",
+    Shim(apple: "SceneKit", dependencies: [
+        shim("AppKit"), shim("Metal"), shim("QuartzCore"), shim("CoreGraphics"), shim("simd"), "ShimSupport",
     ]),
+    Shim(apple: "Quartz", dependencies: [shim("AppKit"), "ShimSupport"]),
+    Shim(apple: "SwiftUI", dependencies: [
+        shim("AppKit"), shim("Combine"), shim("CoreGraphics"), shim("UniformTypeIdentifiers"),
+        shim("ObjectiveC"), "FoundationCompat", "WSUPlatform", "ShimSupport",
+    ]),
+]
+
+/// Modules that carry their own names: nothing on macOS is called this.
+let support: [Target] = [
+    // `unimplemented()` and other helpers shared by the shims.
+    .target(name: "ShimSupport"),
+    // Foundation API that Windows Foundation lacks. Re-exports Foundation.
+    .target(name: "FoundationCompat", dependencies: [
+        shim("ObjectiveC"), shim("CoreFoundation"), shim("Darwin"), "ShimSupport",
+    ]),
+    // The seam to the native bridge (WinUI 3, Direct3D 11, system services).
+    .target(name: "WSUPlatform", dependencies: ["ShimSupport"]),
 ]
 
 let package = Package(
     name: "WinSwiftUI",
     products: shims.map { .library(name: $0.name, targets: [$0.name]) } + [
+        .library(name: "FoundationCompat", targets: ["FoundationCompat"]),
+        .library(name: "WSUPlatform", targets: ["WSUPlatform"]),
         .executable(name: "objc-lower", targets: ["objc-lower"]),
     ],
     dependencies: [
@@ -62,7 +88,7 @@ let package = Package(
         .package(url: "https://github.com/OpenCombine/OpenCombine.git", from: "0.14.0"),
         .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"5.0.0"),
     ],
-    targets: shims.map { .target(name: $0.name, dependencies: $0.dependencies) } + [
+    targets: shims.map { .target(name: $0.name, dependencies: $0.dependencies, path: $0.path) } + support + [
         // The lowering tool: rewrites Objective-C-only syntax before compilation.
         .target(
             name: "ObjCLowering",
@@ -73,8 +99,8 @@ let package = Package(
         ),
         .executableTarget(name: "objc-lower", dependencies: ["ObjCLowering"]),
 
-        .testTarget(name: "ObjectiveCTests", dependencies: ["ObjectiveC"]),
-        .testTarget(name: "ObjCLoweringTests", dependencies: ["ObjCLowering"]),
+        .testTarget(name: "ObjectiveCTests", dependencies: [shim("ObjectiveC")]),
+        .testTarget(name: "ObjCLoweringTests", dependencies: ["ObjCLowering", shim("ObjectiveC")]),
     ],
     swiftLanguageModes: [.v5]
 )

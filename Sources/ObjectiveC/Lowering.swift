@@ -10,16 +10,16 @@
 //     // Appended to each source file that declares @objc members:
 //     extension Controller {
 //         fileprivate static func __objcLowered() {
-//             ObjectiveC._objcRegisterMethod(Controller.self, "clicked:") { o, a in o.clicked(a[0]) }
+//             WSUObjectiveC._objcRegisterMethod(Controller.self, "clicked:") { o, a in o.clicked(a[0]) }
 //         }
 //     }
 //     func __objcLowered_FileA() { Controller.__objcLowered() }
 //
 //     // Injected into each class that has @objc members:
-//     private let __objcToken: ObjectiveC._ObjCToken? = ObjectiveC._objcEnsure(__objcLoweredModule)
+//     private let __objcToken: ObjectiveC._ObjCToken? = WSUObjectiveC._objcEnsure(__objcLoweredModule)
 //
 //     // In place of `#selector(clicked(_:))`:
-//     ObjectiveC._objcSelector("clicked:", __objcLoweredModule)
+//     WSUObjectiveC._objcSelector("clicked:", __objcLoweredModule)
 //
 // Reading the module's lazy global forces its registrations to run once.
 // Both a selector expression and the creation of an instance read it, so a

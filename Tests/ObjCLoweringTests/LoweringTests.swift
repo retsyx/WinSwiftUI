@@ -1,0 +1,227 @@
+import ObjCLowering
+import XCTest
+
+final class LoweringTests: XCTestCase {
+    private func lower(_ files: [String: String]) -> LoweredModule {
+        let inputs = files.keys.sorted().map {
+            SourceInput(relativePath: $0, displayPath: "/src/\($0)", text: files[$0]!)
+        }
+        return lowerModule(inputs)
+    }
+
+    private func lowerOne(_ text: String) -> (text: String, module: LoweredModule) {
+        let module = lower(["File.swift": text])
+        return (module.sources[0].text, module)
+    }
+
+    // MARK: Selector names
+
+    func testSelectorWithLabels() {
+        let (text, module) = lowerOne("""
+            final class C {
+                func setUp() { let s = #selector(clicked(_:)); _ = s }
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertTrue(text.contains(#"WSUObjectiveC._objcSelector("clicked:", __objcLoweredModule)"#), text)
+        XCTAssertFalse(text.contains("#selector"))
+    }
+
+    func testSelectorForms() {
+        let (text, module) = lowerOne("""
+            final class C {
+                func f() {
+                    _ = #selector(NSResponder.insertNewline(_:))
+                    _ = #selector(Coordinator.colorChanged(_:))
+                    _ = #selector(presentation.windowChanged(_:))
+                    _ = #selector(tableView(_:didSelectRowAt:))
+                    _ = #selector(move(to:))
+                    _ = #selector(getter: Model.title)
+                    _ = #selector(setter: Model.title)
+                    _ = #selector(paste)
+                }
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        for name in ["insertNewline:", "colorChanged:", "windowChanged:", "tableView:didSelectRowAt:",
+                     "moveWithTo:", "\"title\"", "setTitle:", "\"paste:\""] {
+            XCTAssertTrue(text.contains(name), "missing \(name) in\n\(text)")
+        }
+    }
+
+    func testUnlabelledSelectorUsesTheDeclaration() {
+        let (text, module) = lowerOne("""
+            final class C {
+                @objc private func ownerClosed() {}
+                @objc private func menuView(_ sender: Any?) {}
+                func f() {
+                    _ = #selector(ownerClosed)
+                    _ = #selector(menuView)
+                }
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertTrue(text.contains(#"_objcSelector("ownerClosed", "#), text)
+        XCTAssertTrue(text.contains(#"_objcSelector("menuView:", "#), text)
+    }
+
+    func testUnlabelledSelectorFoundInAnotherFile() {
+        let module = lower([
+            "A.swift": "final class A { func f() { _ = #selector(B.refresh) } }",
+            "B.swift": "final class B { @objc func refresh(_ sender: Any?) {} }",
+        ])
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertTrue(module.sources[0].text.contains(#"_objcSelector("refresh:", "#))
+    }
+
+    func testAmbiguousUnlabelledSelectorIsAnError() {
+        let (_, module) = lowerOne("""
+            final class C {
+                @objc func go() {}
+                @objc func go(_ sender: Any?) {}
+                func f() { _ = #selector(go) }
+            }
+            """)
+        XCTAssertEqual(module.diagnostics.count, 1)
+        XCTAssertTrue(module.diagnostics[0].message.contains("ambiguous"))
+        XCTAssertEqual(module.diagnostics[0].line, 4)
+    }
+
+    func testUnknownUnlabelledSelectorIsAnError() {
+        let (_, module) = lowerOne("final class C { func f() { _ = #selector(mystery) } }")
+        XCTAssertEqual(module.diagnostics.count, 1)
+    }
+
+    // MARK: Registration
+
+    func testMethodRegistration() {
+        let (text, module) = lowerOne("""
+            private final class Session: NSObject {
+                @objc private func clicked(_ sender: NSButton) {}
+                @objc func plain() {}
+                @objc func resize(to size: CGSize, animated flag: Bool) -> Bool { true }
+                @objc(customName:) func renamed(_ value: Int) {}
+                @objc static func make() -> Session { Session() }
+                func notExposed() {}
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertTrue(text.contains(#"_objcRegisterMethod(Session.self, "clicked:") { o, a in o.clicked(a[0] as NSButton) }"#), text)
+        XCTAssertTrue(text.contains(#"_objcRegisterMethod(Session.self, "plain") { o, a in o.plain() }"#), text)
+        XCTAssertTrue(text.contains(#""resizeWithTo:animated:") { o, a in o.resize(to: a[0] as CGSize, animated: a[1] as Bool) }"#), text)
+        XCTAssertTrue(text.contains(#""customName:") { o, a in o.renamed(a[0] as Int) }"#), text)
+        XCTAssertTrue(text.contains(#"_objcRegisterClassMethod(Session.self, "make") { c, a in c.make() }"#), text)
+        XCTAssertFalse(text.contains("notExposed()\") "))
+        XCTAssertTrue(text.contains("extension Session {"))
+        XCTAssertTrue(text.contains("fileprivate nonisolated static func __objcLowered()"))
+        XCTAssertNotNil(module.sources[0].registrationFunction)
+        XCTAssertTrue(module.bootstrapSource.contains(module.sources[0].registrationFunction! + "()"))
+        XCTAssertTrue(module.bootstrapSource.contains("let __objcLoweredModule: Void"))
+    }
+
+    func testAttributesAreBlankedInPlace() {
+        let source = """
+            final class C {
+                @objc private func a() {}
+                @IBAction func b(_ sender: Any?) {}
+                @objc(Named) class Inner {}
+            }
+            """
+        let (text, _) = lowerOne(source)
+        // The original text follows the two header lines, with the same line count.
+        let body = text.components(separatedBy: "\n").dropFirst(2)
+        XCTAssertEqual(Array(body.prefix(5))[1], "         private func a() {}")
+        XCTAssertFalse(text.contains("@objc"))
+        XCTAssertFalse(text.contains("@IBAction"))
+        XCTAssertTrue(text.hasPrefix("import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n"))
+    }
+
+    func testTokenIsInjectedIntoClassesWithExposedMembers() {
+        let module = lower([
+            "A.swift": "final class A {\n    var x = 0\n}\nfinal class Untouched {}\n",
+            "B.swift": "extension A { @objc func go() {} }",
+        ])
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        let a = module.sources[0].text
+        XCTAssertTrue(a.contains("final class A { private let __objcToken: WSUObjectiveC._ObjCToken? = WSUObjectiveC._objcEnsure(__objcLoweredModule);\n    var x = 0"), a)
+        XCTAssertTrue(a.contains("final class Untouched {}"))
+        XCTAssertNil(module.sources[0].registrationFunction)
+        XCTAssertNotNil(module.sources[1].registrationFunction)
+    }
+
+    func testNestedTypeIsExtendedByQualifiedName() {
+        let (text, module) = lowerOne("""
+            struct Well {
+                final class Coordinator: NSObject {
+                    @objc func colorChanged(_ sender: NSColorWell) {}
+                }
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertTrue(text.contains("extension Well.Coordinator {"), text)
+        XCTAssertTrue(text.contains("_objcRegisterMethod(Well.Coordinator.self, \"colorChanged:\")"), text)
+    }
+
+    func testProperties() {
+        let (text, module) = lowerOne("""
+            final class M {
+                @objc dynamic var title = ""
+                @objc let id = 1
+                @objc var computed: Int { 3 }
+                @objc private(set) var guarded = 0
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertTrue(text.contains(#""title") { o, a in o.title }"#), text)
+        XCTAssertTrue(text.contains(#""setTitle:") { o, a in o.title = a[0] }"#), text)
+        XCTAssertTrue(text.contains(#""id") { o, a in o.id }"#), text)
+        XCTAssertFalse(text.contains("setId:"))
+        XCTAssertFalse(text.contains("setComputed:"))
+        XCTAssertFalse(text.contains("setGuarded:"))
+    }
+
+    func testConditionalMembersAreRegisteredUnderTheSameCondition() {
+        let (text, module) = lowerOne("""
+            final class C {
+                #if os(macOS)
+                @objc func mac() {}
+                #else
+                @objc func other() {}
+                #endif
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertTrue(text.contains("#if (os(macOS))\n        WSUObjectiveC._objcRegisterMethod(C.self, \"mac\")"), text)
+        XCTAssertTrue(text.contains("#if (!(os(macOS)))\n        WSUObjectiveC._objcRegisterMethod(C.self, \"other\")"), text)
+    }
+
+    func testKeyPath() {
+        let (text, module) = lowerOne("let a = #keyPath(Person.address.city); let b = #keyPath(name)")
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertTrue(text.contains(#"let a = "address.city"; let b = "name""#), text)
+    }
+
+    // MARK: Unsupported forms fail loudly
+
+    func testUnsupportedFormsAreErrors() {
+        for source in [
+            "final class C { @objc func load() async {} }",
+            "final class C { @objc func load() throws {} }",
+            "final class G<T> { @objc func go() {} }",
+            "func outer() { final class Local { @objc func go() {} } }",
+            "@objc protocol P { @objc optional func maybe() }",
+            "final class C { @NSManaged var name: String }",
+        ] {
+            let (_, module) = lowerOne(source)
+            XCTAssertEqual(module.diagnostics.count, 1, "expected one error for: \(source)\n\(module.diagnostics)")
+        }
+    }
+
+    func testFileWithNothingToLowerIsOtherwiseUnchanged() {
+        let source = "struct Plain {\n    var x = 1\n}\n"
+        let (text, module) = lowerOne(source)
+        XCTAssertTrue(module.diagnostics.isEmpty)
+        XCTAssertEqual(text, "import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n" + source)
+        XCTAssertNil(module.sources[0].registrationFunction)
+    }
+}

@@ -1,4 +1,4 @@
-import ObjectiveC
+import WSUObjectiveC
 import XCTest
 
 private class Base {
