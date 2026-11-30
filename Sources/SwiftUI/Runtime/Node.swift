@@ -414,6 +414,12 @@ internal final class _ViewHost {
     /// that on the main queue. Tests leave it nil and call `update()` themselves.
     var scheduleUpdate: (() -> Void)?
 
+    /// Called at the end of every `update()`, after the commit. The owner of
+    /// the host reads what the content asks of it here: a window its title,
+    /// its colour scheme and the smallest size its content can take. A
+    /// measurement asked for from here uses the pass that has just run.
+    var didUpdate: (() -> Void)?
+
     init(platform: any _Platform) {
         self.platform = platform
         services = nil
@@ -531,6 +537,7 @@ internal final class _ViewHost {
             }
         } while !dirty.isEmpty || needsLayout
         commit()
+        didUpdate?()
     }
 
     private func refreshDirtyNodes() {
