@@ -305,6 +305,9 @@ final class ControlTests: XCTestCase {
         XCTAssertTrue(slider.userSetsValue(0.3))
         XCTAssertEqual(capture.binding?.wrappedValue ?? 0, 3, accuracy: 1e-9)
         XCTAssertEqual(log.take(), ["editing true", "editing false"])
+        slider.value = 0.77
+        stage.update()
+        XCTAssertEqual(slider.value, 0.77, "the user's value is not pushed back")
         capture.binding?.wrappedValue = 8
         stage.update()
         XCTAssertEqual(slider.value, 0.8, accuracy: 1e-12)

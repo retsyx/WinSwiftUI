@@ -273,7 +273,10 @@ internal final class _ControlLeafNode: _ViewNode, _ElementNode, _FocusableContro
             control.items = leaf.items
             pushed.items = leaf.items
         }
-        if pushed.value != value {
+        // A value that comes back through a binding that scales it (a
+        // slider's bounds) may differ from the one the user set in its last
+        // bits; that is the same value.
+        if !(pushed.value.map { abs($0 - value) <= 1e-9 * max(1, abs(value)) } ?? false) {
             control.value = value
             pushed.value = value
         }
