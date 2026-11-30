@@ -26,7 +26,7 @@ public enum CGImageByteOrderInfo: UInt32, Sendable {
 
 /// The layout of a bitmap's pixels: alpha placement in the low bits, then
 /// component type and byte order.
-public struct CGBitmapInfo: OptionSet, Hashable, Sendable {
+public struct CGBitmapInfo: OptionSet, Sendable {
     public let rawValue: UInt32
     public init(rawValue: UInt32) { self.rawValue = rawValue }
 
