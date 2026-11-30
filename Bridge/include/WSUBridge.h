@@ -112,8 +112,15 @@ typedef struct WSUApplicationCallbacks {
     void (*appearance_changed)(void *context);
     /// The loop has run everything that was pending and is about to wait for
     /// the next event. The shim runs what AppKit runs before waiting: run-loop
-    /// observers, and with them display and layout passes. May be NULL.
+    /// observers, and with them display and layout passes. It follows work
+    /// that reached the app (input, window changes, posted functions, drained
+    /// events), not what WinUI does by itself, and an idle loop does not call
+    /// it. May be NULL.
     void (*will_wait)(void *context);
+    /// With `single_instance_key`: the user started the app again with
+    /// nothing to open. The shim does what a macOS app does when its Dock
+    /// icon is clicked: brings a window forward, or opens one. May be NULL.
+    void (*reopen)(void *context);
 } WSUApplicationCallbacks;
 
 typedef struct WSUApplicationOptions {
@@ -208,7 +215,11 @@ typedef struct WSUDataItem {
     size_t length;
 } WSUDataItem;
 
-/// Replaces the clipboard's contents with the given representations.
+/// Replaces the clipboard's contents with the given representations. No
+/// items empties it. An item of type "org.nspasteboard.TransientType" or
+/// "org.nspasteboard.ConcealedType" (the convention password fields use)
+/// carries no data of its own: it keeps the contents out of the clipboard
+/// history and the cloud clipboard, and is not listed among the types.
 WSU_API WSUStatus wsu_clipboard_set(const WSUDataItem *items, int32_t count);
 /// Incremented whenever the clipboard's contents change.
 WSU_API uint64_t wsu_clipboard_change_count(void);
@@ -369,8 +380,13 @@ WSU_API void wsu_element_set_clip(WSUElement element, WSUPath path);
 /// it. A container, text, shape or image with no input callbacks is
 /// transparent to the pointer; a control, a scroll element and an element
 /// with a context menu are not. Children outside their parent's frame are
-/// still hit, except inside a scroll element. A shape is hit over its whole
-/// frame, not only over its path.
+/// still hit, except inside a scroll element. A point outside an element's
+/// clip misses the element and everything inside it. A shape is hit over its
+/// whole frame, not only over its path.
+///
+/// A cursor and a tooltip do not depend on input callbacks: an element that
+/// has either shows it over its frame, and stays transparent to the routing
+/// of events unless it has callbacks too.
 WSU_API void wsu_element_set_hit_testable(WSUElement element, bool hit_testable);
 /// A disabled element takes no input, and neither does anything inside it;
 /// it leaves the tab order. A disabled control is dimmed. Dimming anything
@@ -535,7 +551,8 @@ typedef struct WSUKeyEvent {
 /// Order of a key press: the window's key preview, then the menu bar's
 /// shortcuts, then the focused control's own handling, then `key_down` on
 /// the focused element and up its ancestors. With nothing focused, a key
-/// goes to the window's root element.
+/// goes to the window's root element. A Tab that nothing handles moves focus
+/// to another focusable element; the order is the platform's.
 typedef struct WSUInputCallbacks {
     void *context;
     bool (*pointer_down)(void *context, const WSUPointerEvent *event);
@@ -759,7 +776,8 @@ typedef struct WSUPaint {
     double start_radius, end_radius;
     /// For angular gradients, in radians, measured as arcs are: the stops
     /// are spread from `start_angle` to `end_angle`. Both zero means one
-    /// full turn from the positive x axis.
+    /// full turn from the positive x axis. Outside the two angles the end
+    /// colours hold, meeting halfway round the rest of the turn.
     double start_angle, end_angle;
     /// For materials: 0 thinnest to 4 thickest.
     int32_t material_thickness;

@@ -124,6 +124,31 @@ Also new here: the `will_wait` callback, called each time the loop has nothing l
 - Hit testing: the rules are stated once, at `wsu_element_set_hit_testable`, and are the headless platform's.
 - Controls: only the user's actions call the callbacks; a programmatic value is kept as given.
 
+## Notes from version 1 (56 to 78)
+
+| Note | Ruling |
+| --- | --- |
+| 56 | Accepted: hit testing over the bridge's own model, with the headless platform's algorithm. |
+| 57 | Stated: a point outside an element's clip misses it and its subtree. |
+| 58 | Stated: cursors and tooltips do not depend on input callbacks. |
+| 59 | Accepted: test-only exports named `wsu_testing_*` are allowed and are not in the header. The export check counts the header's functions only. They must do nothing a real user's input could not. |
+| 60 | Stands until the drag-and-drop slice. |
+| 61 | Accepted. |
+| 62 | Stated: an unhandled Tab moves focus, in the platform's order. |
+| 63, 64 | For the controls and menus slices to follow. |
+| 65 | Accepted. |
+| 66 | Stated. |
+| 67 | Changed: `WSUApplicationCallbacks` gains `reopen`. |
+| 68 | Accepted. |
+| 69, 70 | Accepted as known limits of text measured through XAML: an approximate last baseline when the last line is in a smaller font, and equal line heights under line spacing. To revisit if an app shows them. |
+| 71 | Stated. |
+| 72 to 74 | Accepted. |
+| 75 | Accepted. The type mapping is the bridge's; the Swift platform over the bridge documents it for the AppKit pasteboard. |
+| 76, 77 | Stated. |
+| 78 | Accepted. |
+
+Also since version 1: the Metal shim owns the Direct3D device and makes the swap chain (Docs/renderer-architecture.md). `wsu_swap_chain_set` shows a swap chain the bridge is given; `wsu_graphics_device`, `wsu_swap_chain_configure` and `wsu_swap_chain_native` are superseded and stay unimplemented until they are removed.
+
 ## Tests the rulings ask for
 
 - Keys posted as window messages are an acceptable automated test of the key path.

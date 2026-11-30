@@ -183,6 +183,11 @@ public final class HeadlessPlatform: PlatformServices {
         delegate?.application(open: urls)
     }
 
+    /// The user starts the app again with nothing to open.
+    public func userReopens() {
+        delegate?.applicationDidReopen()
+    }
+
     /// The system's appearance changes: records it and calls
     /// `applicationAppearanceDidChange`.
     public func simulateAppearanceChange(to appearance: SystemAppearance) {

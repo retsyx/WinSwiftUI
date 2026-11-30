@@ -80,6 +80,15 @@ public protocol PlatformApplicationDelegate: AnyObject {
     /// Called once per turn of the UI loop before it waits for input, so that
     /// run-loop observers can run.
     func applicationWillWait()
+    /// The user started the app again with nothing to open, and this
+    /// instance was told (see `ApplicationOptions.singleInstanceKey`). The
+    /// app does what a macOS app does when its Dock icon is clicked.
+    func applicationDidReopen()
+}
+
+extension PlatformApplicationDelegate {
+    /// A delegate that does not care is not required to say so.
+    public func applicationDidReopen() {}
 }
 
 // MARK: Images, clipboard, menus
