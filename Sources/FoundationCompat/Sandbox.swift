@@ -253,6 +253,14 @@ internal enum Sandbox {
 
     private static let nameLock = NSLock()
     private static var chosenName: String?
+    private static var chosenJournal: URL?
+
+    /// Puts the notes of grants somewhere else. For tests.
+    static func setJournalFolder(_ folder: URL?) {
+        nameLock.lock()
+        chosenJournal = folder
+        nameLock.unlock()
+    }
 
     /// The AppContainer profile's name: one per app, after its bundle
     /// identifier, so that grants do not pile up under a new name at every
@@ -330,6 +338,66 @@ internal enum Sandbox {
         return GetLastError() == DWORD(ERROR_FILE_NOT_FOUND)
     }
 
+    // MARK: Grants that outlive their launch
+
+    // A launch takes its grants away when it ends. If the app is killed
+    // first, nothing of the app's runs to do that. Two things then hold:
+    // the entries name a capability no process will ever hold again, so they
+    // allow nothing; and each launch leaves a note of where it granted, in
+    // the folder below, which the app's next sandboxed launch reads, taking
+    // away what the dead launch left before it removes the note.
+
+    /// Where launches note the places they granted for their own duration.
+    static var journalFolder: URL {
+        nameLock.lock()
+        let chosen = chosenJournal
+        nameLock.unlock()
+        if let chosen { return chosen }
+        let environment = ProcessInfo.processInfo.environment
+        let base = environment.first { $0.key.caseInsensitiveCompare("LOCALAPPDATA") == .orderedSame }?.value
+        let root = base.map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory
+        return root.appendingPathComponent("WSU").appendingPathComponent("sandbox-grants")
+    }
+
+    private static func journal(for random: [UInt32]) -> URL {
+        journalFolder.appendingPathComponent(random.map { String($0, radix: 16) }.joined(separator: "-") + ".txt")
+    }
+
+    /// Takes a dead launch's entries off an item and, for a directory, off
+    /// everything below it.
+    static func removeStaleEntries(at path: String) {
+        var items = [path]
+        items += AccessList.descendants(of: path).map(\.path)
+        for item in items {
+            guard let handle = AccessList.open(item) else { continue }
+            let hasStale = AccessList.read(handle) { entries, _ in
+                (entries ?? []).contains { !$0.isInherited && $0.identifier.map(Sandbox.isStale) == true }
+            } ?? false
+            if hasStale { _ = AccessList.edit(handle, removing: Sandbox.isStale, adding: nil) }
+            CloseHandle(handle)
+        }
+    }
+
+    /// Cleans up after launches whose app was killed before they ended.
+    static func sweepAbandonedGrants() {
+        let folder = journalFolder
+        guard let notes = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return }
+        for note in notes where note.pathExtension == "txt" {
+            let random = note.deletingPathExtension().lastPathComponent.split(separator: "-").compactMap { UInt32($0, radix: 16) }
+            guard random.count == 6 else { continue }
+            // A launch that is still running, here or in another copy of the app.
+            let marker = livenessName(random[...]).withCString(encodedAs: UTF16.self) { OpenEventW(DWORD(SYNCHRONIZE), false, $0) }
+            if let marker {
+                CloseHandle(marker)
+                continue
+            }
+            guard let text = try? String(contentsOf: note, encoding: .utf8) else { continue }
+            for path in text.split(separator: "
+") where !path.isEmpty { removeStaleEntries(at: String(path)) }
+            try? FileManager.default.removeItem(at: note)
+        }
+    }
+
     /// What one sandboxed launch holds: its identities, its job, and the
     /// entries it added to access control lists.
     final class Session {
@@ -344,6 +412,7 @@ internal enum Sandbox {
         private(set) var job: HANDLE?
         private var marker: HANDLE?
         private var granted: [SandboxPolicy.Location] = []
+        private let random: [UInt32]
         private var ended = false
         private let lock = NSLock()
 
@@ -352,6 +421,7 @@ internal enum Sandbox {
             container = try Sandbox.identity(named: identityName)
             var generator = SystemRandomNumberGenerator()
             let random = (0..<6).map { _ in UInt32.random(in: 0...UInt32.max, using: &generator) }
+            self.random = random
             launch = SecurityIdentifier(authority: 15, subAuthorities: Sandbox.launchTag + random)
             marker = Sandbox.livenessName(random[...]).withCString(encodedAs: UTF16.self) { CreateEventW(nil, true, false, $0) }
             guard marker != nil else {
@@ -375,6 +445,7 @@ internal enum Sandbox {
         /// Makes the job and applies the grants. On failure everything
         /// already done is undone and the error says what failed.
         func prepare(fifos: [String]) throws {
+            Sandbox.sweepAbandonedGrants()
             do {
                 try makeJob()
                 try grantLocations()
@@ -434,6 +505,20 @@ internal enum Sandbox {
                     writer, removing: { _ in false },
                     adding: (container, AccessList.read, location.coversSubtree ? AccessList.subtree : 0))
                 guard code == 0 else { throw failure(location, "its access control list cannot be changed", code) }
+            }
+            if !writable.isEmpty {
+                // The note comes before the grants, so that no grant exists
+                // that a later launch could not find.
+                let note = Sandbox.journal(for: random)
+                do {
+                    try FileManager.default.createDirectory(at: note.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try Data(writable.map(\.path).joined(separator: "
+").utf8).write(to: note)
+                } catch {
+                    throw LaunchFailure(
+                        code: WSUDarwin.EPERM,
+                        message: "The sandbox cannot be made: the note of this launch's grants could not be written to \(note.path) (\(error.localizedDescription)). Nothing was started.")
+                }
             }
             for location in writable {
                 guard let handle = AccessList.open(location.path) else {
@@ -520,6 +605,7 @@ internal enum Sandbox {
                 }
             }
             granted = []
+            try? FileManager.default.removeItem(at: Sandbox.journal(for: random))
             if let marker { CloseHandle(marker) }
             marker = nil
         }

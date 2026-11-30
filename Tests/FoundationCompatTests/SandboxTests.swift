@@ -39,6 +39,7 @@ final class SandboxTests: XCTestCase {
         identity = "WSU.Tests.\(UUID().uuidString.prefix(8))"
         Sandbox.identityName = identity
         root = try Probe.makeFolder("Sandbox")
+        Sandbox.setJournalFolder(root.appendingPathComponent("grants"))
         runtime = root.appendingPathComponent("runtime")
         readable = root.appendingPathComponent("in")
         writable = root.appendingPathComponent("out")
@@ -56,6 +57,7 @@ final class SandboxTests: XCTestCase {
     }
 
     override func tearDown() {
+        Sandbox.setJournalFolder(nil)
         if let root { try? FileManager.default.removeItem(at: root) }
         if !identity.isEmpty { Sandbox.deleteIdentity(named: identity) }
     }
@@ -285,6 +287,38 @@ final class SandboxTests: XCTestCase {
         XCTAssertEqual(report.outcome("write", "new.txt"), "ok")
         XCTAssertFalse(report.capabilities.contains(dead.text))
         XCTAssertEqual(Probe.accessList(Probe.windows(writable)), before)
+    }
+
+    func testTheNextLaunchTakesAwayWhatAKilledLaunchLeftAnywhere() throws {
+        // A folder a killed launch had been given, which no later launch is
+        // given again, with the note that launch left of it.
+        let abandoned = root.appendingPathComponent("abandoned")
+        try FileManager.default._wsuCreateDirectory(at: abandoned, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        XCTAssertTrue(FileManager.default._wsuCreateFile(
+            atPath: abandoned.appendingPathComponent("private.txt").path, contents: Data(), attributes: [.posixPermissions: 0o600]))
+        let items = [Probe.windows(abandoned), path(abandoned, "private.txt")]
+        let before = items.map(Probe.accessList)
+        let dead = SecurityIdentifier(authority: 15, subAuthorities: [3, 1024, 0x5753_5553, 0x414E_4442, 10, 11, 12, 13, 14, 15])
+        for (item, flags) in zip(items, [AccessList.subtree, 0]) {
+            let handle = try XCTUnwrap(AccessList.open(item))
+            XCTAssertEqual(AccessList.edit(handle, removing: { _ in false }, adding: (dead, AccessList.modify, flags)), 0)
+            CloseHandle(handle)
+        }
+        XCTAssertNotEqual(items.map(Probe.accessList), before)
+        var info = WSUDarwin.stat()
+        XCTAssertEqual(WSUDarwin.lstat(abandoned.path, &info), 0)
+        XCTAssertNotEqual(info.st_mode & 0o777, 0o700, "the entry shows in the folder's mode, which is why it must not stay")
+        let note = Sandbox.journalFolder.appendingPathComponent("a-b-c-d-e-f.txt")
+        try FileManager.default.createDirectory(at: note.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(Probe.windows(abandoned).utf8).write(to: note)
+
+        _ = try sandboxed([])
+        XCTAssertEqual(items.map(Probe.accessList), before)
+        XCTAssertEqual(WSUDarwin.lstat(abandoned.path, &info), 0)
+        XCTAssertEqual(info.st_mode & 0o777, 0o700)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: note.path), "the note stayed")
+        // And a launch that ended properly leaves no note.
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path), [])
     }
 
     // MARK: The FIFO
