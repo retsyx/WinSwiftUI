@@ -126,6 +126,7 @@ private struct GroupsCommands: Commands {
         CommandGroup(after: .appVisibility) { Button("Hide Nothing") {} }
         CommandGroup(replacing: .toolbar) { Button("Show Toolbar") {} }
         CommandMenu("More") { Button("Again") {} }
+        CommandGroup(replacing: .undoRedo) {}
     }
 }
 
@@ -305,6 +306,8 @@ final class CommandsTests: XCTestCase {
             "Hide Nothing", "---",
             "Quit Now",
         ])
+        XCTAssertEqual(outline(try menu("Edit", of: window)).first, "Cut (off)",
+                       "a group replaced with nothing leaves nothing, and no separator")
         XCTAssertEqual(outline(try menu("View", of: window)), ["Show Toolbar"])
         XCTAssertEqual(outline(try menu("Tools", of: window)), ["Run"])
         XCTAssertEqual(outline(try menu("Help", of: window)), ["Second Help", "---", "About \(processName)"],
