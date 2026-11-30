@@ -1,5 +1,5 @@
 import XCTest
-@testable import ShaderTranslator
+@testable import WSUShaderTranslator
 
 /// What the HLSL looks like, and what the translator reports beside it.
 final class EmitterTests: XCTestCase {

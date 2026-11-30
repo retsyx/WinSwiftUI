@@ -1,5 +1,5 @@
 import XCTest
-@testable import ShaderTranslator
+@testable import WSUShaderTranslator
 
 final class LexerTests: XCTestCase {
     private func kinds(_ source: String) throws -> [TokenKind] {

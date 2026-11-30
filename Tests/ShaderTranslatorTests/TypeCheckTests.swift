@@ -1,5 +1,5 @@
 import XCTest
-@testable import ShaderTranslator
+@testable import WSUShaderTranslator
 
 /// The type checker: the type of every expression, where Metal converts
 /// implicitly, and what it refuses.

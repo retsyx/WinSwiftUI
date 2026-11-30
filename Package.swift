@@ -46,9 +46,9 @@ let shims: [Shim] = [
     Shim(apple: "ImageIO", dependencies: [
         shim("CoreGraphics"), shim("CoreFoundation"), shim("UniformTypeIdentifiers"), "ShimSupport",
     ]),
-    Shim(apple: "Metal", dependencies: ["ShimSupport"]),
+    Shim(apple: "Metal", dependencies: ["ShimSupport", "WSUShaderTranslator"]),
     Shim(apple: "QuartzCore", dependencies: [
-        shim("CoreGraphics"), shim("Metal"), shim("ObjectiveC"), "ShimSupport",
+        shim("CoreGraphics"), shim("Metal"), shim("ObjectiveC"), "ShimSupport", "WSUPlatform",
     ]),
 
     // UI frameworks.
@@ -78,6 +78,8 @@ let support: [Target] = [
     ]),
     // The seam to the native bridge (WinUI 3, Direct3D 11, system services).
     .target(name: "WSUPlatform", dependencies: ["ShimSupport"]),
+    // Metal Shading Language to HLSL, for the Metal shim. Pure Swift.
+    .target(name: "WSUShaderTranslator", path: "Sources/ShaderTranslator"),
     // zlib 1.3.1, vendored unmodified. `WSUzlib` re-exports it, so that an
     // app's `import zlib` sees the C API.
     .target(
@@ -127,6 +129,7 @@ let package = Package(
     products: shims.map { .library(name: $0.name, targets: [$0.name]) } + [
         .library(name: "FoundationCompat", targets: ["FoundationCompat"]),
         .library(name: "WSUPlatform", targets: ["WSUPlatform"]),
+        .library(name: "WSUShaderTranslator", targets: ["WSUShaderTranslator"]),
         .executable(name: "objc-lower", targets: ["objc-lower"]),
     ],
     dependencies: [
@@ -152,7 +155,8 @@ let package = Package(
         .testTarget(name: "simdTests", dependencies: [shim("simd")]),
         .testTarget(name: "CoreGraphicsTests", dependencies: [shim("CoreGraphics")]),
         .testTarget(name: "ImageIOTests", dependencies: [shim("ImageIO")]),
-        .testTarget(name: "MetalTests", dependencies: [shim("Metal")]),
+        .testTarget(name: "MetalTests", dependencies: [shim("Metal"), shim("QuartzCore"), "WSUPlatform", "WSUShaderTranslator"]),
+        .testTarget(name: "ShaderTranslatorTests", dependencies: ["WSUShaderTranslator"], exclude: ["Fixtures"]),
         .testTarget(name: "QuartzCoreTests", dependencies: [shim("QuartzCore")]),
         .testTarget(name: "SceneKitTests", dependencies: [shim("SceneKit")]),
         .testTarget(name: "QuartzTests", dependencies: [shim("Quartz")]),

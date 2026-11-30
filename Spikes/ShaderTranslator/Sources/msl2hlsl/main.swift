@@ -1,5 +1,5 @@
 import Foundation
-import ShaderTranslator
+import WSUShaderTranslator
 
 // msl2hlsl: translates Metal Shading Language to HLSL for Direct3D 11.
 //
