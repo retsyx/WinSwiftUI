@@ -8,10 +8,15 @@
 //   CoreGraphics.swift  this file: the re-export and the small enumerations
 //   Geometry.swift      CGVector, CGAffineTransform, additions to CGPoint, CGSize and CGRect
 //   Color.swift         CGColorSpace, CGColor
-//   Image.swift         CGDataProvider, CGImage, CGBitmapInfo, CGImageAlphaInfo
+//   ColorMath.swift     colour conversion by the spaces' mathematics
+//   Image.swift         CGDataProvider, CGImage, CGBitmapInfo, CGImageAlphaInfo, reading pixels
+//   PixelLayout.swift   pixel layouts and the conversions between them
 //   Path.swift          CGPath, CGMutablePath
-//   Context.swift       CGContext
+//   Context.swift       CGContext, drawing with Direct2D
 //   Event.swift         CGEvent, CGEventSource and the event enumerations
+//   Windows/COM.swift          the COM wrapper
+//   Windows/ImageCodec.swift   decoding and encoding with Windows Imaging Component
+//   Windows/Direct2D.swift     Direct2D, called through its vtables
 //
 // Apple's CoreGraphics re-exports CoreFoundation. This module cannot import
 // WSUCoreFoundation (the manifest gives it no such dependency), so where

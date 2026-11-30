@@ -71,9 +71,6 @@ package final class COMPointer<Interface> {
         raw.assumingMemoryBound(to: Interface.self)
     }
 
-    /// The vtable of a WinSDK interface.
-    package var vtable: UnsafeMutablePointer<Interface> { pointer }
-
     deinit {
         let unknown = raw.assumingMemoryBound(to: IUnknown.self)
         _ = unknown.pointee.lpVtbl.pointee.Release(unknown)

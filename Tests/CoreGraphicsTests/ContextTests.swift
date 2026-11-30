@@ -283,11 +283,13 @@ final class ContextTests: XCTestCase {
 
         // Inside a clip only the clipped part is cleared.
         context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
-        context.addEllipse(in: CGRect(x: -10, y: -10, width: 12, height: 12))
+        // A disc of radius 7 about (-3, -3): the pixel (0, 0)..(1, 1) is
+        // inside it, the pixel (3, 3)..(4, 4) outside.
+        context.addEllipse(in: CGRect(x: -10, y: -10, width: 14, height: 14))
         context.clip()
         context.clear(CGRect(x: 0, y: 0, width: 4, height: 4))
-        XCTAssertEqual(pixel(context, 0, 3), clear)  // device (0.5, 0.5): inside the disc
-        XCTAssertEqual(pixel(context, 3, 0), red)    // device (3.5, 3.5): outside
+        XCTAssertEqual(pixel(context, 0, 3), clear)
+        XCTAssertEqual(pixel(context, 3, 0), red)
     }
 
     // MARK: Clipping and state

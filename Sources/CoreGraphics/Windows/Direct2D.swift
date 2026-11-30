@@ -56,18 +56,20 @@ package enum D2D {
         var layerOptions: UInt32
     }
 
-    /// Whether each mirror has the size of the SDK structure it stands for.
+    /// Whether each mirror takes the room of the SDK structure it stands for.
+    /// Strides, not sizes: Swift's size leaves out the padding at the end
+    /// that C's counts.
     package static var mirrorsMatchTheSDK: Bool {
-        MemoryLayout<ColorF>.size == MemoryLayout<D2D1_COLOR_F>.size
-            && MemoryLayout<RectF>.size == MemoryLayout<D2D1_RECT_F>.size
-            && MemoryLayout<Matrix>.size == MemoryLayout<D2D1_MATRIX_3X2_F>.size
-            && MemoryLayout<BezierSegment>.size == MemoryLayout<D2D1_BEZIER_SEGMENT>.size
-            && MemoryLayout<QuadraticBezierSegment>.size == MemoryLayout<D2D1_QUADRATIC_BEZIER_SEGMENT>.size
-            && MemoryLayout<BitmapProperties>.size == MemoryLayout<D2D1_BITMAP_PROPERTIES>.size
-            && MemoryLayout<SizeU>.size == MemoryLayout<D2D1_SIZE_U>.size
-            && MemoryLayout<RenderTargetProperties>.size == MemoryLayout<D2D1_RENDER_TARGET_PROPERTIES>.size
-            && MemoryLayout<StrokeStyleProperties>.size == MemoryLayout<D2D1_STROKE_STYLE_PROPERTIES>.size
-            && MemoryLayout<LayerParameters>.size == MemoryLayout<D2D1_LAYER_PARAMETERS>.size
+        MemoryLayout<ColorF>.stride == MemoryLayout<D2D1_COLOR_F>.stride
+            && MemoryLayout<RectF>.stride == MemoryLayout<D2D1_RECT_F>.stride
+            && MemoryLayout<Matrix>.stride == MemoryLayout<D2D1_MATRIX_3X2_F>.stride
+            && MemoryLayout<BezierSegment>.stride == MemoryLayout<D2D1_BEZIER_SEGMENT>.stride
+            && MemoryLayout<QuadraticBezierSegment>.stride == MemoryLayout<D2D1_QUADRATIC_BEZIER_SEGMENT>.stride
+            && MemoryLayout<BitmapProperties>.stride == MemoryLayout<D2D1_BITMAP_PROPERTIES>.stride
+            && MemoryLayout<SizeU>.stride == MemoryLayout<D2D1_SIZE_U>.stride
+            && MemoryLayout<RenderTargetProperties>.stride == MemoryLayout<D2D1_RENDER_TARGET_PROPERTIES>.stride
+            && MemoryLayout<StrokeStyleProperties>.stride == MemoryLayout<D2D1_STROKE_STYLE_PROPERTIES>.stride
+            && MemoryLayout<LayerParameters>.stride == MemoryLayout<D2D1_LAYER_PARAMETERS>.stride
             && MemoryLayout<LayerParameters>.offset(of: \LayerParameters.maskTransform)
                 == MemoryLayout<D2D1_LAYER_PARAMETERS>.offset(of: \D2D1_LAYER_PARAMETERS.maskTransform)
             && MemoryLayout<LayerParameters>.offset(of: \LayerParameters.opacityBrush)

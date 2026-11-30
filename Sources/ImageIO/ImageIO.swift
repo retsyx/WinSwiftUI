@@ -13,7 +13,7 @@
 // Keys are CFString and option dictionaries CFDictionary, which
 // WSUCoreFoundation aliases to NSString and NSDictionary. A dictionary
 // literal keyed by these constants casts with `as CFDictionary`.
-// Owner: work package 1.5B; codecs: work package 2.3.
+// Owner: work package 1.5B (declarations) and 2.3 (codecs).
 
 @_exported import Foundation
 @_exported import WSUCoreFoundation
