@@ -658,6 +658,18 @@ void CanvasState::paint()
     check_hresult(hr);
 }
 
+void canvas_draw_coverage(Element *element, ID2D1RenderTarget *target)
+{
+    if (!element->canvas || !element->canvas->shown) return;
+    // Another device's target: nothing made for the bridge's device is used.
+    com_ptr<ID2D1DeviceContext> context;
+    if (FAILED(target->QueryInterface(IID_PPV_ARGS(context.put())))) return;
+    D2D1_MATRIX_3X2_F base{};
+    context->GetTransform(&base);
+    replay(context.get(), *element->canvas->shown, base, false);
+    context->SetTransform(base);
+}
+
 void canvas_element_create(Element *element)
 {
     auto state = std::make_shared<CanvasState>(element);
@@ -760,6 +772,8 @@ extern "C" WSU_API void wsu_canvas_end(WSUElement handle)
         state->recording = nullptr;
         state->depth = 0;
         state->paint();
+        // A shadow follows what the canvas draws.
+        if (state->element->has_shadow) element_update_shadow(state->element);
     });
 }
 

@@ -274,6 +274,24 @@ Task scenario_canvas()
           describe(p.at(90, 70)).c_str());
     wsu_element_set_frame(canvas, {10, 10, 100, 80});
 
+    // A shadow is of what the canvas draws, and follows a new list.
+    WSUShadow shadow{{0, 0, 0, 1}, 0, {6, 6}};
+    wsu_canvas_begin(canvas, {100, 80});
+    fill_rect(canvas, {0, 0, 50, 40}, green);
+    wsu_canvas_end(canvas);
+    wsu_element_set_shadow(canvas, &shadow);
+    p = co_await Render{board, 400};
+    check(close_to(p.at(10 + 53, 10 + 43), 0, 0, 0) && close_to(p.at(10 + 80, 10 + 60), 255, 255, 255) &&
+              close_to(p.at(10 + 25, 10 + 20), 0, 255, 0),
+          "a canvas's shadow is the shape of its drawing: %s %s %s", describe(p.at(63, 53)).c_str(),
+          describe(p.at(90, 70)).c_str(), describe(p.at(35, 30)).c_str());
+    wsu_canvas_begin(canvas, {100, 80});
+    fill_rect(canvas, {0, 0, 80, 60}, green);
+    wsu_canvas_end(canvas);
+    p = co_await Render{board, 400};
+    check(close_to(p.at(10 + 83, 10 + 63), 0, 0, 0), "and follows a new list: %s", describe(p.at(93, 73)).c_str());
+    wsu_element_set_shadow(canvas, nullptr);
+
     // Errors.
     wsu_canvas_save(canvas);
     check(std::strstr(wsu_last_error_message(), "wsu_canvas_begin") != nullptr, "drawing outside begin and end fails: %s",
@@ -337,6 +355,9 @@ Task scenario_canvas_agreement()
     WSUPaint radial = gradient(WSUPaintRadialGradient, three, 3);
     radial.start = radial.end = {0.5, 0.5};
     radial.end_radius = 50;
+    WSUPaint steep = gradient(WSUPaintRadialGradient, three, 3);
+    steep.start = steep.end = {0.45, 0.55};
+    steep.end_radius = 30;
     WSUPaint focal = gradient(WSUPaintRadialGradient, stops, 2);
     focal.start = {0.35, 0.4};
     focal.end = {0.5, 0.5};
@@ -403,31 +424,11 @@ Task scenario_canvas_agreement()
         {"sharp miter joins past their limit", zigzag, &none, false, &translucent, &sharp},
         {"round dashes with a phase", arc, &none, false, &radial, &rounds},
         {"bevel joins over a fill", zigzag, &angular, false, &translucent, &bevel},
+        {"a gradient stroke with long miters", zigzag, &none, false, &steep, &thick},
+        {"a filled open arc", arc, &steep, false, nullptr, nullptr},
+        {"a gradient fill under a wide stroke", ellipse, &steep, false, &translucent, &thick},
+        {"an angular fill under a wide stroke", rounded, &half_turn, false, &translucent, &thick},
     };
-    {
-        // TEMPORARY: how XAML maps a stroke's brush.
-        WSUPaint vertical = gradient(WSUPaintLinearGradient, stops, 2);
-        vertical.start = {0.5, 0};
-        vertical.end = {0.5, 1};
-        WSUPath bar = wsu_path_create();
-        wsu_path_move_to(bar, {20, 50});
-        wsu_path_line_to(bar, {80, 50});
-        WSUStrokeStyle wide{20, WSULineCapButt, WSULineJoinMiter, 10, nullptr, 0, 0};
-        wsu_shape_set(shape, bar, &none, false, &vertical, &wide);
-        Pixels p = co_await Render{board, 240};
-        for (double y : {41.0, 45.0, 50.0, 55.0, 59.0}) log("  stroke y=%.0f %s\n", y, describe(p.at(50, y)).c_str());
-        wsu_shape_set(shape, bar, &vertical, false, &vertical, &wide);
-        p = co_await Render{board, 240};
-        for (double y : {41.0, 45.0, 50.0, 55.0, 59.0}) log("  with fill y=%.0f %s\n", y, describe(p.at(50, y)).c_str());
-        WSUStrokeStyle round_caps{20, WSULineCapRound, WSULineJoinMiter, 10, nullptr, 0, 0};
-        WSUPaint horizontal = gradient(WSUPaintLinearGradient, stops, 2);
-        horizontal.start = {0, 0.5};
-        horizontal.end = {1, 0.5};
-        wsu_shape_set(shape, bar, &none, false, &horizontal, &round_caps);
-        p = co_await Render{board, 240};
-        for (double x : {15.0, 30.0, 50.0, 70.0, 85.0}) log("  round caps x=%.0f %s\n", x, describe(p.at(x, 50)).c_str());
-        wsu_release(bar);
-    }
     for (auto const &c : cases)
     {
         wsu_shape_set(shape, c.path, c.fill, c.even_odd, c.stroke, c.style);
@@ -675,9 +676,9 @@ Task scenario_canvas_snapshot()
           "its pixels are the drawing, premultiplied, transparent where nothing was drawn: %s %s %s",
           describe(pixels.at(10, 10)).c_str(), describe(pixels.at(70, 10)).c_str(), describe(pixels.at(70, 50)).c_str());
     WSUImage at1 = wsu_canvas_snapshot(canvas, 1.5);
-    ImagePixels small = read_image(at1);
-    check(small.width == 60 && small.height == 45 && close_to(small.at(5, 5), 255, 0, 0),
-          "at scale 1.5: %d x %d, %s", small.width, small.height, describe(small.at(5, 5)).c_str());
+    ImagePixels smaller = read_image(at1);
+    check(smaller.width == 60 && smaller.height == 45 && close_to(smaller.at(5, 5), 255, 0, 0),
+          "at scale 1.5: %d x %d, %s", smaller.width, smaller.height, describe(smaller.at(5, 5)).c_str());
 
     // The same pixels as the canvas shows.
     WSUElement board = container({0, 0, 40, 30}, {0, 0, 0, 0});
@@ -830,7 +831,7 @@ SwapChainFit swap_chain_fit()
     return function;
 }
 
-bool near(WSUSize a, double width, double height)
+bool about(WSUSize a, double width, double height)
 {
     return std::abs(a.width - width) < 1e-6 && std::abs(a.height - height) < 1e-6;
 }
@@ -864,7 +865,7 @@ Task scenario_swap_chain()
           baseline);
     WSUSize content{}, stretch{};
     bool shown = swap_chain_fit()(element, &content, &stretch);
-    check(shown && near(content, 64, 48) && near(stretch, 2, 2),
+    check(shown && about(content, 64, 48) && about(stretch, 2, 2),
           "it is stretched to the frame: 64 x 48 buffer pixels shown at %.2f x %.2f, scaled %.3f x %.3f", content.width,
           content.height, stretch.width, stretch.height);
 
@@ -879,7 +880,7 @@ Task scenario_swap_chain()
     // A new frame stretches it again.
     wsu_element_set_frame(element, {10, 10, 160, 48});
     swap_chain_fit()(element, &content, &stretch);
-    check(near(stretch, 2.5, 1), "a new frame stretches it again: %.3f x %.3f", stretch.width, stretch.height);
+    check(about(stretch, 2.5, 1), "a new frame stretches it again: %.3f x %.3f", stretch.width, stretch.height);
 
     // The owner resizes the buffers on its own thread; the bridge notices.
     bool resized = false;
@@ -888,12 +889,12 @@ Task scenario_swap_chain()
                   present(owner.device.p, owner.context.p, chain, 1, 0.5f, 0);
     }).join();
     check(resized, "the owner resizes its buffers to 80 x 24");
-    for (int i = 0; i < 20 && !near(content, 80, 24); ++i)
+    for (int i = 0; i < 20 && !about(content, 80, 24); ++i)
     {
         co_await Delay{50};
         swap_chain_fit()(element, &content, &stretch);
     }
-    check(near(content, 80, 24) && near(stretch, 2, 2), "the bridge follows: %.2f x %.2f scaled %.3f x %.3f", content.width,
+    check(about(content, 80, 24) && about(stretch, 2, 2), "the bridge follows: %.2f x %.2f scaled %.3f x %.3f", content.width,
           content.height, stretch.width, stretch.height);
 
     // A matrix the owner sets (the inverse of its scale) counts too.
@@ -906,12 +907,12 @@ Task scenario_swap_chain()
             chain2->SetMatrixTransform(&half);
             present(owner.device.p, owner.context.p, chain, 0, 1, 0);
         }).join();
-        for (int i = 0; i < 20 && !near(content, 40, 12); ++i)
+        for (int i = 0; i < 20 && !about(content, 40, 12); ++i)
         {
             co_await Delay{50};
             swap_chain_fit()(element, &content, &stretch);
         }
-        check(near(content, 40, 12) && near(stretch, 4, 4), "with the owner's matrix of 0.5: %.2f x %.2f scaled %.3f x %.3f",
+        check(about(content, 40, 12) && about(stretch, 4, 4), "with the owner's matrix of 0.5: %.2f x %.2f scaled %.3f x %.3f",
               content.width, content.height, stretch.width, stretch.height);
         chain2.reset();
     }

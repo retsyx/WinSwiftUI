@@ -370,6 +370,9 @@ void canvas_element_create(Element *element);
 void swap_chain_element_create(Element *element);
 /// Fits the shown swap chain to the element's frame.
 void swap_chain_element_update(Element *element);
+/// Draws a canvas's list into a render target with its current transform,
+/// for the coverage its shadow is made from.
+void canvas_draw_coverage(Element *element, ID2D1RenderTarget *target);
 
 /// A COM interface the bridge's own XAML objects answer, so that an event's
 /// source can be traced back to its element.
