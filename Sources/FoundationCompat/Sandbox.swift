@@ -392,8 +392,7 @@ internal enum Sandbox {
                 continue
             }
             guard let text = try? String(contentsOf: note, encoding: .utf8) else { continue }
-            for path in text.split(separator: "
-") where !path.isEmpty { removeStaleEntries(at: String(path)) }
+            for path in text.split(whereSeparator: \.isNewline) where !path.isEmpty { removeStaleEntries(at: String(path)) }
             try? FileManager.default.removeItem(at: note)
         }
     }
@@ -512,8 +511,8 @@ internal enum Sandbox {
                 let note = Sandbox.journal(for: random)
                 do {
                     try FileManager.default.createDirectory(at: note.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try Data(writable.map(\.path).joined(separator: "
-").utf8).write(to: note)
+                    let newline = String(UnicodeScalar(10))
+                    try Data(writable.map(\.path).joined(separator: newline).utf8).write(to: note)
                 } catch {
                     throw LaunchFailure(
                         code: WSUDarwin.EPERM,
