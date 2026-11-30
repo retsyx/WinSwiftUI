@@ -508,12 +508,13 @@ internal enum _BundleImages {
     static func file(named name: String, in bundle: Bundle) -> File? {
         let cacheKey = bundle.bundleURL.path + "\u{0}" + name
         if let known = files[cacheKey] { return known }
-        let found = search(name, in: bundle.resourceURL ?? bundle.bundleURL)
+        let found = file(named: name, inDirectory: bundle.resourceURL ?? bundle.bundleURL)
         files[cacheKey] = .some(found)
         return found
     }
 
-    private static func search(_ name: String, in root: URL) -> File? {
+    /// The file for a name in a folder of resources, looked for afresh.
+    static func file(named name: String, inDirectory root: URL) -> File? {
         let manager = FileManager.default
         func exists(_ url: URL) -> Bool {
             var isDirectory: ObjCBool = false
