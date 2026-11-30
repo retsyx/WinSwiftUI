@@ -2065,6 +2065,7 @@ int main(int argc, char **argv)
         callbacks.open_urls = [](void *, const char *const *urls, int32_t count) {
             for (int32_t i = 0; i < count; ++i) g_opened_urls.push_back(urls[i]);
         };
+        callbacks.reopen = [](void *) { g_reopen_calls++; };
         // Posted before the loop runs: it must run after `launched`.
         wsu_post([](void *) { g_launch_order += g_launch_order.empty() ? "early post" : ",early post"; }, nullptr);
         callbacks.appearance_changed = [](void *) { g_appearance_changes++; };

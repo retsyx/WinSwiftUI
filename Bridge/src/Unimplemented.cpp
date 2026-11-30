@@ -66,6 +66,12 @@ extern "C" WSU_API void *wsu_swap_chain_native(WSUElement)
     return nullptr;
 }
 
+extern "C" WSU_API WSUStatus wsu_swap_chain_set(WSUElement, void *)
+{
+    WSU_NOT_IMPLEMENTED();
+    return E_NOTIMPL;
+}
+
 // MARK: Scrolling
 
 extern "C" WSU_API void wsu_scroll_set_callbacks(WSUElement, const WSUScrollCallbacks *) { WSU_NOT_IMPLEMENTED(); }

@@ -34,6 +34,8 @@ inline std::string g_launch_order;
 /// This run's single-instance key, and what open_urls received.
 inline std::string g_instance_key;
 inline std::vector<std::string> g_opened_urls;
+/// How often reopen was called.
+inline int g_reopen_calls = 0;
 
 // MARK: Checks
 

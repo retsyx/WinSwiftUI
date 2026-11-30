@@ -75,6 +75,17 @@ Task scenario_application()
           "the first instance's open_urls gets its file and URL (%zu: %s %s)", g_opened_urls.size(),
           g_opened_urls.size() > 0 ? g_opened_urls[0].c_str() : "", g_opened_urls.size() > 1 ? g_opened_urls[1].c_str() : "");
     DeleteFileW(file.c_str());
+
+    // A further launch with nothing to open asks the first instance to reopen.
+    const int reopened = g_reopen_calls;
+    const size_t opened = g_opened_urls.size();
+    exit_code = 1234;
+    co_await RunChild{L"\"" + std::wstring(exe) + L"\" --second-instance " +
+                      std::wstring(g_instance_key.begin(), g_instance_key.end())};
+    co_await Delay{200};
+    check(exit_code == 0 && g_reopen_calls == reopened + 1 && g_opened_urls.size() == opened,
+          "a further launch with nothing to open calls reopen, not open_urls (exit %lu, reopen %d)", exit_code,
+          g_reopen_calls - reopened);
 }
 
 Task scenario_threads()
