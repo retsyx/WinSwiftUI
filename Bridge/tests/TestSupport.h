@@ -7,6 +7,8 @@
 #include <windows.h>
 #include <psapi.h>
 #include <UIAutomation.h>
+#include <shlwapi.h>
+#include <dwmapi.h>
 
 #include <atomic>
 #include <cmath>
@@ -25,6 +27,13 @@ namespace bridge_tests {
 
 /// How often appearance_changed was called.
 inline int g_appearance_changes = 0;
+/// How often will_wait was called.
+inline int g_will_wait_calls = 0;
+/// What happened at launch, in order.
+inline std::string g_launch_order;
+/// This run's single-instance key, and what open_urls received.
+inline std::string g_instance_key;
+inline std::vector<std::string> g_opened_urls;
 
 // MARK: Checks
 

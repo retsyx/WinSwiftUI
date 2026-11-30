@@ -278,7 +278,7 @@ void pointer_arrives(Window *window, WSUPoint point)
 bool pointer_down(Window *window, PointerInput input)
 {
     pointer_arrives(window, input.point);
-    if (g_press.window != window || g_press.buttons == 0)
+    if (g_press.window != window || g_press.buttons == 0 || g_press.swallowed)
     {
         // A new press: nothing of an earlier one is awaited.
         g_press.window = window;
@@ -674,11 +674,9 @@ void input_install(Window *window)
         // The system took the pointer away (a capture lost to another window,
         // a touch cancelled): the press ends without a release.
         Window *w = window_of(self);
-        if (!w || g_press.window != w || g_press.buttons == 0) return;
+        if (!w || g_press.window != w || g_press.buttons == 0 || g_press.swallowed) return;
         g_press.pointer = nullptr;
         cancel_press();
-        g_press.buttons = 0;
-        g_press.swallowed = false;
     };
     root.PointerCaptureLost(lost);
     root.PointerCanceled(lost);
@@ -900,11 +898,16 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_pointer(WSUWindow handle,
                                                                uint32_t button)
 {
     WSU_UI_THREAD();
+    static uint32_t held = 0;
     auto window = from_handle<Window>(handle, __func__);
-    if (!window || window->closed) return E_INVALIDARG;
+    if (!window) return E_INVALIDARG;
+    if (window->closed)
+    {
+        held = 0;
+        return E_INVALIDARG;
+    }
     return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
         window->root->host.UpdateLayout();
-        static uint32_t held = 0;
         PointerInput input;
         input.point = point;
         input.modifiers = modifiers_now();
@@ -930,13 +933,7 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_pointer(WSUWindow handle,
             pointer_leaves(window);
             break;
         case 4:
-            held = 0;
-            if (g_press.window == window && g_press.buttons)
-            {
-                cancel_press();
-                g_press.buttons = 0;
-                g_press.swallowed = false;
-            }
+            if (g_press.window == window && g_press.buttons && !g_press.swallowed) cancel_press();
             break;
         default:
             return E_INVALIDARG;

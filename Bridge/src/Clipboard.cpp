@@ -209,6 +209,10 @@ std::string type_of(UINT format)
     const int length = GetClipboardFormatNameW(format, name, static_cast<int>(std::size(name)));
     if (length <= 0) return {};
     std::wstring text(name, static_cast<size_t>(length));
+    // Windows' own markers for clipboard history are not types.
+    if (text == L"ExcludeClipboardContentFromMonitorProcessing" || text == L"CanIncludeInClipboardHistory" ||
+        text == L"CanUploadToCloudClipboard")
+        return {};
     if (text.rfind(L"WSUBridge:", 0) == 0) return narrow(text.substr(10));
     return narrow(text);
 }
