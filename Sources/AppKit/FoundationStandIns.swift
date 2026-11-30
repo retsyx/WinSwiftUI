@@ -1,34 +1,34 @@
 // Stand-ins for Foundation API that AppKit's declarations mention and that
-// neither Windows Foundation nor the FoundationCompat spine has yet.
+// neither Windows Foundation nor the FoundationCompat spine has.
 //
-// These types belong to Foundation on macOS, so their home is FoundationCompat
-// (work package 1.5A), not this module. They are declared here only so that
-// WSUAppKit builds on its own. When FoundationCompat declares them, delete this
-// file: AppKit re-exports FoundationCompat and will pick up the real ones.
-// LAD names none of them, so a temporary duplicate cannot make its code
-// ambiguous.
+// These belong to Foundation on macOS, so their home is FoundationCompat (work
+// package 1.5A), not this module. They are here only so that WSUAppKit builds
+// against the spine on its own. LAD names none of them, so a temporary
+// duplicate cannot make its code ambiguous; code in another shim module that
+// names one would be, which is why they have to go at integration.
+//
+// AT INTEGRATION
+//
+// 1. Key-value observing (everything under the first mark below). Package 1.5A
+//    declares the same names in FoundationCompat/KeyValueObserving.swift, with
+//    `observe`, `willChangeValue(for:)` and `didChangeValue(for:)` on every
+//    `NSObject`. Delete that part of this file and change nothing else:
+//    `NSWindow` already announces `isVisible` with `willChangeValue(for:)` and
+//    `didChangeValue(for:)`, and those calls will then reach the real ones.
+// 2. `UndoManager`. Nobody declares it yet. Move it to FoundationCompat.
 
 import ShimSupport
 
-/// Records and replays undo and redo operations.
-open class UndoManager: NSObject {
-    public override init() { super.init() }
-
-    open var canUndo: Bool { unimplemented() }
-    open var canRedo: Bool { unimplemented() }
-    open func undo() { unimplemented() }
-    open func redo() { unimplemented() }
-    open func removeAllActions() { unimplemented() }
-}
+// MARK: Key-value observing (1.5A has the real one)
 
 /// The values a key-value observation reports.
 public struct NSKeyValueObservingOptions: OptionSet, Sendable {
     public let rawValue: UInt
     public init(rawValue: UInt) { self.rawValue = rawValue }
-    public static let new = NSKeyValueObservingOptions(rawValue: 1 << 0)
-    public static let old = NSKeyValueObservingOptions(rawValue: 1 << 1)
-    public static let initial = NSKeyValueObservingOptions(rawValue: 1 << 2)
-    public static let prior = NSKeyValueObservingOptions(rawValue: 1 << 3)
+    public static let new = NSKeyValueObservingOptions(rawValue: 0x01)
+    public static let old = NSKeyValueObservingOptions(rawValue: 0x02)
+    public static let initial = NSKeyValueObservingOptions(rawValue: 0x04)
+    public static let prior = NSKeyValueObservingOptions(rawValue: 0x08)
 }
 
 /// The kind of change a key-value observation reports.
@@ -47,12 +47,39 @@ public struct NSKeyValueObservedChange<Value> {
     public let oldValue: Value?
     public let indexes: IndexSet?
     public let isPrior: Bool
+}
 
-    public init(kind: Kind, newValue: Value?, oldValue: Value?, indexes: IndexSet?, isPrior: Bool) {
-        self.kind = kind
-        self.newValue = newValue
-        self.oldValue = oldValue
-        self.indexes = indexes
-        self.isPrior = isPrior
+extension _NSWindowDelegateSlot where Self: NSWindow {
+    /// Observes a property for changes.
+    ///
+    /// On macOS this is Foundation's key-value observing, which every
+    /// `NSObject` has. It is declared here, on the one class LAD observes,
+    /// until FoundationCompat's version is merged.
+    public func observe<Value>(
+        _ keyPath: KeyPath<Self, Value>,
+        options: NSKeyValueObservingOptions = [],
+        changeHandler: @escaping (Self, NSKeyValueObservedChange<Value>) -> Void
+    ) -> NSKeyValueObservation {
+        unimplemented()
     }
+
+    /// Announces that the property at `keyPath` is about to change. With no
+    /// way to register an observation yet, there is nobody to tell.
+    public func willChangeValue<Value>(for keyPath: KeyPath<Self, Value>) {}
+
+    /// Announces that the property at `keyPath` has changed.
+    public func didChangeValue<Value>(for keyPath: KeyPath<Self, Value>) {}
+}
+
+// MARK: UndoManager (move to FoundationCompat)
+
+/// Records and replays undo and redo operations.
+open class UndoManager: NSObject {
+    public override init() { super.init() }
+
+    open var canUndo: Bool { unimplemented() }
+    open var canRedo: Bool { unimplemented() }
+    open func undo() { unimplemented() }
+    open func redo() { unimplemented() }
+    open func removeAllActions() { unimplemented() }
 }

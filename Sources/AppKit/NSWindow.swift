@@ -19,19 +19,6 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         get { _delegateSlot as? NSWindowDelegate }
         set { _delegateSlot = newValue }
     }
-
-    /// Observes a property for changes.
-    ///
-    /// On macOS this is Foundation's key-value observing, which every
-    /// `NSObject` has. Windows has no Objective-C runtime to supply it, so it
-    /// is declared where Mac code uses it.
-    public func observe<Value>(
-        _ keyPath: KeyPath<Self, Value>,
-        options: NSKeyValueObservingOptions = [],
-        changeHandler: @escaping (Self, NSKeyValueObservedChange<Value>) -> Void
-    ) -> NSKeyValueObservation {
-        unimplemented()
-    }
 }
 
 /// A window on screen: a frame, a tree of views, and a first responder.
@@ -419,7 +406,20 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     // The platform layer sets the underscored properties as the native window
     // changes.
 
-    public var _isVisible = false
+    /// Mac code observes `isVisible` by key path, and nothing intercepts a
+    /// setter here, so the change is announced as manual key-value observing
+    /// announces it.
+    public var _isVisible: Bool {
+        get { _visible }
+        set {
+            guard newValue != _visible else { return }
+            willChangeValue(for: \.isVisible)
+            _visible = newValue
+            didChangeValue(for: \.isVisible)
+        }
+    }
+
+    private var _visible = false
     public var _isKeyWindow = false
     public var _isMainWindow = false
     public var _isMiniaturized = false
