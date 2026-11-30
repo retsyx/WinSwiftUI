@@ -94,10 +94,6 @@ final class ViewTreeTests: XCTestCase {
         MainActor.assumeIsolated(body)
     }
 
-    private func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> NSRect {
-        NSRect(x: x, y: y, width: width, height: height)
-    }
-
     func testAddingAndRemovingSubviews() {
         onMain {
             let parent = RecordingView(frame: rect(0, 0, 100, 100))
@@ -160,6 +156,7 @@ final class ViewTreeTests: XCTestCase {
 
     func testWindowReachesTheWholeSubtree() {
         onMain {
+            installHeadlessPlatform()
             let window = NSWindow(contentRect: rect(100, 100, 400, 300), styleMask: [], backing: .buffered, defer: true)
             let content = window.contentView!
             XCTAssertTrue(content.window === window)
@@ -192,6 +189,7 @@ final class ViewTreeTests: XCTestCase {
 
     func testReplacingTheContentView() {
         onMain {
+            installHeadlessPlatform()
             let window = NSWindow(contentRect: rect(0, 0, 200, 100), styleMask: [], backing: .buffered, defer: true)
             let old = window.contentView!
             let new = NSView(frame: rect(0, 0, 10, 10))
@@ -210,6 +208,7 @@ final class ViewTreeTests: XCTestCase {
 
     func testFirstResponder() {
         onMain {
+            installHeadlessPlatform()
             let window = NSWindow(contentRect: rect(0, 0, 200, 100), styleMask: [], backing: .buffered, defer: true)
             let view = RecordingView(frame: rect(0, 0, 10, 10))
             let other = RecordingView(frame: rect(0, 0, 10, 10))
@@ -236,6 +235,7 @@ final class ViewTreeTests: XCTestCase {
 
     func testCoordinateConversion() {
         onMain {
+            installHeadlessPlatform()
             let window = NSWindow(contentRect: rect(0, 0, 400, 300), styleMask: [], backing: .buffered, defer: true)
             let content = window.contentView!
             let plain = NSView(frame: rect(50, 40, 200, 100))

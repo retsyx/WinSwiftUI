@@ -1,0 +1,893 @@
+import Foundation
+import Observation
+import WSUPlatform
+
+// Stock controls: toggles, sliders, progress views, text fields and pickers,
+// and the pieces that buttons and menus share with them.
+//
+// A control is shown by the platform's own control where Windows has one.
+// Its label is SwiftUI content, laid out and drawn by the runtime beside the
+// control (or, for a button, on top of it), so a control's element never
+// carries a title of its own.
+//
+// Bindings and controls stay in step in both directions without echo. A
+// value the app sets is pushed to the control when the node is updated. A
+// value the user sets is written through the binding; the node notes that
+// the control already shows it, so the update that follows pushes nothing
+// back, and asks for a pass so that a binding which did not take the value
+// brings the control back to what it holds.
+
+// MARK: - Environment
+
+extension EnvironmentValues {
+    private enum MenuContentKey: EnvironmentKey { static var defaultValue: Bool { false } }
+
+    /// Whether the view is part of the content of a menu, a context menu or a
+    /// picker. Controls there are items, not controls: they make no elements,
+    /// and the menu builder reads them (see `Runtime/MenuBuilder.swift`).
+    internal var _isMenuContent: Bool {
+        get { self[MenuContentKey.self] }
+        set { self[MenuContentKey.self] = newValue }
+    }
+}
+
+/// The space between a control and its own label, as in a check box and its
+/// title. macOS does not document it; this is close to AppKit's.
+internal let _controlLabelSpacing: CGFloat = 6
+
+extension ControlSize {
+    /// The platform's size for controls of this size. The platform has no
+    /// extra-large size; large stands in for it.
+    internal var _platformSize: WSUPlatform.ControlSize {
+        switch self {
+        case .mini: return .mini
+        case .small: return .small
+        case .regular: return .regular
+        case .large, .extraLarge: return .large
+        }
+    }
+}
+
+// MARK: - Measuring stock controls
+
+/// What a control is given that changes the size it measures at.
+internal struct _ControlLook: Equatable {
+    var title = ""
+    var size: WSUPlatform.ControlSize = .regular
+    var prominence: ControlProminence = .standard
+    var items: [String] = []
+    var progress: _ProgressLook?
+    /// For a field: the font of its text.
+    var font: FontDescription?
+
+    @MainActor
+    func apply(to control: any PlatformControl) {
+        control.title = title
+        control.image = nil
+        control.controlSize = size
+        control.prominence = prominence
+        control.items = items
+        control.setProgressStyle(isIndeterminate: progress?.isIndeterminate ?? false,
+                                 isCircular: progress?.isCircular ?? false)
+        if let font, let field = control as? any PlatformField {
+            field.setFont(font, color: .black)
+        }
+    }
+}
+
+/// How a progress control is drawn.
+internal struct _ProgressLook: Equatable {
+    var isIndeterminate: Bool
+    var isCircular: Bool
+}
+
+/// A control's range and step.
+internal struct _ControlRange: Equatable {
+    var minimum: Double
+    var maximum: Double
+    /// Zero for a continuous control.
+    var step: Double
+}
+
+/// Measures stock controls through the platform, before a node has an
+/// element: layout runs before the commit step makes elements. One control
+/// of each kind is kept per platform, outside any tree, and given the look
+/// to measure before each measurement.
+@MainActor
+internal final class _ControlMeasurer {
+    private struct Entry {
+        weak var platform: AnyObject?
+        let measurer: _ControlMeasurer
+    }
+
+    private static var entries: [ObjectIdentifier: Entry] = [:]
+    private var controls: [ControlKind: any PlatformControl] = [:]
+
+    private init() {}
+
+    private static func measurer(for platform: any PlatformServices) -> _ControlMeasurer {
+        let key = ObjectIdentifier(platform)
+        if let entry = entries[key], entry.platform === platform { return entry.measurer }
+        // A platform that has gone may have left its address to this one.
+        entries = entries.filter { $0.value.platform != nil }
+        let measurer = _ControlMeasurer()
+        entries[key] = Entry(platform: platform, measurer: measurer)
+        return measurer
+    }
+
+    private func control(_ kind: ControlKind, on platform: any PlatformServices) -> any PlatformControl {
+        if let control = controls[kind] { return control }
+        let made: any PlatformControl = _isFieldKind(kind) ? platform.makeField(kind) : platform.makeControl(kind)
+        controls[kind] = made
+        return made
+    }
+
+    /// The size a control of `kind` with `look` takes for a proposal.
+    static func size(of kind: ControlKind, look: _ControlLook, proposal: ProposedViewSize,
+                     platform: any PlatformServices) -> CGSize {
+        let control = measurer(for: platform).control(kind, on: platform)
+        look.apply(to: control)
+        return control.measure(CGSize(width: proposal.width ?? .infinity, height: proposal.height ?? .infinity))
+    }
+
+    /// The height an editor of `kind` needs for `text` at a width.
+    static func contentHeight(of kind: ControlKind, text: String, look: _ControlLook, width: CGFloat,
+                              platform: any PlatformServices) -> CGFloat {
+        guard let field = measurer(for: platform).control(kind, on: platform) as? any PlatformField else { return 0 }
+        look.apply(to: field)
+        field.text = text
+        return CGFloat(field.contentHeight(forWidth: Double(width)))
+    }
+}
+
+internal func _isFieldKind(_ kind: ControlKind) -> Bool {
+    kind == .textField || kind == .secureField || kind == .textEditor
+}
+
+extension _ViewNode {
+    /// The platform the node's controls are measured and made with.
+    @MainActor
+    internal var _controlPlatform: (any PlatformServices)? { host?.elementPlatform }
+}
+
+// MARK: - Focus
+
+/// Makes a control element report its keyboard focus to the host: focus on
+/// the element is focus on `node`, so `@FocusState` bound around the node
+/// follows the user. See `Runtime/DataFlow.swift`.
+@MainActor
+internal func _reportFocus(of element: any PlatformElement, to node: _ViewNode) {
+    element.input.focusChanged = { [weak node] isFocused in
+        guard let node, let host = node.host else { return }
+        if isFocused {
+            host.requestFocus(node)
+        } else if host.focusedNode === node {
+            host.resignFocus()
+        }
+    }
+}
+
+// MARK: - A stock control
+
+/// One stock control with no label of its own: a switch, a check box, a
+/// slider, a progress indicator, a drop-down or a segmented control. The
+/// controls compose these with their labels.
+internal struct _ControlLeaf: View, _PrimitiveView {
+    typealias Body = Never
+
+    var kind: ControlKind
+    /// The value the control shows. Read when the node is updated, and again
+    /// after the user changes the control, so that it follows its binding.
+    var value: @MainActor () -> Double = { 0 }
+    var range: _ControlRange?
+    var items: [String] = []
+    var progress: _ProgressLook?
+    var prominence: ControlProminence = .standard
+    var valueChanged: (@MainActor (Double) -> Void)?
+    var editingChanged: (@MainActor (Bool) -> Void)?
+
+    @MainActor func _makeNode() -> _ViewNode { _ControlLeafNode() }
+}
+
+/// The node of a `_ControlLeaf`: a control element, sized by the platform.
+@MainActor
+internal final class _ControlLeafNode: _ViewNode, _ElementNode, _FocusableControlNode {
+    private(set) var leaf: _ControlLeaf?
+    private(set) var value: Double = 0
+    private(set) var isEnabled = true
+    private var size: WSUPlatform.ControlSize = .regular
+
+    private struct Pushed {
+        var value: Double?
+        var range: _ControlRange?
+        var items: [String]?
+        var progress: _ProgressLook?
+        var prominence: ControlProminence?
+        var size: WSUPlatform.ControlSize?
+        var isEnabled: Bool?
+    }
+
+    private var pushed = Pushed()
+
+    override func update(_ view: any View) {
+        guard let leaf = view as? _ControlLeaf else { return }
+        self.leaf = leaf
+        value = leaf.value()
+        isEnabled = environment.isEnabled
+        size = environment.controlSize._platformSize
+    }
+
+    /// Reads the value again: the user changed the control, and the binding
+    /// may not have taken the change.
+    override func refresh() {
+        if let leaf { value = leaf.value() }
+    }
+
+    private var look: _ControlLook {
+        _ControlLook(size: size, prominence: leaf?.prominence ?? .standard, items: leaf?.items ?? [],
+                     progress: leaf?.progress)
+    }
+
+    override func measure(_ proposal: ProposedViewSize) -> CGSize {
+        guard let leaf, let platform = _controlPlatform else { return .zero }
+        return _ControlMeasurer.size(of: leaf.kind, look: look, proposal: proposal, platform: platform)
+    }
+
+    var acceptsElementFocus: Bool { isEnabled && leaf?.kind != .progress }
+
+    func makeElement(_ platform: any PlatformServices) -> any PlatformElement {
+        let control = platform.makeControl(leaf?.kind ?? .button)
+        control.handlers.valueChanged = { [weak self] newValue in self?.userChanged(newValue) }
+        control.handlers.editingChanged = { [weak self] isEditing in self?.leaf?.editingChanged?(isEditing) }
+        _reportFocus(of: control, to: self)
+        return control
+    }
+
+    private func userChanged(_ newValue: Double) {
+        // The control shows the value already; pushing it again would echo.
+        pushed.value = newValue
+        leaf?.valueChanged?(newValue)
+        invalidate()
+    }
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        guard let control = element as? any PlatformControl, let leaf else { return }
+        if pushed.size != self.size {
+            control.controlSize = self.size
+            pushed.size = self.size
+        }
+        if pushed.prominence != leaf.prominence {
+            control.prominence = leaf.prominence
+            pushed.prominence = leaf.prominence
+        }
+        if let range = leaf.range, pushed.range != range {
+            control.setRange(minimum: range.minimum, maximum: range.maximum, step: range.step)
+            pushed.range = range
+        }
+        if let progress = leaf.progress, pushed.progress != progress {
+            control.setProgressStyle(isIndeterminate: progress.isIndeterminate, isCircular: progress.isCircular)
+            pushed.progress = progress
+        }
+        // Items before the value: a picker's value is an index into them.
+        if (leaf.kind == .picker || leaf.kind == .segmented), pushed.items != leaf.items {
+            control.items = leaf.items
+            pushed.items = leaf.items
+        }
+        // A value that comes back through a binding that scales it (a
+        // slider's bounds) may differ from the one the user set in its last
+        // bits; that is the same value.
+        if !(pushed.value.map { abs($0 - value) <= 1e-9 * max(1, abs(value)) } ?? false) {
+            control.value = value
+            pushed.value = value
+        }
+        if pushed.isEnabled != isEnabled {
+            control.isEnabled = isEnabled
+            pushed.isEnabled = isEnabled
+        }
+        host?.takePendingElementFocus(for: self, element: control)
+    }
+
+    override var debugName: String { "Control(\(leaf.map { "\($0.kind)" } ?? "?"))" }
+}
+
+// MARK: - Content that is pressed
+
+/// Content in a container that acts as a button: pressed while the primary
+/// button is down on it and the pointer inside, performing `action` when the
+/// press ends inside. With no action the container takes no pointer input
+/// of its own and only carries whether its content is enabled.
+internal struct _Pressable: View, _PrimitiveView {
+    typealias Body = Never
+
+    var action: (@MainActor () -> Void)?
+    /// Told when the content becomes pressed or stops being pressed.
+    var pressedChanged: (@MainActor (Bool) -> Void)?
+    var content: any View
+
+    @MainActor func _makeNode() -> _ViewNode { _PressableNode() }
+}
+
+/// The node of `_Pressable`: a container around the content that tracks the
+/// press through pointer handlers.
+@MainActor
+internal final class _PressableNode: _ViewNode, _EffectElementNode {
+    private var child: _ViewNode?
+    private var action: (@MainActor () -> Void)?
+    private var pressedChanged: (@MainActor (Bool) -> Void)?
+    private var isEnabled = true
+    /// The press began on the content and has not ended.
+    private var isTracking = false
+    /// The press is under way with the pointer inside.
+    private(set) var isPressed = false
+    private var bounds = CGRect.zero
+    private var pushed: (isEnabled: Bool, takesInput: Bool)?
+
+    override var children: [_ViewNode] { child.map { [$0] } ?? [] }
+
+    override func update(_ view: any View) {
+        guard let pressable = view as? _Pressable else { return }
+        action = pressable.action
+        pressedChanged = pressable.pressedChanged
+        isEnabled = environment.isEnabled
+        child = reconcile(child, with: pressable.content, environment: environment)
+    }
+
+    override func appendItems(to items: inout [any _LayoutItem]) {
+        child?.appendItems(to: &items)
+    }
+
+    func makeElement(_ platform: any PlatformServices) -> any PlatformElement {
+        let container = platform.makeContainer()
+        if action != nil { container.input = handlers(for: container) }
+        pushed = (container.isEnabled, action != nil)
+        return container
+    }
+
+    private func handlers(for element: any PlatformElement) -> InputHandlers {
+        var input = InputHandlers()
+        input.pointerDown = { [weak self, weak element] event in
+            guard let self, self.isEnabled, self.action != nil, event.button == .primary else { return false }
+            self.isTracking = true
+            self.setPressed(true)
+            element?.capturePointer()
+            return true
+        }
+        input.pointerMoved = { [weak self] event in
+            guard let self, self.isTracking else { return false }
+            self.setPressed(self.bounds.contains(event.location))
+            return true
+        }
+        input.pointerUp = { [weak self, weak element] event in
+            guard let self, self.isTracking, event.button == .primary else { return false }
+            self.isTracking = false
+            let inside = self.bounds.contains(event.location)
+            self.setPressed(false)
+            element?.releasePointer()
+            if inside, self.isEnabled { self.action?() }
+            return true
+        }
+        input.pointerCanceled = { [weak self] in
+            guard let self else { return }
+            self.isTracking = false
+            self.setPressed(false)
+        }
+        return input
+    }
+
+    private func setPressed(_ pressed: Bool) {
+        guard pressed != isPressed else { return }
+        isPressed = pressed
+        pressedChanged?(pressed)
+    }
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        bounds = CGRect(origin: .zero, size: size)
+        let takesInput = action != nil
+        if pushed?.takesInput != takesInput {
+            element.input = takesInput ? handlers(for: element) : InputHandlers()
+        }
+        if pushed?.isEnabled != isEnabled {
+            element.isEnabled = isEnabled
+        }
+        pushed = (isEnabled, takesInput)
+    }
+
+    override var debugName: String { "Pressable" }
+}
+
+// MARK: - Style configurations' labels
+
+extension ToggleStyleConfiguration.Label {
+    @MainActor func _makeNode() -> _ViewNode {
+        _ContentNode { ($0 as? ToggleStyleConfiguration.Label)?._content }
+    }
+}
+
+/// Evaluates a style's body as a view's body is evaluated: the style's own
+/// state and environment properties keep their storage in `node`, and what
+/// the body reads of observable models refreshes the node.
+@MainActor
+internal struct _StyleEvaluator {
+    private var slots: [Any?] = []
+    private var styleType: ObjectIdentifier?
+
+    mutating func body(of style: Any, for node: _ViewNode, _ make: () -> any View) -> any View {
+        let type = ObjectIdentifier(Swift.type(of: style))
+        if type != styleType {
+            slots = []
+            styleType = type
+        }
+        _linkProperties(of: style, to: node, slots: &slots)
+        return withObservationTracking {
+            make()
+        } onChange: { [weak node] in
+            node?.invalidate()
+        }
+    }
+}
+
+// MARK: - Toggle
+
+@MainActor
+private func _toggleBody<S: ToggleStyle>(_ style: S, _ configuration: ToggleStyleConfiguration) -> any View {
+    style.makeBody(configuration: configuration)
+}
+
+/// The node of a `Toggle`. Its style, the one in the environment or the
+/// default, makes its body; the built-in styles show stock controls (see
+/// `_toggleDisplay`). In a menu the toggle is a checked item, and only its
+/// label is kept here, for the menu builder.
+@MainActor
+internal final class _ToggleNode<Label: View>: _ForwardingNode {
+    private(set) var toggle: Toggle<Label>?
+    private var evaluator = _StyleEvaluator()
+    private(set) var isMenuItem = false
+
+    override var isStructural: Bool { false }
+
+    override func update(_ view: any View) {
+        toggle = view as? Toggle<Label>
+        compose()
+    }
+
+    override func refresh() {
+        compose()
+    }
+
+    private func compose() {
+        guard let toggle else { return }
+        isMenuItem = environment._isMenuContent
+        if isMenuItem {
+            child = reconcile(child, with: toggle._label, environment: environment)
+            return
+        }
+        let style: any ToggleStyle = environment._toggleStyle ?? DefaultToggleStyle()
+        let configuration = ToggleStyleConfiguration(label: ToggleStyleConfiguration.Label(_content: toggle._label),
+                                                     isOn: toggle._isOn, isMixed: false)
+        let body = evaluator.body(of: style, for: self) { _toggleBody(style, configuration) }
+        child = reconcile(child, with: body, environment: environment)
+    }
+
+    override var debugName: String { "Toggle" }
+}
+
+extension Toggle {
+    @MainActor func _makeNode() -> _ViewNode { _ToggleNode<Label>() }
+}
+
+/// What a built-in toggle style shows. A check box (macOS's default) has its
+/// label after it; a switch has its label before it, as macOS lays them out.
+/// Clicking the label toggles as clicking the control does. The button style
+/// is a button that stays prominent while the toggle is on.
+@MainActor
+internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration,
+                             environment: EnvironmentValues) -> any View {
+    let isOn = configuration.$isOn
+    let flip: @MainActor () -> Void = { isOn.wrappedValue.toggle() }
+    let label = configuration.label
+    let showsLabel = !environment._labelsHidden
+    switch style {
+    case is ButtonToggleStyle:
+        let prominent = isOn.wrappedValue
+        return _SystemButton(prominence: prominent ? .prominent : .standard,
+                             labelStyle: prominent ? .prominent : .standard, action: flip, label: label)
+    case is SwitchToggleStyle:
+        return HStack(spacing: _controlLabelSpacing) {
+            if showsLabel { _Pressable(action: flip, content: label) }
+            _ControlLeaf(kind: .toggle, value: { isOn.wrappedValue ? 1 : 0 },
+                         valueChanged: { isOn.wrappedValue = $0 != 0 })
+        }
+    default:
+        return HStack(spacing: _controlLabelSpacing) {
+            _ControlLeaf(kind: .checkBox, value: { isOn.wrappedValue ? 1 : 0 },
+                         valueChanged: { isOn.wrappedValue = $0 != 0 })
+            if showsLabel { _Pressable(action: flip, content: label) }
+        }
+    }
+}
+
+// MARK: - Slider
+
+/// The node of a `Slider`: a stock slider over the range 0 to 1, the value's
+/// fraction of the way through the slider's bounds. macOS lays out the label
+/// before the slider and the value labels at its two ends.
+@MainActor
+internal final class _SliderNode<Label: View, ValueLabel: View>: _ForwardingNode {
+    override var isStructural: Bool { false }
+
+    override func update(_ view: any View) {
+        guard let slider = view as? Slider<Label, ValueLabel> else { return }
+        let fraction = slider._fraction
+        let showsLabel = !environment._labelsHidden
+        let built = HStack(spacing: _controlLabelSpacing) {
+            if showsLabel { slider._label }
+            slider._minimumValueLabel
+            _ControlLeaf(kind: .slider, value: { fraction.wrappedValue },
+                         range: _ControlRange(minimum: 0, maximum: 1, step: slider._step ?? 0),
+                         valueChanged: { fraction.wrappedValue = $0 },
+                         editingChanged: { slider._onEditingChanged($0) })
+            slider._maximumValueLabel
+        }
+        child = reconcile(child, with: built, environment: environment)
+    }
+
+    override var debugName: String { "Slider" }
+}
+
+extension Slider {
+    @MainActor func _makeNode() -> _ViewNode { _SliderNode<Label, ValueLabel>() }
+}
+
+// MARK: - ProgressView
+
+/// The node of a `ProgressView`. With no value it is a spinning indicator,
+/// as on macOS, with its label below it; with a value it is a bar, with its
+/// label above and the current value's label below, leading-aligned.
+@MainActor
+internal final class _ProgressNode<Label: View, CurrentValueLabel: View>: _ForwardingNode {
+    override var isStructural: Bool { false }
+
+    override func update(_ view: any View) {
+        guard let progress = view as? ProgressView<Label, CurrentValueLabel> else { return }
+        let built: any View
+        if let fraction = progress._fractionCompleted {
+            built = VStack(alignment: .leading, spacing: _controlLabelSpacing) {
+                progress._label
+                _ControlLeaf(kind: .progress, value: { fraction }, range: _ControlRange(minimum: 0, maximum: 1, step: 0),
+                             progress: _ProgressLook(isIndeterminate: false, isCircular: false))
+                progress._currentValueLabel
+            }
+        } else {
+            built = VStack(spacing: _controlLabelSpacing) {
+                _ControlLeaf(kind: .progress, progress: _ProgressLook(isIndeterminate: true, isCircular: true))
+                progress._label
+            }
+        }
+        child = reconcile(child, with: built, environment: environment)
+    }
+
+    override var debugName: String { "ProgressView" }
+}
+
+extension ProgressView {
+    @MainActor func _makeNode() -> _ViewNode { _ProgressNode<Label, CurrentValueLabel>() }
+}
+
+// MARK: - TextField
+
+/// The node of a `TextField`: a stock field. The prompt, or failing that the
+/// title, is its placeholder; macOS shows no separate label outside a form.
+/// A field on the vertical axis is an editor that grows with its text.
+@MainActor
+internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _FocusableControlNode {
+    private(set) var field: TextField<Label>?
+    private(set) var text = ""
+    private var placeholder = ""
+    private var font = FontDescription(size: 13)
+    private var color = PlatformColor.black
+    private var alignment = WSUPlatform.TextAlignment.leading
+    private var isPlain = false
+    private(set) var isEnabled = true
+    private var size: WSUPlatform.ControlSize = .regular
+
+    private struct Pushed {
+        var text: String?
+        var placeholder: String?
+        var font: FontDescription?
+        var color: PlatformColor?
+        var alignment: WSUPlatform.TextAlignment?
+        var isPlain: Bool?
+        var isEnabled: Bool?
+        var size: WSUPlatform.ControlSize?
+    }
+
+    private var pushed = Pushed()
+
+    private var kind: ControlKind { field?._axis == .vertical ? .textEditor : .textField }
+
+    override func update(_ view: any View) {
+        field = view as? TextField<Label>
+        read()
+    }
+
+    /// Reads the binding again: the user edited the text, or editing ended
+    /// and a formatted field's text is its value's canonical form again.
+    override func refresh() {
+        read()
+    }
+
+    private func read() {
+        guard let field else { return }
+        text = field._text.wrappedValue
+        placeholder = field._prompt?._plainString ?? (field._label as? Text)?._plainString ?? ""
+        // The field's text is drawn as a `Text` would be in this environment.
+        if let run = Text(verbatim: "M")._resolve(in: environment).runs.first {
+            font = run.font
+            color = run.color
+        }
+        switch environment.multilineTextAlignment {
+        case .leading: alignment = .leading
+        case .center: alignment = .center
+        case .trailing: alignment = .trailing
+        }
+        isPlain = environment._textFieldStyle is PlainTextFieldStyle
+        isEnabled = environment.isEnabled
+        size = environment.controlSize._platformSize
+    }
+
+    private var look: _ControlLook { _ControlLook(size: size, font: font) }
+
+    override func measure(_ proposal: ProposedViewSize) -> CGSize {
+        guard let platform = _controlPlatform else { return .zero }
+        let field = _ControlMeasurer.size(of: .textField, look: look, proposal: proposal, platform: platform)
+        guard kind == .textEditor else { return field }
+        // An editor is one line high at least, and as high as its text.
+        let height = _ControlMeasurer.contentHeight(of: .textEditor, text: text, look: look, width: field.width,
+                                                    platform: platform)
+        return CGSize(width: field.width, height: max(field.height, height))
+    }
+
+    var acceptsElementFocus: Bool { isEnabled }
+
+    func makeElement(_ platform: any PlatformServices) -> any PlatformElement {
+        let element = platform.makeField(kind)
+        element.handlers.textChanged = { [weak self] newText in self?.userEdited(newText) }
+        element.handlers.editingChanged = { [weak self] isEditing in
+            guard let self, !isEditing else { return }
+            self.field?._commitFormat?()
+            self.invalidate()
+        }
+        element.handlers.activated = { [weak self] in
+            guard let self else { return }
+            self.environment._submit(.text)
+        }
+        _reportFocus(of: element, to: self)
+        return element
+    }
+
+    private func userEdited(_ newText: String) {
+        // The field shows the text already; pushing it again would echo.
+        pushed.text = newText
+        field?._text.wrappedValue = newText
+        invalidate()
+    }
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        guard let element = element as? any PlatformField else { return }
+        if pushed.size != self.size {
+            element.controlSize = self.size
+            pushed.size = self.size
+        }
+        if pushed.font != font || pushed.color != color {
+            element.setFont(font, color: color)
+            pushed.font = font
+            pushed.color = color
+        }
+        if pushed.placeholder != placeholder {
+            element.placeholder = placeholder
+            pushed.placeholder = placeholder
+        }
+        if pushed.alignment != alignment {
+            element.alignment = alignment
+            pushed.alignment = alignment
+        }
+        if pushed.isPlain != isPlain {
+            element.isPlain = isPlain
+            pushed.isPlain = isPlain
+        }
+        if pushed.text != text {
+            element.text = text
+            pushed.text = text
+        }
+        if pushed.isEnabled != isEnabled {
+            element.isEnabled = isEnabled
+            pushed.isEnabled = isEnabled
+        }
+        host?.takePendingElementFocus(for: self, element: element)
+    }
+
+    override var debugName: String { "TextField" }
+}
+
+extension TextField {
+    @MainActor func _makeNode() -> _ViewNode { _TextFieldNode<Label>() }
+}
+
+// MARK: - Picker
+
+/// One option of a picker: a view of its content with a tag.
+internal struct _PickerOption: Equatable {
+    var tag: AnyHashable
+    var title: String
+    var isEnabled: Bool
+}
+
+/// The strings of the text nodes under `node`, in tree order, joined.
+@MainActor
+internal func _textTitle(of node: _ViewNode?) -> String {
+    var parts: [String] = []
+    node?.walk { if let text = $0 as? _TextNode { parts.append(text.string) } }
+    return parts.joined(separator: " ")
+}
+
+/// The node of a `Picker`.
+///
+/// The content's nodes are built under the picker, under the menu-content
+/// flag, and never laid out or drawn: they are read for the options, so
+/// that `ForEach`, conditionals and state in the content work as anywhere
+/// else. Each view with a `tag` is one option, titled by its text. When
+/// state inside the content changes the options, the picker shows the new
+/// ones in the same pass.
+///
+/// The menu style (macOS's default) is a stock drop-down; the segmented and
+/// palette styles a stock segmented control; the inline and radio-group
+/// styles a column of check boxes, one checked, each followed by its
+/// option's title. The label comes first unless labels are hidden.
+@MainActor
+internal final class _PickerNode<Label: View, SelectionValue: Hashable, Content: View>: _ViewNode {
+    private(set) var picker: Picker<Label, SelectionValue, Content>?
+    private(set) var display: _ViewNode?
+    private(set) var content: _ViewNode?
+    private(set) var options: [_PickerOption] = []
+    private(set) var isMenuItem = false
+
+    override var children: [_ViewNode] { [display, content].compactMap { $0 } }
+    override var drawingChildren: [_ViewNode] { display.map { [$0] } ?? [] }
+
+    override func appendItems(to items: inout [any _LayoutItem]) {
+        display?.appendItems(to: &items)
+    }
+
+    override func update(_ view: any View) {
+        picker = view as? Picker<Label, SelectionValue, Content>
+        guard let picker else { return }
+        var contentEnvironment = environment
+        contentEnvironment._isMenuContent = true
+        content = reconcile(content, with: picker._content, environment: contentEnvironment)
+        compose()
+    }
+
+    override func refresh() {
+        compose()
+    }
+
+    override func didMount() {
+        host?.observeUpdates(self)
+    }
+
+    /// State inside the content may have changed the options without the
+    /// picker being updated; if so, the picker is shown again.
+    override func treeDidUpdate() {
+        if currentOptions() != options { invalidate() }
+    }
+
+    /// The options the content's nodes give now.
+    func currentOptions() -> [_PickerOption] {
+        var found: [_PickerOption] = []
+        func visit(_ node: _ViewNode) {
+            if let tagged = node as? any _AnyTagNode {
+                found.append(_PickerOption(tag: tagged.anyTag, title: _textTitle(of: tagged),
+                                           isEnabled: tagged.environment.isEnabled))
+                return
+            }
+            for child in node.children { visit(child) }
+        }
+        if let content { visit(content) }
+        return found
+    }
+
+    /// The index of the option the selection holds, or -1 for none.
+    func selectedIndex(among options: [_PickerOption]) -> Int {
+        guard let picker else { return -1 }
+        let selection = picker._selection.wrappedValue
+        return options.firstIndex { ($0.tag.base as? SelectionValue) == selection } ?? -1
+    }
+
+    /// Writes an option's tag through the selection binding.
+    func select(_ option: _PickerOption) {
+        guard let picker, let value = option.tag.base as? SelectionValue else { return }
+        picker._selection.wrappedValue = value
+    }
+
+    /// The picker's style, by kind.
+    enum Kind { case menu, segmented, inline }
+
+    var kind: Kind {
+        switch environment._pickerStyle {
+        case is SegmentedPickerStyle, is PalettePickerStyle: return .segmented
+        case is InlinePickerStyle, is RadioGroupPickerStyle: return .inline
+        default: return .menu
+        }
+    }
+
+    private func compose() {
+        guard let picker else { return }
+        options = currentOptions()
+        isMenuItem = environment._isMenuContent
+        if isMenuItem {
+            display = reconcile(display, with: picker._label, environment: environment)
+            return
+        }
+        let showsLabel = !environment._labelsHidden
+        let options = options
+        let index: @MainActor () -> Double = { [weak self] in Double(self?.selectedIndex(among: options) ?? -1) }
+        let choose: @MainActor (Double) -> Void = { [weak self] value in
+            let index = Int(value)
+            guard let self, options.indices.contains(index) else { return }
+            self.select(options[index])
+        }
+        let built: any View
+        switch kind {
+        case .menu, .segmented:
+            built = HStack(spacing: _controlLabelSpacing) {
+                if showsLabel { picker._label }
+                _ControlLeaf(kind: kind == .menu ? .picker : .segmented, value: index, items: options.map(\.title),
+                             valueChanged: choose)
+            }
+        case .inline:
+            let selection = picker._selection
+            built = HStack(alignment: .top, spacing: _controlLabelSpacing) {
+                if showsLabel { picker._label }
+                VStack(alignment: .leading, spacing: _controlLabelSpacing) {
+                    ForEach(options, id: \.tag) { option in
+                        _PickerRow(option: option, isSelected: {
+                            (option.tag.base as? SelectionValue) == selection.wrappedValue
+                        }, select: {
+                            if let value = option.tag.base as? SelectionValue { selection.wrappedValue = value }
+                        })
+                    }
+                }
+            }
+        }
+        display = reconcile(display, with: built, environment: environment)
+    }
+
+    override var debugName: String { "Picker" }
+}
+
+/// One option of an inline picker: a check box, checked when the option is
+/// selected, and the option's title, either of which selects it.
+internal struct _PickerRow: View, _PrimitiveView {
+    typealias Body = Never
+    var option: _PickerOption
+    var isSelected: @MainActor () -> Bool
+    var select: @MainActor () -> Void
+
+    @MainActor func _makeNode() -> _ViewNode {
+        _ContentNode { view in
+            guard let row = view as? _PickerRow else { return nil }
+            let select = row.select, isSelected = row.isSelected
+            return HStack(spacing: _controlLabelSpacing) {
+                // Unchecking the selected option leaves it selected: the
+                // control is brought back to the selection after the pass.
+                _ControlLeaf(kind: .checkBox, value: { isSelected() ? 1 : 0 }, valueChanged: { _ in select() })
+                _Pressable(action: select, content: Text(verbatim: row.option.title))
+            }
+            .disabled(!row.option.isEnabled)
+        }
+    }
+}
+
+extension Picker {
+    @MainActor func _makeNode() -> _ViewNode { _PickerNode<Label, SelectionValue, Content>() }
+}

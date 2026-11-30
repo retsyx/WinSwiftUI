@@ -94,21 +94,70 @@ public struct NSHostingSizingOptions: OptionSet, Sendable {
 /// An AppKit view that hosts a SwiftUI view hierarchy.
 @MainActor @preconcurrency
 open class NSHostingView<Content: View>: NSView {
-    /// The root of the hosted SwiftUI view hierarchy. The runtime reads it
-    /// when it builds or updates the node tree that the view hosts.
-    public var rootView: Content
+    /// The root of the hosted SwiftUI view hierarchy.
+    public var rootView: Content {
+        didSet { _core.setRootView(rootView) }
+    }
 
     /// What the view constrains its size by.
-    public var sizingOptions: NSHostingSizingOptions = .standardBounds
+    public var sizingOptions: NSHostingSizingOptions = .standardBounds {
+        didSet { invalidateIntrinsicContentSize() }
+    }
 
     /// The safe area regions the hosted content respects.
     public var safeAreaRegions: SafeAreaRegions = .all
+
+    /// The host of the content, and the element it is shown in.
+    internal lazy var _core = _HostingCore(view: self)
 
     /// Makes a hosting view for a SwiftUI view.
     public required init(rootView: Content) {
         self.rootView = rootView
         super.init(frame: .zero)
+        _core.setRootView(rootView)
     }
+
+    /// SwiftUI's coordinates start at the top left, so a representable's
+    /// view has the frame its node has.
+    open override var isFlipped: Bool { true }
+
+    /// SwiftUI's pass runs here: AppKit lays its views out in the window's
+    /// display pass, and the content asks for a pass by asking for layout.
+    /// The hosting view arranges no subviews by constraints, so nothing of
+    /// `NSView.layout()` is needed.
+    open override func layout() {
+        needsLayout = false
+        _core.layout()
+    }
+
+    open override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            _core.attach()
+            needsLayout = true
+        }
+    }
+
+    open override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsLayout = true
+    }
+
+    open override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
+    /// The content's ideal size, when the sizing options ask for it.
+    open override var intrinsicContentSize: NSSize {
+        guard sizingOptions.contains(.intrinsicContentSize) else {
+            return NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+        }
+        return _contentSize(.unspecified)
+    }
+
+    /// The size the content takes when nothing constrains it.
+    open override var fittingSize: NSSize { _contentSize(.unspecified) }
 
     /// Hosting views are not archived.
     @available(*, unavailable)

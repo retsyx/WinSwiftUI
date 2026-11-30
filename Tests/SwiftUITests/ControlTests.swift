@@ -1,0 +1,436 @@
+import Foundation
+import WSUPlatform
+import XCTest
+
+@testable import WSUSwiftUI
+
+// Toggles, text fields, sliders, progress views, pickers and focus, against
+// the headless platform, driven as the user drives them. See
+// ControlTestSupport.swift for the arithmetic.
+
+private struct ToggleHost<Style: ToggleStyle>: View {
+    @State private var isOn = false
+    let capture: ControlCapture<Bool>
+    let style: Style
+    var body: some View {
+        capture.binding = $isOn
+        return Toggle("Grid", isOn: $isOn).toggleStyle(style)
+    }
+}
+
+private struct FieldHost: View {
+    @State private var text = "start"
+    let capture: ControlCapture<String>
+    let submits: DataFlowLog
+    var body: some View {
+        capture.binding = $text
+        return TextField("Name", text: $text).onSubmit { submits.add("submit \(text)") }
+    }
+}
+
+private enum Field: Hashable {
+    case name, email
+}
+
+private struct FocusForm: View {
+    @FocusState private var focus: Field?
+    @State private var name = ""
+    @State private var email = ""
+    @State private var showsEmail = true
+    let capture: ControlCapture<Field?>
+    let shows: ControlCapture<Bool>
+    var body: some View {
+        let state = $focus
+        capture.binding = Binding(get: { state.wrappedValue }, set: { state.wrappedValue = $0 })
+        shows.binding = $showsEmail
+        return VStack {
+            TextField("Name", text: $name).focused($focus, equals: .name)
+            if showsEmail { TextField("Email", text: $email).focused($focus, equals: .email) }
+        }
+    }
+}
+
+private struct PickerHost<Style: PickerStyle>: View {
+    @State private var mode = 1
+    let capture: ControlCapture<Int>
+    let style: Style
+    var body: some View {
+        capture.binding = $mode
+        return Picker("Mode", selection: $mode) {
+            Text("One").tag(1)
+            Text("Two").tag(2)
+            Text("Three").tag(3)
+        }
+        .pickerStyle(style)
+    }
+}
+
+private struct DynamicOptions: View {
+    @State private var names = ["a", "b"]
+    @State private var pick = "a"
+    let capture: ControlCapture<[String]>
+    var body: some View {
+        capture.binding = $names
+        return Picker("P", selection: $pick) {
+            ForEach(names, id: \.self) { Text($0).tag($0) }
+        }
+    }
+}
+
+private struct OwnOptions: View {
+    @State private var extra = false
+    let capture: ControlCapture<Bool>
+    var body: some View {
+        capture.binding = $extra
+        return Group {
+            Text("x").tag(1)
+            if extra { Text("y").tag(2) }
+        }
+    }
+}
+
+@MainActor
+final class ControlTests: XCTestCase {
+    // MARK: Toggle
+
+    func testACheckBoxAndItsBindingStayInStepWithoutEcho() throws {
+        let capture = ControlCapture<Bool>()
+        let stage = controlStage(ToggleHost(capture: capture, style: .automatic))
+        // The check box, 20 by 32, then 6 points, then its label, 40 by 20.
+        let box = try stage.control(.checkBox)
+        XCTAssertEqual(box.frame, controlRect(167, 134, 20, 32))
+        XCTAssertEqual(box.title, "")
+        XCTAssertEqual(stage.frameInWindow(try stage.text("Grid")), controlRect(193, 140, 40, 20))
+        XCTAssertEqual(box.value, 0)
+
+        XCTAssertTrue(box.userPresses())
+        XCTAssertEqual(capture.binding?.wrappedValue, true, "the user's change is written through the binding")
+        // A value no node would push: the change is not echoed back.
+        box.value = 0.5
+        stage.update()
+        XCTAssertEqual(box.value, 0.5)
+
+        capture.binding?.wrappedValue = false
+        stage.update()
+        XCTAssertEqual(box.value, 0, "the control follows the binding")
+    }
+
+    func testClickingTheLabelToggles() throws {
+        let capture = ControlCapture<Bool>()
+        let stage = controlStage(ToggleHost(capture: capture, style: .checkbox))
+        stage.window.userClick(at: stage.centre(of: try stage.text("Grid")))
+        XCTAssertEqual(capture.binding?.wrappedValue, true)
+        stage.update()
+        XCTAssertEqual(try stage.control(.checkBox).value, 1)
+    }
+
+    func testASwitchHasItsLabelFirst() throws {
+        let capture = ControlCapture<Bool>()
+        let stage = controlStage(ToggleHost(capture: capture, style: .switch))
+        // The label, 40, then 6, then the switch, 40 by 32: 86 wide.
+        XCTAssertEqual(stage.frameInWindow(try stage.text("Grid")), controlRect(157, 140, 40, 20))
+        let toggle = try stage.control(.toggle)
+        XCTAssertEqual(toggle.frame, controlRect(203, 134, 40, 32))
+        XCTAssertTrue(toggle.userPresses())
+        XCTAssertEqual(capture.binding?.wrappedValue, true)
+    }
+
+    func testAButtonStyleToggleIsProminentWhileOn() throws {
+        let capture = ControlCapture<Bool>()
+        let stage = controlStage(ToggleHost(capture: capture, style: .button))
+        let button = try stage.control(.button)
+        XCTAssertEqual(button.prominence, .standard)
+        XCTAssertTrue(button.userPresses())
+        stage.update()
+        XCTAssertEqual(capture.binding?.wrappedValue, true)
+        XCTAssertEqual(button.prominence, .prominent)
+    }
+
+    func testAToggleWhoseBindingRefusesComesBack() throws {
+        let stage = controlStage(Toggle("Fixed", isOn: Binding(get: { false }, set: { _ in })))
+        let box = try stage.control(.checkBox)
+        XCTAssertTrue(box.userPresses())
+        XCTAssertEqual(box.value, 1)
+        stage.update()
+        XCTAssertEqual(box.value, 0)
+    }
+
+    func testHiddenLabelsAreNotShown() {
+        let stage = controlStage(Toggle("Grid", isOn: .constant(true)).labelsHidden())
+        XCTAssertEqual(stage.texts, [])
+        XCTAssertEqual(stage.controls(.checkBox).first?.value, 1)
+    }
+
+    // MARK: TextField
+
+    func testAFieldAndItsBindingStayInStepWithoutEcho() throws {
+        let capture = ControlCapture<String>(), submits = DataFlowLog()
+        let stage = controlStage(FieldHost(capture: capture, submits: submits))
+        let field = try XCTUnwrap(stage.fields.first)
+        XCTAssertEqual(field.frame, controlRect(0, 134, 400, 32))
+        XCTAssertEqual(field.placeholder, "Name", "the title is the placeholder")
+        XCTAssertEqual(field.text, "start")
+        XCTAssertEqual(field.title, "")
+
+        capture.binding?.wrappedValue = "set by the app"
+        stage.update()
+        XCTAssertEqual(field.text, "set by the app")
+
+        field.text = ""
+        field.userTypes("ab")
+        XCTAssertEqual(capture.binding?.wrappedValue, "ab")
+        field.text = "untouched"
+        stage.update()
+        XCTAssertEqual(field.text, "untouched", "the user's text is not pushed back")
+
+        field.text = "ab"
+        field.selection = NSRange(location: 2, length: 0)
+        field.userTypes("\n")
+        XCTAssertEqual(submits.take(), ["submit ab"], "onSubmit runs on Enter")
+    }
+
+    func testAFieldTakesItsLookFromTheEnvironment() throws {
+        let stage = controlStage(VStack {
+            TextField("Title", text: .constant(""), prompt: Text("Prompt"))
+                .textFieldStyle(.plain)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(Color(red: 1, green: 0, blue: 0))
+                .multilineTextAlignment(.center)
+            TextField("Off", text: .constant("")).disabled(true)
+        })
+        let fields = stage.fields
+        XCTAssertEqual(fields[0].placeholder, "Prompt", "the prompt is the placeholder")
+        XCTAssertTrue(fields[0].isPlain)
+        XCTAssertEqual(fields[0].font, FontDescription(size: 12, weight: 700))
+        XCTAssertEqual(fields[0].textColor, PlatformColor(red: 1, green: 0, blue: 0))
+        XCTAssertEqual(fields[0].alignment, .center)
+        XCTAssertFalse(fields[1].isPlain)
+        XCTAssertFalse(fields[1].isEnabled)
+        XCTAssertEqual(fields[1].font, FontDescription(size: 10))
+    }
+
+    func testAFormattedFieldShowsTheValueAgainWhenEditingEnds() throws {
+        struct Number: View {
+            @State private var value = 5
+            let capture: ControlCapture<Int>
+            var body: some View {
+                capture.binding = $value
+                return TextField("N", value: $value, format: .number)
+            }
+        }
+        let capture = ControlCapture<Int>()
+        let stage = controlStage(Number(capture: capture))
+        let field = try XCTUnwrap(stage.fields.first)
+        XCTAssertEqual(field.text, "5")
+        field.selection = NSRange(location: 1, length: 0)
+        field.userTypes("\u{8}12")
+        XCTAssertEqual(capture.binding?.wrappedValue, 12)
+        stage.update()
+        XCTAssertEqual(field.text, "12")
+        field.userTypes("\n")
+        stage.update()
+        XCTAssertEqual(field.text, "12")
+    }
+
+    // MARK: Focus
+
+    func testFocusStateMovesTheFieldsFocusAndFollowsIt() throws {
+        let capture = ControlCapture<Field?>(), shows = ControlCapture<Bool>()
+        let stage = controlStage(FocusForm(capture: capture, shows: shows))
+        let fields = stage.fields
+        XCTAssertEqual(fields.count, 2)
+        XCTAssertNil(stage.window.focusedHeadlessElement)
+
+        // The app moves focus.
+        capture.binding?.wrappedValue = .name
+        stage.update()
+        XCTAssertTrue(stage.window.focusedHeadlessElement === fields[0])
+        capture.binding?.wrappedValue = .email
+        stage.update()
+        XCTAssertTrue(stage.window.focusedHeadlessElement === fields[1])
+
+        // The user moves focus.
+        fields[0].userTypes("a")
+        XCTAssertEqual(capture.binding?.wrappedValue, .name)
+        stage.update()
+        fields[0].userTypes("\t")
+        XCTAssertTrue(stage.window.focusedHeadlessElement === fields[1])
+        XCTAssertEqual(capture.binding?.wrappedValue, .email)
+        stage.update()
+        XCTAssertTrue(stage.window.focusedHeadlessElement === fields[1], "the state agreeing moves nothing")
+
+        // The app clears focus: the host's focus goes; the platform has no
+        // way to take it from the element.
+        capture.binding?.wrappedValue = nil
+        stage.update()
+        XCTAssertNil(stage.host.focusedNode)
+    }
+
+    func testAFieldThatAppearsWithFocusTakesItOnceItIsInTheWindow() throws {
+        let capture = ControlCapture<Field?>(), shows = ControlCapture<Bool>()
+        let stage = controlStage(FocusForm(capture: capture, shows: shows))
+        shows.binding?.wrappedValue = false
+        stage.update()
+        XCTAssertEqual(stage.fields.count, 1)
+
+        shows.binding?.wrappedValue = true
+        capture.binding?.wrappedValue = .email
+        stage.update()
+        stage.platform.runPostedWork()
+        XCTAssertTrue(stage.window.focusedHeadlessElement === stage.fields[1])
+        XCTAssertEqual(capture.binding?.wrappedValue, .email)
+    }
+
+    // MARK: Slider and ProgressView
+
+    func testASliderAndItsBinding() throws {
+        struct Volume: View {
+            @State private var value = 5.0
+            let capture: ControlCapture<Double>
+            let log: DataFlowLog
+            var body: some View {
+                capture.binding = $value
+                return Slider(value: $value, in: 0...10, step: 1, onEditingChanged: { log.add("editing \($0)") })
+            }
+        }
+        let capture = ControlCapture<Double>(), log = DataFlowLog()
+        let stage = controlStage(Volume(capture: capture, log: log))
+        let slider = try stage.control(.slider)
+        XCTAssertEqual(slider.frame, controlRect(0, 134, 400, 32))
+        XCTAssertEqual(slider.minimum, 0)
+        XCTAssertEqual(slider.maximum, 1)
+        XCTAssertEqual(slider.step, 0.1, accuracy: 1e-12)
+        XCTAssertEqual(slider.value, 0.5, accuracy: 1e-12)
+
+        XCTAssertTrue(slider.userSetsValue(0.3))
+        XCTAssertEqual(capture.binding?.wrappedValue ?? 0, 3, accuracy: 1e-9)
+        XCTAssertEqual(log.take(), ["editing true", "editing false"])
+        slider.value = 0.77
+        stage.update()
+        XCTAssertEqual(slider.value, 0.77, "the user's value is not pushed back")
+        capture.binding?.wrappedValue = 8
+        stage.update()
+        XCTAssertEqual(slider.value, 0.8, accuracy: 1e-12)
+    }
+
+    func testASliderHasItsLabelBeforeIt() throws {
+        let stage = controlStage(Slider(value: .constant(0.5)) { Text("Vol") })
+        XCTAssertEqual(stage.frameInWindow(try stage.text("Vol")), controlRect(0, 140, 30, 20))
+        XCTAssertEqual(try stage.control(.slider).frame, controlRect(36, 134, 364, 32))
+    }
+
+    func testAProgressViewWithoutAValueSpinsAndWithOneIsABar() throws {
+        let stage = controlStage(VStack(spacing: 0) {
+            ProgressView().controlSize(.mini)
+            ProgressView(value: 0.25)
+        })
+        let views = stage.controls(.progress)
+        XCTAssertEqual(views.count, 2)
+        XCTAssertTrue(views[0].isIndeterminate)
+        XCTAssertTrue(views[0].isCircular)
+        XCTAssertEqual(views[0].controlSize, .mini)
+        XCTAssertEqual(views[0].frame.size, CGSize(width: 20, height: 20))
+        XCTAssertFalse(views[1].isIndeterminate)
+        XCTAssertFalse(views[1].isCircular)
+        XCTAssertEqual(views[1].value, 0.25)
+        XCTAssertEqual(views[1].frame.size, CGSize(width: 400, height: 4))
+    }
+
+    func testAProgressViewsLabelIsBelowTheSpinner() throws {
+        let stage = controlStage(ProgressView("Loading"))
+        // The spinner, 32 by 32, then 6, then the label, 70 by 20: 70 by 58.
+        XCTAssertEqual(try stage.control(.progress).frame, controlRect(184, 121, 32, 32))
+        XCTAssertEqual(stage.frameInWindow(try stage.text("Loading")), controlRect(165, 159, 70, 20))
+    }
+
+    // MARK: Picker
+
+    func testAMenuPickerIsADropDown() throws {
+        let capture = ControlCapture<Int>()
+        let stage = controlStage(PickerHost(capture: capture, style: .menu))
+        let picker = try stage.control(.picker)
+        XCTAssertEqual(picker.items, ["One", "Two", "Three"])
+        XCTAssertEqual(picker.value, 0)
+        // The label, 40, then 6, then the drop-down: 24 + 5 × 14 + 20 = 114.
+        XCTAssertEqual(stage.frameInWindow(try stage.text("Mode")), controlRect(120, 140, 40, 20))
+        XCTAssertEqual(picker.frame, controlRect(166, 134, 114, 32))
+        XCTAssertEqual(stage.texts, ["Mode"], "the options are not drawn")
+
+        XCTAssertTrue(picker.userSelects(index: 2))
+        XCTAssertEqual(capture.binding?.wrappedValue, 3)
+        picker.value = 7
+        stage.update()
+        XCTAssertEqual(picker.value, 7, "no echo")
+        capture.binding?.wrappedValue = 2
+        stage.update()
+        XCTAssertEqual(picker.value, 1)
+    }
+
+    func testTheDefaultPickerIsADropDownAndASegmentedOneIsSegmented() throws {
+        let capture = ControlCapture<Int>()
+        let automatic = controlStage(PickerHost(capture: capture, style: .automatic))
+        XCTAssertEqual(automatic.controls(.picker).count, 1)
+        let segmented = controlStage(PickerHost(capture: capture, style: .segmented).labelsHidden())
+        let control = try segmented.control(.segmented)
+        XCTAssertEqual(control.items, ["One", "Two", "Three"])
+        XCTAssertEqual(segmented.texts, [])
+        XCTAssertTrue(control.userSelects(index: 1))
+        XCTAssertEqual(capture.binding?.wrappedValue, 2)
+    }
+
+    func testAnInlinePickerIsAColumnOfCheckBoxes() throws {
+        let capture = ControlCapture<Int>()
+        let stage = controlStage(PickerHost(capture: capture, style: .inline))
+        var boxes = stage.controls(.checkBox)
+        XCTAssertEqual(boxes.map(\.value), [1, 0, 0])
+        XCTAssertEqual(stage.texts, ["Mode", "One", "Two", "Three"])
+
+        XCTAssertTrue(boxes[1].userPresses())
+        XCTAssertEqual(capture.binding?.wrappedValue, 2)
+        stage.update()
+        boxes = stage.controls(.checkBox)
+        XCTAssertEqual(boxes.map(\.value), [0, 1, 0])
+
+        // Unchecking the selected option leaves it selected.
+        XCTAssertTrue(boxes[1].userPresses())
+        stage.update()
+        XCTAssertEqual(boxes.map(\.value), [0, 1, 0])
+
+        // Clicking an option's title selects it.
+        stage.window.userClick(at: stage.centre(of: try stage.text("Three")))
+        XCTAssertEqual(capture.binding?.wrappedValue, 3)
+    }
+
+    func testPickerOptionsChangeWithTheStateAroundThem() throws {
+        let capture = ControlCapture<[String]>()
+        let stage = controlStage(DynamicOptions(capture: capture))
+        let picker = try stage.control(.picker)
+        XCTAssertEqual(picker.items, ["a", "b"])
+        capture.binding?.wrappedValue = ["c", "a", "b"]
+        stage.update()
+        XCTAssertEqual(picker.items, ["c", "a", "b"])
+        XCTAssertEqual(picker.value, 1, "the selection's index among the new options")
+    }
+
+    func testPickerOptionsChangeWithStateInsideTheContent() throws {
+        let capture = ControlCapture<Bool>()
+        let stage = controlStage(Picker("P", selection: .constant(2)) { OwnOptions(capture: capture) })
+        let picker = try stage.control(.picker)
+        XCTAssertEqual(picker.items, ["x"])
+        XCTAssertEqual(picker.value, -1, "no option holds the selection")
+        capture.binding?.wrappedValue = true
+        stage.update()
+        XCTAssertEqual(picker.items, ["x", "y"])
+        XCTAssertEqual(picker.value, 1)
+    }
+
+    func testADisabledOptionOfAnInlinePickerCannotBeChosen() throws {
+        let stage = controlStage(Picker("P", selection: .constant(1)) {
+            Text("On").tag(1)
+            Text("Off").tag(2).disabled(true)
+        }.pickerStyle(.radioGroup))
+        let boxes = stage.controls(.checkBox)
+        XCTAssertEqual(boxes.map(\.isEnabled), [true, false])
+        XCTAssertFalse(boxes[1].userPresses())
+    }
+}

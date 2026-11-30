@@ -992,4 +992,87 @@ Task scenario_swap_chain()
     chain->Release();
 }
 
+// MARK: Inside a scroll element
+
+Task scenario_surfaces_in_scroll()
+{
+    // A canvas and a swap chain in a scroll element's content: both move with
+    // the offset, and the canvas is cut at the viewport.
+    WSUWindow window = wsu_window_create(WSUWindowStyleTitled, nullptr);
+    wsu_window_set_title(window, "WSU bridge tests: surfaces in a scroll element");
+    wsu_window_set_content_size(window, {200, 200});
+    WSUElement root = wsu_window_root(window);
+    wsu_element_set_background(root, white);
+    wsu_window_show(window, false);
+    co_await Delay{300};
+
+    WSUElement scroll = wsu_element_create(WSUElementScroll);
+    wsu_element_set_frame(scroll, {20, 20, 100, 100});
+    wsu_element_insert_child(root, scroll, -1);
+    WSUElement content = container({0, 0, 100, 500}, white);
+    wsu_element_insert_child(scroll, content, -1);
+    WSUElement canvas = make_canvas({0, 150, 100, 200});
+    wsu_element_insert_child(content, canvas, -1);
+    wsu_canvas_begin(canvas, {100, 200});
+    fill_rect(canvas, {0, 0, 100, 100}, green);
+    fill_rect(canvas, {0, 100, 100, 100}, blue);
+    wsu_canvas_end(canvas);
+    WSUElement surface = wsu_element_create(WSUElementSwapChain);
+    wsu_element_set_frame(surface, {0, 400, 100, 100});
+    wsu_element_insert_child(content, surface, -1);
+
+    Pixels p = co_await Render{root, 200};
+    check(close_to(p.at(70, 70), 255, 255, 255) && close_to(p.at(70, 125), 255, 255, 255),
+          "at offset 0 the canvas lies below the viewport and does not show: %s %s", describe(p.at(70, 70)).c_str(),
+          describe(p.at(70, 125)).c_str());
+    wsu_scroll_set_offset(scroll, {0, 200}, false);
+    p = co_await Render{root, 200};
+    check(close_to(p.at(70, 25), 0, 255, 0) && close_to(p.at(70, 115), 0, 0, 255),
+          "at offset 200 it moves up with the content: %s %s", describe(p.at(70, 25)).c_str(), describe(p.at(70, 115)).c_str());
+    check(close_to(p.at(70, 130), 255, 255, 255) && close_to(p.at(70, 160), 255, 255, 255),
+          "and is cut at the viewport's bottom: %s %s", describe(p.at(70, 130)).c_str(), describe(p.at(70, 160)).c_str());
+    WSUPoint at = wsu_element_convert_to_window(canvas, {0, 0});
+    check(at.x == 20 && at.y == -30, "its corner converts with the offset (%.0f, %.0f)", at.x, at.y);
+
+    Owner owner;
+    IDXGISwapChain1 *chain = owner.make() ? owner.swap_chain(50, 50) : nullptr;
+    if (chain && swap_chain_fit())
+    {
+        check(wsu_swap_chain_set(surface, chain) == 0, "a swap chain is shown in the scroll element's content");
+        present(owner.device.p, owner.context.p, chain, 1, 0, 1);
+        wsu_scroll_set_offset(scroll, {0, 400}, false);
+        at = wsu_element_convert_to_window(surface, {0, 0});
+        WSUSize content_size{}, stretch{};
+        swap_chain_fit()(surface, &content_size, &stretch);
+        check(at.x == 20 && at.y == 20 && about(stretch, 2, 2),
+              "it moves with the offset (%.0f, %.0f) and stays stretched to its frame (%.2f x %.2f)", at.x, at.y,
+              stretch.width, stretch.height);
+        // Its panel is inside the scroll element's own XAML, which clips the
+        // viewport; swap-chain content does not appear in a render, so a
+        // person checks the clipping with WSU_TEST_HOLD.
+        char hold[16] = {};
+        if (GetEnvironmentVariableA("WSU_TEST_HOLD", hold, sizeof hold))
+        {
+            wsu_scroll_set_offset(scroll, {0, 350}, false);
+            log("  holding for %d s: the magenta swap chain fills the lower half of the 100-point viewport, cut at its bottom edge\n",
+                std::atoi(hold));
+            co_await Delay{std::atoi(hold) * 1000};
+        }
+        wsu_swap_chain_set(surface, nullptr);
+    }
+    else
+    {
+        check(false, "the test could not make a swap chain");
+    }
+
+    wsu_release(surface);
+    wsu_release(canvas);
+    wsu_release(content);
+    wsu_release(scroll);
+    wsu_window_close(window);
+    wsu_release(window);
+    co_await NextTurn{};
+    if (chain) chain->Release();
+}
+
 } // namespace bridge_tests

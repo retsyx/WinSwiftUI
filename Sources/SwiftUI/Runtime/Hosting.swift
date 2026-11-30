@@ -1,0 +1,229 @@
+import Foundation
+import WSUAppKit
+import WSUPlatform
+
+// SwiftUI inside AppKit, and AppKit inside SwiftUI.
+//
+// A hosting view owns a `_ViewHost` and shows its content through an element
+// of its own, which AppKit keeps inside the view's element
+// (`NSView._hostedElement`). A representable's AppKit view is a subview of
+// the hosting view, as on macOS, so that `superview`, `hitTest`, coordinate
+// conversion and the responder chain are AppKit's own. Its element, though,
+// is placed by the commit step among SwiftUI's elements, at the node's place
+// in the drawing order, so that SwiftUI content can be drawn above and below
+// it and an effect around it applies to it.
+
+// MARK: - The host's side
+
+extension _ViewHost {
+    /// The size the content takes for a proposal, without placing anything.
+    /// Pending changes are brought up to date first.
+    func sizeThatFits(_ proposal: ProposedViewSize) -> CGSize {
+        update()
+        var items: [any _LayoutItem] = []
+        root.appendItems(to: &items)
+        var size = CGSize.zero
+        for item in items {
+            let itemSize = item.sizeThatFits(proposal)
+            size.width = max(size.width, itemSize.width)
+            size.height = max(size.height, itemSize.height)
+        }
+        return size
+    }
+}
+
+/// A node that shows an AppKit view: a representable's.
+@MainActor
+internal protocol _HostedViewNode: _ViewNode {
+    /// The AppKit view, once made.
+    var hostedView: NSView? { get }
+}
+
+extension _HostedViewNode {
+    /// Makes the view a subview of the host's view, with its element left
+    /// for the commit step to place. Safe to call again.
+    func attachHostedView() {
+        guard let view = hostedView, let owner = host?.ownerView else { return }
+        if view.superview !== owner {
+            owner.addSubview(view)
+        }
+        // Removing a view from its superview hands its element back to
+        // AppKit, so this is said again after every move.
+        if !view._elementIsPlacedByHost { view._elementIsPlacedByHost = true }
+        view._platformElementDidChange = { [weak self] in
+            // The element appears when the view enters a window and goes when
+            // it leaves; either way the tree has to be committed again.
+            MainActor.assumeIsolated { self?.host?.setNeedsLayout() }
+        }
+    }
+
+    func detachHostedView() {
+        guard let view = hostedView else { return }
+        view._platformElementDidChange = nil
+        view.removeFromSuperview()
+    }
+}
+
+/// What a hosting view keeps: the host, and the element its content is shown in.
+///
+/// Nothing is built when a hosting view is made or given a root view. The
+/// node tree is built the first time the view is laid out or asked for a
+/// size, which is also the first time a platform is needed; a hosting view
+/// that is made and never shown costs nothing and evaluates no `body`.
+@MainActor
+internal final class _HostingCore {
+    private weak var view: NSView?
+    private var rootElement: (any PlatformElement)?
+    private var pendingRootView: (any View)?
+    /// Environment values the owner of the hosting view supplies: a scene
+    /// gives its windows their actions here.
+    var baseEnvironment = EnvironmentValues() {
+        didSet { environmentIsStale = true }
+    }
+
+    init(view: NSView) {
+        self.view = view
+    }
+
+    /// The host, made on first use.
+    private(set) lazy var host: _ViewHost = {
+        let host = _ViewHost(services: Platform.current)
+        host.ownerView = view
+        host.scheduleUpdate = { [weak view] in
+            // AppKit lays views out in the window's display pass, before the
+            // loop waits; SwiftUI's pass runs from the hosting view's `layout()`.
+            view?.needsLayout = true
+        }
+        return host
+    }()
+
+    func setRootView(_ rootView: any View) {
+        pendingRootView = rootView
+        view?.needsLayout = true
+    }
+
+    /// Gives the host the root view it is waiting to show, and the
+    /// environment of the moment.
+    func prepare() {
+        applyEnvironment()
+        if let rootView = pendingRootView {
+            pendingRootView = nil
+            host.setRoot(rootView)
+        }
+    }
+
+    /// Shows the content in the view: called when the view has an element to
+    /// show it in. The root element is made once and kept.
+    func attach() {
+        guard let view else { return }
+        if rootElement == nil { rootElement = Platform.current.makeContainer() }
+        if view._hostedElement !== rootElement { view._hostedElement = rootElement }
+        host.rootElement = rootElement
+    }
+
+    /// Brings the content in line with the view's size and appearance, and
+    /// runs a pass.
+    func layout() {
+        guard let view else { return }
+        attach()
+        prepare()
+        host.size = view.bounds.size
+        host.update()
+    }
+
+    private func applyEnvironment() {
+        var environment = baseEnvironment
+        if let view {
+            let isDark = view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            environment.colorScheme = isDark ? .dark : .light
+            if let scale = view.window?.backingScaleFactor { environment.displayScale = scale }
+        }
+        // Setting the environment rebuilds the tree, so only a change is passed on.
+        if environment.colorScheme != host.environment.colorScheme
+            || environment.displayScale != host.environment.displayScale || environmentIsStale {
+            environmentIsStale = false
+            host.environment = environment
+        }
+    }
+
+    /// Set when `baseEnvironment` changes, which cannot be compared.
+    private var environmentIsStale = true
+}
+
+// MARK: - Representables
+
+/// A representable seen without its type.
+@MainActor
+internal func _makeRepresentableNode<R: NSViewRepresentable>(_ representable: R) -> _ViewNode {
+    _RepresentableNode<R>()
+}
+
+/// The node of an `NSViewRepresentable`.
+@MainActor
+internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _HostedViewNode {
+    private var representable: R?
+    private var coordinator: R.Coordinator?
+    private var nsView: R.NSViewType?
+
+    var hostedView: NSView? { nsView }
+
+    private var context: R.Context? {
+        guard let coordinator else { return nil }
+        return R.Context(coordinator: coordinator, transaction: Transaction(), environment: environment)
+    }
+
+    override func update(_ view: any View) {
+        guard let representable = view as? R else { return }
+        self.representable = representable
+        if coordinator == nil { coordinator = representable.makeCoordinator() }
+        guard let context else { return }
+        if nsView == nil {
+            nsView = representable.makeNSView(context: context)
+            attachHostedView()
+        }
+        if let nsView { representable.updateNSView(nsView, context: context) }
+    }
+
+    override func didMount() {
+        attachHostedView()
+    }
+
+    override func willUnmount() {
+        detachHostedView()
+        if let nsView, let coordinator { R.dismantleNSView(nsView, coordinator: coordinator) }
+        nsView = nil
+        coordinator = nil
+    }
+
+    /// The representable's own answer if it gives one. Otherwise the AppKit
+    /// view's: its intrinsic size along an axis where it has one, and what it
+    /// is offered where it has none, as SwiftUI sizes a view that has no
+    /// intrinsic size.
+    override func measure(_ proposal: ProposedViewSize) -> CGSize {
+        guard let representable, let nsView, let context else { return .zero }
+        if let size = representable.sizeThatFits(proposal, nsView: nsView, context: context) { return size }
+        let intrinsic = nsView.intrinsicContentSize
+        let offered = proposal.replacingUnspecifiedDimensions()
+        return CGSize(width: intrinsic.width == NSView.noIntrinsicMetric ? offered.width : intrinsic.width,
+                      height: intrinsic.height == NSView.noIntrinsicMetric ? offered.height : intrinsic.height)
+    }
+
+    override func place(at origin: CGPoint, size: CGSize) {
+        super.place(at: origin, size: size)
+        // The hosting view is flipped, so the host's coordinates are its own.
+        let frame = NSRect(origin: origin, size: size)
+        if let nsView, nsView.frame != frame { nsView.frame = frame }
+    }
+
+    override var debugName: String { "\(R.self)" }
+}
+
+// MARK: - The hosting view
+
+extension NSHostingView {
+    /// The size the content takes for a proposal.
+    internal func _contentSize(_ proposal: ProposedViewSize) -> CGSize {
+        _core.prepare()
+        return _core.host.sizeThatFits(proposal)
+    }
+}

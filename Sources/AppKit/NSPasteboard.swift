@@ -1,9 +1,10 @@
 import ShimSupport
+import WSUUniformTypeIdentifiers
 
 /// A place where data is put for copy and paste and for drag and drop.
 ///
-/// Reading and writing go to the system clipboard or the drag in progress,
-/// which the platform layer provides.
+/// Reading and writing go to the system clipboard, to the drag in progress,
+/// or to memory, depending on which pasteboard this is.
 open class NSPasteboard: NSObject {
     /// The kind of data an item on the pasteboard holds, named by a uniform
     /// type identifier.
@@ -57,77 +58,239 @@ open class NSPasteboard: NSObject {
 
     public let name: Name
 
-    init(_name name: Name) {
+    /// Where the pasteboard's contents are: the platform's clipboard for the
+    /// general pasteboard, the drag in progress for a drag's, memory for the
+    /// rest. See Runtime/PasteboardStores.swift.
+    let _store: any _NSPasteboardStore
+
+    init(_name name: Name, store: any _NSPasteboardStore) {
         self.name = name
+        _store = store
         super.init()
     }
 
-    private static let _general = NSPasteboard(_name: .general)
+    private static let _general = NSPasteboard(_name: .general, store: _NSClipboardStore())
 
     /// The pasteboard that copy and paste use: the system clipboard.
     open class var general: NSPasteboard { _general }
 
-    /// The pasteboard with a given name, created if it does not exist.
-    public convenience init(name: Name) { unimplemented() }
+    /// The pasteboard with a given name, created if it does not exist. The
+    /// general pasteboard is the system clipboard; every other name is a
+    /// pasteboard of this process, kept in memory.
+    public convenience init(name: Name) {
+        self.init(_name: name, store: name == .general ? NSPasteboard._general._store : _NSMemoryPasteboardStore.named(name))
+    }
 
-    /// A new pasteboard with a name nobody else uses.
-    open class func withUniqueName() -> NSPasteboard { unimplemented() }
+    /// A new pasteboard with a name nobody else uses, kept in memory.
+    open class func withUniqueName() -> NSPasteboard {
+        NSPasteboard(name: Name("WSUPasteboard-" + UUID().uuidString))
+    }
 
     /// A number that goes up whenever the pasteboard's contents change owner.
-    open var changeCount: Int { unimplemented() }
+    open var changeCount: Int { _store.changeCount }
 
     /// Empties the pasteboard before new contents are written. Returns the new
     /// change count.
     @discardableResult
-    open func clearContents() -> Int { unimplemented() }
+    open func clearContents() -> Int {
+        _store.clear()
+        return _store.changeCount
+    }
 
-    open func releaseGlobally() { unimplemented() }
+    /// Frees a named pasteboard's contents once nobody holds it.
+    open func releaseGlobally() {
+        _NSMemoryPasteboardStore.forget(name)
+    }
 
     // MARK: Reading
 
     /// Every type on the pasteboard, from the first item's types onward.
-    open var types: [PasteboardType]? { unimplemented() }
+    open var types: [PasteboardType]? { _store.types.map { PasteboardType($0) } }
 
     /// The first of `types` that the pasteboard has.
-    open func availableType(from types: [PasteboardType]) -> PasteboardType? { unimplemented() }
+    open func availableType(from types: [PasteboardType]) -> PasteboardType? {
+        let present = Set(_store.types)
+        return types.first { present.contains($0.rawValue) }
+    }
 
-    open var pasteboardItems: [NSPasteboardItem]? { unimplemented() }
+    /// The pasteboard's items. The platform's clipboard and drags hold one
+    /// representation per type, with several files as one list of file URLs.
+    /// So there is one item per file URL, or one item when there are none,
+    /// and the first item carries every other type.
+    open var pasteboardItems: [NSPasteboardItem]? {
+        let types = _store.types
+        guard !types.isEmpty else { return [] }
+        let urls = _fileURLStrings()
+        var items: [NSPasteboardItem] = []
+        for index in 0..<max(1, urls.count) {
+            let item = NSPasteboardItem()
+            if index < urls.count { item.setString(urls[index], forType: .fileURL) }
+            if index == 0 {
+                for type in types where type != PasteboardType.fileURL.rawValue {
+                    if let data = _store.data(forType: type) { item.setData(data, forType: PasteboardType(type)) }
+                }
+            }
+            items.append(item)
+        }
+        return items
+    }
+
+    /// The file URLs on the pasteboard, as the strings they were written as.
+    private func _fileURLStrings() -> [String] {
+        guard let text = string(forType: .fileURL) else { return [] }
+        return text.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty }
+    }
 
     /// Reads the pasteboard's items as instances of the given classes, such as
     /// `NSURL`, `NSString` or `NSImage`. Nil on error; empty when nothing matches.
+    ///
+    /// Each item is read as the first of the classes it can be. URLs come
+    /// back as `URL` values and strings as `String` values, which is what a
+    /// Swift cast of AppKit's `NSURL` and `NSString` results gives on macOS.
     open func readObjects(forClasses classArray: [AnyClass], options: [ReadingOptionKey: Any]? = nil) -> [Any]? {
-        unimplemented()
+        let fileURLsOnly = options?[.urlReadingFileURLsOnly] as? Bool ?? false
+        let contentTypes = (options?[.urlReadingContentsConformToTypes] as? [String])?.compactMap { UTType($0) }
+        func accepted(_ url: URL) -> Bool {
+            guard let contentTypes else { return true }
+            guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
+            return contentTypes.contains { type.conforms(to: $0) }
+        }
+        var objects: [Any] = []
+        for item in pasteboardItems ?? [] {
+            for cls in classArray {
+                if cls is NSURL.Type {
+                    if let url = item.string(forType: .fileURL).flatMap({ URL(string: $0) }), accepted(url) {
+                        objects.append(url)
+                        break
+                    }
+                    if !fileURLsOnly, let url = item.string(forType: .URL).flatMap({ URL(string: $0) }), accepted(url) {
+                        objects.append(url)
+                        break
+                    }
+                } else if cls is NSAttributedString.Type {
+                    if let string = item.string(forType: .string) {
+                        objects.append(NSAttributedString(string: string))
+                        break
+                    }
+                } else if cls is NSString.Type {
+                    if let string = item.string(forType: .string) {
+                        objects.append(string)
+                        break
+                    }
+                } else if cls is NSImage.Type {
+                    let imageTypes: [PasteboardType] = [.png, .tiff, PasteboardType("public.jpeg")]
+                    if let image = imageTypes.lazy.compactMap({ item.data(forType: $0) }).compactMap({ NSImage(data: $0) }).first {
+                        objects.append(image)
+                        break
+                    }
+                } else if cls is NSPasteboardItem.Type {
+                    objects.append(item)
+                    break
+                }
+            }
+        }
+        return objects
     }
 
     open func canReadObject(forClasses classArray: [AnyClass], options: [ReadingOptionKey: Any]? = nil) -> Bool {
-        unimplemented()
+        !(readObjects(forClasses: classArray, options: options) ?? []).isEmpty
     }
 
-    open func canReadItem(withDataConformingToTypes types: [String]) -> Bool { unimplemented() }
-    open func data(forType dataType: PasteboardType) -> Data? { unimplemented() }
-    open func string(forType dataType: PasteboardType) -> String? { unimplemented() }
-    open func propertyList(forType dataType: PasteboardType) -> Any? { unimplemented() }
+    /// Whether the pasteboard has a type that is, or conforms to, one of `types`.
+    open func canReadItem(withDataConformingToTypes types: [String]) -> Bool {
+        _store.types.contains { present in
+            types.contains { wanted in
+                if present == wanted { return true }
+                guard let presentType = UTType(present), let wantedType = UTType(wanted) else { return false }
+                return presentType.conforms(to: wantedType)
+            }
+        }
+    }
+
+    open func data(forType dataType: PasteboardType) -> Data? { _store.data(forType: dataType.rawValue) }
+
+    open func string(forType dataType: PasteboardType) -> String? {
+        data(forType: dataType).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    /// The data of a type read as a property list, or as a string when it
+    /// is not a serialized one.
+    open func propertyList(forType dataType: PasteboardType) -> Any? {
+        guard let data = data(forType: dataType) else { return nil }
+        if let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) { return plist }
+        return String(data: data, encoding: .utf8)
+    }
 
     // MARK: Writing
 
+    /// Empties the pasteboard and says which types will be written to it.
     @discardableResult
-    open func declareTypes(_ newTypes: [PasteboardType], owner newOwner: Any?) -> Int { unimplemented() }
+    open func declareTypes(_ newTypes: [PasteboardType], owner newOwner: Any?) -> Int {
+        _store.clear()
+        return addTypes(newTypes, owner: newOwner)
+    }
+
+    /// Adds types to those declared. A declared type shows in `types` and has
+    /// no data until it is set: owners are not asked to provide data later.
+    @discardableResult
+    open func addTypes(_ newTypes: [PasteboardType], owner newOwner: Any?) -> Int {
+        for type in newTypes { _store.declare(type.rawValue) }
+        return _store.changeCount
+    }
+
+    /// Writes objects after whatever is on the pasteboard. Each object gives
+    /// its types and their data. Several URLs become one list of URLs, as the
+    /// platform holds them; of any other type the first object's is kept.
+    @discardableResult
+    open func writeObjects(_ objects: [any NSPasteboardWriting]) -> Bool {
+        var wrote = false
+        for object in objects {
+            for type in object.writableTypes(for: self) {
+                let data: Data
+                switch object.pasteboardPropertyList(forType: type) {
+                case let value as Data: data = value
+                case let value as String: data = Data(value.utf8)
+                case let value?:
+                    guard let serialized = try? PropertyListSerialization.data(fromPropertyList: value, format: .binary, options: 0) else { continue }
+                    data = serialized
+                case nil: continue
+                }
+                if let existing = _store.data(forType: type.rawValue) {
+                    guard type == .fileURL || type == .URL else { continue }
+                    _store.set(existing + Data("\n".utf8) + data, forType: type.rawValue)
+                } else {
+                    _store.set(data, forType: type.rawValue)
+                }
+                wrote = true
+            }
+        }
+        return wrote
+    }
 
     @discardableResult
-    open func addTypes(_ newTypes: [PasteboardType], owner newOwner: Any?) -> Int { unimplemented() }
+    open func setData(_ data: Data?, forType dataType: PasteboardType) -> Bool {
+        guard let data else { return false }
+        _store.set(data, forType: dataType.rawValue)
+        return true
+    }
 
     @discardableResult
-    open func writeObjects(_ objects: [any NSPasteboardWriting]) -> Bool { unimplemented() }
+    open func setString(_ string: String, forType dataType: PasteboardType) -> Bool {
+        setData(Data(string.utf8), forType: dataType)
+    }
 
+    /// Writes a property list: a string as its text, anything else serialized.
     @discardableResult
-    open func setData(_ data: Data?, forType dataType: PasteboardType) -> Bool { unimplemented() }
-
-    @discardableResult
-    open func setString(_ string: String, forType dataType: PasteboardType) -> Bool { unimplemented() }
-
-    @discardableResult
-    open func setPropertyList(_ plist: Any, forType dataType: PasteboardType) -> Bool { unimplemented() }
+    open func setPropertyList(_ plist: Any, forType dataType: PasteboardType) -> Bool {
+        if let string = plist as? String { return setString(string, forType: dataType) }
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0) else {
+            return false
+        }
+        return setData(data, forType: dataType)
+    }
 }
+
+// `NSString` and `NSURL` are pasteboard writers too: see PasteboardWritingConformances.swift.
 
 /// An object that can be written to a pasteboard.
 public protocol NSPasteboardWriting: NSObjectProtocol {

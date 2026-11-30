@@ -1,6 +1,7 @@
 // Small value types shared across the module.
 
 import ShimSupport
+import WSUPlatform
 
 /// A name that identifies a user interface element, such as a window or a view.
 public struct NSUserInterfaceItemIdentifier: RawRepresentable, Hashable, Sendable {
@@ -169,7 +170,30 @@ open class NSAppearance: NSObject, @unchecked Sendable {
 
     /// The appearance that drawing resolves against now: the one set by
     /// `performAsCurrentDrawingAppearance(_:)`, or the system's.
-    open class func currentDrawing() -> NSAppearance { unimplemented() }
+    open class func currentDrawing() -> NSAppearance {
+        if let current = Thread.current.threadDictionary[_currentDrawingKey] as? NSAppearance { return current }
+        return _system()
+    }
+
+    private static let _currentDrawingKey = "WSUAppKit.NSAppearance.currentDrawing"
+
+    /// The appearance that matches the system's theme and contrast setting.
+    static func _system() -> NSAppearance {
+        let system = _onMain { Platform.current.appearance }
+        let name: Name
+        switch (system.isDark, system.isHighContrast) {
+        case (false, false): name = .aqua
+        case (true, false): name = .darkAqua
+        case (false, true): name = .accessibilityHighContrastAqua
+        case (true, true): name = .accessibilityHighContrastDarkAqua
+        }
+        return NSAppearance(named: name)!
+    }
+
+    /// Whether this is one of the dark appearances.
+    var _isDark: Bool {
+        [.darkAqua, .vibrantDark, .accessibilityHighContrastDarkAqua, .accessibilityHighContrastVibrantDark].contains(name)
+    }
 
     /// The first of `appearances` that this appearance most closely matches.
     open func bestMatch(from appearances: [Name]) -> Name? {
@@ -180,7 +204,13 @@ open class NSAppearance: NSObject, @unchecked Sendable {
     }
 
     /// Runs `block` with this appearance as the one that drawing resolves against.
-    open func performAsCurrentDrawingAppearance(_ block: () -> Void) { unimplemented() }
+    open func performAsCurrentDrawingAppearance(_ block: () -> Void) {
+        let storage = Thread.current.threadDictionary
+        let outer = storage[NSAppearance._currentDrawingKey]
+        storage[NSAppearance._currentDrawingKey] = self
+        defer { storage[NSAppearance._currentDrawingKey] = outer }
+        block()
+    }
 
     open override func isEqual(_ object: Any?) -> Bool {
         (object as? NSAppearance)?.name == name
@@ -198,5 +228,7 @@ open class NSAppearance: NSObject, @unchecked Sendable {
 /// A sound that the application can play.
 open class NSSound: NSObject {
     /// Plays the system alert sound.
-    public class func beep() { unimplemented() }
+    public class func beep() {
+        _onMain { Platform.current.beep() }
+    }
 }

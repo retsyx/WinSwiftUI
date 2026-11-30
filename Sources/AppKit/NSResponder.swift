@@ -80,7 +80,15 @@ import ShimSupport
     open func quickLook(with event: NSEvent) { _forward(event, _NSSelector.quickLook) { $0.quickLook(with: event) } }
 
     private func _forward(_ event: NSEvent, _ selector: Selector, _ send: (NSResponder) -> Void) {
-        if let next = nextResponder { send(next) } else { noResponder(for: selector) }
+        if let next = nextResponder {
+            send(next)
+        } else {
+            // The end of the chain: nobody took the event. The window tells
+            // the platform so, which then does what it does with input no
+            // one handled.
+            NSApplication.shared._eventWentUnhandled = true
+            noResponder(for: selector)
+        }
     }
 
     /// Whether this responder handled a key equivalent. The default does not.

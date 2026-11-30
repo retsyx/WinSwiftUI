@@ -458,21 +458,13 @@ std::shared_ptr<TextDrawing> layout_text(TextSpec const &spec, WSURect bounds)
     }
     if (plan.line_height > 0)
     {
-        // Line spacing as the text element shows it: every line the natural
-        // height plus the spacing apart, the first baseline where it would be
-        // without spacing.
+        // Lines as the text element stacks them: XAML's line height (which
+        // is less than DirectWrite's default for the same font) plus the
+        // spacing apart, the first baseline where XAML puts it. A line in
+        // smaller fonts than the tallest is as tall as the tallest here.
         layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
                                static_cast<float>(plan.line_height + shown.options.line_spacing),
                                static_cast<float>(plan.first_baseline));
-    }
-    else if (auto layout3 = layout.try_as<IDWriteTextLayout3>())
-    {
-        // XAML stacks lines by their fonts' ascent and descent, leaving out
-        // the fonts' line gap, which DirectWrite adds by default.
-        DWRITE_LINE_SPACING spacing{};
-        spacing.method = DWRITE_LINE_SPACING_METHOD_DEFAULT;
-        spacing.fontLineGapUsage = DWRITE_FONT_LINE_GAP_USAGE_DISABLED;
-        layout3->SetLineSpacing(&spacing);
     }
     if (plan.trim)
     {

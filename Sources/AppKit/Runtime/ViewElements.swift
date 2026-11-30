@@ -1,0 +1,474 @@
+import WSUPlatform
+
+// How a view is shown: the platform elements it owns while it is in a window.
+//
+// A view's container element holds, back to front:
+//
+//   1. a swap chain, when the view's layer is a CAMetalLayer;
+//   2. a canvas, while `draw(_:)` or the layer's decoration records anything;
+//   3. the hosted element, when a host (SwiftUI) gave the view one;
+//   4. the subviews' elements, in the subviews' order.
+//
+// Elements are made when a view enters a window and released when it leaves.
+// Everything a view pushes to its element goes through the `_sync…` methods
+// here, each of which reads the view's current state, so they can be called
+// at any time and in any order.
+
+extension NSView {
+    // MARK: Entering and leaving a window
+
+    /// Gives the view and its descendants their elements, parents first.
+    /// The view's superview must have its element already.
+    func _attachSubtreeToPlatform() {
+        guard _element == nil, let window = _window, _ownsPlatformElement,
+              let parent = _superview, parent._element != nil else { return }
+        let element = Platform.current.makeContainer()
+        _element = element
+        _syncElementFrame()
+        _syncElementAppearance()
+        _syncElementIdentifier()
+        element.tooltip = toolTip
+        _syncDropTarget()
+        if layer != nil { _attachLayer() }
+        _syncHostedElement()
+        parent._insertElement(ofSubview: self)
+        _needsDisplay = true
+        _trackingAreasNeedUpdate = true
+        window._cursorRectsAreValid = false
+        window.viewsNeedDisplay = true
+        for view in _subviews { view._attachSubtreeToPlatform() }
+        _platformElementDidChange?()
+    }
+
+    /// Releases the elements of the view and its descendants, children first.
+    func _detachSubtreeFromPlatform() {
+        guard let element = _element else { return }
+        for view in _subviews { view._detachSubtreeFromPlatform() }
+        _hostedElement?.removeFromParent()
+        _canvas?.removeFromParent()
+        _canvas = nil
+        _detachSwapChain()
+        // Wherever the element is: in the superview's, or where a host put it.
+        element.removeFromParent()
+        element.dropHandlers = nil
+        _element = nil
+        _committedLayerState = nil
+        _layerDecoration = []
+        _recordedDrawing = []
+        for area in trackingAreas { area._isInside = area.options.contains(.assumeInside) }
+        _window?._cursorRectsAreValid = false
+        _platformElementDidChange?()
+    }
+
+    /// Makes a platform window's root element this view's. For the frame
+    /// view, whose element is not its own to make.
+    func _adoptRootElement(_ root: any PlatformElement) {
+        _element = root
+        for view in _subviews {
+            if view._element == nil {
+                view._attachSubtreeToPlatform()
+            } else {
+                _insertElement(ofSubview: view)
+                view._syncElementFrame()
+            }
+        }
+        _window?.viewsNeedDisplay = true
+    }
+
+    /// Lets go of a root element whose window is gone. The subviews keep
+    /// their elements, out of any tree, for the next platform window.
+    func _releaseRootElement() {
+        for view in _subviews { view._element?.removeFromParent() }
+        _element = nil
+    }
+
+    // MARK: Order
+
+    /// How many of the element's children are the view's own and come
+    /// before its subviews' elements.
+    private var _ownElementCount: Int {
+        (_swapChain != nil ? 1 : 0) + (_canvas != nil ? 1 : 0) + (_hostedElement != nil ? 1 : 0)
+    }
+
+    /// Puts a subview's element where the subview is among the subviews.
+    /// A subview without an element, or whose element its host places, is
+    /// left alone and not counted.
+    func _insertElement(ofSubview subview: NSView) {
+        guard let element = _element, let child = subview._element, !subview._elementIsPlacedByHost,
+              let index = _subviews.firstIndex(where: { $0 === subview }) else { return }
+        let before = _subviews[..<index].filter { $0._element != nil && !$0._elementIsPlacedByHost }.count
+        element.insertChild(child, at: _ownElementCount + before)
+    }
+
+    /// Makes the order of the subviews' elements the order of the subviews.
+    func _syncSubviewElementOrder() {
+        guard _element != nil else { return }
+        for view in _subviews { _insertElement(ofSubview: view) }
+    }
+
+    /// The view has a new superview in the same window.
+    func _moveElementToSuperview() {
+        guard _window != nil, let parent = _superview else { return }
+        if _element == nil {
+            _attachSubtreeToPlatform()
+        } else if parent._element == nil {
+            _detachSubtreeFromPlatform()
+        } else {
+            parent._insertElement(ofSubview: self)
+            _syncElementFrame()
+        }
+    }
+
+    // MARK: Geometry
+
+    /// Pushes the view's frame to its element, and the element's size to
+    /// the canvas, swap chain and hosted element that fill it.
+    func _syncElementFrame() {
+        guard let element = _element, !(self is _NSWindowFrameView) else { return }
+        if _elementIsPlacedByHost {
+            // The host owns the position; the size stays the frame's.
+            let sized = CGRect(origin: element.frame.origin, size: _frame.size)
+            if element.frame != sized { element.frame = sized }
+        } else if let parent = _superview {
+            let placement = _NSGeometry.placement(ofSubviewFrame: _frame, in: parent._elementSpace)
+            if element.frame != placement.frame { element.frame = placement.frame }
+            if element.transform != placement.transform { element.transform = placement.transform }
+        }
+        let fill = CGRect(origin: .zero, size: _frame.size)
+        if let canvas = _canvas, canvas.frame != fill { canvas.frame = fill }
+        if let swapChain = _swapChain, swapChain.frame != fill { swapChain.frame = fill }
+        _syncHostedElementFrame()
+    }
+
+    /// Places every subview's element again. A subview's element is
+    /// measured from this view's top edge, so this follows any change to
+    /// this view's size or bounds.
+    func _syncSubviewElementFrames() {
+        guard _element != nil else { return }
+        for view in _subviews { view._syncElementFrame() }
+        _syncHostedElementFrame()
+    }
+
+    /// The view's frame or bounds changed.
+    func _geometryDidChange() {
+        if let layer, layer.bounds.size != _bounds.size {
+            // AppKit keeps a backing layer the size of its view.
+            layer.bounds = CGRect(origin: layer.bounds.origin, size: _bounds.size)
+        }
+        guard let window = _window else { return }
+        _trackingAreasNeedUpdate = true
+        window._cursorRectsAreValid = false
+        window._scheduleDisplayPass()
+    }
+
+    // MARK: The hosted element
+
+    /// Keeps the hosted element in the view's element, behind the subviews
+    /// and in front of the canvas.
+    func _syncHostedElement() {
+        guard let element = _element, let hosted = _hostedElement else { return }
+        element.insertChild(hosted, at: (_swapChain != nil ? 1 : 0) + (_canvas != nil ? 1 : 0))
+        _syncHostedElementFrame()
+    }
+
+    private func _syncHostedElementFrame() {
+        guard _element != nil, let hosted = _hostedElement else { return }
+        // Placed as a subview whose frame is the bounds would be.
+        let own = _NSGeometry.ViewSpace(bounds: _bounds, elementSize: _frame.size, isFlipped: isFlipped)
+        let placement = _NSGeometry.placement(ofSubviewFrame: _bounds, in: own)
+        if hosted.frame != placement.frame { hosted.frame = placement.frame }
+        if hosted.transform != placement.transform { hosted.transform = placement.transform }
+    }
+
+    // MARK: Appearance
+
+    /// Pushes whether the view is hidden and how opaque it is. The layer's
+    /// own hidden state and opacity combine with the view's.
+    func _syncElementAppearance() {
+        guard let element = _element, !(self is _NSWindowFrameView) else { return }
+        let hidden = isHidden || (layer?.isHidden ?? false)
+        let opacity = Double(alphaValue) * Double(layer?.opacity ?? 1)
+        if element.isHidden != hidden { element.isHidden = hidden }
+        if element.opacity != opacity { element.opacity = opacity }
+    }
+
+    /// The view's identifier is its element's accessibility identifier,
+    /// which is also how a UI test finds the element.
+    func _syncElementIdentifier() {
+        guard let element = _element, !(self is _NSWindowFrameView) else { return }
+        let identifier = _accessibility.identifier ?? self.identifier?.rawValue
+        if element.accessibility.identifier != identifier { element.accessibility.identifier = identifier }
+    }
+
+    // MARK: Layers
+
+    /// The view was given another layer, or none.
+    func _layerDidChange(from old: CALayer?) {
+        _detachSwapChain()
+        _committedLayerState = nil
+        _layerDecoration = []
+        if let layer {
+            layer.bounds = CGRect(origin: layer.bounds.origin, size: _bounds.size)
+            if let window = _window { layer.contentsScale = window.backingScaleFactor }
+        }
+        guard let element = _element else { return }
+        if layer != nil {
+            _attachLayer()
+        } else {
+            element.clip = nil
+            element.background = .clear
+            _syncElementAppearance()
+            _commitCanvas()
+        }
+    }
+
+    /// Connects the layer of a view that has its element: a Metal layer gets
+    /// a swap chain, and every layer is read at each commit from now on.
+    private func _attachLayer() {
+        guard let element = _element, let layer, let window = _window else { return }
+        window._registerLayerBackedView(self)
+        layer.contentsScale = window.backingScaleFactor
+        if let metalLayer = layer as? CAMetalLayer {
+            let swapChain = Platform.current.makeSwapChain()
+            swapChain.frame = CGRect(origin: .zero, size: _frame.size)
+            element.insertChild(swapChain, at: 0)
+            _swapChain = swapChain
+            let surface = _NSMetalLayerSurface(swapChain: swapChain)
+            _metalSurface = surface
+            metalLayer._surface = surface
+        }
+        _syncLayerToElement()
+    }
+
+    private func _detachSwapChain() {
+        guard let swapChain = _swapChain else { return }
+        swapChain.removeFromParent()
+        _swapChain = nil
+        // The layer holds its surface weakly, so this disconnects it.
+        _metalSurface = nil
+    }
+
+    /// Pushes the layer's appearance to the element if it changed since the
+    /// last time. A plain background is the element's own background. A
+    /// rounded background or a border is drawn on the canvas, under the
+    /// view's drawing, because an element's background is a rectangle.
+    /// Clipping to the bounds is the element's clip.
+    func _syncLayerToElement() {
+        guard let element = _element, let layer else { return }
+        let state = _NSLayerState(layer, size: _frame.size)
+        guard state != _committedLayerState else { return }
+        _committedLayerState = state
+        _syncElementAppearance()
+        let rect = CGRect(origin: .zero, size: state.size)
+        let radius = CGSize(width: state.cornerRadius, height: state.cornerRadius)
+        if state.masksToBounds {
+            element.clip = state.cornerRadius > 0
+                ? PlatformPath([.roundedRect(rect, cornerSize: radius, continuous: false)]) : .rect(rect)
+        } else {
+            element.clip = nil
+        }
+        let hasBorder = state.borderWidth > 0 && state.borderColor.alpha > 0
+        if state.cornerRadius <= 0 && !hasBorder {
+            element.background = state.background
+            _layerDecoration = []
+        } else {
+            element.background = .clear
+            var commands: [DrawCommand] = []
+            if state.background.alpha > 0 {
+                commands.append(.fill(PlatformPath([.roundedRect(rect, cornerSize: radius, continuous: false)]),
+                                      .color(state.background), usesEvenOddRule: false))
+            }
+            if hasBorder {
+                // Core Animation draws the border inside the bounds.
+                let inset = state.borderWidth / 2
+                let inner = max(0, state.cornerRadius - inset)
+                commands.append(.stroke(
+                    PlatformPath([.roundedRect(rect.insetBy(dx: inset, dy: inset),
+                                               cornerSize: CGSize(width: inner, height: inner), continuous: false)]),
+                    .color(state.borderColor), StrokeStyle(lineWidth: Double(state.borderWidth))))
+            }
+            _layerDecoration = commands
+        }
+        _commitCanvas()
+    }
+
+    // MARK: Display
+
+    func _setNeedsDisplayInSubtree() {
+        _subtree { $0._needsDisplay = true }
+        _window?.viewsNeedDisplay = true
+    }
+
+    /// Draws this view if it needs display, then its subviews likewise. A
+    /// hidden view is skipped with everything in it, and keeps its need.
+    func _displayIfNeededInSubtree() {
+        guard !isHidden else { return }
+        if _needsDisplay {
+            _needsDisplay = false
+            if _element != nil { _drawIntoCanvas() }
+        }
+        for view in _subviews { view._displayIfNeededInSubtree() }
+    }
+
+    /// Calls `draw(_:)` with a recording graphics context current, and shows
+    /// what it recorded.
+    private func _drawIntoCanvas() {
+        let recorder = _NSDrawingRecorder()
+        if _bounds.width > 0, _bounds.height > 0 {
+            if wantsUpdateLayer, layer != nil {
+                updateLayer()
+            } else {
+                let context = NSGraphicsContext(_recorder: recorder, flipped: isFlipped)
+                NSGraphicsContext._withCurrent(context) { draw(_bounds) }
+            }
+        }
+        _recordedDrawing = recorder.finish()
+        _syncLayerToElement()
+        _commitCanvas()
+    }
+
+    /// Gives the canvas the layer's decoration and the recorded drawing, or
+    /// removes the canvas when there is neither.
+    func _commitCanvas() {
+        guard let element = _element else { return }
+        var commands = _layerDecoration
+        if !_recordedDrawing.isEmpty {
+            // The drawing is in the view's coordinates; the canvas is the
+            // element's, top-left origin.
+            let own = _NSGeometry.ViewSpace(bounds: _bounds, elementSize: _frame.size, isFlipped: isFlipped)
+            let transform = _NSGeometry.drawingTransform(for: own)
+            if transform.isIdentity {
+                commands += _recordedDrawing
+            } else {
+                commands += [.saveState, .concatenate(transform)] + _recordedDrawing + [.restoreState]
+            }
+        }
+        if commands.isEmpty {
+            _canvas?.removeFromParent()
+            _canvas = nil
+            return
+        }
+        let canvas: any PlatformCanvasElement
+        if let existing = _canvas {
+            canvas = existing
+        } else {
+            canvas = Platform.current.makeCanvas()
+            canvas.frame = CGRect(origin: .zero, size: _frame.size)
+            element.insertChild(canvas, at: _swapChain != nil ? 1 : 0)
+            _canvas = canvas
+        }
+        canvas.draw(commands, size: _frame.size)
+    }
+
+    // MARK: Tracking areas and cursor rectangles
+
+    func _updateTrackingAreasInSubtreeIfNeeded() {
+        if _trackingAreasNeedUpdate {
+            _trackingAreasNeedUpdate = false
+            updateTrackingAreas()
+            NotificationCenter.default.post(name: NSView.didUpdateTrackingAreasNotification, object: self)
+        }
+        for view in _subviews { view._updateTrackingAreasInSubtreeIfNeeded() }
+    }
+
+    func _discardCursorRectsInSubtree() {
+        _subtree { $0.discardCursorRects() }
+    }
+
+    func _resetCursorRectsInSubtree() {
+        guard !isHidden else { return }
+        resetCursorRects()
+        for view in _subviews { view._resetCursorRectsInSubtree() }
+    }
+
+    // MARK: Changes that reach every view
+
+    func _backingPropertiesDidChangeInSubtree() {
+        let scale = _window?.backingScaleFactor ?? 1
+        _subtree { view in
+            view.layer?.contentsScale = scale
+            view.viewDidChangeBackingProperties()
+            view.needsDisplay = true
+        }
+    }
+
+    /// Tells the views whose effective appearance is inherited. A view with
+    /// an appearance of its own keeps it, and so does everything inside it.
+    func _effectiveAppearanceDidChangeInSubtree() {
+        guard appearance == nil else { return }
+        viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+        for view in _subviews { view._effectiveAppearanceDidChangeInSubtree() }
+    }
+}
+
+/// What of a layer its view's element shows.
+struct _NSLayerState: Equatable {
+    var background: PlatformColor
+    var borderColor: PlatformColor
+    var borderWidth: CGFloat
+    var cornerRadius: CGFloat
+    var masksToBounds: Bool
+    var isHidden: Bool
+    var opacity: Float
+    var size: CGSize
+
+    init(_ layer: CALayer, size: CGSize) {
+        background = _NSLayerState.color(layer.backgroundColor)
+        borderColor = _NSLayerState.color(layer.borderColor)
+        borderWidth = layer.borderWidth
+        cornerRadius = layer.cornerRadius
+        masksToBounds = layer.masksToBounds
+        isHidden = layer.isHidden
+        opacity = layer.opacity
+        self.size = size
+    }
+
+    /// A Core Graphics colour as the platform's. Its components are taken
+    /// as sRGB whatever RGB or grey space it names, which is exact for sRGB
+    /// and an approximation for the others.
+    static func color(_ color: CGColor?) -> PlatformColor {
+        guard let components = color?.components else { return .clear }
+        switch components.count {
+        case 4: return PlatformColor(red: Float(components[0]), green: Float(components[1]),
+                                     blue: Float(components[2]), alpha: Float(components[3]))
+        case 2: return PlatformColor(red: Float(components[0]), green: Float(components[0]),
+                                     blue: Float(components[0]), alpha: Float(components[1]))
+        default: return .clear
+        }
+    }
+}
+
+/// Connects a `CAMetalLayer` to the swap chain element of the view it backs.
+final class _NSMetalLayerSurface: _CAMetalLayerSurface, @unchecked Sendable {
+    private let swapChain: any PlatformSwapChainElement
+
+    init(swapChain: any PlatformSwapChainElement) {
+        self.swapChain = swapChain
+    }
+
+    /// The `DXGI_FORMAT` of a Metal pixel format, for the formats a swap
+    /// chain can have.
+    private static func dxgiFormat(_ format: MTLPixelFormat) -> UInt32? {
+        switch format.rawValue {
+        case 80: return 87   // bgra8Unorm: DXGI_FORMAT_B8G8R8A8_UNORM
+        case 81: return 91   // bgra8Unorm_srgb: DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+        case 70: return 28   // rgba8Unorm: DXGI_FORMAT_R8G8B8A8_UNORM
+        case 71: return 29   // rgba8Unorm_srgb: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+        case 115: return 10  // rgba16Float: DXGI_FORMAT_R16G16B16A16_FLOAT
+        case 90: return 24   // rgb10a2Unorm: DXGI_FORMAT_R10G10B10A2_UNORM
+        default: return nil
+        }
+    }
+
+    func configure(pixelWidth: Int, pixelHeight: Int, pixelFormat: MTLPixelFormat) -> Bool {
+        guard let format = _NSMetalLayerSurface.dxgiFormat(pixelFormat) else { return false }
+        return swapChain.configure(pixelWidth: pixelWidth, pixelHeight: pixelHeight, dxgiFormat: format)
+    }
+
+    var nativeSwapChain: UnsafeMutableRawPointer? { swapChain.nativeSwapChain }
+
+    var nativeDevice: UnsafeMutableRawPointer? {
+        _UncheckedBox(_onMain { Platform.current.graphicsDevice }).value
+    }
+}

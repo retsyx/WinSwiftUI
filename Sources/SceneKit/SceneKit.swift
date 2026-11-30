@@ -1,21 +1,25 @@
 // WSUSceneKit: stands in for Apple's SceneKit.
 //
-// This phase declares the scene graph and the renderer's interface. The scene
-// graph itself works: nodes, transforms, geometry descriptions, materials,
+// The scene graph works: nodes, transforms, geometry descriptions, materials,
 // cameras, lights and transactions are plain objects with real bookkeeping.
-// Rendering, resource preparation and hit testing trap with their names until
-// the renderer exists (DESIGN.md section 6.4).
-// Owner: work package 1.5B.
+// So does everything that needs no GPU: cameras' projections, the renderer's
+// projection and frustum queries, hit testing on the CPU, and the built-in
+// shapes' vertices. Rendering and resource preparation trap with their names
+// until the renderer exists (DESIGN.md section 6.4).
+// Owners: work packages 1.5B (scene graph) and 4.2 (geometry and queries).
 //
 // Files:
 //   SceneKit.swift        this file: re-exports and constants
 //   SceneKitTypes.swift   SCNVector3, SCNVector4, SCNMatrix4 and their conversions
 //   SCNNode.swift         SCNNode
 //   SCNGeometry.swift     SCNGeometrySource, SCNGeometryElement, SCNGeometry
+//   SCNGeometryData.swift reading sources and elements; what queries derive from them
 //   SCNMaterial.swift     SCNMaterialProperty, SCNMaterial, SCNShadable
 //   SCNCamera.swift       SCNCamera, SCNLight
+//   SCNProjection.swift   projection conventions and arithmetic; a frame's point of view
 //   SCNScene.swift        SCNScene
-//   SCNRenderer.swift     SCNSceneRenderer, SCNRenderer, SCNNodeRendererDelegate, hit testing
+//   SCNRenderer.swift     SCNSceneRenderer, SCNRenderer, SCNNodeRendererDelegate, SCNHitTestResult
+//   SCNHitTesting.swift   hit-test options, the triangle hierarchy, the search
 //   SCNTransaction.swift  SCNTransaction
 //   SCNParametricGeometry.swift  SCNBoundingVolume, SCNPlane, SCNBox, SCNSphere
 //

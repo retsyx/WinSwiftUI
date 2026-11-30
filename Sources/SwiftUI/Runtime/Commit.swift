@@ -27,6 +27,14 @@ internal protocol _ElementNode: _ViewNode {
     /// a leaf, whose element holds nothing.
     var elementHoldsContent: Bool { get }
 
+    /// The point, in the host's coordinates, that the element's own origin
+    /// stands for: the elements inside it get their frames relative to this
+    /// point. It is the origin of `elementFrame` for every element but one
+    /// that the platform itself moves, such as the content of a scroll view,
+    /// which stays where it is in its parent while layout places what is in
+    /// it at the scrolled position.
+    var elementContentOrigin: CGPoint? { get }
+
     /// Pushes to the element whatever it shows that may have changed since
     /// the last commit. Called on every commit, after the element's frame
     /// is set, so it must compare with what it last pushed and push only
@@ -38,6 +46,7 @@ extension _ElementNode {
     /// The frame of a leaf: where layout placed the node.
     var elementFrame: CGRect? { frame }
     var elementHoldsContent: Bool { false }
+    var elementContentOrigin: CGPoint? { nil }
 }
 
 /// What the commit step last did for a node, so that the next commit pushes
@@ -71,6 +80,10 @@ extension _ViewHost {
     }
 
     private func commit(_ node: _ViewNode, into cursor: inout _CommitCursor) {
+        if let hosted = node as? any _HostedViewNode {
+            commit(hosted, into: &cursor)
+            return
+        }
         guard let owner = node as? any _ElementNode, let frame = owner.elementFrame else {
             for child in node.drawingChildren { commit(child, into: &cursor) }
             return
@@ -92,13 +105,37 @@ extension _ViewHost {
         owner.updateElement(element, size: frame.size)
 
         if owner.elementHoldsContent {
-            var inner = _CommitCursor(parent: element, origin: frame.origin)
+            var inner = _CommitCursor(parent: element, origin: owner.elementContentOrigin ?? frame.origin)
             for child in node.drawingChildren { commit(child, into: &inner) }
             _arrange(inner.children, in: element, replacing: &node.committed.children)
         } else {
             // A leaf has nothing under it; were there anything, it would be
             // drawn after the leaf, beside it.
             for child in node.drawingChildren { commit(child, into: &cursor) }
+        }
+    }
+}
+
+extension _ViewHost {
+    /// Places the element of a representable's AppKit view. The element is
+    /// AppKit's: it exists while the view is in a window, and AppKit keeps
+    /// what is inside it. The commit step only puts it in its place among
+    /// SwiftUI's elements and gives it its frame.
+    fileprivate func commit(_ node: any _HostedViewNode, into cursor: inout _CommitCursor) {
+        guard let element = node.hostedView?._platformElement else {
+            node.element = nil
+            return
+        }
+        if node.element !== element {
+            // A view that left its window and came back has a new element.
+            node.element = element
+            node.committed = _CommittedState()
+        }
+        cursor.children.append(element)
+        let local = node.frame.offsetBy(dx: -cursor.origin.x, dy: -cursor.origin.y)
+        if node.committed.frame != local {
+            element.frame = local
+            node.committed.frame = local
         }
     }
 }

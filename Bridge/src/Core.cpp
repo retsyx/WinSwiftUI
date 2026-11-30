@@ -236,7 +236,17 @@ LRESULT CALLBACK notification_window_proc(HWND hwnd, UINT message, WPARAM wparam
             if (i > start) urls.emplace_back(bytes + start, i - start);
             start = i + 1;
         }
-        post_to_ui([urls] { deliver_open_urls(urls); });
+        post_to_ui([urls] {
+            // A launch with nothing to open is the user starting the app again.
+            if (urls.empty())
+            {
+                if (app().callbacks.reopen) app().callbacks.reopen(app().callbacks.context);
+            }
+            else
+            {
+                deliver_open_urls(urls);
+            }
+        });
         return TRUE;
     }
     case WM_SETTINGCHANGE: {

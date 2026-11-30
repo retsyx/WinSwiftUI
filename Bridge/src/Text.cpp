@@ -479,6 +479,15 @@ TextPlan plan_text(TextSpec const &spec, WSUSize frame)
     plan.single_line = layout.single_line;
     plan.trim = layout.trim;
     plan.line_height = layout.line_height;
+    if (!(plan.line_height > 0))
+    {
+        // A line's natural height, as wsu_text_baselines measures it.
+        TextLayout one = layout;
+        one.single_line = true;
+        one.max_lines = 1;
+        one.trim = false;
+        plan.line_height = measure(spec, one, infinity).height;
+    }
     // Where the drawn text's first baseline is, as wsu_text_baselines finds it.
     auto &block = measurer();
     apply_layout(block, spec, layout);

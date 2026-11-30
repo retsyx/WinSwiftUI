@@ -1,4 +1,5 @@
 import Foundation
+import WSUPlatform
 
 // State that belongs to a whole tree rather than to one node: keyboard focus,
 // the values published by the focused part of the tree, and scene storage.
@@ -52,6 +53,33 @@ internal protocol _FocusBinding: _ViewNode {
     func focusDidMove()
 }
 
+/// A node whose element is a control that can take the platform's keyboard
+/// focus: a field, a button, a toggle, a slider or a picker. Its element
+/// reports focus to the host (`_reportFocus`), and takes focus when the
+/// host's focus moves to it or to a view around it.
+@MainActor
+internal protocol _FocusableControlNode: _ViewNode {
+    /// Whether the control can take focus now: it is enabled.
+    var acceptsElementFocus: Bool { get }
+}
+
+/// The first control at or under `node`, in drawing order, that can take
+/// focus. Menu and picker content is not drawn and is not searched.
+@MainActor
+internal func _firstFocusableControl(at node: _ViewNode) -> _ViewNode? {
+    if let control = node as? any _FocusableControlNode, control.acceptsElementFocus { return control }
+    for child in node.drawingChildren {
+        if let found = _firstFocusableControl(at: child) { return found }
+    }
+    return nil
+}
+
+/// A reference to an element that can cross to the platform's queue.
+private final class _ElementReference: @unchecked Sendable {
+    weak var element: (any PlatformElement)?
+    init(_ element: any PlatformElement) { self.element = element }
+}
+
 /// A node that publishes focused values: the node of `focusedValue`,
 /// `focusedSceneValue`, `focusedObject` and `focusedSceneObject`.
 @MainActor
@@ -103,7 +131,33 @@ internal final class _HostDataFlow {
             binding.focusDidMove()
         }
         updateFocusedValues()
+        moveElementFocus(to: node)
         focusDidChange?(node)
+    }
+
+    // MARK: Element focus
+
+    /// The control node whose element is to take the platform's focus when
+    /// it is next committed: focus moved to it before it had an element.
+    weak var pendingElementFocus: _ViewNode?
+
+    /// Gives the platform's focus to the element of the first control at or
+    /// under `node`, in drawing order, that can take it: focus on a view
+    /// bound with `focused(_:)` is focus on the control inside it. A control
+    /// whose element is not made yet takes focus when it is committed.
+    ///
+    /// Clearing focus leaves the platform's focus where it is: the platform
+    /// has no way to take focus from an element without giving it to
+    /// another. The element's focus and the host's agree again when the user
+    /// next moves focus.
+    private func moveElementFocus(to node: _ViewNode?) {
+        pendingElementFocus = nil
+        guard let node, let target = _firstFocusableControl(at: node) else { return }
+        guard let element = target.element else {
+            pendingElementFocus = target
+            return
+        }
+        if element.window?.focusedElement !== element { element.focus() }
     }
 
     /// Clears focus left on a node that has since been unmounted, so that the
@@ -266,6 +320,25 @@ extension _ViewHost {
     /// Takes keyboard focus away from whatever has it.
     func resignFocus() {
         dataFlow.setFocus(nil)
+    }
+
+    /// Called by a focusable control each time it is committed: if focus
+    /// moved to it before it had an element, the element takes the
+    /// platform's focus now. An element committed for the first time is not
+    /// in its window until the commit has arranged its parent, so it is
+    /// focused from the platform's queue, just after the commit.
+    func takePendingElementFocus(for node: _ViewNode, element: any PlatformElement) {
+        guard dataFlow.pendingElementFocus === node else { return }
+        dataFlow.pendingElementFocus = nil
+        if element.window != nil {
+            element.focus()
+            return
+        }
+        let reference = _ElementReference(element)
+        elementPlatform.post {
+            guard let element = reference.element, element.window?.focusedElement !== element else { return }
+            element.focus()
+        }
     }
 
     /// The values published by the scene and by the focused part of the tree,
