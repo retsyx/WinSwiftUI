@@ -1,4 +1,5 @@
 import Foundation
+import ShimSupport
 import WSUAppKit
 import WSUCoreGraphics
 import WSUPlatform
@@ -103,7 +104,7 @@ extension Color {
             }
         case .named(let name, _):
             // A colour from an asset catalogue. The shim has no catalogues yet.
-            unimplemented("Color(\"\(name)\"): colours from asset catalogues")
+            fatalError("WinSwiftUI: Color(\"\(name)\") is not implemented yet: colours from asset catalogues")
         case .platform(let box):
             return _platformColor(box.object)
         case .cgColor(let box):
@@ -164,6 +165,10 @@ internal func _resolveColor(of style: any ShapeStyle, in environment: Environmen
         return _resolveColor(of: erased._base, in: environment, level: level)
     case is ForegroundStyle:
         return _foregroundColor(in: environment, level: level)
+    case let leveled as _ForegroundLevelStyle:
+        var outer = environment
+        outer._foregroundStyles = leveled.outer
+        return _foregroundColor(in: outer, level: leveled.level + level)
     case let hierarchical as HierarchicalShapeStyle:
         return _foregroundColor(in: environment, level: hierarchical._level)
     case is BackgroundStyle:
@@ -192,7 +197,7 @@ internal func _resolveColor(of style: any ShapeStyle, in environment: Environmen
 @MainActor
 private func _resolveCustom<S: ShapeStyle>(_ style: S, in environment: EnvironmentValues, level: Int) -> PlatformColor {
     if S.Resolved.self == Never.self {
-        unimplemented("drawing the shape style \(S.self)")
+        fatalError("WinSwiftUI: drawing the shape style \(S.self) is not implemented yet")
     }
     return _resolveColor(of: style.resolve(in: environment), in: environment, level: level)
 }

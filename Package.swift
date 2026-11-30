@@ -147,7 +147,7 @@ let package = Package(
         .testTarget(name: "ObjectiveCTests", dependencies: [shim("ObjectiveC")]),
         .testTarget(name: "ObjCLoweringTests", dependencies: ["ObjCLowering", shim("ObjectiveC")]),
         .testTarget(name: "AppKitTests", dependencies: [shim("AppKit"), shim("ObjectiveC")]),
-        .testTarget(name: "SwiftUITests", dependencies: [shim("SwiftUI")]),
+        .testTarget(name: "SwiftUITests", dependencies: [shim("SwiftUI"), "WSUPlatform"]),
         .testTarget(name: "simdTests", dependencies: [shim("simd")]),
         .testTarget(name: "CoreGraphicsTests", dependencies: [shim("CoreGraphics")]),
         .testTarget(name: "ImageIOTests", dependencies: [shim("ImageIO")]),

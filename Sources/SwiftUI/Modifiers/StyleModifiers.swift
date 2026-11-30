@@ -137,22 +137,49 @@ internal struct _PreferredColorSchemeModifier: _PrimitiveModifier {
     var colorScheme: ColorScheme?
 }
 
+/// A level of the foreground style that was in force where this style was
+/// set. `foregroundStyle(.secondary)` means the secondary level of the
+/// foreground style around the view, so inside a blue foreground it is a
+/// fainter blue; the environment holds only the innermost foreground style,
+/// so the outer one is kept here.
+internal struct _ForegroundLevelStyle: ShapeStyle {
+    var outer: [AnyShapeStyle]
+    var level: Int
+}
+
+/// The styles to store as an environment's foreground style: each one that
+/// names a level of the foreground style is tied to the one in `environment`.
+internal func _boundForeground(_ styles: [AnyShapeStyle], to environment: EnvironmentValues) -> [AnyShapeStyle] {
+    let outer = environment._foregroundStyles
+    return styles.map { style in
+        if let hierarchical = style._base as? HierarchicalShapeStyle {
+            return AnyShapeStyle(_ForegroundLevelStyle(outer: outer, level: hierarchical._level))
+        }
+        if style._base is ForegroundStyle {
+            return AnyShapeStyle(_ForegroundLevelStyle(outer: outer, level: 0))
+        }
+        return style
+    }
+}
+
 nonisolated extension View {
     /// Sets the style of foreground elements, such as text and symbols.
     public func foregroundStyle<S: ShapeStyle>(_ style: S) -> some View {
-        environment(\._foregroundStyles, [AnyShapeStyle(style)])
+        modifier(_EnvironmentTransformModifier { $0._foregroundStyles = _boundForeground([AnyShapeStyle(style)], to: $0) })
     }
 
     /// Sets the primary and secondary levels of the foreground style.
     public func foregroundStyle<S1: ShapeStyle, S2: ShapeStyle>(_ primary: S1, _ secondary: S2) -> some View {
-        environment(\._foregroundStyles, [AnyShapeStyle(primary), AnyShapeStyle(secondary)])
+        let styles = [AnyShapeStyle(primary), AnyShapeStyle(secondary)]
+        return modifier(_EnvironmentTransformModifier { $0._foregroundStyles = _boundForeground(styles, to: $0) })
     }
 
     /// Sets the primary, secondary and tertiary levels of the foreground style.
     public func foregroundStyle<S1: ShapeStyle, S2: ShapeStyle, S3: ShapeStyle>(
         _ primary: S1, _ secondary: S2, _ tertiary: S3
     ) -> some View {
-        environment(\._foregroundStyles, [AnyShapeStyle(primary), AnyShapeStyle(secondary), AnyShapeStyle(tertiary)])
+        let styles = [AnyShapeStyle(primary), AnyShapeStyle(secondary), AnyShapeStyle(tertiary)]
+        return modifier(_EnvironmentTransformModifier { $0._foregroundStyles = _boundForeground(styles, to: $0) })
     }
 
     /// Sets the colour of foreground elements; nil restores the default.
