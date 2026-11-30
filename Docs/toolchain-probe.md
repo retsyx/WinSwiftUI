@@ -34,6 +34,15 @@ Present in Foundation, contrary to first guesses: `NSCache`, `NSCondition`, `Hos
 - A declaration **inside the app's own module** wins over every imported one, with no ambiguity. Verified for types, functions, constants, and extension members on Foundation types (`FileHandle.fileDescriptor`, `FileHandle.init(fileDescriptor:closeOnDealloc:)`).
 - So the standard overlay, compiled into each app module, pins each clashing name to the shim's implementation. This is the mechanism DESIGN.md section 5.2 describes.
 
+## Apple-named modules and `canImport`
+
+- A module really named `Darwin` in the build makes `#if canImport(Darwin)` true inside every other package. swift-syntax then fails to compile ("module 'Darwin' has no member named 'memcmp'"). The same would happen for `AppKit`, `Combine`, `CryptoKit`, `ObjectiveC` and the rest.
+- With the shim built as `WSUDarwin` and the app compiled with `-module-alias Darwin=WSUDarwin`: the app's `import Darwin`, `canImport(Darwin)` and qualified `Darwin.kill(...)` all resolve to the shim, and a third-party target in the same build sees `canImport(Darwin)` as false. Verified by running a probe.
+- Under an alias, source must use the alias: `WSUDarwin.close` in app code is an error ("cannot refer to module as 'WSUDarwin' because it has been aliased").
+- `Foundation` cannot be aliased to a shim that imports the real Foundation: "circular dependency between modules 'Foundation' and 'Foundation'".
+- A Swift module that re-exports Foundation and declares a type of the same name (`Process`) shadows Foundation's for its importers. The same does not hold for members with identical signatures, nor against the C runtime's names; those need in-module pins.
+- A module that re-exports the C runtime makes even qualified references ambiguous, so `WSUDarwin` must not re-export it.
+
 ## Lowering design check
 
 A probe modelled the code the lowering tool will generate and ran correctly:
@@ -47,3 +56,5 @@ A probe modelled the code the lowering tool will generate and ran correctly:
 
 - Tool shells do not see the toolchain on PATH. Dot-source `Scripts/env.ps1`.
 - `swift build` reports an I/O error for the `.build\debug` link and still succeeds. Find binaries with `swift build --show-bin-path`.
+- The default build backend stops at the first failed batch of files, so a module with errors in many files shows only a few of them. `--build-system native -Xswiftc -continue-building-after-errors` reports them all; `Scripts/build-lad.ps1` uses it. The native backend is deprecated, so this will need replacing eventually.
+- PowerShell's `Set-Content -Encoding utf8` writes a byte-order mark, which makes SwiftPM reject a manifest.

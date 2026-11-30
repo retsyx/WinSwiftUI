@@ -39,8 +39,10 @@ if ($LowerOnly) { return }
 
 # Keep compiling after errors so the log lists every file's errors, not just
 # the first batch's. Captured through cmd so that long lines are not wrapped.
+# The native backend is used because the default one stops at the first failed
+# batch of files, which hides most of a module's errors.
 $buildArgs = @('build', '--package-path', "`"$adapter`"", '--product', 'LAD',
-               '-Xswiftc', '-continue-building-after-errors')
+               '--build-system', 'native', '-Xswiftc', '-continue-building-after-errors')
 if ($ScratchPath) { $buildArgs += @('--scratch-path', "`"$ScratchPath`"") }
 $log = Join-Path $adapter 'build.log'
 cmd /c "swift $($buildArgs -join ' ') > `"$log`" 2>&1"

@@ -11,13 +11,12 @@ Updated as work lands. Newest state wins over anything written further down.
 | 0.1 Repository, checkpointing, conventions | done | `Scripts/checkpoint-loop.sh` commits every 10 minutes |
 | 0.2 Swift toolchain and environment script | done | Swift 6.4.3; `. .\Scripts\env.ps1; swift --version` |
 | 0.3 Toolchain probe | done | `Docs/toolchain-probe.md`; lowering thunk design ran correctly |
-| 0.4 Package skeleton and LAD adapter | not started | |
-| 1.1 Objective-C compatibility runtime and lowering tool | not started | |
-| 1.2 Platform seam interface | not started | |
-| 1.3 SwiftUI core spine | not started | |
-| 1.4 AppKit spine | not started | |
-| 1.5 Module API declarations (A system, B graphics, C AppKit, D SwiftUI) | not started | |
-| 1.6 Integration: LAD type-checks and links | not started | |
+| 0.4 Package skeleton and LAD adapter | done | `swift build` passes; shims are `WSU<Name>` with module aliases |
+| 1.1 Objective-C compatibility runtime and lowering tool | done for LAD | `swift test`: 26 pass; all 51 LAD sites lower with no diagnostics. Selector-based Foundation API moves to 1.5A |
+| 1.2 Platform seam interface | deferred to spike 3.1 | Not needed for milestone 1; the spike will shape it |
+| 1.3 / 1.4 Cross-module spine | done | Type names shared between modules, in each module's main file |
+| 1.5 Module API declarations (A system, B graphics, C AppKit, D SwiftUI) | in progress | Briefs in `Docs/briefs/`; four Fable agents in worktrees. Baseline census: 4,076 errors in 85 files |
+| 1.6 Integration: LAD type-checks and links | not started | Measure: `Scripts/build-lad.ps1` error count |
 | 2.x Headless core implementations | not started | |
 | 3.x Spikes: WinUI bridge, renderer | not started | |
 
@@ -38,6 +37,7 @@ Updated as work lands. Newest state wins over anything written further down.
 DESIGN.md  PLAN.md  CLAUDE.md
 Package.swift                 the general layer
 Sources/
+  <AppleName>/                one directory per shim; the module is WSU<AppleName>
   ObjectiveC/                 Objective-C compatibility runtime
   FoundationCompat/           Foundation API that Windows Foundation lacks
   Darwin/                     POSIX layer over Win32
@@ -46,7 +46,9 @@ Sources/
   Combine/  CryptoKit/        re-exports
   zlib/                       vendored C library
   WSUPlatform/                Swift face of the native bridge
-  objc-lower/                 the lowering tool (executable)
+  ObjCLowering/, objc-lower/  the lowering tool: library and executable
+Overlay/Standard/             name pins compiled into every app module
+Docs/                         probe results, briefs
 Bridge/                       C++ DLL: WinUI 3, Direct3D 11, system services
 Tests/
 Apps/LAD/

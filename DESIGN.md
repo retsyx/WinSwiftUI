@@ -52,7 +52,7 @@ Modules LAD imports, by number of files:
 | Network | 1 | Shim over Winsock |
 | zlib | 1 | Vendor the C library |
 
-Every one of these must exist on Windows as a module with exactly that name, because LAD's `import` lines cannot change.
+LAD's `import` lines cannot change, so each of these names must resolve on Windows. Section 5.1 explains how.
 
 ### SwiftUI surface
 
@@ -164,7 +164,7 @@ These compile but misbehave unless intercepted:
 │ LAD sources (git submodule, read-only)                               │
 │   + in-module overlay files owned by the shim                        │
 ├──────────────────────────────────────────────────────────────────────┤
-│ Shim modules carrying Apple's module names                           │
+│ Shim modules, which the app sees under Apple's module names          │
 │  SwiftUI · AppKit · SceneKit · Metal · QuartzCore · CoreGraphics     │
 │  ImageIO · UniformTypeIdentifiers · Quartz · Network · Darwin · simd │
 │  Combine (→ OpenCombine) · CryptoKit (→ swift-crypto) · zlib         │
@@ -181,8 +181,12 @@ These compile but misbehave unless intercepted:
 
 ### 5.1 Build
 
-- Each target app has an adapter package that owns the manifest (section 5.3). The app is a submodule, for example at `Apps/LAD/Upstream`.
-- The `LAD` target compiles LAD's sources (rewritten copies where the lowering plugin applies), minus `Platform.swift`, plus the overlay files.
+- Each target app has an adapter package that owns the manifest (section 5.3). The app is a submodule at `Apps/LAD/Upstream`.
+- The `LAD` target compiles lowered copies of LAD's sources, minus `Platform.swift`, plus the overlay files.
+- **Shim modules do not really carry Apple's names.** A shim is built as `WSUAppKit`, `WSUDarwin` and so on, and the app target is compiled with `-module-alias AppKit=WSUAppKit`, so its `import AppKit` finds the shim.
+
+  The reason: a module actually named `Darwin` makes `#if canImport(Darwin)` true for every package in the build. swift-syntax, swift-crypto and most cross-platform packages use that check to choose their macOS code, and they stop compiling. With aliases, only the app sees Apple's names. This was found and verified during phase 0.
+- `Foundation` cannot be aliased, because the shim for it would have to import the real one. Its gaps are filled by a module named `FoundationCompat`, which the lowering tool imports at the top of every app file.
 - All semantics live in Swift. Everything that touches WinRT or COM lives in one C++ DLL behind a flat C interface. Swift's C interop is dependable; Swift projections of WinRT are less so (section 10).
 
 ### 5.2 The in-module overlay
@@ -191,10 +195,9 @@ Shim-owned files compiled into the LAD module itself. Swift resolves an unqualif
 
 Uses:
 
-- `Process`: rewrite launches such as `sandbox-exec`, `tar` and `venv/bin/python`.
-- `CFGetTypeID` and `CFBooleanGetTypeID`: restore the number-versus-boolean distinction.
-- `CFData`, `CFDictionary`, `CFString`: aliases so the `as` casts resolve.
-- `autoreleasepool` and other small gaps.
+- Names that clash: `import Foundation` exposes the C runtime's `close`, `read`, `stat` and more, which collide with the `Darwin` shim's. The overlay pins each to the shim.
+- Members Windows Foundation withholds or gets differently, such as `FileHandle.fileDescriptor`.
+- App-specific replacements, such as a `Process` that rewrites LAD's launches of `sandbox-exec`, `tar` and `venv/bin/python`.
 
 The limit: this affects unqualified references only. LAD's qualified calls (`Darwin.kill`, `Darwin.write`, `Darwin.fstat`) resolve in the shim's own `Darwin` module, which is fine.
 
@@ -204,7 +207,7 @@ The shim is general in architecture. Its coverage grows one target app at a time
 
 - **General layer.** The shim modules, the Objective-C compatibility layer and the build plugins. They implement Apple's documented behaviour, not "what LAD happens to need", and contain nothing app-specific.
 - **App adapter.** One small package per target app: the manifest, the list of excluded files, the app-specific overlay and the packaging. For LAD it holds the `Platform.swift` exclusion, the `sandbox-exec` and Python runtime mapping, and Windows runtime provisioning.
-- **Overlay.** It has a standard part injected into every app (the CoreFoundation aliases, the number-versus-boolean fix, `autoreleasepool`) and an app-specific part that lives in the adapter.
+- **Overlay.** It has a standard part compiled into every app (`Overlay/Standard`, the name pins) and an app-specific part that lives in the adapter.
 - **Coverage.** An API is added when a target app needs it. API that is declared but not yet implemented traps with a message naming it, so gaps are obvious.
 - **Subsets.** The shader translator and the SceneKit renderer stay subsets. Input they do not support fails with a clear error.
 - **Sources.** Declarations are written from Apple's public documentation. SDK interface files are not copied.
