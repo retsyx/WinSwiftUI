@@ -86,7 +86,10 @@ public final class BridgeLibrary: @unchecked Sendable {
     /// Loads the DLL at `path`. Its own dependencies (the Windows App
     /// Runtime's bootstrap DLL) are looked for beside it first.
     public static func load(path: String) throws -> BridgeLibrary {
-        let fullPath = (path as NSString).standardizingPath.replacingOccurrences(of: "/", with: "\\")
+        // An absolute path, always: with LOAD_WITH_ALTERED_SEARCH_PATH a
+        // relative one leaves it undefined where the DLL's own dependencies
+        // are looked for, and they must come from beside it and nowhere else.
+        let fullPath = URL(fileURLWithPath: path).standardizedFileURL.path.replacingOccurrences(of: "/", with: "\\")
         let module = fullPath.withCString(encodedAs: UTF16.self) {
             LoadLibraryExW($0, nil, DWORD(LOAD_WITH_ALTERED_SEARCH_PATH))
         }
