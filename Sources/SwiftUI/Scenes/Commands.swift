@@ -91,10 +91,19 @@ nonisolated internal struct _TupleCommands<T>: Commands, _PrimitiveCommands {
     typealias Body = Never
     var value: T
 
-    /// The commands of the tuple, in order.
+    /// The commands of the tuple, in order. An optional element stays the
+    /// optional, nil or not, so that every element keeps its position.
     var _children: [any Commands] {
-        Mirror(reflecting: value).children.compactMap { $0.value as? any Commands }
+        Mirror(reflecting: value).children.compactMap { _commandsValue($0.value) }
     }
+}
+
+/// `value` as commands, taken by its dynamic type: a cast would unwrap an
+/// optional, and lose a nil one.
+private func _commandsValue(_ value: Any) -> (any Commands)? {
+    guard let type = Swift.type(of: value) as? any Commands.Type else { return nil }
+    func open<C: Commands>(_: C.Type) -> any Commands { value as! C }
+    return open(type)
 }
 
 /// Commands that add nothing.
