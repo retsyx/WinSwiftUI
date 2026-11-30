@@ -316,8 +316,9 @@ extension OpenFile {
             }
             written = WriteFile(handle, buffer, length, &done, nil)
             if written, done == 0, nonBlocking {
-                // The pipe is full and nobody is reading: the write cannot proceed.
-                description.noteStalledWrite(at: monotonicMilliseconds())
+                // There is no room for it and nobody is reading: the write cannot proceed.
+                description.noteStalledWrite(
+                    at: monotonicMilliseconds(), room: PipeLocalInformation.read(handle)?.writeQuotaAvailable ?? 0)
                 return Int(fail(EAGAIN))
             }
             if written { description.writeProceeded() }
@@ -399,7 +400,7 @@ extension OpenFile {
                 guard let pipe = PipeLocalInformation.read(handle) else { return result | writing }
                 if pipe.namedPipeState == PipeLocalInformation.closingState {
                     result |= POLLHUP
-                } else if writing != 0, pipe.writeQuotaAvailable > 0 || description.mayRetryWrite(at: now) {
+                } else if writing != 0, description.mayWrite(at: now, room: pipe.writeQuotaAvailable) {
                     result |= writing
                 }
             }

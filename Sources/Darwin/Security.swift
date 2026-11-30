@@ -90,6 +90,10 @@ internal enum Identity {
         guard let owner, IsValidSid(owner) else { return unknownUserNumber }
         if isCurrentUser(owner) { return currentUserNumber }
         let number = lastComponent(owner)
+        // Zero means the superuser to Mac code. No Windows identity is that;
+        // "Everyone", which owns the files of a volume without security,
+        // ends in zero.
+        if number == 0 { return unknownUserNumber }
         return number == currentUserNumber ? number ^ 0x8000_0000 : number
     }
 

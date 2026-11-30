@@ -245,7 +245,21 @@ final class PipeTests: DarwinTestCase {
         }
         XCTAssertLessThan(attempts, 400, "\(attempts) attempts in 0.3 s is a spin")
 
+        // The same when there is some room, and not enough for a write that
+        // must go through whole.
         var buffer = [UInt8](repeating: 0, count: 4096)
+        XCTAssertEqual(read(reading, &buffer, 100), 100)
+        let secondDeadline = Date().addingTimeInterval(0.3)
+        attempts = 0
+        while Date() < secondDeadline {
+            _ = poll(writing, POLLOUT, timeout: 50)
+            if write(writing, chunk, chunk.count) > 0 { XCTFail("there was no room for the whole write"); break }
+            XCTAssertEqual(errno, EAGAIN)
+            attempts += 1
+        }
+        XCTAssertLessThan(attempts, 400, "\(attempts) attempts in 0.3 s is a spin")
+
+        // Once the reader has made room, the writer is told without delay.
         XCTAssertEqual(read(reading, &buffer, buffer.count), 4096)
         XCTAssertEqual(poll(writing, POLLOUT, timeout: 0), POLLOUT)
         XCTAssertEqual(write(writing, chunk, chunk.count), 512)

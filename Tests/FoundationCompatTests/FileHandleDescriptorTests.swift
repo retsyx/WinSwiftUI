@@ -365,6 +365,37 @@ final class FileHandleDescriptorTests: XCTestCase {
         return String(decoding: reply, as: UTF8.self)
     }
 
+    /// A file handle made over a descriptor is a file handle like any other
+    /// to `Process`: Mac code gives a worker its lease this way.
+    func testFileHandleOverADescriptorAsAChildsStandardInput() throws {
+        try Data("leased to the worker".utf8).write(to: folder.appendingPathComponent("lease"))
+        let descriptor = WSUDarwin.open(path("lease"), WSUDarwin.O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+        let lease = FileHandle(_wsuFileDescriptor: descriptor, closeOnDealloc: true)
+        XCTAssertEqual(flock(descriptor, LOCK_SH | LOCK_NB), 0)
+        let copy = fcntl(_wsuFileDescriptor(of: lease), F_DUPFD_CLOEXEC, 3)
+        let workerInput = FileHandle(_wsuFileDescriptor: copy, closeOnDealloc: true)
+
+        let process = Process()
+        process.executableURL = try python()
+        process.arguments = ["-I", "-c", "import sys; sys.stdout.write(sys.stdin.read())"]
+        let output = Pipe()
+        process.standardInput = workerInput
+        process.standardOutput = output
+        try process.run()
+        let reply = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(String(decoding: reply, as: UTF8.self), "leased to the worker")
+        XCTAssertEqual(process.terminationStatus, 0)
+
+        // Both file handles and both descriptors are as they were.
+        XCTAssertEqual(_wsuFileDescriptor(of: workerInput), copy)
+        XCTAssertEqual(_wsuFileDescriptor(of: lease), descriptor)
+        XCTAssertEqual(flock(descriptor, LOCK_SH | LOCK_NB), 0)
+        try workerInput.close()
+        try lease.close()
+        XCTAssertTrue(nothingHasOpen("lease"))
+    }
+
     func testChildSeesEndOfFileWhenTheWriteEndIsClosed() throws {
         XCTAssertEqual(try roundTrip(Data("hello".utf8)), "5")
         XCTAssertEqual(try roundTrip(Data()), "0")

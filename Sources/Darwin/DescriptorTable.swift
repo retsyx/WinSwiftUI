@@ -30,6 +30,7 @@ internal final class Description: @unchecked Sendable {
     private var modeApplied = false
     private var stallBegan: Int64?
     private var lastStalledWrite: Int64 = 0
+    private var roomWhenStalled: ULONG = 0
 
     init(statusFlags: Int32) { flags = statusFlags & Description.settableFlags }
 
@@ -59,22 +60,27 @@ internal final class Description: @unchecked Sendable {
 
     // Whether a pipe can be written to without waiting.
     //
-    // The writing end of a pipe reports how much room is left, and reports
-    // none in two cases that it does not tell apart: the pipe is full, or a
-    // reader is waiting with a buffer at least as large as the pipe, which is
-    // how a child process waits for its input. A write fails in the first
-    // case and goes straight to the reader in the second. So a pipe that
-    // reports no room is taken to be writable until a write to it has
-    // actually failed, and after that again only once a pause has passed,
-    // which grows from 1 ms to 10 ms while the writes keep failing. A full
-    // pipe then costs its writer a retry now and then, and a waiting reader
-    // is never left waiting.
+    // The room a pipe's writing end reports does not settle it. It reports
+    // none both when the pipe is full and when a reader is waiting with a
+    // buffer at least as large as the pipe, which is how a child process
+    // waits for its input: a write fails in the first case and goes straight
+    // to the reader in the second. And a pipe with a little room still
+    // refuses a small write that needs more, since such a write goes through
+    // whole or not at all.
+    //
+    // So a pipe counts as writable until a write to it has actually failed.
+    // After that it counts as writable again when it reports more room than
+    // it had at the failure, or else once a pause has passed, which grows
+    // from 1 ms to 10 ms while the writes keep failing. A full pipe then
+    // costs its writer a retry now and then instead of a spin, and a waiting
+    // reader is never left waiting.
 
-    /// A non-blocking write found the pipe full.
-    func noteStalledWrite(at now: Int64) {
+    /// A non-blocking write could not proceed. `room` is what the pipe reported then.
+    func noteStalledWrite(at now: Int64, room: ULONG) {
         lock.withLock {
             if stallBegan == nil { stallBegan = now }
             lastStalledWrite = now
+            roomWhenStalled = room
         }
     }
 
@@ -83,10 +89,11 @@ internal final class Description: @unchecked Sendable {
         lock.withLock { stallBegan = nil }
     }
 
-    /// Whether a pipe that reports no room is worth another write.
-    func mayRetryWrite(at now: Int64) -> Bool {
+    /// Whether the pipe, which now reports `room`, is worth a write.
+    func mayWrite(at now: Int64, room: ULONG) -> Bool {
         lock.withLock {
             guard let stallBegan else { return true }
+            if room > roomWhenStalled { return true }
             return now - lastStalledWrite >= min(1 + (lastStalledWrite - stallBegan) / 64, 10)
         }
     }
@@ -342,7 +349,6 @@ internal final class DescriptorTable: @unchecked Sendable {
                 owner: .lender(lender), closeOnExec: file.closeOnExec, fifo: file.fifo)
             // Each entry tells the FIFO when it goes; there are two for a moment.
             file.fifo?.descriptorAdded()
-            file.fifo?.rebound(from: handle, to: replacement)
             _ = vacate(Int(descriptor))
             file.owner = .released
             entries[Int(descriptor)] = renewed

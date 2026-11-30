@@ -98,6 +98,41 @@ final class FIFOTests: DarwinTestCase {
         XCTAssertEqual(close(descriptor), 0)
     }
 
+    /// Without O_NONBLOCK the open waits for the reader, and two writers
+    /// share the FIFO: the reader sees the end when both have closed.
+    func testBlockingOpenWaitsForTheReaderAndWritersShare() throws {
+        let fifo = path("shared")
+        XCTAssertEqual(mkfifo(fifo, 0o600), 0, "errno \(errno)")
+        let name = try XCTUnwrap(_wsuPipeName(forFIFO: fifo))
+        let (reader, _, output) = try Tools.python(
+            "import sys; print(open(sys.argv[1], 'rb').read().decode(), flush=True)", [name])
+        let started = Date()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { try? reader.run() }
+
+        let first = open(fifo, O_WRONLY | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(first, 0, "errno \(errno)")
+        XCTAssertGreaterThan(Date().timeIntervalSince(started), 0.25, "the open should have waited for the reader")
+        XCTAssertEqual(fcntl(first, F_GETFL), O_WRONLY)
+        let second = open(fifo, O_WRONLY | O_NONBLOCK)
+        XCTAssertGreaterThanOrEqual(second, 0, "errno \(errno)")
+        let copy = fcntl(first, F_DUPFD_CLOEXEC, 3)
+
+        XCTAssertEqual(writeAll(first, "one "), 4)
+        XCTAssertEqual(close(first), 0)
+        XCTAssertEqual(writeAll(second, "two "), 4)
+        XCTAssertEqual(close(second), 0)
+        // A writer is still there, so the reader is still reading, and one more may join.
+        let third = open(fifo, O_WRONLY | O_NONBLOCK)
+        XCTAssertGreaterThanOrEqual(third, 0, "errno \(errno)")
+        XCTAssertEqual(close(third), 0)
+        XCTAssertEqual(writeAll(copy, "three"), 5)
+        XCTAssertEqual(close(copy), 0)
+
+        XCTAssertEqual(output.readLine(), "one two three")
+        reader.waitUntilExit()
+        XCTAssertEqual(reader.terminationStatus, 0)
+    }
+
     func testFIFOsAreForgottenWhenTheirFolderIsRemovedBehindTheLayer() throws {
         try FileManager.default.createDirectory(atPath: path("build"), withIntermediateDirectories: false)
         XCTAssertEqual(mkfifo(path("build/start"), 0o600), 0, "errno \(errno)")

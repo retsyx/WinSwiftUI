@@ -25,8 +25,14 @@ internal final class FIFO: @unchecked Sendable {
     // `FIFO.lock` guards the rest.
     /// The server end while no descriptor has it: listening for the reader.
     private var listening: HANDLE?
-    /// The server end once a descriptor has it. That descriptor's entry owns it.
-    private var connected: HANDLE?
+    /// A handle of the FIFO's own on the server end, kept while descriptors
+    /// write to it: a further writer's handle is duplicated from this one,
+    /// whichever descriptors have come and gone meanwhile.
+    private var spare: HANDLE?
+    /// What the FIFO's writers share. They write to one end of one pipe, so
+    /// they have its non-blocking flag in common, as duplicates do: the
+    /// first writer's open sets it, and `fcntl` changes it for all.
+    private var shared: Description?
     private var descriptors = 0
     /// A FIFO made here carries one conversation. Once its descriptor has
     /// been closed, or its marker removed, there is nothing left to open.
@@ -151,17 +157,20 @@ internal final class FIFO: @unchecked Sendable {
 
         while true {
             var failure: Int32 = ENXIO
+            var description: Description?
             let handle: HANDLE? = FIFO.lock.withLock {
                 guard !finished else { return nil }
-                if let connected {
-                    // A second writer shares the first one's end.
+                let process = GetCurrentProcess()
+                if descriptors > 0 {
+                    // A further writer shares the end the first one has.
                     var duplicate: HANDLE?
-                    let process = GetCurrentProcess()
-                    guard DuplicateHandle(process, connected, process, &duplicate, 0, false, DWORD(DUPLICATE_SAME_ACCESS)) else {
-                        failure = errorNumber(forWindowsError: GetLastError())
+                    guard let spare, DuplicateHandle(process, spare, process, &duplicate, 0, false, DWORD(DUPLICATE_SAME_ACCESS))
+                    else {
+                        failure = EMFILE
                         return nil
                     }
                     descriptors += 1
+                    description = shared
                     return duplicate
                 }
                 guard let server = listening else { return nil }
@@ -170,8 +179,10 @@ internal final class FIFO: @unchecked Sendable {
                 switch Int32(bitPattern: GetLastError()) {
                 case ERROR_PIPE_CONNECTED:
                     listening = nil
-                    connected = server
+                    DuplicateHandle(process, server, process, &spare, 0, false, DWORD(DUPLICATE_SAME_ACCESS))
                     descriptors = 1
+                    shared = Description(statusFlags: flags)
+                    description = shared
                     return server
                 case ERROR_PIPE_LISTENING:
                     return nil
@@ -186,8 +197,8 @@ internal final class FIFO: @unchecked Sendable {
             }
             if let handle {
                 let file = OpenFile(
-                    handle: handle, kind: .fifoServer, access: O_WRONLY, description: Description(statusFlags: flags),
-                    closeOnExec: flags & O_CLOEXEC != 0, fifo: self)
+                    handle: handle, kind: .fifoServer, access: O_WRONLY,
+                    description: description ?? Description(statusFlags: flags), closeOnExec: flags & O_CLOEXEC != 0, fifo: self)
                 // The server end listened in no-wait mode. From here on it
                 // waits or not as the descriptor's flags say.
                 file.applyWaitMode()
@@ -206,24 +217,20 @@ internal final class FIFO: @unchecked Sendable {
         FIFO.lock.withLock { descriptors += 1 }
     }
 
-    /// The descriptor that had the server end now has it under another handle.
-    func rebound(from old: HANDLE, to new: HANDLE) {
-        FIFO.lock.withLock {
-            if connected == old { connected = new }
-        }
-    }
 
     /// A descriptor that wrote to this FIFO has been closed. When it was the
     /// last, the server end closes with it, and the reader sees end-of-file
     /// once it has read what was written.
     func descriptorClosed() {
-        FIFO.lock.withLock {
+        let last: HANDLE? = FIFO.lock.withLock {
             descriptors -= 1
-            if descriptors <= 0 {
-                connected = nil
-                finished = true
-            }
+            guard descriptors <= 0 else { return nil }
+            finished = true
+            shared = nil
+            defer { spare = nil }
+            return spare
         }
+        if let last { CloseHandle(last) }
     }
 }
 

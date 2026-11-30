@@ -202,6 +202,36 @@ final class RenameTests: DarwinTestCase {
         XCTAssertEqual(contents("elsewhere/inside"), "folder")
     }
 
+    /// What a rename does when a directory is on either side of it.
+    func testRenameAndDirectories() throws {
+        try makeDirectory("full", with: "kept")
+        try FileManager.default.createDirectory(atPath: path("empty"), withIntermediateDirectories: false)
+        try makeDirectory("moving", with: "cargo")
+        try make("file", containing: "f")
+
+        // A directory that has something in it is never replaced.
+        XCTAssertEqual(rename(path("moving"), path("full")), -1)
+        XCTAssertTrue([ENOTEMPTY, EEXIST, EACCES].contains(errno), "errno \(errno)")
+        XCTAssertEqual(listing("full"), ["kept"])
+        XCTAssertEqual(listing("moving"), ["cargo"])
+        // Neither is a directory by a file.
+        XCTAssertEqual(rename(path("file"), path("full")), -1)
+        XCTAssertTrue([EISDIR, EACCES, EEXIST].contains(errno), "errno \(errno)")
+        XCTAssertEqual(contents("file"), "f")
+
+        // POSIX lets a directory replace an empty one. Windows may refuse;
+        // whichever happens, nothing is lost.
+        let replaced = rename(path("moving"), path("empty"))
+        if replaced == 0 {
+            XCTAssertEqual(listing("empty"), ["cargo"])
+            XCTAssertFalse(exists("moving"))
+        } else {
+            print("note: renaming a directory over an empty directory failed with errno \(errno)")
+            XCTAssertEqual(listing("moving"), ["cargo"])
+            XCTAssertEqual(listing("empty"), [])
+        }
+    }
+
     func testExclusiveRenameNeverReplaces() throws {
         try make("draft", containing: "new")
         try make("published", containing: "old")
