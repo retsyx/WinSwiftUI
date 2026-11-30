@@ -72,6 +72,23 @@ extension _ViewHost {
     var layoutTexts: [String] {
         layoutNodes(of: _TextNode.self).map(\.string)
     }
+
+    /// The strings of the text nodes under the first layout container, one
+    /// entry per item of the container, in the order the items are drawn.
+    var layoutDrawingOrder: [String] {
+        var container: _ViewNode?
+        root.walk { node in
+            if container == nil, node !== root, node.children.count == 1, node.debugName.hasSuffix("Layout") { container = node }
+        }
+        guard let content = container?.children.first else { return [] }
+        var items: [any _LayoutItem] = []
+        content.appendItems(to: &items)
+        return _inDrawingOrder(items).map { item in
+            var strings: [String] = []
+            item.node.walk { if let text = $0 as? _TextNode { strings.append(text.string) } }
+            return strings.joined()
+        }
+    }
 }
 
 func layoutRect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {

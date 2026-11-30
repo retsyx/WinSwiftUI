@@ -40,7 +40,7 @@ final class PureDataTests: XCTestCase {
         XCTAssertEqual(UnitPoint.bottomTrailing, UnitPoint(x: 1, y: 1))
     }
 
-    func testAlignmentGuides() {
+    @MainActor func testAlignmentGuides() {
         XCTAssertEqual(Alignment.topLeading, Alignment(horizontal: .leading, vertical: .top))
         XCTAssertNotEqual(Alignment.top, Alignment.bottom)
         XCTAssertNotEqual(VerticalAlignment.firstTextBaseline, VerticalAlignment.bottom)
@@ -55,9 +55,11 @@ final class PureDataTests: XCTestCase {
 
         let text = ViewDimensions(
             size: CGSize(width: 100, height: 40),
-            explicit: [ObjectIdentifier(VerticalAlignment.firstTextBaseline._id): 31])
+            source: FixedGuides([_GuideKey(VerticalAlignment.firstTextBaseline): 31]))
         XCTAssertEqual(text[.firstTextBaseline], 31)
         XCTAssertEqual(text[explicit: VerticalAlignment.firstTextBaseline], 31)
+        XCTAssertNil(text[explicit: VerticalAlignment.lastTextBaseline])
+        XCTAssertEqual(text[.lastTextBaseline], 40)
     }
 
     func testProposedViewSize() {
@@ -575,4 +577,16 @@ final class PureDataTests: XCTestCase {
         let none: AccessibilityTraits = []
         XCTAssertEqual(none, AccessibilityTraits())
     }
+}
+
+/// A source of fixed explicit guide values.
+@MainActor
+private final class FixedGuides: _GuideSource {
+    let values: [_GuideKey: CGFloat]
+
+    init(_ values: [_GuideKey: CGFloat]) {
+        self.values = values
+    }
+
+    func explicitGuide(_ key: _GuideKey, for size: CGSize) -> CGFloat? { values[key] }
 }

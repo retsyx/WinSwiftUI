@@ -223,6 +223,101 @@ final class RuntimeLayoutTests: XCTestCase {
         XCTAssertEqual(host.frame(ofText: "r1")?.minY, 20)
         XCTAssertEqual(host.frame(ofText: "r2")?.minY, 40)
     }
+
+    // MARK: Alignment guides
+    //
+    // The fake platform has no font metrics, so a line's baseline is four
+    // fifths of the way down it: 16 points into a 20-point line.
+
+    func testTextAlignsOnItsFirstAndLastBaselines() {
+        // "bbbb" wraps to two lines in 20 points: 20 by 40.
+        let first = show(HStack(alignment: .firstTextBaseline, spacing: 0) { Text("a"); Text("bbbb").frame(width: 20) })
+        XCTAssertEqual(first.frame(ofText: "a"), rect(185, 130, 10, 20))
+        XCTAssertEqual(first.frame(ofText: "bbbb"), rect(195, 130, 20, 40))
+        let last = show(HStack(alignment: .lastTextBaseline, spacing: 0) { Text("a"); Text("bbbb").frame(width: 20) })
+        XCTAssertEqual(last.frame(ofText: "a"), rect(185, 150, 10, 20))
+        XCTAssertEqual(last.frame(ofText: "bbbb"), rect(195, 130, 20, 40))
+    }
+
+    func testAStackHasTheBaselinesOfItsText() {
+        // The inner stack's first baseline is its first text's, and its last
+        // baseline its last text's.
+        let first = show(HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text("a")
+            VStack(spacing: 0) { Text("b"); Text("c") }
+        })
+        XCTAssertEqual(first.frame(ofText: "a"), rect(190, 130, 10, 20))
+        XCTAssertEqual(first.frame(ofText: "b"), rect(200, 130, 10, 20))
+        let last = show(HStack(alignment: .lastTextBaseline, spacing: 0) {
+            Text("a")
+            VStack(spacing: 0) { Text("b"); Text("c") }
+        })
+        XCTAssertEqual(last.frame(ofText: "a"), rect(190, 150, 10, 20))
+        XCTAssertEqual(last.frame(ofText: "c"), rect(200, 150, 10, 20))
+    }
+
+    func testFramesAndPaddingCarryTheContentsGuides() {
+        // "b" is centred in a frame 60 high, so its baseline is 36 down the
+        // frame, and "a" comes down to meet it.
+        let framed = show(HStack(alignment: .firstTextBaseline, spacing: 0) { Text("a"); Text("b").frame(height: 60) })
+        XCTAssertEqual(framed.frame(ofText: "a"), rect(190, 140, 10, 20))
+        XCTAssertEqual(framed.frame(ofText: "b"), rect(200, 140, 10, 20))
+        let padded = show(HStack(alignment: .firstTextBaseline, spacing: 0) { Text("a"); Text("b").padding(.top, 10) })
+        XCTAssertEqual(padded.frame(ofText: "a"), rect(190, 145, 10, 20))
+        XCTAssertEqual(padded.frame(ofText: "b"), rect(200, 145, 10, 20))
+    }
+
+    func testAFrameAlignsItsContentByTheContentsGuides() {
+        // The text's leading guide is 10 before its edge, so in a
+        // leading-aligned frame the text starts 10 in.
+        let host = show(Text("a").alignmentGuide(.leading) { _ in -10 }.frame(width: 100, alignment: .leading))
+        XCTAssertEqual(host.frame(ofText: "a"), rect(160, 140, 10, 20))
+    }
+
+    func testANestedStackReportsItsAlignmentLine() {
+        // The inner stack aligns its children 30 from its leading edge (the
+        // guide "bbb" sets), and the outer stack puts that line on its own.
+        let host = show(VStack(alignment: .leading, spacing: 0) {
+            Text("a")
+            VStack(alignment: .leading, spacing: 0) {
+                Text("bbb").alignmentGuide(.leading) { $0.width }
+                Text("c")
+            }
+        }, width: 40, height: 60)
+        XCTAssertEqual(host.frame(ofText: "bbb"), rect(0, 20, 30, 20))
+        XCTAssertEqual(host.frame(ofText: "c"), rect(30, 40, 10, 20))
+        XCTAssertEqual(host.frame(ofText: "a"), rect(30, 0, 10, 20))
+    }
+
+    func testAModifiersFrameIsRecorded() {
+        let host = show(Text("a").padding(10).id("padded"))
+        var bounds: CGRect?
+        host.root.walk { if $0 is _IdentityNode<String> { bounds = $0.layoutBounds } }
+        XCTAssertEqual(bounds, rect(185, 130, 30, 40))
+        XCTAssertEqual(host.frame(ofText: "a"), rect(195, 140, 10, 20))
+    }
+
+    // MARK: Scheduling
+
+    func testAChangeMadeDuringAPassDoesNotAskForAnother() {
+        let host = _ViewHost(platform: FakePlatform())
+        var requests = 0
+        host.scheduleUpdate = { requests += 1 }
+        host.size = CGSize(width: 100, height: 100)
+        // A geometry reader makes its content once it has a size, which is
+        // during the pass.
+        host.setRoot(GeometryReader { proxy in Text("w\(Int(proxy.size.width))") })
+        XCTAssertEqual(requests, 1)
+        host.update()
+        XCTAssertEqual(host.texts, ["w100"])
+        XCTAssertEqual(requests, 1)
+        // A change after the pass asks again.
+        host.size = CGSize(width: 50, height: 100)
+        XCTAssertEqual(requests, 2)
+        host.update()
+        XCTAssertEqual(host.texts, ["w50"])
+        XCTAssertEqual(requests, 2)
+    }
 }
 
 // MARK: - State

@@ -75,13 +75,10 @@ final class LayoutModifierTests: XCTestCase {
         XCTAssertEqual(host.layoutFrame(ofText: "bb"), layoutRect(0, 20, 20, 20))
     }
 
-    func testStackSizeIncludesWhatAlignmentGuidesMove() throws {
-        // A stack's size should cover its children once their guides meet:
-        // here "b" reaches 10 below "a", so the HStack is 30 high and centred
-        // at y 135. The core's `_StackEngine.solve` takes the tallest child
-        // (20) instead, so the stack is placed 5 too low. Reported, not fixed:
-        // StackLayout.swift belongs to the lead.
-        try XCTSkipIf(true, "_StackEngine ignores alignment offsets when sizing a stack (see the 3.5 report)")
+    func testStackSizeIncludesWhatAlignmentGuidesMove() {
+        // A stack's size covers its children once their guides meet: here
+        // "b" reaches 10 below "a", so the HStack is 30 high and centred at
+        // y 135.
         let host = layoutViewsHost(HStack(alignment: .top, spacing: 0) {
             Text("a")
             Text("b").alignmentGuide(VerticalAlignment.top) { _ in -10 }
@@ -90,14 +87,11 @@ final class LayoutModifierTests: XCTestCase {
         XCTAssertEqual(host.layoutFrame(ofText: "b"), layoutRect(200, 145, 10, 20))
     }
 
-    func testPaddingMovesAHorizontalGuideByTheLeadingInset() throws {
+    func testPaddingMovesAHorizontalGuideByTheLeadingInset() {
         // The padded "a" sets its leading guide 10 before its edge; padding
         // only at the top must not move that guide. So the guides meet with
         // "a" 10 right of "bb": the stack is 20 by 50, at (10, 0), and "a" is
-        // at (20, 10). The core's `_PaddingNode.explicitGuides` adds the top
-        // inset to every guide, horizontal ones too, putting "a" at (10, 10).
-        // Reported, not fixed: LayoutNodes.swift belongs to the lead.
-        try XCTSkipIf(true, "_PaddingNode shifts horizontal guides by the top inset (see the 3.5 report)")
+        // at (20, 10).
         let host = layoutViewsHost(VStack(alignment: .leading, spacing: 0) {
             Text("a").alignmentGuide(HorizontalAlignment.leading) { _ in -10 }.padding(.top, 10)
             Text("bb")
@@ -128,9 +122,11 @@ final class LayoutModifierTests: XCTestCase {
         let host = layoutViewsHost(Text("abcd").background(Color.red))
         XCTAssertEqual(host.layoutFrame(ofText: "abcd"), layoutRect(180, 140, 40, 20))
         XCTAssertEqual(host.layoutFrames(named: "Rectangle"), [layoutRect(180, 140, 40, 20)])
-        // The background is drawn first.
+        // The background is drawn first, though it comes second in the tree.
         let layer = host.layoutNodes(of: _StyleLayerNode<Color, Rectangle>.self).first!
-        XCTAssertEqual(layer.children.map(\.debugName), ["Rectangle", "Text(abcd)"])
+        XCTAssertFalse(layer.isOverlay)
+        XCTAssertEqual(layer.layer?.debugName, "Rectangle")
+        XCTAssertEqual(layer.children.map(\.debugName), ["Text(abcd)", "Rectangle"])
     }
 
     func testShapeLayersAreLaidOutInTheBounds() {
@@ -140,6 +136,7 @@ final class LayoutModifierTests: XCTestCase {
         XCTAssertEqual(host.layoutFrames(named: "Capsule"), [layoutRect(180, 140, 40, 20)])
         // The overlay is drawn last.
         let overlay = host.layoutNodes(of: _StyleLayerNode<Color, Circle>.self).first!
+        XCTAssertTrue(overlay.isOverlay)
         XCTAssertEqual(overlay.children.map(\.debugName), ["Text(abcd)", "Circle"])
     }
 
@@ -195,15 +192,25 @@ final class EffectModifierTests: XCTestCase {
 
     func testZIndexChangesTheDrawingOrder() {
         let plain = layoutViewsHost(ZStack { Text("a"); Text("b") })
-        XCTAssertEqual(plain.layoutTexts, ["a", "b"])
+        XCTAssertEqual(plain.layoutDrawingOrder, ["a", "b"])
         let raised = layoutViewsHost(ZStack { Text("a").zIndex(1); Text("b"); Text("c").zIndex(-1) })
-        XCTAssertEqual(raised.layoutTexts, ["c", "b", "a"])
+        XCTAssertEqual(raised.layoutDrawingOrder, ["c", "b", "a"])
+        // The tree keeps the order the views were written in, which is the
+        // order preferences are folded in.
+        XCTAssertEqual(raised.layoutTexts, ["a", "b", "c"])
         // A z-index inside a modifier belongs to the item it modifies.
         let wrapped = layoutViewsHost(ZStack { Text("a").zIndex(1).padding(); Text("b") })
-        XCTAssertEqual(wrapped.layoutTexts, ["b", "a"])
+        XCTAssertEqual(wrapped.layoutDrawingOrder, ["b", "a"])
         // Among the elements of a ForEach.
         let elements = layoutViewsHost(ZStack { ForEach(0..<3) { index in Text("\(index)").zIndex(Double(-index)) } })
-        XCTAssertEqual(elements.layoutTexts, ["2", "1", "0"])
+        XCTAssertEqual(elements.layoutDrawingOrder, ["2", "1", "0"])
+        // Across the views a container gathers from different places.
+        let mixed = layoutViewsHost(ZStack {
+            Text("a").zIndex(2)
+            Group { Text("b"); Text("c").zIndex(3) }
+            ForEach(0..<1) { _ in Text("d").zIndex(1) }
+        })
+        XCTAssertEqual(mixed.layoutDrawingOrder, ["b", "d", "a", "c"])
         // Layout is unchanged: both are centred.
         XCTAssertEqual(raised.layoutFrame(ofText: "a"), layoutRect(195, 140, 10, 20))
     }
