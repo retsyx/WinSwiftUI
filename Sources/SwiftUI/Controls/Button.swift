@@ -40,27 +40,27 @@ nonisolated extension Button where Label == Text {
     }
 }
 
-nonisolated extension Button where Label == SwiftUI.Label<Text, Image> {
+nonisolated extension Button where Label == WSUSwiftUI.Label<Text, Image> {
     public init(_ titleKey: LocalizedStringKey, systemImage: String, action: @escaping @MainActor () -> Void) {
-        self.init(action: action) { SwiftUI.Label(titleKey, systemImage: systemImage) }
+        self.init(action: action) { WSUSwiftUI.Label(titleKey, systemImage: systemImage) }
     }
 
     @_disfavoredOverload
     public init<S: StringProtocol>(_ title: S, systemImage: String, action: @escaping @MainActor () -> Void) {
-        self.init(action: action) { SwiftUI.Label(title, systemImage: systemImage) }
+        self.init(action: action) { WSUSwiftUI.Label(title, systemImage: systemImage) }
     }
 
     public init(
         _ titleKey: LocalizedStringKey, systemImage: String, role: ButtonRole?, action: @escaping @MainActor () -> Void
     ) {
-        self.init(role: role, action: action) { SwiftUI.Label(titleKey, systemImage: systemImage) }
+        self.init(role: role, action: action) { WSUSwiftUI.Label(titleKey, systemImage: systemImage) }
     }
 
     @_disfavoredOverload
     public init<S: StringProtocol>(
         _ title: S, systemImage: String, role: ButtonRole?, action: @escaping @MainActor () -> Void
     ) {
-        self.init(role: role, action: action) { SwiftUI.Label(title, systemImage: systemImage) }
+        self.init(role: role, action: action) { WSUSwiftUI.Label(title, systemImage: systemImage) }
     }
 }
 
@@ -87,14 +87,14 @@ nonisolated extension Toggle where Label == Text {
     }
 }
 
-nonisolated extension Toggle where Label == SwiftUI.Label<Text, Image> {
+nonisolated extension Toggle where Label == WSUSwiftUI.Label<Text, Image> {
     public init(_ titleKey: LocalizedStringKey, systemImage: String, isOn: Binding<Bool>) {
-        self.init(isOn: isOn) { SwiftUI.Label(titleKey, systemImage: systemImage) }
+        self.init(isOn: isOn) { WSUSwiftUI.Label(titleKey, systemImage: systemImage) }
     }
 
     @_disfavoredOverload
     public init<S: StringProtocol>(_ title: S, systemImage: String, isOn: Binding<Bool>) {
-        self.init(isOn: isOn) { SwiftUI.Label(title, systemImage: systemImage) }
+        self.init(isOn: isOn) { WSUSwiftUI.Label(title, systemImage: systemImage) }
     }
 }
 

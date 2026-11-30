@@ -91,22 +91,22 @@ internal final class _FocusedValuesBox {
 /// A property that reads a value published by the focused view or scene.
 @propertyWrapper
 public struct FocusedValue<Value>: DynamicProperty {
-    internal let _read: (FocusedValues) -> Value?
+    internal let _readValue: (FocusedValues) -> Value?
     internal let _box = _FocusedValuesBox()
 
     /// Reads the focused value at a key path.
     public init(_ keyPath: KeyPath<FocusedValues, Value?>) {
-        _read = { $0[keyPath: keyPath] }
+        _readValue = { $0[keyPath: keyPath] }
     }
 
     /// The value, or nil when nothing in focus publishes it.
-    public var wrappedValue: Value? { _read(_box.values) }
+    public var wrappedValue: Value? { _readValue(_box.values) }
 }
 
 extension FocusedValue {
     /// Reads an observable object published with `focusedValue(_:)`.
     public init(_ objectType: Value.Type) where Value: AnyObject, Value: Observable {
-        _read = { $0._objects[ObjectIdentifier(objectType)] as? Value }
+        _readValue = { $0._objects[ObjectIdentifier(objectType)] as? Value }
     }
 }
 

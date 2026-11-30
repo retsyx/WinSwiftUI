@@ -63,19 +63,19 @@ nonisolated extension Picker where Label == Text {
     }
 }
 
-nonisolated extension Picker where Label == SwiftUI.Label<Text, Image> {
+nonisolated extension Picker where Label == WSUSwiftUI.Label<Text, Image> {
     public init(
         _ titleKey: LocalizedStringKey, systemImage: String, selection: Binding<SelectionValue>,
         @ViewBuilder content: () -> Content
     ) {
-        self.init(selection: selection, content: content) { SwiftUI.Label(titleKey, systemImage: systemImage) }
+        self.init(selection: selection, content: content) { WSUSwiftUI.Label(titleKey, systemImage: systemImage) }
     }
 
     @_disfavoredOverload
     public init<S: StringProtocol>(
         _ title: S, systemImage: String, selection: Binding<SelectionValue>, @ViewBuilder content: () -> Content
     ) {
-        self.init(selection: selection, content: content) { SwiftUI.Label(title, systemImage: systemImage) }
+        self.init(selection: selection, content: content) { WSUSwiftUI.Label(title, systemImage: systemImage) }
     }
 }
 
@@ -233,14 +233,14 @@ nonisolated extension Menu where Label == Text {
     }
 }
 
-nonisolated extension Menu where Label == SwiftUI.Label<Text, Image> {
+nonisolated extension Menu where Label == WSUSwiftUI.Label<Text, Image> {
     public init(_ titleKey: LocalizedStringKey, systemImage: String, @ViewBuilder content: () -> Content) {
-        self.init(content: content) { SwiftUI.Label(titleKey, systemImage: systemImage) }
+        self.init(content: content) { WSUSwiftUI.Label(titleKey, systemImage: systemImage) }
     }
 
     @_disfavoredOverload
     public init<S: StringProtocol>(_ title: S, systemImage: String, @ViewBuilder content: () -> Content) {
-        self.init(content: content) { SwiftUI.Label(title, systemImage: systemImage) }
+        self.init(content: content) { WSUSwiftUI.Label(title, systemImage: systemImage) }
     }
 }
 
@@ -441,22 +441,22 @@ nonisolated public struct ContentUnavailableView<Label: View, Description: View,
     }
 }
 
-nonisolated extension ContentUnavailableView where Label == SwiftUI.Label<Text, Image>, Description == Text?, Actions == EmptyView {
+nonisolated extension ContentUnavailableView where Label == WSUSwiftUI.Label<Text, Image>, Description == Text?, Actions == EmptyView {
     public init(_ title: LocalizedStringKey, image name: String, description: Text? = nil) {
-        self.init(label: { SwiftUI.Label(title, image: name) }, description: { description })
+        self.init(label: { WSUSwiftUI.Label(title, image: name) }, description: { description })
     }
 
     public init(_ title: LocalizedStringKey, systemImage name: String, description: Text? = nil) {
-        self.init(label: { SwiftUI.Label(title, systemImage: name) }, description: { description })
+        self.init(label: { WSUSwiftUI.Label(title, systemImage: name) }, description: { description })
     }
 
     @_disfavoredOverload
     public init<S: StringProtocol>(_ title: S, image name: String, description: Text? = nil) {
-        self.init(label: { SwiftUI.Label(title, image: name) }, description: { description })
+        self.init(label: { WSUSwiftUI.Label(title, image: name) }, description: { description })
     }
 
     @_disfavoredOverload
     public init<S: StringProtocol>(_ title: S, systemImage name: String, description: Text? = nil) {
-        self.init(label: { SwiftUI.Label(title, systemImage: name) }, description: { description })
+        self.init(label: { WSUSwiftUI.Label(title, systemImage: name) }, description: { description })
     }
 }

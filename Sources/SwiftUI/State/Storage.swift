@@ -9,8 +9,8 @@ public struct AppStorage<Value>: DynamicProperty {
     internal let _key: String
     /// The store given to the initializer, or nil for the default store.
     internal let _store: UserDefaults?
-    internal let _read: (UserDefaults) -> Value
-    internal let _write: (UserDefaults, Value) -> Void
+    internal let _readValue: (UserDefaults) -> Value
+    internal let _writeValue: (UserDefaults, Value) -> Void
 
     internal init(
         key: String, store: UserDefaults?,
@@ -18,15 +18,15 @@ public struct AppStorage<Value>: DynamicProperty {
     ) {
         _key = key
         _store = store
-        _read = read
-        _write = write
+        _readValue = read
+        _writeValue = write
     }
 
     internal var _defaults: UserDefaults { _store ?? .standard }
 
     public var wrappedValue: Value {
-        get { _read(_defaults) }
-        nonmutating set { _write(_defaults, newValue) }
+        get { _readValue(_defaults) }
+        nonmutating set { _writeValue(_defaults, newValue) }
     }
 
     public var projectedValue: Binding<Value> {

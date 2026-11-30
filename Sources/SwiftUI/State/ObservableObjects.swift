@@ -125,7 +125,12 @@ public struct EnvironmentObject<ObjectType: ObservableObject>: DynamicProperty {
 /// A property that makes bindings to the properties of an `@Observable` object.
 @propertyWrapper @dynamicMemberLookup
 public struct Bindable<Value> {
-    public var wrappedValue: Value
+    private var _value: Value
+
+    public var wrappedValue: Value {
+        get { _value }
+        set { _value = newValue }
+    }
 
     public var projectedValue: Bindable<Value> { self }
 }
@@ -142,11 +147,11 @@ extension Bindable where Value: AnyObject {
 
 extension Bindable where Value: AnyObject, Value: Observable {
     public init(wrappedValue: Value) {
-        self.wrappedValue = wrappedValue
+        _value = wrappedValue
     }
 
     public init(_ wrappedValue: Value) {
-        self.wrappedValue = wrappedValue
+        _value = wrappedValue
     }
 
     public init(projectedValue: Bindable<Value>) {

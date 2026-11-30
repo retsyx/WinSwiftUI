@@ -243,7 +243,7 @@ extension EnvironmentValues {
     public var pixelLength: CGFloat { 1 / displayScale }
 
     /// Whether the user has asked the system to reduce motion.
-    public var accessibilityReduceMotion: Bool {
+    public internal(set) var accessibilityReduceMotion: Bool {
         get { self[ReduceMotionKey.self] }
         set { self[ReduceMotionKey.self] = newValue }
     }
@@ -261,13 +261,13 @@ extension EnvironmentValues {
     }
 
     /// The keyboard shortcut that applies to buttons in the view.
-    public var keyboardShortcut: KeyboardShortcut? {
+    public internal(set) var keyboardShortcut: KeyboardShortcut? {
         get { self[KeyboardShortcutKey.self] }
         set { self[KeyboardShortcutKey.self] = newValue }
     }
 
     /// Whether the nearest focusable ancestor has focus.
-    public var isFocused: Bool {
+    public internal(set) var isFocused: Bool {
         get { self[IsFocusedKey.self] }
         set { self[IsFocusedKey.self] = newValue }
     }
