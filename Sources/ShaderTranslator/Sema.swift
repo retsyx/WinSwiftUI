@@ -13,7 +13,8 @@ final class Sema {
     private var currentFunction: FunctionDecl?
     private var loopDepth = 0
 
-    static let parameterAttributes: Set<String> = ["buffer", "texture", "vertex_id", "instance_id", "stage_in", "front_facing"]
+    static let parameterAttributes: Set<String> = ["buffer", "texture", "sampler", "vertex_id", "instance_id", "stage_in",
+                                                   "front_facing"]
     static let memberAttributes: Set<String> = ["position", "point_size", "attribute", "flat", "color"]
 
     static func analyze(_ unit: TranslationUnit) throws -> Sema {
@@ -823,6 +824,24 @@ final class Sema {
                 throw TranslationError("'read' takes a uint2 coordinate", at: call.location)
             }
             try optionalLevel(at: 1)
+            call.type = .vector(kind, 4)
+        case .sample:
+            guard case .texture2D(_, .sample) = call.base.type else {
+                throw TranslationError("'sample' needs a texture with access::sample", at: call.location)
+            }
+            guard kind == .float else {
+                throw TranslationError("'sample' needs a texture of float", at: call.location)
+            }
+            guard call.arguments.count == 2, call.arguments[0].type == .sampler else {
+                throw TranslationError("'sample' takes a sampler and a float2 coordinate; options are not supported", at: call.location)
+            }
+            guard call.arguments[1].type.unpacked == .vector(.float, 2) else {
+                throw TranslationError("'sample' takes a float2 coordinate", at: call.arguments[1].location)
+            }
+            // Its level of detail comes from derivatives, which only fragments have.
+            if let current = currentFunction, current.fragmentOnlyUse == nil {
+                current.fragmentOnlyUse = ("sample", call.location)
+            }
             call.type = .vector(kind, 4)
         case .getWidth, .getHeight:
             try optionalLevel(at: 0)

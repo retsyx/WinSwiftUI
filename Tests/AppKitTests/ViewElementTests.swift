@@ -1,4 +1,5 @@
 @testable import WSUAppKit
+import WSUMetal
 import WSUPlatform
 import XCTest
 
@@ -253,8 +254,8 @@ final class ViewElementTests: XCTestCase {
 
     // MARK: Layers
 
-    func testLayerPropertiesAndMetalLayer() {
-        onMainActor {
+    func testLayerPropertiesAndMetalLayer() throws {
+        try onMainActor {
             let platform = installHeadlessPlatform()
             let window = makeShownWindow()
             let view = NSView(frame: rect(0, 0, 100, 50))
@@ -280,25 +281,35 @@ final class ViewElementTests: XCTestCase {
             XCTAssertEqual(view.headless.background, .clear)
             XCTAssertEqual(view.headlessCanvas?.commands.count, 2)
 
-            // A Metal layer is shown by a swap chain, sized in pixels.
+            // A Metal layer is shown by a swap-chain element, which the layer
+            // is given while its view is in a window.
             let metalView = NSView(frame: rect(0, 60, 200, 100))
             let metalLayer = CAMetalLayer()
             metalView.layer = metalLayer
-            XCTAssertNil(metalLayer.nextDrawable(), "no window, no drawable")
+            XCTAssertNil(metalLayer._element, "no window, no element")
+            XCTAssertNil(metalLayer.nextDrawable(), "no device, no drawable")
             window.contentView?.addSubview(metalView)
-            let swapChain = metalView.headless.children.first as? HeadlessSwapChainElement
-            XCTAssertNotNil(swapChain)
-            XCTAssertEqual(swapChain?.frame, CGRect(x: 0, y: 0, width: 200, height: 100))
+            let swapChain = try XCTUnwrap(metalView.headless.children.first as? HeadlessSwapChainElement)
+            XCTAssertEqual(swapChain.frame, CGRect(x: 0, y: 0, width: 200, height: 100))
+            XCTAssertTrue(metalLayer._element === swapChain)
             XCTAssertEqual(metalLayer.drawableSize, CGSize(width: 200, height: 100), "bounds times scale until it is set")
-            // 87 is DXGI_FORMAT_B8G8R8A8_UNORM; 91 is its sRGB form.
-            XCTAssertEqual(swapChain?.configuration.map { [$0.pixelWidth, $0.pixelHeight, Int($0.dxgiFormat)] }, [200, 100, 87])
-            metalLayer.drawableSize = CGSize(width: 400, height: 200)
-            metalLayer.pixelFormat = .bgra8Unorm_srgb
-            XCTAssertEqual(swapChain?.configuration.map { [$0.pixelWidth, $0.pixelHeight, Int($0.dxgiFormat)] }, [400, 200, 91])
-            XCTAssertNotNil(metalLayer._surface)
+            XCTAssertNil(swapChain.swapChain, "a layer with no device has no swap chain to give")
+
+            // With a device the layer makes the swap chain and the element is given it.
+            metalLayer.device = MTLCreateSystemDefaultDevice()
+            XCTAssertNotNil(metalLayer.device)
+            let drawable = try XCTUnwrap(metalLayer.nextDrawable())
+            XCTAssertEqual([drawable.texture.width, drawable.texture.height], [200, 100])
+            XCTAssertNotNil(swapChain.swapChain)
+
+            // Another layer on the same view: the first is disconnected.
+            let second = CAMetalLayer()
+            metalView.layer = second
+            XCTAssertNil(metalLayer._element)
+            XCTAssertNotNil(second._element)
 
             metalView.removeFromSuperview()
-            XCTAssertNil(metalLayer._surface, "the swap chain goes with the view's element")
+            XCTAssertNil(second._element, "the swap-chain element goes with the view's element")
         }
     }
 }

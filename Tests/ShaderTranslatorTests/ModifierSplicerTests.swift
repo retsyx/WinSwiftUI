@@ -1,5 +1,5 @@
 import XCTest
-@testable import ShaderTranslator
+@testable import WSUShaderTranslator
 
 /// Taking a SceneKit shader modifier apart and splicing it into the host shader.
 final class ModifierSplicerTests: XCTestCase {

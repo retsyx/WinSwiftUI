@@ -1,5 +1,5 @@
 import XCTest
-@testable import ShaderTranslator
+@testable import WSUShaderTranslator
 
 /// LAD's SceneKit shader modifiers: each is spliced into the host shader,
 /// translated, and both stages are compiled with `fxc`.

@@ -408,6 +408,131 @@ public func MTLRegionMake3D(_ x: Int, _ y: Int, _ z: Int, _ width: Int, _ height
     MTLRegion(origin: MTLOrigin(x: x, y: y, z: z), size: MTLSize(width: width, height: height, depth: depth))
 }
 
+// MARK: Depth and stencil
+
+/// How a new value is compared with the one already stored.
+public enum MTLCompareFunction: UInt, Sendable {
+    case never = 0
+    case less = 1
+    case equal = 2
+    case lessEqual = 3
+    case greater = 4
+    case notEqual = 5
+    case greaterEqual = 6
+    case always = 7
+}
+
+/// What a stencil test does to the stored stencil value.
+public enum MTLStencilOperation: UInt, Sendable {
+    case keep = 0
+    case zero = 1
+    case replace = 2
+    case incrementClamp = 3
+    case decrementClamp = 4
+    case invert = 5
+    case incrementWrap = 6
+    case decrementWrap = 7
+}
+
+// MARK: Samplers
+
+/// How a sampler filters between texels.
+public enum MTLSamplerMinMagFilter: UInt, Sendable {
+    case nearest = 0
+    case linear = 1
+}
+
+/// How a sampler chooses between mipmap levels.
+public enum MTLSamplerMipFilter: UInt, Sendable {
+    case notMipmapped = 0
+    case nearest = 1
+    case linear = 2
+}
+
+/// What a sampler reads for coordinates outside the texture.
+public enum MTLSamplerAddressMode: UInt, Sendable {
+    case clampToEdge = 0
+    case mirrorClampToEdge = 1
+    case `repeat` = 2
+    case mirrorRepeat = 3
+    case clampToZero = 4
+    case clampToBorderColor = 5
+}
+
+/// The colour a sampler reads outside the texture with `clampToBorderColor`.
+public enum MTLSamplerBorderColor: UInt, Sendable {
+    case transparentBlack = 0
+    case opaqueBlack = 1
+    case opaqueWhite = 2
+}
+
+// MARK: Vertex input
+
+/// The format of one vertex attribute in a vertex buffer.
+public enum MTLVertexFormat: UInt, Sendable {
+    case invalid = 0
+    case uchar2 = 1
+    case uchar3 = 2
+    case uchar4 = 3
+    case char2 = 4
+    case char3 = 5
+    case char4 = 6
+    case uchar2Normalized = 7
+    case uchar3Normalized = 8
+    case uchar4Normalized = 9
+    case char2Normalized = 10
+    case char3Normalized = 11
+    case char4Normalized = 12
+    case ushort2 = 13
+    case ushort3 = 14
+    case ushort4 = 15
+    case short2 = 16
+    case short3 = 17
+    case short4 = 18
+    case ushort2Normalized = 19
+    case ushort3Normalized = 20
+    case ushort4Normalized = 21
+    case short2Normalized = 22
+    case short3Normalized = 23
+    case short4Normalized = 24
+    case half2 = 25
+    case half3 = 26
+    case half4 = 27
+    case float = 28
+    case float2 = 29
+    case float3 = 30
+    case float4 = 31
+    case int = 32
+    case int2 = 33
+    case int3 = 34
+    case int4 = 35
+    case uint = 36
+    case uint2 = 37
+    case uint3 = 38
+    case uint4 = 39
+    case int1010102Normalized = 40
+    case uint1010102Normalized = 41
+    case uchar4Normalized_bgra = 42
+    case uchar = 45
+    case char = 46
+    case ucharNormalized = 47
+    case charNormalized = 48
+    case ushort = 49
+    case short = 50
+    case ushortNormalized = 51
+    case shortNormalized = 52
+    case half = 53
+}
+
+/// How often a vertex buffer advances to its next element.
+public enum MTLVertexStepFunction: UInt, Sendable {
+    case constant = 0
+    case perVertex = 1
+    case perInstance = 2
+    case perPatch = 3
+    case perPatchControlPoint = 4
+}
+
 // MARK: Command buffers
 
 /// How far a command buffer has got.

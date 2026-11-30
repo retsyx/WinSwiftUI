@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import ShaderTranslator
+@testable import WSUShaderTranslator
 
 /// The Metal text copied out of LAD's Swift sources. See Fixtures/README.md.
 enum Fixtures {
