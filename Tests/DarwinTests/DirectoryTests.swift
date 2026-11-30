@@ -87,12 +87,43 @@ final class LinkTests: DarwinTestCase {
         XCTAssertEqual(readAll(inner), "inside")
         XCTAssertEqual(close(inner), 0)
 
+        // A refused open changes nothing, whatever else it asked for.
+        assertFails(open(path("link"), O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600), ELOOP)
+        assertFails(openat(parent, "link", O_WRONLY | O_TRUNC | O_NOFOLLOW), ELOOP)
+        // O_EXCL never creates through a link, and never opens one.
+        assertFails(open(path("link"), O_WRONLY | O_CREAT | O_EXCL, 0o600), EEXIST)
+        assertFails(openat(parent, "link", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600), EEXIST)
+        assertFails(mkdirat(parent, "link", 0o700), EEXIST)
+        XCTAssertEqual(status("link").st_mode & S_IFMT, S_IFLNK)
+        XCTAssertEqual(contents("target/inner.txt"), "inside")
+
+        // A rename moves the link, not what it points at.
+        XCTAssertEqual(renameat(parent, "link", parent, "moved-link"), 0, "errno \(errno)")
+        XCTAssertEqual(status("moved-link").st_mode & S_IFMT, S_IFLNK)
+        XCTAssertEqual(status("target").st_mode & S_IFMT, S_IFDIR)
+        XCTAssertEqual(renameat(parent, "moved-link", parent, "link"), 0)
+
         // Removing the link leaves what it pointed at.
         assertFails(unlinkat(parent, "link", AT_REMOVEDIR), ENOTDIR)
         XCTAssertEqual(unlinkat(parent, "link", 0), 0, "errno \(errno)")
         XCTAssertFalse(exists("link"))
         XCTAssertEqual(contents("target/inner.txt"), "inside")
         XCTAssertEqual(close(parent), 0)
+    }
+
+    /// A link whose target has gone is still a link, and still in the way.
+    func testADanglingJunction() throws {
+        try FileManager.default.createDirectory(atPath: path("target"), withIntermediateDirectories: false)
+        try makeJunction("link", to: "target")
+        XCTAssertEqual(unlinkat(AT_FDCWD, path("target"), AT_REMOVEDIR), 0, "errno \(errno)")
+
+        XCTAssertEqual(status("link").st_mode & S_IFMT, S_IFLNK)
+        assertFails(open(path("link"), O_RDONLY | O_DIRECTORY), ENOENT)
+        assertFails(open(path("link"), O_RDONLY | O_DIRECTORY | O_NOFOLLOW), ELOOP)
+        assertFails(open(path("link"), O_WRONLY | O_CREAT | O_EXCL, 0o600), EEXIST)
+        XCTAssertFalse(exists("target"), "nothing may be created through the link")
+        XCTAssertEqual(unlinkat(AT_FDCWD, path("link"), 0), 0, "errno \(errno)")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path("link")))
     }
 
     func testNoFollowAndStatusAgainstASymbolicLink() throws {
