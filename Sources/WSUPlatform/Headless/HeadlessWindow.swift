@@ -481,8 +481,8 @@ public final class HeadlessWindow: PlatformWindow {
     /// The pointer leaves the window: every hovered element is exited.
     public func userPointerLeaves() {
         requireUsable("HeadlessWindow.userPointerLeaves")
+        updateHover(leaving: true)
         pointerLocation = nil
-        updateHover()
     }
 
     /// The user scrolls a wheel or touchpad over a point. The event goes to
@@ -577,10 +577,10 @@ public final class HeadlessWindow: PlatformWindow {
     /// Exits the tracking elements no longer under the pointer (deepest
     /// first) and enters the new ones (outermost first). Nothing changes
     /// while the pointer is captured.
-    private func updateHover() {
+    private func updateHover(leaving: Bool = false) {
         guard capturedElement == nil else { return }
         var chain: [HeadlessElement] = []
-        if let point = pointerLocation {
+        if !leaving, let point = pointerLocation {
             var element = hitTest(point)
             while let current = element {
                 if current.tracksPointer { chain.append(current) }
