@@ -326,6 +326,28 @@ final class EmitterTests: XCTestCase {
         XCTAssertNil(library.entryPoint(named: "cad_mask_vertex")?.pointExpansion)
     }
 
+    func testSamplersAndSample() throws {
+        let source = """
+            struct V { float4 position [[position]]; float2 uv; };
+            fragment float4 f(V in [[stage_in]], texture2d<float> image [[texture(2)]], sampler filter [[sampler(3)]]) {
+                return image.sample(filter, in.uv);
+            }
+            vertex V v(uint id [[vertex_id]], texture2d<float> image [[texture(0)]], sampler filter [[sampler(0)]]) {
+                V out; out.position = image.sample(filter, float2(0.0)); out.uv = float2(0.0); return out;
+            }
+            """
+        XCTAssertEqual(translationError(source)?.message, "'sample' is only available in a fragment function, but vertex function 'v' reaches it")
+        let library = try ShaderTranslator.translate(source.components(separatedBy: "vertex V v")[0])
+        let entry = try XCTUnwrap(library.entryPoint(named: "f"))
+        XCTAssertEqual(entry.bindings.map(\.kind), [.texture2D(elementType: "float"), .sampler])
+        XCTAssertEqual(entry.bindings.map(\.register), ["t2", "s3"])
+        XCTAssertTrue(entry.hlsl.contains("SamplerState mtl_sampler3 : register(s3);"))
+        XCTAssertTrue(entry.hlsl.contains("image.Sample(filter, in_.uv)"), entry.hlsl)
+        try FXC.assertCompiles(entry, label: "sampler-fragment")
+        XCTAssertEqual(translationError("fragment float4 f(sampler s [[sampler(16)]]) { return float4(0.0); }")?.message,
+                       "sampler index 16 exceeds Direct3D 11's 16 sampler slots")
+    }
+
     func testVertexIDCountsFromTheDrawsFirstVertex() throws {
         let library = try ShaderTranslator.translate(Fixtures.text("shaderSource.metal"))
         let maskVertex = try XCTUnwrap(library.entryPoint(named: "cad_mask_vertex"))

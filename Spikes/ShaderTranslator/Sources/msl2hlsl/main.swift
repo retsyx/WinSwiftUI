@@ -32,6 +32,8 @@ func describe(_ entry: TranslatedEntryPoint) -> String {
             lines.append("  \(binding.register)  structured buffer '\(binding.name)' = Metal buffer(\(binding.metalIndex)), \(elementType) elements, stride \(stride)")
         case .texture2D(let elementType):
             lines.append("  \(binding.register)  texture '\(binding.name)' = Metal texture(\(binding.metalIndex)), \(elementType)")
+        case .sampler:
+            lines.append("  \(binding.register)  sampler '\(binding.name)' = Metal sampler(\(binding.metalIndex))")
         }
     }
     for field in entry.inputs { lines.append("  in   \(field.semantic)  \(field.type) \(field.name)") }

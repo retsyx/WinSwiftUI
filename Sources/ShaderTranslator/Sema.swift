@@ -13,7 +13,8 @@ final class Sema {
     private var currentFunction: FunctionDecl?
     private var loopDepth = 0
 
-    static let parameterAttributes: Set<String> = ["buffer", "texture", "vertex_id", "instance_id", "stage_in", "front_facing"]
+    static let parameterAttributes: Set<String> = ["buffer", "texture", "sampler", "vertex_id", "instance_id", "stage_in",
+                                                   "front_facing"]
     static let memberAttributes: Set<String> = ["position", "point_size", "attribute", "flat", "color"]
 
     static func analyze(_ unit: TranslationUnit) throws -> Sema {
