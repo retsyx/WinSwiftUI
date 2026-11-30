@@ -1,11 +1,12 @@
 // WSUDarwin: stands in for Apple's Darwin module, the POSIX and Darwin C API.
 //
-// What this module is built on, decided in Docs/briefs/1.5A-system.md:
+// What this module is built on, designed in Docs/darwin-descriptors.md:
 //
-// - A file descriptor is a descriptor of the Windows C runtime, so that
-//   Foundation's `FileHandle(fileDescriptor:)` and `Process` keep working with
-//   descriptors made here. A call that needs the Win32 handle gets it with
-//   `_get_osfhandle`.
+// - A file descriptor names an entry in this module's own table
+//   (DescriptorTable.swift), over a Win32 handle. The C runtime has
+//   descriptors of its own, which no function here makes, uses or closes.
+//   Foundation's `FileHandle` is tied in by FoundationCompat, through the
+//   underscored functions at the end of DescriptorTable.swift.
 // - `errno` is the C runtime's, and the `E...` constants have the C runtime's
 //   values, so that `NSError(domain: NSPOSIXErrorDomain, code: Int(errno))`
 //   means the same thing to Foundation as it does here.
@@ -14,12 +15,11 @@
 //   `close`, `read`, `stat` and so on through Foundation, so each name that is
 //   declared in both places is pinned to this module's by
 //   `Overlay/Standard/DarwinPins.swift`.
+// - Owners and permission bits are computed from each object's security
+//   descriptor (Security.swift). Nothing is assumed to be private.
 //
-// Signatures follow the Swift view of Apple's headers. Bodies that are a thin
-// call to the C runtime or to Win32 are real. The emulations that need design
-// (`poll`, `fcntl`, `flock`, `copyfile`, `renamex_np`, the directory-relative
-// calls, `kill`, `mkfifo`) call `unimplemented()`; they are phase 2.2.
-// Owner: work package 1.5A.
+// Signatures follow the Swift view of Apple's headers.
+// Owners: work packages 1.5A (declarations) and 2.2 (the working layer).
 
 // MARK: Scalar types
 

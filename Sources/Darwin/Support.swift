@@ -3,27 +3,7 @@ import WinSDK
 
 // Helpers shared by this module's implementations. Nothing here is public.
 
-/// Runs a call into the C runtime with its invalid-parameter handler silenced.
-///
-/// The C runtime's default handler ends the process when a function is given
-/// a descriptor that is not open. POSIX reports `EBADF` instead, which is what
-/// the C runtime does once the handler returns.
-@inline(__always)
-internal func withCRT<Result>(_ body: () -> Result) -> Result {
-    let previous = _set_thread_local_invalid_parameter_handler { _, _, _, _, _ in }
-    defer { _ = _set_thread_local_invalid_parameter_handler(previous) }
-    return body()
-}
-
-/// The Win32 handle behind a C runtime descriptor, or nil with `errno` set to `EBADF`.
-internal func osHandle(_ fd: Int32) -> HANDLE? {
-    let raw = withCRT { _get_osfhandle(fd) }
-    guard raw != -1, raw != -2, let handle = HANDLE(bitPattern: raw) else {
-        errno = EBADF
-        return nil
-    }
-    return handle
-}
+// MARK: Errors
 
 /// The error number that corresponds to a Win32 error code.
 internal func errorNumber(forWindowsError code: DWORD) -> Int32 {
@@ -32,13 +12,13 @@ internal func errorNumber(forWindowsError code: DWORD) -> Int32 {
          ERROR_INVALID_DRIVE, ERROR_BAD_NETPATH, ERROR_BAD_NET_NAME, ERROR_NO_MORE_FILES:
         return ENOENT
     case ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_CURRENT_DIRECTORY,
-         ERROR_PRIVILEGE_NOT_HELD:
+         ERROR_PRIVILEGE_NOT_HELD, ERROR_DELETE_PENDING:
         return EACCES
     case ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS: return EEXIST
     case ERROR_INVALID_HANDLE: return EBADF
     case ERROR_NOT_ENOUGH_MEMORY, ERROR_OUTOFMEMORY: return ENOMEM
     case ERROR_DIR_NOT_EMPTY: return ENOTEMPTY
-    case ERROR_BROKEN_PIPE, ERROR_NO_DATA: return EPIPE
+    case ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED: return EPIPE
     case ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL: return ENOSPC
     case ERROR_NOT_SAME_DEVICE: return EXDEV
     case ERROR_TOO_MANY_OPEN_FILES: return EMFILE
@@ -46,7 +26,7 @@ internal func errorNumber(forWindowsError code: DWORD) -> Int32 {
     case ERROR_FILENAME_EXCED_RANGE: return ENAMETOOLONG
     case ERROR_WRITE_PROTECT: return EROFS
     case ERROR_BUSY, ERROR_PIPE_BUSY: return EBUSY
-    case ERROR_CANT_RESOLVE_FILENAME: return ELOOP
+    case ERROR_CANT_RESOLVE_FILENAME, ERROR_STOPPED_ON_SYMLINK, ERROR_CANT_ACCESS_FILE: return ELOOP
     case ERROR_NOT_SUPPORTED, ERROR_INVALID_FUNCTION: return ENOTSUP
     case ERROR_SEEK, ERROR_NEGATIVE_SEEK: return EINVAL
     default: return EINVAL
@@ -59,29 +39,114 @@ internal func failWithLastError() -> Int32 {
     return -1
 }
 
-/// Calls `body` with `path` as a null-terminated UTF-16 string in Win32 form.
+/// Sets `errno` and returns -1.
+internal func fail(_ number: Int32) -> Int32 {
+    errno = number
+    return -1
+}
+
+// MARK: Paths
+
+/// Whether a byte is a path separator. Mac code writes `/`; Win32 accepts both.
+@inline(__always)
+internal func isSeparator(_ unit: UInt8) -> Bool {
+    unit == UInt8(ascii: "/") || unit == UInt8(ascii: "\\")
+}
+
+/// A path as the caller wrote it, in the form Win32 takes.
 ///
 /// Foundation on Windows spells a file URL's path either as `C:/dir/file` or
 /// as `/C:/dir/file`. The second form is not a Win32 path, so its leading
 /// slash is dropped. Translation of paths beyond that belongs to the path
 /// layer of phase 2.5.
-internal func withWindowsPath<Result>(_ path: UnsafePointer<CChar>, _ body: (UnsafePointer<WCHAR>) -> Result) -> Result {
+internal func windowsPath(_ path: UnsafePointer<CChar>) -> String {
     var text = String(cString: path)
     let units = Array(text.utf8.prefix(3))
-    if units.count == 3, units[0] == UInt8(ascii: "/"), units[2] == UInt8(ascii: ":"),
+    if units.count == 3, isSeparator(units[0]), units[2] == UInt8(ascii: ":"),
        (units[1] | 0x20) >= UInt8(ascii: "a"), (units[1] | 0x20) <= UInt8(ascii: "z") {
         text.removeFirst()
     }
-    return text.withCString(encodedAs: UTF16.self, body)
+    return text
 }
 
-/// Seconds and nanoseconds since 1970 for a Win32 file time.
-internal func unixTime(_ time: FILETIME) -> timespec {
-    // A file time counts 100-nanosecond intervals from 1601-01-01.
-    let ticks = Int64(time.dwHighDateTime) << 32 | Int64(time.dwLowDateTime)
+/// Calls `body` with `path` as a null-terminated UTF-16 string in Win32 form.
+internal func withWindowsPath<Result>(_ path: UnsafePointer<CChar>, _ body: (UnsafePointer<WCHAR>) -> Result) -> Result {
+    windowsPath(path).withCString(encodedAs: UTF16.self, body)
+}
+
+/// Whether a path in Win32 form names its file without reference to a
+/// directory descriptor: it starts at a root, a drive or a share.
+internal func isAbsolute(_ path: String) -> Bool {
+    let units = Array(path.utf8.prefix(2))
+    guard let first = units.first else { return false }
+    if isSeparator(first) { return true }
+    return units.count == 2 && units[1] == UInt8(ascii: ":")
+}
+
+/// The components of a relative path, with empty ones and `.` dropped.
+/// Returns nil if a component is `..`: a lookup relative to an open directory
+/// cannot climb out of it on Windows, where the system resolves the name
+/// below the directory's handle and never above it.
+internal func relativeComponents(_ path: String) -> [Substring]? {
+    var components: [Substring] = []
+    for component in path.split(whereSeparator: { $0 == "/" || $0 == "\\" }) where component != "." {
+        if component == ".." { return nil }
+        components.append(component)
+    }
+    return components
+}
+
+/// A path split into the directory that holds its last component and that
+/// component's name. Returns nil for a path with no last component, such as
+/// a drive's root, or one that ends in `.` or `..`.
+internal func splitLastComponent(_ path: String) -> (directory: String, name: String)? {
+    var units = Array(path.utf8)
+    while units.count > 1, let last = units.last, isSeparator(last) { units.removeLast() }
+    guard let cut = units.lastIndex(where: { isSeparator($0) || $0 == UInt8(ascii: ":") }) else {
+        let name = String(decoding: units, as: UTF8.self)
+        return name.isEmpty || name == "." || name == ".." ? nil : (".", name)
+    }
+    let name = String(decoding: units[(cut + 1)...], as: UTF8.self)
+    guard !name.isEmpty, name != ".", name != ".." else { return nil }
+    // Keep the separator of a root (`C:\`, `\`), and the colon of `C:name`.
+    var directory = units[...cut]
+    while directory.count > 1, let last = directory.last, isSeparator(last),
+          directory.dropLast().last != UInt8(ascii: ":") {
+        directory.removeLast()
+    }
+    return (String(decoding: directory, as: UTF8.self), name)
+}
+
+// MARK: Time
+
+/// Seconds and nanoseconds since 1970 for a count of 100-nanosecond intervals
+/// from 1601-01-01, which is how Windows keeps file times.
+internal func unixTime(ticks: Int64) -> timespec {
     let sinceEpoch = ticks - 116_444_736_000_000_000
     let (seconds, remainder) = sinceEpoch.quotientAndRemainder(dividingBy: 10_000_000)
     return remainder >= 0
         ? timespec(tv_sec: Int(seconds), tv_nsec: Int(remainder) * 100)
         : timespec(tv_sec: Int(seconds) - 1, tv_nsec: Int(remainder + 10_000_000) * 100)
+}
+
+/// Seconds and nanoseconds since 1970 for a Win32 file time.
+internal func unixTime(_ time: FILETIME) -> timespec {
+    unixTime(ticks: Int64(time.dwHighDateTime) << 32 | Int64(time.dwLowDateTime))
+}
+
+/// A monotonic clock in milliseconds, for timeouts.
+internal func monotonicMilliseconds() -> Int64 {
+    var counter = LARGE_INTEGER(), frequency = LARGE_INTEGER()
+    QueryPerformanceCounter(&counter)
+    QueryPerformanceFrequency(&frequency)
+    let (seconds, remainder) = counter.QuadPart.quotientAndRemainder(dividingBy: frequency.QuadPart)
+    return seconds * 1000 + remainder * 1000 / frequency.QuadPart
+}
+
+/// Sixteen random bytes as hexadecimal, from the system's secure generator.
+internal func randomName() -> String {
+    var generator = SystemRandomNumberGenerator()
+    let high = generator.next(), low = generator.next()
+    let digits = String(high, radix: 16) + String(low, radix: 16)
+    return String(repeating: "0", count: 32 - digits.count) + digits
 }

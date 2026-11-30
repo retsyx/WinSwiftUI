@@ -11,9 +11,24 @@ import Foundation
 import FoundationCompat
 
 extension FileHandle {
-    /// The POSIX descriptor of the file. Windows Foundation marks its own
-    /// property unavailable.
+    // A descriptor in an app is one of the Darwin shim's, which has a table
+    // of its own. Windows Foundation marks `fileDescriptor` unavailable and
+    // takes the initializers' argument for a descriptor of the C runtime, so
+    // all three are pinned. See Docs/darwin-descriptors.md.
+
+    /// The POSIX descriptor of the file.
     var fileDescriptor: Int32 { _wsuFileDescriptor(of: self) }
+
+    /// A file handle over an open descriptor, which it closes when it goes
+    /// if `closeopt` says so.
+    convenience init(fileDescriptor fd: Int32, closeOnDealloc closeopt: Bool) {
+        self.init(_wsuFileDescriptor: fd, closeOnDealloc: closeopt)
+    }
+
+    /// A file handle over an open descriptor, which stays the caller's to close.
+    convenience init(fileDescriptor fd: Int32) {
+        self.init(_wsuFileDescriptor: fd, closeOnDealloc: false)
+    }
 }
 
 extension NotificationCenter {

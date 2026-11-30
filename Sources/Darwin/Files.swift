@@ -1,5 +1,4 @@
 import CRT
-import ShimSupport
 import WinSDK
 
 // Calls that take a path.
@@ -7,49 +6,74 @@ import WinSDK
 /// Opens a file for reading or writing.
 @discardableResult
 public func open(_ path: UnsafePointer<CChar>, _ oflag: Int32) -> Int32 {
-    openFile(path, oflag, 0)
+    openFile(AT_FDCWD, path, oflag, 0)
 }
 
 /// Opens a file, creating it with the permissions `mode` when `O_CREAT` asks for that.
 @discardableResult
 public func open(_ path: UnsafePointer<CChar>, _ oflag: Int32, _ mode: mode_t) -> Int32 {
-    openFile(path, oflag, mode)
+    openFile(AT_FDCWD, path, oflag, mode)
 }
 
 /// Opens a file named relative to the directory `fd`.
 @discardableResult
 public func openat(_ fd: Int32, _ path: UnsafePointer<CChar>, _ oflag: Int32) -> Int32 {
-    unimplemented()
+    openFile(fd, path, oflag, 0)
 }
 
 /// Opens or creates a file named relative to the directory `fd`.
 @discardableResult
 public func openat(_ fd: Int32, _ path: UnsafePointer<CChar>, _ oflag: Int32, _ mode: mode_t) -> Int32 {
-    unimplemented()
+    openFile(fd, path, oflag, mode)
 }
 
 /// Reports on a file without following a final symbolic link.
 @discardableResult
 public func lstat(_ path: UnsafePointer<CChar>!, _ buf: UnsafeMutablePointer<stat>!) -> Int32 {
-    let handle = withWindowsPath(path) {
-        CreateFileW(
-            $0, DWORD(FILE_READ_ATTRIBUTES), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
-            DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
+    guard let path, path.pointee != 0 else { return fail(ENOENT) }
+    let text = windowsPath(path)
+    func handle(access: DWORD) -> HANDLE? {
+        let handle = text.withCString(encodedAs: UTF16.self) {
+            CreateFileW(
+                $0, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
+                DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
+        }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { return nil }
+        return handle
     }
-    guard let handle, handle != INVALID_HANDLE_VALUE else { return failWithLastError() }
-    defer { CloseHandle(handle) }
-    return status(of: handle, into: buf)
+    // The owner and the access control list need the right to read them.
+    let attributes = DWORD(FILE_READ_ATTRIBUTES), security = DWORD(READ_CONTROL)
+    var opened = handle(access: attributes | security)
+    if opened == nil, GetLastError() == DWORD(ERROR_ACCESS_DENIED) {
+        // Win32 asks for the right to wait on every handle it opens, which a
+        // file's access control list may not grant even its owner. The
+        // native API asks for exactly what is needed: the right to read the
+        // security descriptor, which an owner always has, and the right to
+        // read attributes, which listing the folder gives. Failing that,
+        // attributes alone; the file then counts as somebody else's and open
+        // to all.
+        if let location = Location(directory: AT_FDCWD, path: path) {
+            defer { location.close() }
+            for access in [attributes | security, attributes] where opened == nil {
+                if case .success(let found) = Native.open(
+                    relativeTo: location.directory, name: location.name, access: access, disposition: FILE_OPEN,
+                    options: FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT, exactAccess: true)
+                {
+                    opened = found.handle
+                }
+            }
+        }
+        guard opened != nil else { return fail(EACCES) }
+    }
+    guard let opened else { return failWithLastError() }
+    defer { CloseHandle(opened) }
+    return fileStatus(of: opened, into: buf)
 }
 
 /// Renames a file, replacing `new` if it exists.
 @discardableResult
 public func rename(_ old: UnsafePointer<CChar>!, _ new: UnsafePointer<CChar>!) -> Int32 {
-    let moved = withWindowsPath(old) { source in
-        withWindowsPath(new) { destination in
-            MoveFileExW(source, destination, DWORD(MOVEFILE_REPLACE_EXISTING))
-        }
-    }
-    return moved ? 0 : failWithLastError()
+    renameFile(AT_FDCWD, old, AT_FDCWD, new, flags: 0)
 }
 
 /// Renames a file, with each name relative to a directory descriptor.
@@ -57,32 +81,81 @@ public func rename(_ old: UnsafePointer<CChar>!, _ new: UnsafePointer<CChar>!) -
 public func renameat(
     _ fromfd: Int32, _ from: UnsafePointer<CChar>!, _ tofd: Int32, _ to: UnsafePointer<CChar>!
 ) -> Int32 {
-    unimplemented()
+    renameFile(fromfd, from, tofd, to, flags: 0)
 }
 
 /// Renames a file with `RENAME_EXCL` (fail if the destination exists) or
-/// `RENAME_SWAP` (exchange the two files atomically).
+/// `RENAME_SWAP` (exchange the two files).
 @discardableResult
 public func renamex_np(_ from: UnsafePointer<CChar>!, _ to: UnsafePointer<CChar>!, _ flags: UInt32) -> Int32 {
-    unimplemented()
+    renameFile(AT_FDCWD, from, AT_FDCWD, to, flags: flags)
 }
 
 /// Removes a file, or with `AT_REMOVEDIR` a directory, named relative to the directory `fd`.
 @discardableResult
 public func unlinkat(_ fd: Int32, _ path: UnsafePointer<CChar>!, _ flag: Int32) -> Int32 {
-    unimplemented()
+    guard flag & ~AT_REMOVEDIR == 0 else { return fail(EINVAL) }
+    guard let location = Location(directory: fd, path: path) else { return -1 }
+    defer { location.close() }
+
+    let opened: HANDLE
+    switch Native.open(
+        relativeTo: location.directory, name: location.name, access: DWORD(DELETE), disposition: FILE_OPEN,
+        options: Native.synchronous | FILE_OPEN_REPARSE_POINT)
+    {
+    case .success(let result): opened = result.handle
+    case .failure(let failure): return fail(failure.errorNumber)
+    }
+    defer { CloseHandle(opened) }
+
+    // A link to a directory is not a directory: it is removed as a file is,
+    // and what it points at is left alone.
+    guard let kind = FileKind(opened) else { return failWithLastError() }
+    let isDirectory = kind.isDirectory && !kind.isLink
+    if flag & AT_REMOVEDIR != 0 {
+        guard isDirectory else { return fail(ENOTDIR) }
+    } else {
+        guard !isDirectory else { return fail(EPERM) }
+    }
+    let marker = isDirectory ? nil : FIFO.Marker(opened)
+
+    // The POSIX way: the name goes at once, even while the file is open
+    // elsewhere, and a read-only file can be removed. File systems that do
+    // not know that way get the older one.
+    let disposition = Native.dispositionDelete | Native.dispositionPOSIXSemantics | Native.dispositionIgnoreReadOnly
+    var status = Native.setInformation(opened, Native.fileDispositionInformationEx, disposition)
+    if Native.isUnsupported(status) {
+        status = Native.setInformation(opened, Native.fileDispositionInformation, BOOLEAN(1))
+    }
+    guard status >= 0 else { return Native.fail(status) }
+    if let marker { FIFO.forget(marker) }
+    return 0
 }
 
 /// Creates a directory named relative to the directory `fd`.
 @discardableResult
 public func mkdirat(_ fd: Int32, _ path: UnsafePointer<CChar>!, _ mode: mode_t) -> Int32 {
-    unimplemented()
+    guard let location = Location(directory: fd, path: path) else { return -1 }
+    defer { location.close() }
+    return CreationSecurity.with(mode: mode, isDirectory: true) { security in
+        switch Native.open(
+            relativeTo: location.directory, name: location.name, access: DWORD(FILE_LIST_DIRECTORY), disposition: FILE_CREATE,
+            options: Native.synchronous | FILE_DIRECTORY_FILE, security: security)
+        {
+        case .success(let created):
+            CloseHandle(created.handle)
+            return 0
+        case .failure(let failure):
+            return fail(failure.errorNumber)
+        }
+    }
 }
 
-/// Creates a named pipe in the file system.
+/// Creates a named pipe in the file system. See FIFO.swift for what that is here.
 @discardableResult
 public func mkfifo(_ path: UnsafePointer<CChar>!, _ mode: mode_t) -> Int32 {
-    unimplemented()
+    guard let path, path.pointee != 0 else { return fail(ENOENT) }
+    return FIFO.make(path: windowsPath(path), mode: mode)
 }
 
 /// Resolves a path to an absolute one with no symbolic links.
@@ -135,99 +208,399 @@ public func realpath(
     return allocated
 }
 
-/// Copies a file, its metadata, or both, as `flags` say.
+/// Copies a file.
+///
+/// What is provided is copying a file's data, with these flags:
+/// - `COPYFILE_CLONE`: the copy shares the original's blocks where the volume
+///   can do that (the system decides), and is an ordinary copy elsewhere.
+///   As on Darwin it implies not replacing an existing destination and not
+///   following a link at the source.
+/// - `COPYFILE_DATA` and `COPYFILE_ALL`, alone or with `COPYFILE_EXCL` and
+///   `COPYFILE_NOFOLLOW_SRC`.
+///
+/// The copy takes its access control list from the folder it is made in, as
+/// every new file on Windows does, and not from the original. Anything else
+/// (a state object, copying metadata alone, moving, recursion, a clone that
+/// must not fall back to copying) fails with `ENOTSUP`.
 @discardableResult
 public func copyfile(
     _ from: UnsafePointer<CChar>!, _ to: UnsafePointer<CChar>!, _ state: copyfile_state_t!,
     _ flags: copyfile_flags_t
 ) -> Int32 {
-    unimplemented()
+    guard let from, let to else { return fail(EINVAL) }
+    let flags = Int32(bitPattern: flags)
+    let clones = flags & COPYFILE_CLONE != 0
+    let exclusive = clones || flags & COPYFILE_EXCL != 0
+    var understood = COPYFILE_ALL | COPYFILE_EXCL | COPYFILE_NOFOLLOW_SRC | COPYFILE_CLONE
+    // Not following a link at the destination is only possible by refusing
+    // every existing destination.
+    if exclusive { understood |= COPYFILE_NOFOLLOW_DST }
+    guard state == nil, flags & ~understood == 0, clones || flags & COPYFILE_DATA != 0 else { return fail(ENOTSUP) }
+
+    var options: DWORD = 0
+    if exclusive { options |= DWORD(COPY_FILE_FAIL_IF_EXISTS) }
+    if clones || flags & COPYFILE_NOFOLLOW_SRC != 0 { options |= DWORD(COPY_FILE_COPY_SYMLINK) }
+    let copied = withWindowsPath(from) { source in
+        withWindowsPath(to) { destination in CopyFileExW(source, destination, nil, nil, nil, options) }
+    }
+    return copied ? 0 : failWithLastError()
 }
 
 /// Reads an extended attribute of a file.
+///
+/// Windows files have no extended attributes in Darwin's sense, so no file
+/// has the attribute asked for: the call fails with `ENOATTR`.
 @discardableResult
 public func getxattr(
     _ path: UnsafePointer<CChar>!, _ name: UnsafePointer<CChar>!, _ value: UnsafeMutableRawPointer!,
     _ size: Int, _ position: UInt32, _ options: Int32
 ) -> Int {
-    unimplemented()
+    Int(fail(ENOATTR))
+}
+
+// MARK: Finding files
+
+/// A directory open for the length of a call, and the name of an entry in it.
+///
+/// Everything that changes a directory entry (rename, remove, make a
+/// directory) works on a pair like this through the native API, which
+/// resolves the name below the directory's handle. When the directory is a
+/// descriptor the caller holds, that is what makes the call immune to an
+/// ancestor being renamed or replaced meanwhile.
+private struct Location {
+    let directory: HANDLE
+    let name: String
+    /// The directory is one opened here, to close after the call.
+    private let opened: Bool
+    /// Keeps the caller's descriptor, and so its handle, alive.
+    private let reference: Reference?
+
+    /// Resolves `path` against the directory descriptor `fd`. Returns nil with `errno` set.
+    init?(directory fd: Int32, path: UnsafePointer<CChar>?) {
+        guard let path, path.pointee != 0 else {
+            errno = ENOENT
+            return nil
+        }
+        let text = windowsPath(path)
+
+        if fd == AT_FDCWD || isAbsolute(text) {
+            // An absolute path, or one relative to the working directory:
+            // Win32 finds the directory, and the last component is resolved
+            // below it.
+            guard let (parent, name) = splitLastComponent(text) else {
+                errno = EINVAL
+                return nil
+            }
+            let handle = parent.withCString(encodedAs: UTF16.self) {
+                CreateFileW(
+                    $0, DWORD(FILE_READ_ATTRIBUTES) | DWORD(SYNCHRONIZE),
+                    DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil, DWORD(OPEN_EXISTING),
+                    DWORD(FILE_FLAG_BACKUP_SEMANTICS), nil)
+            }
+            guard let handle, handle != INVALID_HANDLE_VALUE else {
+                _ = failWithLastError()
+                return nil
+            }
+            self.init(directory: handle, name: name, opened: true, reference: nil)
+            return
+        }
+
+        guard let reference = DescriptorTable.shared.find(fd) else { return nil }
+        guard reference.file.kind == .directory else {
+            errno = ENOTDIR
+            return nil
+        }
+        guard let components = relativeComponents(text) else {
+            errno = ENOTSUP
+            return nil
+        }
+        guard let name = components.last else {
+            errno = EINVAL
+            return nil
+        }
+        guard components.count > 1 else {
+            self.init(directory: reference.file.handle, name: String(name), opened: false, reference: reference)
+            return
+        }
+        // The directories in between are opened below the descriptor too.
+        switch Native.open(
+            relativeTo: reference.file.handle, name: components.dropLast().joined(separator: "\\"), access: 0,
+            disposition: FILE_OPEN, options: Native.synchronous | FILE_DIRECTORY_FILE)
+        {
+        case .success(let parent):
+            self.init(directory: parent.handle, name: String(name), opened: true, reference: nil)
+        case .failure(let failure):
+            errno = failure.errorNumber
+            return nil
+        }
+    }
+
+    private init(directory: HANDLE, name: String, opened: Bool, reference: Reference?) {
+        self.directory = directory
+        self.name = name
+        self.opened = opened
+        self.reference = reference
+    }
+
+    /// The same directory with another name in it.
+    func sibling(_ name: String) -> Location {
+        Location(directory: directory, name: name, opened: false, reference: reference)
+    }
+
+    func close() {
+        if opened { CloseHandle(directory) }
+    }
 }
 
 // MARK: Opening
 
-/// `open` over `CreateFileW`, so that directories can be opened and files can
-/// be renamed and deleted while open, as POSIX allows.
+/// `open` and `openat`.
 ///
-/// Not carried yet, and left to phase 2.2 with `fcntl`: `O_NONBLOCK` and
-/// `O_EVTONLY` are accepted but not remembered on the descriptor.
-private func openFile(_ path: UnsafePointer<CChar>, _ oflag: Int32, _ mode: mode_t) -> Int32 {
+/// A path that is absolute, or relative to the working directory, goes to
+/// `CreateFileW`. A path relative to a directory descriptor goes to the
+/// native API with the directory's handle as the root of the lookup, so that
+/// the file found is the one in that directory, wherever the directory has
+/// been moved to and whatever now stands at the path it was opened by.
+///
+/// Every file is opened sharing reading, writing and deletion, so that it
+/// can be renamed and removed while open, as on POSIX. The handle is not
+/// inheritable.
+private func openFile(_ directory: Int32, _ path: UnsafePointer<CChar>, _ oflag: Int32, _ mode: mode_t) -> Int32 {
     let accessMode = oflag & O_ACCMODE
+    guard accessMode != O_ACCMODE else { return fail(EINVAL) }
+    guard path.pointee != 0 else { return fail(ENOENT) }
+    let text = windowsPath(path)
+    let creates = oflag & O_CREAT != 0
+    let exclusive = creates && oflag & O_EXCL != 0
+    let eventsOnly = oflag & O_EVTONLY != 0
+
     var access: DWORD
-    switch accessMode {
-    case O_RDONLY: access = DWORD(GENERIC_READ)
-    case O_WRONLY: access = DWORD(GENERIC_WRITE)
-    case O_RDWR: access = DWORD(GENERIC_READ) | DWORD(GENERIC_WRITE)
-    default:
-        errno = EINVAL
-        return -1
+    if eventsOnly {
+        // Attribute access only: enough to stat the file and to be the
+        // subject of a file-system dispatch source, which opens its own
+        // handle to listen with.
+        access = DWORD(FILE_READ_ATTRIBUTES) | DWORD(READ_CONTROL)
+    } else {
+        switch accessMode {
+        case O_RDONLY: access = DWORD(GENERIC_READ)
+        case O_WRONLY: access = DWORD(GENERIC_WRITE) | DWORD(FILE_READ_ATTRIBUTES)
+        default: access = DWORD(GENERIC_READ) | DWORD(GENERIC_WRITE)
+        }
     }
-    if oflag & O_EVTONLY != 0 { access = DWORD(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES) | DWORD(SYNCHRONIZE) }
-    if oflag & O_APPEND != 0 {
-        access = (access & ~DWORD(GENERIC_WRITE)) | DWORD(FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES) | DWORD(SYNCHRONIZE)
-    }
-
-    let disposition: Int32
-    switch (oflag & O_CREAT != 0, oflag & O_EXCL != 0, oflag & O_TRUNC != 0) {
-    case (true, true, _): disposition = CREATE_NEW
-    case (true, false, true): disposition = CREATE_ALWAYS
-    case (true, false, false): disposition = OPEN_ALWAYS
-    case (false, _, true): disposition = TRUNCATE_EXISTING
-    case (false, _, false): disposition = OPEN_EXISTING
-    }
-
-    var flags = DWORD(FILE_FLAG_BACKUP_SEMANTICS)
-    if oflag & (O_NOFOLLOW | O_SYMLINK) != 0 { flags |= DWORD(FILE_FLAG_OPEN_REPARSE_POINT) }
+    // The link itself is opened, and not what it points at, when the caller
+    // says so, and whenever the file must be new: O_EXCL must not create a
+    // file through a dangling link.
+    let opensLink = oflag & (O_NOFOLLOW | O_SYMLINK) != 0 || exclusive
+    // A new file with a private mode gets an access control list that says
+    // so (see `CreationSecurity`). A shared mode has nowhere to record that
+    // the owner may not write, except the read-only attribute.
     var attributes = DWORD(FILE_ATTRIBUTE_NORMAL)
-    if oflag & O_CREAT != 0, mode & 0o200 == 0 { attributes = DWORD(FILE_ATTRIBUTE_READONLY) }
+    if creates, mode & 0o077 != 0, mode & 0o200 == 0 { attributes = DWORD(FILE_ATTRIBUTE_READONLY) }
 
-    // A descriptor is inherited by child processes unless O_CLOEXEC says otherwise.
-    var security = SECURITY_ATTRIBUTES(
-        nLength: DWORD(MemoryLayout<SECURITY_ATTRIBUTES>.size), lpSecurityDescriptor: nil,
-        bInheritHandle: WindowsBool(oflag & O_CLOEXEC == 0))
-    let handle = withWindowsPath(path) {
-        CreateFileW(
-            $0, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), &security,
-            DWORD(disposition), flags | attributes, nil)
-    }
-    guard let handle, handle != INVALID_HANDLE_VALUE else { return failWithLastError() }
-
-    var information = BY_HANDLE_FILE_INFORMATION()
-    if GetFileInformationByHandle(handle, &information) {
-        let isDirectory = information.dwFileAttributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
-        let isLink = information.dwFileAttributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0 && isSymbolicLink(handle)
-        var failure: Int32?
-        if oflag & O_NOFOLLOW != 0, isLink {
-            failure = ELOOP
-        } else if oflag & O_DIRECTORY != 0, !isDirectory {
-            failure = ENOTDIR
-        } else if isDirectory, accessMode != O_RDONLY {
-            failure = EISDIR
+    // O_TRUNC is not given to the system as part of the open. The file is
+    // opened first, checked, and cut afterwards through the handle, so that
+    // an open with O_NOFOLLOW can never truncate through a link or replace
+    // the link, and an open that fails changes nothing.
+    var handle: HANDLE?
+    var created = false
+    let opened: Int32
+    if directory == AT_FDCWD || isAbsolute(text) {
+        opened = CreationSecurity.with(mode: mode, creates: creates) { security in
+            var inheritance = SECURITY_ATTRIBUTES(
+                nLength: DWORD(MemoryLayout<SECURITY_ATTRIBUTES>.size), lpSecurityDescriptor: security, bInheritHandle: false)
+            let disposition = exclusive ? CREATE_NEW : creates ? OPEN_ALWAYS : OPEN_EXISTING
+            var flags = DWORD(FILE_FLAG_BACKUP_SEMANTICS)
+            if opensLink { flags |= DWORD(FILE_FLAG_OPEN_REPARSE_POINT) }
+            SetLastError(DWORD(NO_ERROR))
+            let result = text.withCString(encodedAs: UTF16.self) {
+                CreateFileW(
+                    $0, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), &inheritance,
+                    DWORD(disposition), flags | attributes, nil)
+            }
+            guard let result, result != INVALID_HANDLE_VALUE else { return failWithLastError() }
+            // Opening a file that was already there leaves this error behind.
+            created = creates && GetLastError() != DWORD(ERROR_ALREADY_EXISTS)
+            handle = result
+            return 0
         }
-        if let failure {
-            CloseHandle(handle)
-            errno = failure
-            return -1
+    } else {
+        guard let reference = DescriptorTable.shared.find(directory) else { return -1 }
+        guard reference.file.kind == .directory else { return fail(ENOTDIR) }
+        guard let components = relativeComponents(text) else { return fail(ENOTSUP) }
+        opened = withExtendedLifetime(reference) {
+            CreationSecurity.with(mode: mode, creates: creates) { security in
+                let disposition = exclusive ? FILE_CREATE : creates ? FILE_OPEN_IF : FILE_OPEN
+                var options = Native.synchronous
+                if opensLink { options |= FILE_OPEN_REPARSE_POINT }
+                switch Native.open(
+                    relativeTo: reference.file.handle, name: components.joined(separator: "\\"), access: access,
+                    attributes: attributes, disposition: disposition, options: options, security: security)
+                {
+                case .success(let result):
+                    handle = result.handle
+                    created = result.created
+                    return 0
+                case .failure(let failure):
+                    return fail(failure.errorNumber)
+                }
+            }
         }
     }
+    guard opened == 0, let handle else { return -1 }
 
-    var runtimeFlags = _O_BINARY
-    if accessMode == O_RDONLY { runtimeFlags |= _O_RDONLY }
-    if oflag & O_APPEND != 0 { runtimeFlags |= _O_APPEND }
-    if oflag & O_CLOEXEC != 0 { runtimeFlags |= _O_NOINHERIT }
-    let descriptor = withCRT { _open_osfhandle(Int(bitPattern: handle), runtimeFlags) }
-    if descriptor < 0 {
+    var kind = OpenFile.Kind.regularFile
+    var failure: Int32?
+    switch GetFileType(handle) {
+    case DWORD(FILE_TYPE_DISK):
+        if let found = FileKind(handle) {
+            let isDirectory = found.isDirectory && !found.isLink
+            if oflag & O_NOFOLLOW != 0, found.isLink {
+                failure = ELOOP
+            } else if oflag & O_DIRECTORY != 0, !isDirectory {
+                failure = ENOTDIR
+            } else if isDirectory, accessMode != O_RDONLY {
+                failure = EISDIR
+            }
+            if isDirectory { kind = .directory }
+        } else {
+            failure = errorNumber(forWindowsError: GetLastError())
+        }
+    case DWORD(FILE_TYPE_PIPE):
+        kind = .pipe
+        if oflag & O_DIRECTORY != 0 { failure = ENOTDIR }
+    default:
+        kind = .characterDevice
+        if oflag & O_DIRECTORY != 0 { failure = ENOTDIR }
+    }
+    if let failure {
         CloseHandle(handle)
-        errno = EMFILE
+        return fail(failure)
     }
-    return descriptor
+
+    // The marker file of a FIFO stands for its pipe.
+    if kind == .regularFile, let fifo = FIFO.find(markerOpenAs: handle) {
+        CloseHandle(handle)
+        return fifo.open(oflag)
+    }
+
+    if oflag & O_TRUNC != 0, !created, kind == .regularFile, accessMode != O_RDONLY, !eventsOnly {
+        var end = FILE_END_OF_FILE_INFO()
+        guard SetFileInformationByHandle(handle, FileEndOfFileInfo, &end, DWORD(MemoryLayout<FILE_END_OF_FILE_INFO>.size)) else {
+            let code = GetLastError()
+            CloseHandle(handle)
+            return fail(errorNumber(forWindowsError: code))
+        }
+    }
+
+    let file = OpenFile(
+        handle: handle, kind: kind, access: accessMode, description: Description(statusFlags: oflag),
+        closeOnExec: oflag & O_CLOEXEC != 0)
+    if file.isPipe, file.description.isNonBlocking { file.applyWaitMode() }
+    // If the table is full the entry goes, and closes the handle.
+    return DescriptorTable.shared.insert(file)
+}
+
+// MARK: Renaming
+
+private func renameFile(
+    _ fromDirectory: Int32, _ from: UnsafePointer<CChar>?, _ toDirectory: Int32, _ to: UnsafePointer<CChar>?, flags: UInt32
+) -> Int32 {
+    guard flags == 0 || flags == UInt32(RENAME_EXCL) || flags == UInt32(RENAME_SWAP) else { return fail(EINVAL) }
+    guard let source = Location(directory: fromDirectory, path: from) else { return -1 }
+    defer { source.close() }
+    guard let destination = Location(directory: toDirectory, path: to) else { return -1 }
+    defer { destination.close() }
+
+    switch flags {
+    case UInt32(RENAME_EXCL): return move(source, to: destination, replacing: false)
+    case UInt32(RENAME_SWAP): return exchange(source, destination)
+    default: return move(source, to: destination, replacing: true)
+    }
+}
+
+/// Renames one directory entry, by handle and with POSIX semantics: the
+/// destination is replaced in one atomic step even while it is open, or,
+/// without `replacing`, the rename fails with `EEXIST` if the destination
+/// exists. That check and the rename are one step in the file system, which
+/// is what publishing a file without overwriting another relies on.
+private func move(_ source: Location, to destination: Location, replacing: Bool) -> Int32 {
+    let opened: HANDLE
+    switch Native.open(
+        relativeTo: source.directory, name: source.name, access: DWORD(DELETE), disposition: FILE_OPEN,
+        options: Native.synchronous | FILE_OPEN_REPARSE_POINT)
+    {
+    case .success(let result): opened = result.handle
+    case .failure(let failure): return fail(failure.errorNumber)
+    }
+    defer { CloseHandle(opened) }
+
+    // FILE_RENAME_INFO: the flags, the directory the new name is in, and the name.
+    let name = Array(destination.name.utf16)
+    guard let rootOffset = MemoryLayout<FILE_RENAME_INFO>.offset(of: \.RootDirectory),
+          let lengthOffset = MemoryLayout<FILE_RENAME_INFO>.offset(of: \.FileNameLength),
+          let nameOffset = MemoryLayout<FILE_RENAME_INFO>.offset(of: \.FileName)
+    else { return fail(ENOTSUP) }
+    let size = max(nameOffset + name.count * 2, MemoryLayout<FILE_RENAME_INFO>.size)
+    let information = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: MemoryLayout<FILE_RENAME_INFO>.alignment)
+    defer { information.deallocate() }
+    information.initializeMemory(as: UInt8.self, repeating: 0, count: size)
+    information.storeBytes(of: destination.directory, toByteOffset: rootOffset, as: HANDLE?.self)
+    information.storeBytes(of: DWORD(name.count * 2), toByteOffset: lengthOffset, as: DWORD.self)
+    name.withUnsafeBytes { (information + nameOffset).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+
+    var flags = Native.renamePOSIXSemantics
+    if replacing { flags |= Native.renameReplaceIfExists | Native.renameIgnoreReadOnly }
+    information.storeBytes(of: flags, as: ULONG.self)
+    var block = IO_STATUS_BLOCK()
+    var status = Native.setInformationFile(opened, &block, information, ULONG(size), Native.fileRenameInformationEx)
+    if Native.isUnsupported(status) {
+        // A file system that does not know the POSIX form. The older form
+        // still refuses an existing destination atomically.
+        information.storeBytes(of: ULONG(replacing ? 1 : 0), as: ULONG.self)
+        status = Native.setInformationFile(opened, &block, information, ULONG(size), Native.fileRenameInformation)
+    } else if status == Native.objectNameCollision, !replacing, isSameFile(opened, destination) {
+        // The name that is in the way is the file's own, spelled in another
+        // case: the volume ignores case, and the POSIX form does not. Mac
+        // code changes the case of a name with an exclusive rename. The
+        // older form does that, and still refuses any other file's name.
+        information.storeBytes(of: ULONG(0), as: ULONG.self)
+        status = Native.setInformationFile(opened, &block, information, ULONG(size), Native.fileRenameInformation)
+    }
+    return status >= 0 ? 0 : Native.fail(status)
+}
+
+/// Whether the entry at `location` is the file open as `handle`.
+private func isSameFile(_ handle: HANDLE, _ location: Location) -> Bool {
+    guard case .success(let other) = Native.open(
+        relativeTo: location.directory, name: location.name, access: DWORD(FILE_READ_ATTRIBUTES), disposition: FILE_OPEN,
+        options: FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT, exactAccess: true)
+    else { return false }
+    defer { CloseHandle(other.handle) }
+    guard let first = FileIdentity(handle), let second = FileIdentity(other.handle) else { return false }
+    return first == second
+}
+
+/// `RENAME_SWAP`: exchanges two entries.
+///
+/// Windows has no call that does this in one step. It is done as three
+/// renames through a temporary name beside the first entry, each refusing to
+/// replace anything, and a failure undoes the renames already made. It is
+/// not atomic: for a moment the first name does not exist, and a process
+/// that dies between two of the steps leaves the temporary name,
+/// `<first>.wsu-swap-<random>`, behind with one of the two entries under it.
+private func exchange(_ first: Location, _ second: Location) -> Int32 {
+    let parked = first.sibling(first.name + ".wsu-swap-" + randomName())
+    guard move(first, to: parked, replacing: false) == 0 else { return -1 }
+    guard move(second, to: first, replacing: false) == 0 else {
+        let reason = errno
+        _ = move(parked, to: first, replacing: false)
+        return fail(reason)
+    }
+    guard move(parked, to: second, replacing: false) == 0 else {
+        let reason = errno
+        _ = move(first, to: second, replacing: false)
+        _ = move(parked, to: first, replacing: false)
+        return fail(reason)
+    }
+    return 0
 }

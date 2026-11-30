@@ -116,6 +116,120 @@ private enum Drag {
     }
 }
 
+/// Non-blocking plumbing for a child process, shaped like LAD's: pipes on the
+/// child's three streams, a self-pipe to interrupt a wait, `poll` to wait.
+private final class ChildPipes: @unchecked Sendable {
+    let process: Process
+    private let input = Pipe(), output = Pipe(), errors = Pipe()
+    private var buffer = [UInt8](repeating: 0, count: 16_384)
+    private(set) var received = Data()
+    private var outputClosed = false
+    /// Read and write ends of a self-pipe that interrupts a wait.
+    private let wakeFDs: (read: Int32, write: Int32)
+    private let exitSignal = DispatchSemaphore(value: 0)
+
+    init(_ process: Process) {
+        self.process = process
+        var descriptors: [Int32] = [-1, -1]
+        if Darwin.pipe(&descriptors) == 0 {
+            for descriptor in descriptors {
+                _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+                _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
+            }
+        }
+        wakeFDs = (descriptors[0], descriptors[1])
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = errors
+        process.terminationHandler = { [weak self] _ in
+            self?.exitSignal.signal()
+            self?.wake()
+        }
+    }
+
+    deinit {
+        if wakeFDs.read >= 0 { Darwin.close(wakeFDs.read) }
+        if wakeFDs.write >= 0 { Darwin.close(wakeFDs.write) }
+    }
+
+    func wake() {
+        var byte: UInt8 = 1
+        _ = Darwin.write(wakeFDs.write, &byte, 1)
+    }
+
+    private static func pollTimeout(until deadline: Date) -> Int32 {
+        Int32(clamping: Int(max(0, (deadline.timeIntervalSinceNow * 1_000).rounded(.up))))
+    }
+
+    private func drainWake() {
+        var bytes = [UInt8](repeating: 0, count: 64)
+        while Darwin.read(wakeFDs.read, &bytes, bytes.count) > 0 {}
+    }
+
+    private var inputFD: Int32 { input.fileHandleForWriting.fileDescriptor }
+    private var outputFD: Int32 { output.fileHandleForReading.fileDescriptor }
+    private var errorFD: Int32 { errors.fileHandleForReading.fileDescriptor }
+
+    /// Call once the process has launched.
+    func configure() {
+        for descriptor in [outputFD, errorFD, inputFD] {
+            _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+        }
+        _ = fcntl(inputFD, F_SETNOSIGPIPE, 1)
+    }
+
+    /// Waits for output, a wake or the deadline, and collects the output.
+    func step(until deadline: Date) {
+        var descriptors = [
+            pollfd(fd: outputClosed ? -1 : outputFD, events: Int16(POLLIN | POLLHUP | POLLERR), revents: 0),
+            pollfd(fd: wakeFDs.read, events: Int16(POLLIN), revents: 0),
+        ]
+        _ = Darwin.poll(&descriptors, nfds_t(descriptors.count), Self.pollTimeout(until: deadline))
+        if descriptors[1].revents != 0 { drainWake() }
+        guard descriptors[0].revents != 0 else { return }
+        while true {
+            let count = Darwin.read(descriptors[0].fd, &buffer, buffer.count)
+            if count == 0 { outputClosed = true }
+            if count <= 0 { break }
+            received.append(Data(buffer.prefix(count)))
+        }
+    }
+
+    func writeAll(_ data: Data, until deadline: Date) -> Bool {
+        var offset = 0
+        while offset < data.count {
+            let written = data.withUnsafeBytes { bytes in
+                Darwin.write(inputFD, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
+            }
+            if written > 0 { offset += written }
+            else if written < 0 && errno != EAGAIN && errno != EINTR { return false }
+            else {
+                var descriptors = [pollfd(fd: inputFD, events: Int16(POLLOUT | POLLHUP | POLLERR), revents: 0),
+                                   pollfd(fd: wakeFDs.read, events: Int16(POLLIN), revents: 0)]
+                _ = Darwin.poll(&descriptors, 2, Self.pollTimeout(until: deadline))
+                if descriptors[1].revents != 0 { drainWake() }
+                if Date() >= deadline { return false }
+            }
+        }
+        return true
+    }
+
+    /// Closes the input and waits for the process, killing it if it is still
+    /// running ten seconds later. Returns whether it had to be killed.
+    func shutdown() -> Bool {
+        try? input.fileHandleForWriting.close()
+        var killed = false
+        if exitSignal.wait(timeout: .now() + 10) == .timedOut, process.isRunning {
+            Darwin.kill(process.processIdentifier, SIGKILL)
+            killed = true
+        }
+        process.waitUntilExit()
+        try? output.fileHandleForReading.close()
+        try? errors.fileHandleForReading.close()
+        return killed
+    }
+}
+
 final class AppShapedTests: XCTestCase {
     private var folder: URL!
 
@@ -206,6 +320,133 @@ final class AppShapedTests: XCTestCase {
             watcher.resume()
         }
         _ = neverCalled
+    }
+
+    // MARK: Descriptors and file handles
+
+    /// A scratch folder's lease the way LAD keeps one: a private, locked
+    /// file owned by a file handle, and a duplicate of it for a worker.
+    func testLeaseFileHandleAndItsDuplicate() throws {
+        let leaseContents = Data("LAD CAD scratch directory v1\n".utf8)
+        let url = folder.appendingPathComponent(".lad-build-lease")
+        let descriptor = Darwin.open(url.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let lease = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        XCTAssertEqual(lockFile(descriptor, LOCK_SH | LOCK_NB), 0)
+        try lease.write(contentsOf: leaseContents)
+        XCTAssertEqual(lease.fileDescriptor, descriptor)
+
+        let duplicate = Darwin.fcntl(lease.fileDescriptor, F_DUPFD_CLOEXEC, 3)
+        guard duplicate >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let workerInput = FileHandle(fileDescriptor: duplicate, closeOnDealloc: true)
+        XCTAssertEqual(workerInput.fileDescriptor, duplicate)
+
+        // The cleanup's view of the folder, while the lease is held and after.
+        func isAbandoned() -> Bool {
+            let directory = Darwin.open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard directory >= 0 else { return false }
+            defer { Darwin.close(directory) }
+            var directoryInfo = stat()
+            guard Darwin.fstat(directory, &directoryInfo) == 0, directoryInfo.st_uid == getuid() else { return false }
+            let probe = Darwin.openat(directory, ".lad-build-lease", O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard probe >= 0 else { return false }
+            defer { Darwin.close(probe) }
+            var info = stat()
+            guard Darwin.fstat(probe, &info) == 0,
+                  info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), info.st_uid == getuid(), info.st_nlink == 1,
+                  info.st_size == leaseContents.count,
+                  lockFile(probe, LOCK_EX | LOCK_NB) == 0 else { return false }
+            var contents = Data(count: leaseContents.count)
+            let count = contents.withUnsafeMutableBytes { Darwin.pread(probe, $0.baseAddress, $0.count, 0) }
+            guard count == leaseContents.count, contents == leaseContents else { return false }
+            var current = stat()
+            return Darwin.lstat(folder.path, &current) == 0
+                && current.st_dev == directoryInfo.st_dev && current.st_ino == directoryInfo.st_ino
+        }
+        XCTAssertFalse(isAbandoned())
+        try lease.close()
+        XCTAssertFalse(isAbandoned(), "the worker's duplicate keeps the folder leased")
+        try workerInput.close()
+        XCTAssertTrue(isAbandoned())
+    }
+
+    /// A file read and written through directory descriptors and file
+    /// handles, as LAD's workspace does.
+    func testWorkspaceFileThroughDescriptorsAndFileHandles() throws {
+        let parent = Darwin.open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard parent >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { Darwin.close(parent) }
+        _ = Darwin.mkdirat(parent, "mesh", mode_t(0o700))
+        let directory = Darwin.openat(parent, "mesh", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(directory, 0)
+        defer { Darwin.close(directory) }
+
+        // Write under a temporary name, then publish.
+        let temporary = ".lad-\(UUID().uuidString)"
+        let descriptor = Darwin.openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        try handle.write(contentsOf: Data("output".utf8))
+        try handle.close()
+        XCTAssertEqual(Darwin.renameat(directory, temporary, directory, "result.json"), 0)
+        XCTAssertEqual(Darwin.unlinkat(directory, temporary, 0), -1)
+        XCTAssertTrue(errno == ENOENT)
+
+        // Read it back, refusing links and oversized files.
+        let reading = Darwin.openat(directory, "result.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(reading, 0)
+        let file = FileHandle(fileDescriptor: reading, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard Darwin.fstat(reading, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              info.st_nlink == 1, info.st_size >= 1, info.st_size <= 1_000 else {
+            return XCTFail("the workspace file is not a bounded regular file")
+        }
+        var data = Data()
+        while let chunk = try file.read(upToCount: 4), !chunk.isEmpty { data.append(chunk) }
+        XCTAssertEqual(data, Data("output".utf8))
+        var finalInfo = stat()
+        XCTAssertTrue(Darwin.fstat(file.fileDescriptor, &finalInfo) == 0 && finalInfo.st_size == 6)
+
+        // A file handle that does not own its descriptor.
+        let borrowed = Darwin.openat(directory, "result.json", O_RDONLY)
+        XCTAssertEqual(try FileHandle(fileDescriptor: borrowed).read(upToCount: 3), Data("out".utf8))
+        XCTAssertEqual(close(borrowed), 0)
+        XCTAssertEqual(Darwin.unlinkat(directory, "result.json", 0), 0)
+        XCTAssertEqual(Darwin.unlinkat(parent, "mesh", AT_REMOVEDIR), 0)
+    }
+
+    /// A child process driven the way LAD drives its agents: non-blocking
+    /// pipes, `poll`, a self-pipe to interrupt the wait, and closing the
+    /// input to make the child finish.
+    func testChildProcessThroughNonBlockingPipes() throws {
+        let search = ProcessInfo.processInfo.environment.first { $0.key.uppercased() == "PATH" }?.value ?? ""
+        let candidates = search.split(separator: ";").map { URL(fileURLWithPath: String($0)).appendingPathComponent("python.exe") }
+        guard let python = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
+            throw XCTSkip("Python 3 is not on PATH; this test needs it as a child process")
+        }
+        let process = Process()
+        process.executableURL = python
+        process.arguments = ["-I", "-u", "-c", "import sys\nfor line in sys.stdin:\n    sys.stdout.write(line.upper())\n    sys.stdout.flush()"]
+        let pipes = ChildPipes(process)
+        try process.run()
+        pipes.configure()
+
+        // An idle wait ends when another thread wakes it, long before its deadline.
+        let started = Date()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { pipes.wake() }
+        pipes.step(until: Date().addingTimeInterval(30))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+
+        XCTAssertTrue(pipes.writeAll(Data("hello\n".utf8), until: Date().addingTimeInterval(30)))
+        let deadline = Date().addingTimeInterval(30)
+        while pipes.received.count < 6, Date() < deadline { pipes.step(until: deadline) }
+        XCTAssertEqual(String(decoding: pipes.received, as: UTF8.self).replacingOccurrences(of: "\r", with: ""), "HELLO\n")
+
+        // Closing the input is the child's end-of-file: it exits by itself.
+        XCTAssertFalse(pipes.shutdown(), "the child had to be killed: it never saw the end of its input")
+        XCTAssertEqual(process.terminationReason, .exit)
+        XCTAssertEqual(process.terminationStatus, 0)
     }
 
     // MARK: Foundation pins and FoundationCompat
