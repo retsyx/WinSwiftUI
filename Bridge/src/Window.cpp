@@ -93,6 +93,25 @@ WSUSize content_size(Window *window)
     return {size.Width / scale, size.Height / scale};
 }
 
+/// The invisible resize border Windows puts around a framed window, in
+/// pixels on each side. Desktop Window Manager reports it once the window has
+/// been shown; before that it is what the window's style implies.
+RECT invisible_border(Window const *window)
+{
+    RECT outer{}, visible{};
+    GetWindowRect(window->hwnd, &outer);
+    if (IsWindowVisible(window->hwnd) &&
+        SUCCEEDED(DwmGetWindowAttribute(window->hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof visible)) &&
+        visible.right > visible.left && visible.left >= outer.left && visible.right <= outer.right)
+        return {visible.left - outer.left, visible.top - outer.top, outer.right - visible.right, outer.bottom - visible.bottom};
+    const LONG style = static_cast<LONG>(GetWindowLongPtrW(window->hwnd, GWL_STYLE));
+    if (!(style & WS_THICKFRAME) || (window->style & WSUWindowStyleBorderless)) return {0, 0, 0, 0};
+    // The sizing frame, less the one pixel of it that is drawn.
+    RECT frame{0, 0, 0, 0};
+    AdjustWindowRectExForDpi(&frame, WS_THICKFRAME, FALSE, 0, GetDpiForWindow(window->hwnd));
+    return {std::max(0L, -frame.left - 1), 0, std::max(0L, frame.right - 1), std::max(0L, frame.bottom - 1)};
+}
+
 LRESULT CALLBACK window_subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR data)
 {
     auto window = reinterpret_cast<Window *>(data);
@@ -149,6 +168,8 @@ LRESULT CALLBACK window_subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
 void window_closed(Window *window)
 {
     if (window->closed) return;
+    // The press in the window is cancelled and its focus dropped first.
+    input_window_lost(window, true);
     window->closed = true;
     // Windows this one owns close with it, first.
     auto owned = window->owned;
@@ -191,9 +212,8 @@ void install_events(Window *window)
         if (args.DidSizeChange() && callbacks.resized) callbacks.resized(callbacks.context, content_size(window));
         if (args.DidPositionChange() && callbacks.moved)
         {
-            auto position = window->app_window.Position();
-            const double scale = dpi_scale(window->hwnd);
-            callbacks.moved(callbacks.context, {position.X / scale, position.Y / scale});
+            const WSURect frame = window_visible_frame(window);
+            callbacks.moved(callbacks.context, {frame.x, frame.y});
         }
         if (args.DidPresenterChange() || args.DidSizeChange() || args.DidVisibilityChange())
         {
@@ -202,6 +222,7 @@ void install_events(Window *window)
             if (minimized != window->minimized)
             {
                 window->minimized = minimized;
+                if (minimized) input_window_lost(window, false);
                 if (callbacks.minimized_changed) callbacks.minimized_changed(callbacks.context, minimized);
             }
         }
@@ -212,6 +233,7 @@ void install_events(Window *window)
 
 Window::~Window()
 {
+    input_window_destroyed(this);
     if (root)
     {
         root->window = nullptr;
@@ -223,6 +245,17 @@ Window::~Window()
 double window_scale(Window const *window) noexcept
 {
     return dpi_scale(window ? window->hwnd : nullptr);
+}
+
+WSURect window_visible_frame(Window const *window)
+{
+    RECT outer{};
+    GetWindowRect(window->hwnd, &outer);
+    const RECT insets = invisible_border(window);
+    const double scale = dpi_scale(window->hwnd);
+    return {(outer.left + insets.left) / scale, (outer.top + insets.top) / scale,
+            (outer.right - outer.left - insets.left - insets.right) / scale,
+            (outer.bottom - outer.top - insets.top - insets.bottom) / scale};
 }
 
 void window_close(Window *window)
@@ -245,11 +278,6 @@ void windows_apply_theme(WSUTheme theme)
         if (window->root) window->root->host.RequestedTheme(element_theme(theme));
         apply_title_bar_theme(window);
     }
-}
-
-bool window_preview_key(Window *window, const WSUKeyEvent *event, bool is_down)
-{
-    return window && window->key_preview && window->key_preview(window->key_preview_context, event, is_down);
 }
 
 } // namespace wsu
@@ -283,6 +311,7 @@ extern "C" WSU_API WSUWindow wsu_window_create(uint32_t style, const WSUWindowCa
         apply_title(window);
         apply_title_bar_theme(window);
         install_events(window);
+        input_install(window);
         SetWindowSubclass(window->hwnd, window_subclass, subclass_id, reinterpret_cast<DWORD_PTR>(window));
 
         // The open window holds a reference until it closes, so the shim may
@@ -324,12 +353,7 @@ extern "C" WSU_API WSURect wsu_window_frame(WSUWindow handle)
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
     if (!window) return {};
-    return guarded(__func__, WSURect{}, [&] {
-        auto position = window->app_window.Position();
-        auto size = window->app_window.Size();
-        const double scale = dpi_scale(window->hwnd);
-        return WSURect{position.X / scale, position.Y / scale, size.Width / scale, size.Height / scale};
-    });
+    return guarded(__func__, WSURect{}, [&] { return window_visible_frame(window); });
 }
 
 extern "C" WSU_API void wsu_window_set_frame(WSUWindow handle, WSURect frame)
@@ -338,11 +362,34 @@ extern "C" WSU_API void wsu_window_set_frame(WSUWindow handle, WSURect frame)
     auto window = checked(handle, __func__);
     if (!window) return;
     guarded_void(__func__, [&] {
+        // The frame given is the visible one; the window's own rectangle
+        // adds the invisible resize border around it.
         const double scale = dpi_scale(window->hwnd);
-        window->app_window.MoveAndResize({static_cast<int32_t>(std::lround(frame.x * scale)),
-                                          static_cast<int32_t>(std::lround(frame.y * scale)),
-                                          static_cast<int32_t>(std::lround(frame.width * scale)),
-                                          static_cast<int32_t>(std::lround(frame.height * scale))});
+        const RECT insets = invisible_border(window);
+        window->app_window.MoveAndResize(
+            {static_cast<int32_t>(std::lround(frame.x * scale)) - insets.left,
+             static_cast<int32_t>(std::lround(frame.y * scale)) - insets.top,
+             static_cast<int32_t>(std::lround(frame.width * scale)) + insets.left + insets.right,
+             static_cast<int32_t>(std::lround(frame.height * scale)) + insets.top + insets.bottom});
+    });
+}
+
+extern "C" WSU_API double wsu_window_title_bar_height(WSUWindow handle)
+{
+    WSU_UI_THREAD();
+    auto window = checked(handle, __func__);
+    if (!window) return 0;
+    return guarded(__func__, 0.0, [&] {
+        const uint32_t style = window->style;
+        if (!(style & WSUWindowStyleTitled) || (style & (WSUWindowStyleBorderless | WSUWindowStyleFullSizeContent)))
+            return 0.0;
+        // From the top of the visible frame down to the content.
+        RECT outer{};
+        GetWindowRect(window->hwnd, &outer);
+        POINT content{0, 0};
+        ClientToScreen(window->hwnd, &content);
+        const RECT insets = invisible_border(window);
+        return std::max(0.0, (content.y - (outer.top + insets.top)) / dpi_scale(window->hwnd));
     });
 }
 
@@ -405,6 +452,7 @@ extern "C" WSU_API void wsu_window_show(WSUWindow handle, bool activate)
     guarded_void(__func__, [&] {
         if (activate) window->xaml.Activate();
         else window->app_window.Show(false);
+        input_window_shown(window);
     });
 }
 
@@ -413,7 +461,10 @@ extern "C" WSU_API void wsu_window_hide(WSUWindow handle)
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
     if (!window) return;
-    guarded_void(__func__, [&] { window->app_window.Hide(); });
+    guarded_void(__func__, [&] {
+        window->app_window.Hide();
+        input_window_lost(window, false);
+    });
 }
 
 extern "C" WSU_API void wsu_window_close(WSUWindow handle)
@@ -487,6 +538,17 @@ extern "C" WSU_API bool wsu_window_is_minimized(WSUWindow handle)
     return guarded(__func__, false, [&] {
         auto overlapped = presenter(window);
         return overlapped && overlapped.State() == muw::OverlappedPresenterState::Minimized;
+    });
+}
+
+extern "C" WSU_API bool wsu_window_is_maximized(WSUWindow handle)
+{
+    WSU_UI_THREAD();
+    auto window = checked(handle, __func__, false);
+    if (!window || window->closed) return false;
+    return guarded(__func__, false, [&] {
+        auto overlapped = presenter(window);
+        return overlapped && overlapped.State() == muw::OverlappedPresenterState::Maximized;
     });
 }
 
@@ -608,20 +670,6 @@ extern "C" WSU_API void wsu_window_begin_drag(WSUWindow handle)
     // that the pointer callback that asked for it returns first.
     ReleaseCapture();
     PostMessageW(window->hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
-}
-
-extern "C" WSU_API WSUElement wsu_window_focused_element(WSUWindow handle)
-{
-    WSU_UI_THREAD();
-    auto window = checked(handle, __func__);
-    if (!window || !window->root) return nullptr;
-    return guarded(__func__, WSUElement(nullptr), [&]() -> WSUElement {
-        auto root = window->root->host.XamlRoot();
-        if (!root) return nullptr;
-        auto focused = muxi::FocusManager::GetFocusedElement(root);
-        auto element = element_for_xaml(focused.try_as<mux::DependencyObject>());
-        return element ? to_handle<WSUElement>(element) : nullptr;
-    });
 }
 
 extern "C" WSU_API void wsu_window_set_key_preview(WSUWindow handle,

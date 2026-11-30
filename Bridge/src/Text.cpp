@@ -75,13 +75,6 @@ com_ptr<IDWriteFont> dwrite_font(Font const &font)
     return result;
 }
 
-double natural_line_height(Font const &font)
-{
-    DWRITE_FONT_METRICS metrics{};
-    dwrite_font(font)->GetMetrics(&metrics);
-    return (metrics.ascent + metrics.descent + metrics.lineGap) * font.description.size / metrics.designUnitsPerEm;
-}
-
 Font *make_font(WSUFontDescription const &description)
 {
     auto font = new Font();
@@ -120,6 +113,11 @@ struct TextLayout
     bool trim = true;
     /// Set when head or middle truncation replaced the text.
     std::optional<TextSpec> truncated;
+    /// With line spacing: the text's natural line height (each line's box is
+    /// this plus the spacing) and how far the extra space puts the first
+    /// line's glyphs below the top. See `settle_spacing`.
+    double line_height = 0;
+    double shift = 0;
 };
 
 void apply_layout(muxc::TextBlock const &block, TextSpec const &original, TextLayout const &layout)
@@ -127,7 +125,6 @@ void apply_layout(muxc::TextBlock const &block, TextSpec const &original, TextLa
     TextSpec const &spec = layout.truncated ? *layout.truncated : original;
     auto inlines = block.Inlines();
     inlines.Clear();
-    double line_height = 0;
     bool first = true;
     for (auto const &run : spec.runs)
     {
@@ -161,7 +158,6 @@ void apply_layout(muxc::TextBlock const &block, TextSpec const &original, TextLa
         if (font.description.monospaced_digits)
             muxd::Typography::SetNumeralAlignment(element, mux::FontNumeralAlignment::Tabular);
         inlines.Append(element);
-        if (spec.options.line_spacing > 0) line_height = std::max(line_height, natural_line_height(font) * layout.scale);
     }
     switch (spec.options.alignment)
     {
@@ -172,10 +168,10 @@ void apply_layout(muxc::TextBlock const &block, TextSpec const &original, TextLa
     block.TextWrapping(layout.single_line ? mux::TextWrapping::NoWrap : mux::TextWrapping::Wrap);
     block.MaxLines(layout.max_lines);
     block.TextTrimming(layout.trim ? mux::TextTrimming::CharacterEllipsis : mux::TextTrimming::None);
-    if (spec.options.line_spacing > 0)
+    if (layout.line_height > 0)
     {
         block.LineStackingStrategy(mux::LineStackingStrategy::BlockLineHeight);
-        block.LineHeight(line_height + spec.options.line_spacing);
+        block.LineHeight(layout.line_height + spec.options.line_spacing);
     }
     else
     {
@@ -192,13 +188,47 @@ muxc::TextBlock &measurer()
     return holder->block;
 }
 
-WSUSize measure(TextSpec const &spec, TextLayout const &layout, double width)
+/// Line spacing goes between lines only. XAML adds a line's spacing to
+/// every line (each line box is the natural height plus the spacing) and
+/// puts part of the extra above the glyphs. So the bridge measures the
+/// natural line height, takes the spacing off the total once, and moves the
+/// drawn text up by the part above the first line's glyphs.
+void settle_spacing(TextSpec const &spec, TextLayout &layout)
 {
+    layout.line_height = 0;
+    layout.shift = 0;
+    if (!(spec.options.line_spacing > 0) || spec.empty()) return;
+    auto &block = measurer();
+    TextLayout natural = layout;
+    natural.single_line = true;
+    natural.max_lines = 1;
+    natural.trim = false;
+    apply_layout(block, spec, natural);
+    block.Measure({std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()});
+    const double height = block.DesiredSize().Height;
+    const double baseline = block.BaselineOffset();
+    natural.line_height = height;
+    apply_layout(block, spec, natural);
+    block.Measure({std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()});
+    layout.line_height = height;
+    layout.shift = std::max(0.0, block.BaselineOffset() - baseline);
+}
+
+/// The height XAML gives, less the spacing after the last line.
+double spaced_height(TextSpec const &spec, TextLayout const &layout, double height)
+{
+    return layout.line_height > 0 && height > 0 ? std::max(0.0, height - spec.options.line_spacing) : height;
+}
+
+WSUSize measure(TextSpec const &spec, TextLayout const &original, double width)
+{
+    TextLayout layout = original;
+    settle_spacing(spec, layout);
     auto &block = measurer();
     apply_layout(block, spec, layout);
     block.Measure({static_cast<float>(width), std::numeric_limits<float>::infinity()});
     auto size = block.DesiredSize();
-    return {size.Width, size.Height};
+    return {size.Width, spaced_height(spec, layout, size.Height)};
 }
 
 /// The text's height with every line shown, and with the line limit applied.
@@ -339,6 +369,7 @@ TextLayout decide_layout(TextSpec const &spec, WSUSize available)
         if (measure(spec, natural, infinity).width > available.width + 1e-6)
             layout.truncated = truncate_text(spec, layout, available.width, mode);
     }
+    settle_spacing(spec, layout);
     return layout;
 }
 
@@ -431,7 +462,7 @@ WSUSize layout_text_block(muxc::TextBlock const &block, TextSpec const &spec, WS
     apply_layout(block, spec, layout);
     block.Measure({static_cast<float>(available.width), std::numeric_limits<float>::infinity()});
     auto size = block.DesiredSize();
-    return {size.Width, size.Height};
+    return {size.Width, spaced_height(spec, layout, size.Height)};
 }
 
 void text_element_update(Element *element)
@@ -446,6 +477,8 @@ void text_element_update(Element *element)
     }
     auto layout = decide_layout(element->text, available);
     apply_layout(block, element->text, layout);
+    // With line spacing, the first line's glyphs start at the frame's top.
+    muxc::Canvas::SetTop(block, -layout.shift);
 }
 
 } // namespace wsu
@@ -520,6 +553,54 @@ extern "C" WSU_API WSUSize wsu_text_measure(const char *text, const WSUTextRun *
                           std::isnan(proposed.height) ? infinity : std::max(0.0, proposed.height)};
         auto size = layout_text_block(measurer(), spec, available);
         return {round_up(size.width), round_up(size.height)};
+    });
+}
+
+extern "C" WSU_API WSUStatus wsu_text_baselines(const char *text, const WSUTextRun *runs, int32_t run_count,
+                                                const WSUTextLayoutOptions *options, WSUSize proposed,
+                                                double *first_baseline, double *last_baseline)
+{
+    WSU_UI_THREAD();
+    if (!first_baseline || !last_baseline)
+    {
+        set_error(E_INVALIDARG, "wsu_text_baselines: the outputs must not be NULL");
+        return E_INVALIDARG;
+    }
+    *first_baseline = *last_baseline = 0;
+    if (!app().launched)
+    {
+        set_error(E_ILLEGAL_METHOD_CALL, "wsu_text_baselines: WinUI is not running yet");
+        return E_ILLEGAL_METHOD_CALL;
+    }
+    return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        auto spec = make_text_spec(text, runs, run_count, options);
+        if (spec.empty()) return 0;
+        const WSUSize available{std::isnan(proposed.width) ? infinity : std::max(0.0, proposed.width),
+                                std::isnan(proposed.height) ? infinity : std::max(0.0, proposed.height)};
+        // Laid out exactly as wsu_text_measure lays it out.
+        auto layout = decide_layout(spec, available);
+        auto &block = measurer();
+        apply_layout(block, spec, layout);
+        block.Measure({static_cast<float>(available.width), std::numeric_limits<float>::infinity()});
+        auto size = block.DesiredSize();
+        block.Arrange({0, 0, size.Width, size.Height});
+        const double first = block.BaselineOffset() - layout.shift;
+        double last = first;
+        try
+        {
+            // The last line's offset from the first, from where their characters are.
+            auto start = block.ContentStart().GetCharacterRect(muxd::LogicalDirection::Forward);
+            auto end = block.ContentEnd().GetCharacterRect(muxd::LogicalDirection::Backward);
+            last = first + std::max(0.0f, end.Y - start.Y);
+        }
+        catch (...)
+        {
+            report_exception("wsu_text_baselines");
+            return E_FAIL;
+        }
+        *first_baseline = first;
+        *last_baseline = last;
+        return 0;
     });
 }
 

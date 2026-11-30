@@ -138,8 +138,20 @@ ID2D1Factory1 *d2d_factory()
     return factory.get();
 }
 
+void ensure_com_for_any_thread()
+{
+    // A thread that never initialised COM joins the process's multithreaded
+    // apartment while this cookie is held, so WIC works there too.
+    static const bool done = [] {
+        CO_MTA_USAGE_COOKIE cookie{};
+        return SUCCEEDED(CoIncrementMTAUsage(&cookie));
+    }();
+    (void)done;
+}
+
 IWICImagingFactory *wic_factory()
 {
+    ensure_com_for_any_thread();
     static com_ptr<IWICImagingFactory> factory = [] {
         com_ptr<IWICImagingFactory> result;
         check_hresult(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(result.put())));
@@ -256,6 +268,8 @@ PaintSpec make_paint_spec(const WSUPaint *paint)
     spec.end = paint->end;
     spec.start_radius = paint->start_radius;
     spec.end_radius = paint->end_radius;
+    spec.start_angle = std::isfinite(paint->start_angle) ? paint->start_angle : 0;
+    spec.end_angle = std::isfinite(paint->end_angle) ? paint->end_angle : 0;
     spec.material_thickness = std::clamp(paint->material_thickness, 0, 4);
     return spec;
 }
@@ -313,18 +327,25 @@ muxm::Brush angular_brush(PaintSpec const &paint, WSUSize bounds)
     const int32_t height = std::max(1, static_cast<int32_t>(std::ceil(bounds.height * scale)));
     muxm::Imaging::WriteableBitmap bitmap(width, height);
     uint8_t *pixels = bitmap.PixelBuffer().data();
+    // `start` is the centre. The stops run from `start_angle` to `end_angle`,
+    // measured as arcs are (from +x towards +y); both zero is one full turn
+    // from +x. Beyond the end the last colour holds, as before the start the
+    // first does, meeting halfway round the rest of the circle.
     const double cx = paint.start.x * bounds.width * scale, cy = paint.start.y * bounds.height * scale;
-    double zero = 0;
-    if (paint.end.x != paint.start.x || paint.end.y != paint.start.y)
-        zero = std::atan2((paint.end.y - paint.start.y) * bounds.height, (paint.end.x - paint.start.x) * bounds.width);
+    double from = paint.start_angle, span = paint.end_angle - paint.start_angle;
+    if (paint.start_angle == 0 && paint.end_angle == 0) span = 2 * pi;
+    const double direction = span < 0 ? -1 : 1;
+    span = std::min(std::abs(span), 2 * pi);
     for (int32_t y = 0; y < height; ++y)
     {
         for (int32_t x = 0; x < width; ++x)
         {
-            double angle = std::atan2(y + 0.5 - cy, x + 0.5 - cx) - zero;
+            double angle = direction * (std::atan2(y + 0.5 - cy, x + 0.5 - cx) - from);
             angle = std::fmod(angle, 2 * pi);
             if (angle < 0) angle += 2 * pi;
-            const WSUColor color = gradient_color(paint.stops, angle / (2 * pi));
+            double t = span > 0 ? angle / span : 0;
+            if (t > 1) t = angle - span < (2 * pi - span) / 2 ? 1 : 0;
+            const WSUColor color = gradient_color(paint.stops, t);
             uint8_t *p = pixels + (static_cast<size_t>(y) * width + x) * 4;
             const double a = std::clamp(static_cast<double>(color.alpha), 0.0, 1.0);
             p[0] = static_cast<uint8_t>(std::lround(std::clamp(static_cast<double>(color.blue), 0.0, 1.0) * a * 255));
@@ -363,6 +384,10 @@ muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds, WSUPoint origin)
         return brush;
     }
     case WSUPaintRadialGradient: {
+        // Core Graphics's two circles: end is the outer circle's centre and
+        // start the focal point, with the inner radius moving the stops
+        // out. Exact for a zero start radius and close otherwise; exact
+        // two-circle gradients are not done.
         muxm::RadialGradientBrush brush;
         brush.MappingMode(muxm::BrushMappingMode::Absolute);
         brush.Center(point(paint.end));
@@ -817,7 +842,8 @@ void put_pixels(muxm::Imaging::WriteableBitmap const &bitmap, std::vector<uint8_
 
 muxm::ImageSource image_source(Image &image, WSUColor tint, bool nearest, int32_t target_width, int32_t target_height)
 {
-    const bool tinted = tint.alpha > 0;
+    // A tint fills a template's coverage; other images are drawn as they are.
+    const bool tinted = tint.alpha > 0 && image.is_template;
     const bool resample = nearest && target_width > 0 && target_height > 0 &&
                           (target_width != image.width || target_height != image.height);
     if (!tinted && !resample)
@@ -859,6 +885,22 @@ muxm::ImageSource image_source(Image &image, WSUColor tint, bool nearest, int32_
     muxm::Imaging::WriteableBitmap bitmap(width, height);
     put_pixels(bitmap, pixels);
     return bitmap;
+}
+
+std::vector<uint8_t> image_pixels_at(Image &image, int32_t width, int32_t height)
+{
+    if (width == image.width && height == image.height) return image.pixels;
+    ensure_com_for_any_thread();
+    com_ptr<IWICBitmap> source;
+    check_hresult(wic_factory()->CreateBitmapFromMemory(image.width, image.height, GUID_WICPixelFormat32bppPBGRA,
+                                                        image.width * 4, static_cast<UINT>(image.pixels.size()),
+                                                        image.pixels.data(), source.put()));
+    com_ptr<IWICBitmapScaler> scaler;
+    check_hresult(wic_factory()->CreateBitmapScaler(scaler.put()));
+    check_hresult(scaler->Initialize(source.get(), width, height, WICBitmapInterpolationModeHighQualityCubic));
+    std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
+    check_hresult(scaler->CopyPixels(nullptr, width * 4, static_cast<UINT>(pixels.size()), pixels.data()));
+    return pixels;
 }
 
 void image_element_update(Element *element)
@@ -1138,16 +1180,25 @@ extern "C" WSU_API WSUImage wsu_image_create_pixels(const uint8_t *pixels, int32
     });
 }
 
-extern "C" WSU_API WSUImage wsu_image_create_encoded(const uint8_t *bytes, size_t length)
+extern "C" WSU_API WSUImage wsu_image_create_encoded(const uint8_t *bytes, size_t length, double scale)
 {
     if (!bytes || length == 0 || length > 0xFFFFFFFFu)
     {
         set_error(E_INVALIDARG, "wsu_image_create_encoded: no data");
         return nullptr;
     }
+    if (!(scale > 0) || !std::isfinite(scale))
+    {
+        set_error(E_INVALIDARG, "wsu_image_create_encoded: the scale must be positive");
+        return nullptr;
+    }
     try
     {
-        return to_handle<WSUImage>(decode(bytes, length));
+        ensure_com_for_any_thread();
+        // The resolution recorded in the file is ignored.
+        Image *image = decode(bytes, length);
+        image->scale = scale;
+        return to_handle<WSUImage>(image);
     }
     catch (...)
     {
@@ -1171,7 +1222,23 @@ extern "C" WSU_API WSUImage wsu_image_create_symbol(const char *name, double poi
                   name);
         return nullptr;
     }
-    return guarded(__func__, WSUImage(nullptr), [&] { return to_handle<WSUImage>(render_symbol(code, point_size)); });
+    return guarded(__func__, WSUImage(nullptr), [&] {
+        ensure_com_for_any_thread();
+        return to_handle<WSUImage>(render_symbol(code, point_size));
+    });
+}
+
+extern "C" WSU_API void wsu_image_set_template(WSUImage handle, bool is_template)
+{
+    auto image = from_handle<Image>(handle, __func__);
+    if (!image) return;
+    if (image->is_template.exchange(is_template) == is_template) return;
+    // Elements showing the image draw it again, on the UI thread.
+    image->retain();
+    post_to_ui([image] {
+        image_elements_refresh(image);
+        image->release();
+    });
 }
 
 extern "C" WSU_API WSUSize wsu_image_size(WSUImage handle)
@@ -1219,6 +1286,7 @@ extern "C" WSU_API WSUStatus wsu_image_encode(WSUImage handle, const char *type,
         return E_INVALIDARG;
     }
     return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        ensure_com_for_any_thread();
         auto factory = wic_factory();
         com_ptr<IWICBitmap> bitmap;
         check_hresult(factory->CreateBitmapFromMemory(image->width, image->height, GUID_WICPixelFormat32bppPBGRA,

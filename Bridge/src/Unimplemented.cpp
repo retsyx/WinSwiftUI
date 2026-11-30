@@ -9,32 +9,6 @@ using namespace wsu;
 
 #define WSU_NOT_IMPLEMENTED() set_not_implemented(__func__)
 
-// MARK: Clipboard
-
-extern "C" WSU_API WSUStatus wsu_clipboard_set(const WSUDataItem *, int32_t)
-{
-    WSU_NOT_IMPLEMENTED();
-    return E_NOTIMPL;
-}
-
-extern "C" WSU_API uint64_t wsu_clipboard_change_count(void)
-{
-    WSU_NOT_IMPLEMENTED();
-    return 0;
-}
-
-extern "C" WSU_API bool wsu_clipboard_has_type(const char *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return false;
-}
-
-extern "C" WSU_API WSUStatus wsu_clipboard_read(const char *, void (*)(void *, const uint8_t *, size_t), void *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return E_NOTIMPL;
-}
-
 // MARK: Images
 
 extern "C" WSU_API WSUImage wsu_image_create_file_icon(const char *, double)
@@ -159,6 +133,11 @@ extern "C" WSU_API WSUMenu wsu_menu_create(const char *, const WSUMenuCallbacks 
 extern "C" WSU_API void wsu_menu_set_items(WSUMenu, const WSUMenuItem *, int32_t) { WSU_NOT_IMPLEMENTED(); }
 extern "C" WSU_API void wsu_menu_update_item(WSUMenu, uint64_t, const WSUMenuItem *) { WSU_NOT_IMPLEMENTED(); }
 extern "C" WSU_API void wsu_menu_popup(WSUMenu, WSUElement, WSUPoint) { WSU_NOT_IMPLEMENTED(); }
+extern "C" WSU_API bool wsu_menu_popup_modal(WSUMenu, WSUElement, WSUPoint)
+{
+    WSU_NOT_IMPLEMENTED();
+    return false;
+}
 extern "C" WSU_API void wsu_element_set_context_menu(WSUElement, WSUMenu) { WSU_NOT_IMPLEMENTED(); }
 extern "C" WSU_API void wsu_button_set_menu(WSUElement, WSUMenu) { WSU_NOT_IMPLEMENTED(); }
 
