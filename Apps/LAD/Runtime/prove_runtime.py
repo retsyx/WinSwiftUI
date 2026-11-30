@@ -108,12 +108,16 @@ def installer_run(program, arguments, directory, allow_bytecode_writes=False):
         shutil.rmtree(temporary)
 
 
-def install(payload_directory, root):
+def install(payload_directory, root, reuse=False):
     """CADRuntimeInstaller.install, statement by statement."""
     payload = load_manifest(payload_directory)
     root.mkdir(parents=True, exist_ok=True)
     destination = root / payload["identifier"]
     python = swift(destination / "venv/bin/python")
+    marker = destination / ".ready"
+    if reuse and marker.exists() and marker.read_text() == payload["sha256"] and os.path.isfile(executable(python)):
+        print("  already installed: .ready names this payload, as LAD checks on every later start")
+        return python, destination
     if destination.exists():
         shutil.rmtree(destination)
     archive = payload_directory / payload["archive"]
@@ -219,7 +223,9 @@ if __name__ == "__main__":
     parser.add_argument("--root", type=Path, default=Path(os.environ["LOCALAPPDATA"]) / "Temp/lad-rt",
                         help="the installation root to use in place of %%LOCALAPPDATA%%\\LAD\\Runtimes")
     parser.add_argument("--no-utf8", action="store_true", help="leave PYTHONUTF8 out of the worker's environment")
+    parser.add_argument("--reuse", action="store_true", help="keep a runtime that an earlier run installed")
     options = parser.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")
     utf8 = not options.no_utf8
     build_directory = options.build.resolve()
     # LAD's sources are read only: the engine runs from a copy, as it does from the app's resources.
@@ -233,7 +239,7 @@ if __name__ == "__main__":
         shutil.rmtree(scratch)
 
     print("1. LAD's installer (CADRuntimeInstaller.install)")
-    python, destination = install(build_directory / "payload", options.root.resolve())
+    python, destination = install(build_directory / "payload", options.root.resolve(), options.reuse)
     print(f"  returns {python}")
     assert os.path.isfile(executable(python))
     files = [path for path in destination.rglob("*") if path.is_file() and "__pycache__" not in path.parts]
@@ -271,8 +277,8 @@ if __name__ == "__main__":
     folder = scratch / "prepared"
     environment = stage(folder)
     name = rf"\\.\pipe\lad-start-{uuid.uuid4()}"
-    pipe = _winapi.CreateNamedPipe(name, _winapi.PIPE_ACCESS_OUTBOUND, _winapi.PIPE_TYPE_BYTE | _winapi.PIPE_WAIT,
-                                   1, 4096, 4096, 0, _winapi.NULL)
+    # PIPE_ACCESS_OUTBOUND; a byte pipe with blocking calls; one instance.
+    pipe = _winapi.CreateNamedPipe(name, 0x2, 0, 1, 4096, 4096, 0, _winapi.NULL)
     with open(folder / "stderr.log", "wb") as log, open(folder / ".lease", "wb") as lease:
         process = start(python, [swift(worker), "--await-build", name, "--output", swift(folder)], folder, environment,
                         utf8=utf8, stdin=lease, stdout=subprocess.DEVNULL, stderr=log)

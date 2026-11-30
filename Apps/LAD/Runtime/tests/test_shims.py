@@ -35,7 +35,8 @@ AGENT_SERVER = textwrap.dedent("""
 
 
 def clean_environment(**extra):
-    return {"SystemRoot": os.environ["SystemRoot"], **extra}
+    # The least a child of LAD has. CadQuery cannot be imported without a home directory.
+    return {"SystemRoot": os.environ["SystemRoot"], "USERPROFILE": tempfile.gettempdir(), **extra}
 
 
 class ShimTests(unittest.TestCase):
