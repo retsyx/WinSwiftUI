@@ -184,58 +184,6 @@ struct RunCapturing
     RunCapturing &await_resume() { return *this; }
 };
 
-/// The names of this process's top-level elements that UI Automation reports.
-struct TopLevelNames
-{
-    std::vector<std::string> names;
-    std::coroutine_handle<> handle;
-    bool await_ready() { return false; }
-    void await_suspend(std::coroutine_handle<> h)
-    {
-        handle = h;
-        // Off the UI thread, whose windows UI Automation asks.
-        std::thread([this] {
-            CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            IUIAutomation *automation = nullptr;
-            if (SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation))))
-            {
-                IUIAutomationElement *root = nullptr;
-                IUIAutomationCondition *condition = nullptr;
-                IUIAutomationElementArray *found = nullptr;
-                VARIANT pid{};
-                pid.vt = VT_I4;
-                pid.lVal = static_cast<LONG>(GetCurrentProcessId());
-                if (SUCCEEDED(automation->GetRootElement(&root)) &&
-                    SUCCEEDED(automation->CreatePropertyCondition(UIA_ProcessIdPropertyId, pid, &condition)) &&
-                    SUCCEEDED(root->FindAll(TreeScope_Children, condition, &found)) && found)
-                {
-                    int length = 0;
-                    found->get_Length(&length);
-                    for (int i = 0; i < length; ++i)
-                    {
-                        IUIAutomationElement *element = nullptr;
-                        if (FAILED(found->GetElement(i, &element)) || !element) continue;
-                        BSTR name = nullptr;
-                        element->get_CurrentName(&name);
-                        char text[256] = {};
-                        if (name) WideCharToMultiByte(CP_UTF8, 0, name, -1, text, sizeof text, nullptr, nullptr);
-                        names.push_back(text);
-                        SysFreeString(name);
-                        element->Release();
-                    }
-                }
-                if (found) found->Release();
-                if (condition) condition->Release();
-                if (root) root->Release();
-                automation->Release();
-            }
-            CoUninitialize();
-            wsu_post(resume_from_post, handle.address());
-        }).detach();
-    }
-    std::vector<std::string> await_resume() { return names; }
-};
-
 } // namespace
 
 /// The child run: measures every look with no window open, prints the
@@ -396,12 +344,22 @@ Task scenario_measure()
     log("  a measurement costs %.2f us unchanged, %.1f us after a title change\n", same_us, changed_us);
     check(same_us < 20, "an unchanged control is measured from its last measurement (%.2f us)", same_us);
 
-    // Nothing new is visible to UI Automation: only the windows shown.
-    auto names = co_await TopLevelNames{};
+    // Nothing new is visible, to the user or to UI Automation, whose tree
+    // holds visible windows: the only visible window is the one shown. The
+    // measuring host's window is never shown, its twins are raw to UI
+    // Automation besides, and they neither take focus nor are hit.
     std::string listed;
-    for (auto const &name : names) listed += "\"" + name + "\" ";
-    check(names.size() == 1 && names[0] == "WSU bridge measure test",
-          "UI Automation reports only the shown window, not the measuring host (%s)", listed.c_str());
+    auto visible = own_top_level_windows(true);
+    for (HWND hwnd : visible)
+    {
+        wchar_t text[128] = {};
+        GetWindowTextW(hwnd, text, 128);
+        char utf8[256] = {};
+        WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof utf8, nullptr, nullptr);
+        listed += std::string("\"") + utf8 + "\" ";
+    }
+    check(visible.size() == 1 && visible[0] == find_own_window(nullptr, L"WSU bridge measure test"),
+          "the only visible window is the one shown, not the measuring host (%s)", listed.c_str());
 
     for (auto element : detached) wsu_release(element);
     for (auto element : shown) wsu_release(element);

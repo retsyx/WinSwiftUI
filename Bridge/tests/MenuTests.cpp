@@ -96,19 +96,7 @@ Task wait_until(std::function<bool()> done, int milliseconds)
 
 HWND input_site(const wchar_t *title)
 {
-    HWND top = FindWindowW(nullptr, title);
-    HWND input = nullptr;
-    EnumChildWindows(
-        top,
-        [](HWND child, LPARAM data) -> BOOL {
-            wchar_t name[64];
-            GetClassNameW(child, name, 64);
-            if (std::wcscmp(name, L"InputSiteWindowClass") != 0) return TRUE;
-            *reinterpret_cast<HWND *>(data) = child;
-            return FALSE;
-        },
-        reinterpret_cast<LPARAM>(&input));
-    return input;
+    return own_input_site(find_own_window(nullptr, title));
 }
 
 /// Presses a key with Control held, as this thread's keyboard state sees it.
@@ -123,8 +111,8 @@ Task press_with_control(HWND input, UINT key, bool shift = false)
     if (shift) state[VK_SHIFT] = state[VK_LSHIFT] = 0x80;
     SetKeyboardState(state);
     const LPARAM scan = static_cast<LPARAM>(MapVirtualKeyW(key, MAPVK_VK_TO_VSC)) << 16;
-    PostMessageW(input, WM_KEYDOWN, key, scan | 1);
-    PostMessageW(input, WM_KEYUP, key, scan | 0xC0000001);
+    post_to_own(input, WM_KEYDOWN, key, scan | 1);
+    post_to_own(input, WM_KEYUP, key, scan | 0xC0000001);
     co_await Delay{300};
     SetKeyboardState(saved);
 }

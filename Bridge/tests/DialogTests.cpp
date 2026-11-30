@@ -82,55 +82,15 @@ void click(WSUWindow window, double x, double y)
 
 HWND input_site_of(HWND top)
 {
-    HWND input = nullptr;
-    EnumChildWindows(
-        top,
-        [](HWND child, LPARAM data) -> BOOL {
-            wchar_t name[64];
-            GetClassNameW(child, name, 64);
-            if (std::wcscmp(name, L"InputSiteWindowClass") != 0) return TRUE;
-            *reinterpret_cast<HWND *>(data) = child;
-            return FALSE;
-        },
-        reinterpret_cast<LPARAM>(&input));
-    return input;
+    return own_input_site(top);
 }
 
 /// A top-level window of this process with the class and title given
-/// (either may be NULL), visible or not.
+/// (either may be NULL), visible or not (TestSupport.h).
 HWND own_window(const wchar_t *class_name, const wchar_t *title, bool visible_only)
 {
-    struct Search
-    {
-        const wchar_t *class_name, *title;
-        bool visible_only;
-        HWND found = nullptr;
-    } search{class_name, title, visible_only};
-    EnumWindows(
-        [](HWND hwnd, LPARAM data) -> BOOL {
-            auto s = reinterpret_cast<Search *>(data);
-            DWORD process = 0;
-            GetWindowThreadProcessId(hwnd, &process);
-            if (process != GetCurrentProcessId()) return TRUE;
-            if (s->visible_only && !IsWindowVisible(hwnd)) return TRUE;
-            wchar_t text[256] = {};
-            if (s->class_name)
-            {
-                GetClassNameW(hwnd, text, 256);
-                if (std::wcscmp(text, s->class_name) != 0) return TRUE;
-            }
-            if (s->title)
-            {
-                GetWindowTextW(hwnd, text, 256);
-                if (std::wcscmp(text, s->title) != 0) return TRUE;
-            }
-            s->found = hwnd;
-            return FALSE;
-        },
-        reinterpret_cast<LPARAM>(&search));
-    return search.found;
+    return find_own_window(class_name, title, visible_only);
 }
-
 // MARK: UI Automation, from a thread of its own
 
 struct Automation
@@ -160,7 +120,7 @@ struct Automation
             VariantInit(&v);
             v.vt = VT_BSTR;
             v.bstrVal = SysAllocString(value);
-            if (SUCCEEDED(uia->ElementFromHandle(hwnd, &root)) &&
+            if ((root = own_automation_root(uia, hwnd)) != nullptr &&
                 SUCCEEDED(uia->CreatePropertyCondition(property, v, &condition)))
                 root->FindFirst(TreeScope_Descendants, condition, &found);
             VariantClear(&v);
@@ -326,9 +286,9 @@ Task scenario_presentations()
     // An unhandled Escape dismisses the front popover.
     dismissals = 0;
     wsu_popover_show(content, {80, 40}, anchor, {0, 0, 50, 20}, WSUEdgeBottom, dismissed, nullptr);
-    HWND input = input_site_of(FindWindowW(nullptr, title));
-    PostMessageW(input, WM_KEYDOWN, VK_ESCAPE, 0x00010001);
-    PostMessageW(input, WM_KEYUP, VK_ESCAPE, 0xC0010001);
+    HWND input = input_site_of(own_window(nullptr, title, false));
+    post_to_own(input, WM_KEYDOWN, VK_ESCAPE, 0x00010001);
+    post_to_own(input, WM_KEYUP, VK_ESCAPE, 0xC0010001);
     co_await wait_until([] { return dismissals > 0; }, 1000);
     check(dismissals == 1, "an unhandled Escape dismisses the popover (%d)", dismissals);
     g_log.clear();
@@ -357,14 +317,14 @@ Task scenario_presentations()
     // Keys go to the sheet while focus is outside it.
     wsu_element_set_focusable(behind, true);
     wsu_element_focus(behind);
-    PostMessageW(input, WM_KEYDOWN, 'K', 0x00250001);
-    PostMessageW(input, WM_KEYUP, 'K', 0xC0250001);
+    post_to_own(input, WM_KEYDOWN, 'K', 0x00250001);
+    post_to_own(input, WM_KEYUP, 'K', 0xC0250001);
     co_await Delay{300};
     check(take_log() == "sheet.key", "keys go to the sheet while it is shown");
     wsu_sheet_dismiss(sheet);
     check(wsu_element_window(sheet) == nullptr, "the dismissed sheet is in no window");
-    PostMessageW(input, WM_KEYDOWN, 'K', 0x00250001);
-    PostMessageW(input, WM_KEYUP, 'K', 0xC0250001);
+    post_to_own(input, WM_KEYDOWN, 'K', 0x00250001);
+    post_to_own(input, WM_KEYUP, 'K', 0xC0250001);
     co_await Delay{300};
     check(take_log() == "behind.key", "after it, keys go to the focused element again");
     click(window, 50, 50);
@@ -396,7 +356,7 @@ Task scenario_alerts()
     wsu_window_set_frame(window, {120, 120, wsu_window_frame(window).width, wsu_window_frame(window).height});
     wsu_window_show(window, false);
     co_await Delay{400};
-    HWND hwnd = FindWindowW(nullptr, title);
+    HWND hwnd = own_window(nullptr, title, false);
 
     WSUAlert empty{};
     empty.title = "Nothing";
@@ -534,7 +494,7 @@ void answer_file_dialog(const wchar_t *button, const wchar_t *option)
         a.invoke(dialog, UIA_AutomationIdPropertyId, button);
     }
     for (int waited = 0; waited < 3000 && IsWindow(dialog); waited += 100) Sleep(100);
-    if (IsWindow(dialog)) PostMessageW(dialog, WM_CLOSE, 0, 0);
+    if (IsWindow(dialog)) post_to_own(dialog, WM_CLOSE, 0, 0);
 }
 
 } // namespace

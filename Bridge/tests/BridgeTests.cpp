@@ -880,9 +880,10 @@ struct WindowProbe
     int activated = 0;
 };
 
+/// A window of this process by its title; never another process's.
 HWND find_window(const wchar_t *title)
 {
-    return FindWindowW(nullptr, title);
+    return find_own_window(nullptr, title);
 }
 
 Task scenario_windows()
@@ -943,7 +944,7 @@ Task scenario_windows()
     co_await NextTurn{};
     check(find_window(L"*WSU bridge test window") != nullptr, "an edited document is marked in the title");
     wsu_window_set_document_edited(window, false);
-    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    post_to_own(hwnd, WM_CLOSE, 0, 0);
     co_await Delay{300};
     check(probe.should_close == 1, "should_close was asked (%d)", probe.should_close);
     check(probe.closed == 0 && wsu_window_is_visible(window), "returning false keeps the window open");
@@ -955,7 +956,7 @@ Task scenario_windows()
     co_await NextTurn{};
 
     probe.allow_close = true;
-    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    post_to_own(hwnd, WM_CLOSE, 0, 0);
     co_await Delay{300};
     check(probe.should_close == 2 && probe.closed == 1, "returning true lets it close, and closed is called (%d, %d)",
           probe.should_close, probe.closed);
@@ -1083,7 +1084,7 @@ Task scenario_windows()
     auto hit = [&](double x, double y) {
         const LONG sx = client_origin.x + static_cast<LONG>(x * header_scale);
         const LONG sy = client_origin.y + static_cast<LONG>(y * header_scale);
-        return static_cast<int>(SendMessageW(header_hwnd, WM_NCHITTEST, 0, MAKELPARAM(sx, sy)));
+        return static_cast<int>(send_to_own(header_hwnd, WM_NCHITTEST, 0, MAKELPARAM(sx, sy)));
     };
     const int in_region = hit(60, 16), outside_region = hit(200, 16), below = hit(60, 80);
     check(in_region == HTCAPTION, "a point in the drag region is caption (%d)", in_region);
@@ -1201,7 +1202,7 @@ IUIAutomationElement *find_by_id(IUIAutomation *automation, HWND hwnd, const wch
     VariantInit(&id);
     id.vt = VT_BSTR;
     id.bstrVal = SysAllocString(identifier);
-    if (SUCCEEDED(automation->ElementFromHandle(hwnd, &window)) &&
+    if ((window = own_automation_root(automation, hwnd)) != nullptr &&
         SUCCEEDED(automation->CreatePropertyCondition(UIA_AutomationIdPropertyId, id, &condition)))
         window->FindFirst(TreeScope_Descendants, condition, &found);
     VariantClear(&id);
@@ -1391,7 +1392,9 @@ Task scenario_accessibility()
         return AwaitAutomation{[target, out](IUIAutomation *automation) {
             IUIAutomationElement *element = nullptr;
             *out = "(nothing)";
-            if (SUCCEEDED(automation->ElementFromPoint(target, &element)) && element)
+            // Only an element of this process is read: another app's window
+            // could be in front of the test's at that point.
+            if (SUCCEEDED(automation->ElementFromPoint(target, &element)) && (element = own_automation_element(element)) != nullptr)
             {
                 BSTR id = nullptr;
                 element->get_CurrentAutomationId(&id);
@@ -1497,20 +1500,11 @@ Task scenario_input()
     // Keys reach the focused element through the window's own input window.
     // These are messages posted to this process's own window, not system input.
     HWND top = find_window(L"WSU bridge input test");
-    HWND input = nullptr;
-    EnumChildWindows(
-        top,
-        [](HWND child, LPARAM data) -> BOOL {
-            wchar_t name[64];
-            GetClassNameW(child, name, 64);
-            if (std::wcscmp(name, L"InputSiteWindowClass") != 0) return TRUE;
-            *reinterpret_cast<HWND *>(data) = child;
-            return FALSE;
-        },
-        reinterpret_cast<LPARAM>(&input));
+    HWND input = own_input_site(top);
+
     check(input != nullptr, "the window's input site is found");
-    PostMessageW(input, WM_KEYDOWN, 'A', 0x001E0001);
-    PostMessageW(input, WM_KEYUP, 'A', 0xC01E0001);
+    post_to_own(input, WM_KEYDOWN, 'A', 0x001E0001);
+    post_to_own(input, WM_KEYUP, 'A', 0xC01E0001);
     co_await Delay{300};
     check(probe.key_down == 1 && probe.last_key == 'A', "key_down arrives with the virtual key (%d, %u)", probe.key_down,
           probe.last_key);
@@ -1519,7 +1513,7 @@ Task scenario_input()
     check(probe.parent_key_down == 0, "a handled key does not reach the parent (%d)", probe.parent_key_down);
     check(probe.preview == 2, "the window's key preview sees down and up first (%d)", probe.preview);
     probe.handle = false;
-    PostMessageW(input, WM_KEYDOWN, 'B', 0x00300001);
+    post_to_own(input, WM_KEYDOWN, 'B', 0x00300001);
     co_await Delay{300};
     check(probe.key_down == 2 && probe.parent_key_down == 1, "an unhandled key continues to the parent (%d)",
           probe.parent_key_down);
@@ -1531,7 +1525,7 @@ Task scenario_input()
             return true;
         },
         &probe);
-    PostMessageW(input, WM_KEYDOWN, 'C', 0x002E0001);
+    post_to_own(input, WM_KEYDOWN, 'C', 0x002E0001);
     co_await Delay{300};
     check(probe.key_down == 2, "a key the preview consumes reaches no element (%d)", probe.key_down);
     wsu_window_set_key_preview(window, nullptr, nullptr);
@@ -1540,14 +1534,14 @@ Task scenario_input()
     static int modifier_calls = 0;
     callbacks.modifiers_changed = [](void *, uint32_t) { modifier_calls++; };
     wsu_element_set_input_callbacks(field, &callbacks);
-    PostMessageW(input, WM_KEYDOWN, VK_SHIFT, 0x002A0001);
-    PostMessageW(input, WM_KEYUP, VK_SHIFT, 0xC02A0001);
+    post_to_own(input, WM_KEYDOWN, VK_SHIFT, 0x002A0001);
+    post_to_own(input, WM_KEYUP, VK_SHIFT, 0xC02A0001);
     co_await Delay{300};
     check(modifier_calls == 2, "modifiers_changed is called for a modifier key going down and up (%d)", modifier_calls);
 
     // A disabled element takes no input.
     wsu_element_set_enabled(field, false);
-    PostMessageW(input, WM_KEYDOWN, 'D', 0x00200001);
+    post_to_own(input, WM_KEYDOWN, 'D', 0x00200001);
     co_await Delay{300};
     check(probe.key_down == 2, "a disabled element gets no key events (%d)", probe.key_down);
     wsu_element_set_enabled(field, true);
@@ -1573,7 +1567,7 @@ Task scenario_input()
     check(wsu_window_focused_element(window) == nullptr, "made unfocusable, the focused element leaves nothing focused");
     co_await Delay{200};
     const int parent_before = probe.parent_key_down;
-    PostMessageW(input, WM_KEYDOWN, 'E', 0x00120001);
+    post_to_own(input, WM_KEYDOWN, 'E', 0x00120001);
     co_await Delay{300};
     check(root_keys == 1 && probe.parent_key_down == parent_before, "a key with nothing focused reaches the root (%d)",
           root_keys);
@@ -1768,10 +1762,10 @@ Task scenario_system()
     // A theme change arrives as a WM_SETTINGCHANGE broadcast; send one to
     // the bridge's own notification window (not a real settings change).
     const int before = g_appearance_changes;
-    HWND notifications = FindWindowW(L"WSUBridgeNotifications", nullptr);
+    HWND notifications = find_own_window(L"WSUBridgeNotifications", nullptr);
     check(notifications != nullptr, "the bridge listens for system setting changes");
-    SendMessageW(notifications, WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(L"ImmersiveColorSet"));
-    SendMessageW(notifications, WM_SETTINGCHANGE, SPI_SETHIGHCONTRAST, 0);
+    send_to_own(notifications, WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(L"ImmersiveColorSet"));
+    send_to_own(notifications, WM_SETTINGCHANGE, SPI_SETHIGHCONTRAST, 0);
     co_await Delay{100};
     check(g_appearance_changes == before + 1, "appearance_changed is called once for a burst of changes (%d)",
           g_appearance_changes - before);
@@ -1870,6 +1864,7 @@ Task scenario_controls();
 Task scenario_fields();
 Task scenario_scroll();
 Task scenario_measure();
+Task scenario_own_windows();
 void measure_alone_and_exit();
 Task scenario_menus();
 Task scenario_presentations();
@@ -1914,6 +1909,7 @@ const Scenario scenarios[] = {
     {"fields", scenario_fields},
     {"scroll", scenario_scroll},
     {"measure", scenario_measure},
+    {"own-windows", scenario_own_windows},
     {"surfaces-in-scroll", scenario_surfaces_in_scroll},
     {"menus", scenario_menus},
     {"presentations", scenario_presentations},
@@ -1955,6 +1951,8 @@ Task run_all()
         co_await scenario.run();
     }
     g_started = started;
+    g_scenario = "own windows";
+    check(g_foreign_windows == 0, "no test asked for a window of another process (%d refused)", static_cast<int>(g_foreign_windows));
 
     // The run ends as a macOS app does: asked to quit, the app consults
     // should_terminate, and after will_terminate the process exits. The
