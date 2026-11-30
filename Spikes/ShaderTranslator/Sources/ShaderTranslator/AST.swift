@@ -428,7 +428,6 @@ final class FunctionDecl {
     var returnType: MSLType = .void
     /// User functions this one calls directly, in first-call order.
     var callees: [FunctionDecl] = []
-    var usedGlobals: [VarDecl] = []
     var usedStructs: [String] = []
     /// A fragment-only intrinsic used here or in a callee, and where.
     var fragmentOnlyUse: (name: String, location: SourceLocation)?

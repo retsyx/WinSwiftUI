@@ -17,26 +17,26 @@ Three commands show it:
 
 ```powershell
 . .\Scripts\env.ps1
-swift test --package-path Spikes\ShaderTranslator       # 103 tests, 0 failures
-.\Spikes\ShaderTranslator\Harness\run.ps1               # 47 of 47 checks passed
+swift test --package-path Spikes\ShaderTranslator       # 106 tests, 0 failures
+.\Spikes\ShaderTranslator\Harness\run.ps1               # 48 of 48 checks passed
 .\Spikes\ShaderTranslator\Harness\mutation-check.ps1    # 10 of 10 mutants caught
 ```
 
-`run.ps1 -Warp` gives the same 47 of 47 on the software rasterizer. The hardware run was on an NVIDIA GeForce RTX 5070 Ti. `swift test` runs the harness too, as one of its tests.
+`run.ps1 -Warp` gives the same 48 of 48 on the software rasterizer. The hardware run was on an NVIDIA GeForce RTX 5070 Ti. `swift test` runs the harness too, as one of its tests.
 
 ## What was built
 
-A pure-Swift library with no dependencies (not even Foundation), 4,262 lines, plus a 99-line command-line front end, `msl2hlsl`.
+A pure-Swift library with no dependencies (not even Foundation), 4,283 lines, plus a 99-line command-line front end, `msl2hlsl`.
 
 | Part | Lines | What it does |
 | --- | --- | --- |
 | `Lexer.swift` | 231 | Tokens with line and column. Accepts `#include <metal_stdlib>`; any other directive is an error. |
-| `Parser.swift`, `AST.swift` | 1,092 | Recursive descent for the C-like subset: structs, constants, functions, attributes, statements, the full expression grammar. |
-| `Sema.swift`, `Types.swift`, `Intrinsics.swift` | 1,193 | Resolves every name and gives every expression a type. Makes each implicit conversion an explicit node. |
+| `Parser.swift`, `AST.swift` | 1,091 | Recursive descent for the C-like subset: structs, constants, functions, attributes, statements, the full expression grammar. |
+| `Sema.swift`, `Types.swift`, `Intrinsics.swift` | 1,189 | Resolves every name and gives every expression a type. Makes each implicit conversion an explicit node. |
 | `Layout.swift` | 121 | Metal's size and alignment rules. |
 | `HLSLEmitter.swift` | 987 | One self-contained HLSL shader per entry point, with its binding map. |
 | `SceneKitShaderHost.swift` | 457 | A stand-in for SceneKit's shader, written in Metal Shading Language, and the splicer for modifiers. |
-| `Translator.swift`, `Diagnostics.swift` | 181 | The public interface and the one error type. |
+| `Translator.swift`, `Diagnostics.swift` | 207 | The public interface and the one error type. |
 
 The interface the Metal layer will use:
 
@@ -47,9 +47,10 @@ entry.hlsl            // complete HLSL; compile with entry.hlslEntryPoint and en
 entry.bindings        // [(name, kind, metalIndex, register)], kind carries the buffer layout
 entry.inputs, entry.outputs       // stage interface: member, type, semantic
 entry.pointSizeMember // non-nil: the function writes [[point_size]]
+ShaderTranslator.linkErrors(vertex: v, fragment: f)       // empty when the pair can share a pipeline
 ```
 
-Tests are 1,799 lines of XCTest (103 tests); the run-time harness is 1,098 lines of C++.
+Tests are 1,879 lines of XCTest (106 tests); the run-time harness is 1,119 lines of C++.
 
 ## How the translation works
 
@@ -134,7 +135,7 @@ Rejected with a named error:
 | Buffer layout | 13 | 14 members: `float`, `float3` at 16, `packed_float3` at 36, `float2`, `int`, `uint`, `float4x4`, `float3x3`, `int4`, `uint2`. The padding holds garbage, so a wrong offset shows. |
 | Textures | 2 | `get_width`, `get_height`, `read` at register `t1`. |
 | Vertex placement | 4 | LAD's `cad_mask_vertex` and `cad_mask_fragment`: three `packed_float3` points pulled from a structured buffer and transformed by a scale-and-translate matrix with w = 2 land exactly on pixels (40,12), (20,50), (5,5). Then an indexed draw, the NDC remap and `discard_fragment()`. |
-| Stage plumbing | 3 | Varyings, a `[[flat]]` integer, a `float3` buffer with 16-byte elements, and the fragment `[[position]]`. |
+| Stage plumbing | 4 | Varyings, a `[[flat]]` integer, a `float3` buffer with 16-byte elements, the fragment `[[position]]`, and a fragment input that names fewer members than the vertex function writes. |
 | Corpus passes | 3 | `cad_contour` on 256 pixels (exact), `cad_highlight_horizontal` on 576 (exact), `cad_translucent_composite` on 576 (to 2e-5), the last reading the previous pass's output. |
 | SceneKit pass | 4 | A triangle through the host shader with two modifiers: vertex attributes, three constant buffers, colour and depth. |
 | Differences from Metal | 2 | Not checks of the translator: they pin down two Direct3D behaviours the Metal layer must allow for (culling and vertex id, below). |
@@ -148,7 +149,7 @@ These are differences between Metal and Direct3D that a translator cannot hide. 
 - **Culling.** Direct3D culls back faces by default; Metal does not cull by default. `cad_quad`'s strip is counter-clockwise, so under the default rasterizer state every full-screen pass draws nothing. Create rasterizer state from the Metal cull mode, starting at "none".
 - **Vertex id.** Metal's `[[vertex_id]]` counts from the draw's `vertexStart` and includes `baseVertex`. Direct3D's `SV_VertexID` counts from 0. A one-vertex draw starting at vertex 2 pulls element 0. LAD always starts at 0, so nothing is needed yet; a general layer must pass the offset in.
 - **Fragment position.** Metal gives a fragment 1/w in `position.w`; Direct3D gives w. The wrapper converts, and the harness checks it. LAD reads only `.xy`.
-- **Linking the stages.** Direct3D matches a pixel shader's inputs to the vertex shader's outputs by place in the signature as well as by semantic. The emitter therefore puts `SV_Position` last and numbers the rest in declaration order, which is correct whenever the fragment input's members are a leading run of the vertex output's. LAD's are. The general rule needs both functions: translate the fragment function against the vertex function's outputs when the pipeline state is made, matching by member name.
+- **Linking the stages.** Metal matches a fragment input to a vertex output by member name. Direct3D matches by semantic name and expects each varying at the same place in both signatures. The emitter numbers varyings `TEXCOORDn` in declaration order in each function and puts `SV_Position` last, where it cannot shift them. That is right whenever the fragment's varyings are a leading run of the vertex's; the harness confirms that such a fragment input links even when it leaves trailing members out. All 8 pipelines LAD builds, and the SceneKit host, are of this kind. A fragment input that skips or reorders a member would silently receive its neighbour's data, so `ShaderTranslator.linkErrors(vertex:fragment:)` reports such a pair; call it when a pipeline state is made. The general fix is to translate the fragment function against the vertex function's outputs at that point.
 - **Buffers read through a pointer.** A Direct3D structured buffer cannot also be a vertex, index or constant buffer, and a Metal buffer does not say what it is for when it is made. The Metal layer must choose the Direct3D buffer kind when the buffer is first bound, or keep one buffer per use. The binding map says which kind each shader wants and the element stride.
 - **Constant buffer sizes.** Direct3D wants a multiple of 16 bytes. `constant uint &decorated` is 4 bytes of data in a 16-byte buffer.
 - **Slots.** Direct3D 11 has 14 constant-buffer slots per stage; Metal has 31 buffer indices. An index of 14 or more is a translation error. LAD uses 0 to 2.
@@ -183,7 +184,7 @@ No implicit-truncation warning (X3206) appeared anywhere, and none should: the t
 
 The spike is about 4,300 lines. DESIGN.md's estimate of 4,000 to 6,000 for the translator looks right for LAD; a general one will be nearer 7,000 to 9,000. Beyond the spike:
 
-1. **A link step** at pipeline-state creation: varyings matched by name, the vertex-id offset, and the point-size decision.
+1. **A link step** at pipeline-state creation: varyings matched by name (today a mismatch is detected, not repaired), the vertex-id offset, and the point-size decision.
 2. **More of the language**: samplers and `sample()`, the `half` family, the other texture kinds, structs behind pointers (padded structs or raw buffers), `switch`, prototypes, overloads, a small preprocessor, `[[user(name)]]`.
 3. **Lowering for what HLSL evaluates differently**: side effects under `&&`, `||` and `?:` rewritten as `if`; early returns inside loops; the semantic gaps in `pow`, `round` and integer `%` with mixed signs.
 4. **The SceneKit side**: real lighting models in the host shader, the rest of `SCNShaderSurface`, texture and sampler arguments, functions declared before `#pragma body`, the lighting-model entry point.

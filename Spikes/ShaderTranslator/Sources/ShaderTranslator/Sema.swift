@@ -434,10 +434,6 @@ final class Sema {
         identifier.symbol = symbol
         identifier.type = symbol.type
         identifier.isLValue = !symbol.type.isResource
-        if symbol.kind == .global, let decl = symbol.declaration, let function = currentFunction,
-           !function.usedGlobals.contains(where: { $0 === decl }) {
-            function.usedGlobals.append(decl)
-        }
     }
 
     private func check(_ unary: UnaryExpr) throws {
