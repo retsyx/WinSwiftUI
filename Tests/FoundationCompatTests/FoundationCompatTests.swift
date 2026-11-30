@@ -284,11 +284,81 @@ final class NSStringPathTests: XCTestCase {
         let home = NSHomeDirectory()
         XCTAssertEqual((home as NSString).abbreviatingWithTildeInPath, "~")
         XCTAssertEqual(((home + "/Documents/a.lad") as NSString).abbreviatingWithTildeInPath, "~/Documents/a.lad")
-        XCTAssertEqual(((home.uppercased() + "\Desktop") as NSString).abbreviatingWithTildeInPath, "~\Desktop")
+        XCTAssertEqual(((home.uppercased() + #"\Desktop"#) as NSString).abbreviatingWithTildeInPath, #"~\Desktop"#)
         XCTAssertEqual(((home + "-other/file") as NSString).abbreviatingWithTildeInPath, home + "-other/file")
         XCTAssertEqual(("Z:/elsewhere/file" as NSString).abbreviatingWithTildeInPath, "Z:/elsewhere/file")
         // The round trip Foundation already provides.
         XCTAssertEqual(("~/x" as NSString).expandingTildeInPath.replacingOccurrences(of: "\\", with: "/"),
                        (home + "/x").replacingOccurrences(of: "\\", with: "/"))
+    }
+}
+
+private final class Counter {
+    var value = 0
+}
+
+final class UndoManagerTests: XCTestCase {
+    private func set(_ counter: Counter, to value: Int, using manager: UndoManager) {
+        let old = counter.value
+        manager.registerUndo(withTarget: counter) { [unowned self] in self.set($0, to: old, using: manager) }
+        counter.value = value
+    }
+
+    func testUndoAndRedoOfExplicitGroups() {
+        let manager = UndoManager(), counter = Counter()
+        manager.groupsByEvent = false
+        XCTAssertFalse(manager.canUndo)
+
+        manager.beginUndoGrouping()
+        set(counter, to: 1, using: manager)
+        set(counter, to: 2, using: manager)
+        manager.setActionName("Typing")
+        manager.endUndoGrouping()
+        manager.beginUndoGrouping()
+        set(counter, to: 3, using: manager)
+        manager.endUndoGrouping()
+
+        XCTAssertTrue(manager.canUndo)
+        manager.undo()
+        XCTAssertEqual(counter.value, 2)
+        XCTAssertEqual(manager.undoMenuItemTitle, "Undo Typing")
+        manager.undo()
+        XCTAssertEqual(counter.value, 0)
+        XCTAssertFalse(manager.canUndo)
+        XCTAssertEqual(manager.redoMenuItemTitle, "Redo Typing")
+
+        manager.redo()
+        XCTAssertEqual(counter.value, 2)
+        manager.redo()
+        XCTAssertEqual(counter.value, 3)
+        XCTAssertFalse(manager.canRedo)
+
+        // A new change discards what could have been redone.
+        manager.undo()
+        manager.beginUndoGrouping()
+        set(counter, to: 9, using: manager)
+        manager.endUndoGrouping()
+        XCTAssertFalse(manager.canRedo)
+
+        manager.removeAllActions()
+        XCTAssertFalse(manager.canUndo)
+    }
+
+    func testEventGroupingAndDisabledRegistration() {
+        let manager = UndoManager(), counter = Counter()
+        set(counter, to: 1, using: manager)
+        set(counter, to: 2, using: manager)
+        XCTAssertEqual(manager.groupingLevel, 1)
+        manager.undo()
+        XCTAssertEqual(counter.value, 0)
+
+        manager.disableUndoRegistration()
+        set(counter, to: 5, using: manager)
+        manager.enableUndoRegistration()
+        XCTAssertFalse(manager.canUndo)
+
+        set(counter, to: 6, using: manager)
+        manager.removeAllActions(withTarget: counter)
+        XCTAssertFalse(manager.canUndo)
     }
 }
