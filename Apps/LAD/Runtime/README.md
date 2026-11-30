@@ -69,7 +69,7 @@ The shim's `Process` and the sandbox (work package 2.5) start these programs. Fo
 1. Start `python3` and `venv/bin/python` as the same path with `.exe`.
 2. Give the child `SystemRoot`, and `USERPROFILE` from `HOME`: CadQuery cannot be imported when Python cannot name a home directory, and Windows Python does not read `HOME`.
 3. Give the worker `PYTHONUTF8=1`. LAD starts it with `LC_ALL=C`, under which Python on macOS runs in UTF-8 mode. Python 3.14 on Windows reads the request and writes text files in the ANSI code page unless told otherwise, and a design that contains `Ø` or `×` is misread.
-4. In the sandbox, start `<home>\python.exe` (`home` from `venv\pyvenv.cfg`) with `__PYVENV_LAUNCHER__` set to the venv's `python.exe`, not the venv's `python.exe` itself. That file is CPython's redirector: it starts the interpreter as a second process, which the sandbox forbids. Outside the sandbox the redirector works, and ending it ends the interpreter.
+4. In the sandbox, start `<home>\python.exe` (`home` from `venv\pyvenv.cfg`) with `__PYVENV_LAUNCHER__` set to the venv's `python.exe`, not the venv's `python.exe` itself. That file is CPython's redirector: it starts the interpreter as a second process, which the sandbox forbids. The variable's value must be written with backslashes: given `C:/…/venv/bin/python.exe`, Python starts but does not recognise the venv. Outside the sandbox the redirector works, and ending it ends the interpreter.
 5. Pass a FIFO argument as the Windows pipe name. The worker opens it like a file.
 6. Bound the size of what the worker writes, and end the worker with the app. The worker's own two mechanisms for these (a file size limit, and noticing that its parent has gone) do not exist on Windows.
 
