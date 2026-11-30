@@ -308,7 +308,202 @@ Task scenario_canvas()
 
 Task scenario_canvas_agreement()
 {
-    co_return;
+    // A shape element and a canvas side by side, drawing the same path with
+    // the same paint, on frames that start on whole pixels.
+    WSUElement board = container({0, 0, 240, 100}, white);
+    stage_add(board);
+    WSUElement shape = wsu_element_create(WSUElementShape);
+    wsu_element_set_frame(shape, {0, 0, 100, 100});
+    wsu_element_insert_child(board, shape, -1);
+    WSUElement canvas = make_canvas({120, 0, 100, 100});
+    wsu_element_insert_child(board, canvas, -1);
+
+    WSUGradientStop stops[2] = {{red, 0}, {blue, 1}};
+    WSUGradientStop fading[3] = {{red, 0}, {{0, 0, 1, 0}, 0.6}, {green, 1}};
+    WSUGradientStop three[3] = {{red, 0}, {green, 0.5}, {blue, 1}};
+    auto gradient = [](WSUPaintKind kind, WSUGradientStop *list, int count) {
+        WSUPaint paint{};
+        paint.kind = kind;
+        paint.stops = list;
+        paint.stop_count = count;
+        return paint;
+    };
+    WSUPaint linear = gradient(WSUPaintLinearGradient, stops, 2);
+    linear.start = {0, 0.5};
+    linear.end = {1, 0.5};
+    WSUPaint diagonal = gradient(WSUPaintLinearGradient, fading, 3);
+    diagonal.start = {0.1, 0.1};
+    diagonal.end = {0.9, 0.8};
+    WSUPaint radial = gradient(WSUPaintRadialGradient, three, 3);
+    radial.start = radial.end = {0.5, 0.5};
+    radial.end_radius = 50;
+    WSUPaint focal = gradient(WSUPaintRadialGradient, stops, 2);
+    focal.start = {0.35, 0.4};
+    focal.end = {0.5, 0.5};
+    focal.start_radius = 10;
+    focal.end_radius = 45;
+    WSUPaint angular = gradient(WSUPaintAngularGradient, three, 3);
+    angular.start = {0.5, 0.5};
+    WSUPaint half_turn = gradient(WSUPaintAngularGradient, stops, 2);
+    half_turn.start = {0.4, 0.6};
+    half_turn.start_angle = 0.5;
+    half_turn.end_angle = 3.5;
+    WSUPaint material{};
+    material.kind = WSUPaintMaterial;
+    material.material_thickness = 3;
+    WSUPaint translucent = solid({0.2f, 0.4f, 0.8f, 0.5f});
+    WSUPaint none{};
+
+    WSUPath ellipse = wsu_path_create();
+    wsu_path_add_ellipse(ellipse, {10, 15, 80, 70});
+    WSUPath whole = rect_path({0, 0, 100, 100});
+    WSUPath lower = rect_path({0, 50, 100, 50});
+    WSUPath rounded = wsu_path_create();
+    wsu_path_add_rounded_rect(rounded, {8, 8, 84, 84}, {20, 20}, true);
+    WSUPath zigzag = wsu_path_create();
+    wsu_path_move_to(zigzag, {10, 90});
+    wsu_path_line_to(zigzag, {30, 20});
+    wsu_path_line_to(zigzag, {50, 90});
+    wsu_path_line_to(zigzag, {70, 30});
+    wsu_path_quad_to(zigzag, {95, 50}, {80, 90});
+    WSUPath nested = wsu_path_create();
+    wsu_path_add_rect(nested, {10, 10, 80, 80});
+    wsu_path_add_ellipse(nested, {25, 25, 50, 50});
+    WSUPath arc = wsu_path_create();
+    wsu_path_add_arc(arc, {50, 50}, 35, 0.3, 4.0, false);
+
+    double dash_pattern[3] = {12, 6, 3};
+    WSUStrokeStyle thick{8, WSULineCapButt, WSULineJoinMiter, 10, nullptr, 0, 0};
+    WSUStrokeStyle sharp{6, WSULineCapSquare, WSULineJoinMiter, 2, nullptr, 0, 0};
+    WSUStrokeStyle rounds{7, WSULineCapRound, WSULineJoinRound, 10, dash_pattern, 3, 4};
+    WSUStrokeStyle bevel{5, WSULineCapButt, WSULineJoinBevel, 10, nullptr, 0, 0};
+
+    struct Case
+    {
+        const char *name;
+        WSUPath path;
+        WSUPaint *fill;
+        bool even_odd;
+        WSUPaint *stroke;
+        WSUStrokeStyle *style;
+    };
+    const Case cases[] = {
+        {"a solid ellipse", ellipse, &translucent, false, nullptr, nullptr},
+        {"a linear gradient", whole, &linear, false, nullptr, nullptr},
+        {"a diagonal gradient through a transparent stop", rounded, &diagonal, false, nullptr, nullptr},
+        {"a gradient over the frame, not the path", lower, &linear, false, nullptr, nullptr},
+        {"a radial gradient", whole, &radial, false, nullptr, nullptr},
+        {"a radial gradient with a focal point and inner radius", ellipse, &focal, false, nullptr, nullptr},
+        {"an angular gradient", whole, &angular, false, nullptr, nullptr},
+        {"an angular gradient over part of a turn", ellipse, &half_turn, false, nullptr, nullptr},
+        {"a material", rounded, &material, false, nullptr, nullptr},
+        {"an even-odd fill", nested, &translucent, true, nullptr, nullptr},
+        {"a non-zero fill of the same path", nested, &translucent, false, nullptr, nullptr},
+        {"a thick stroke", ellipse, &none, false, &linear, &thick},
+        {"sharp miter joins past their limit", zigzag, &none, false, &translucent, &sharp},
+        {"round dashes with a phase", arc, &none, false, &radial, &rounds},
+        {"bevel joins over a fill", zigzag, &angular, false, &translucent, &bevel},
+    };
+    {
+        // TEMPORARY: how XAML maps a stroke's brush.
+        WSUPaint vertical = gradient(WSUPaintLinearGradient, stops, 2);
+        vertical.start = {0.5, 0};
+        vertical.end = {0.5, 1};
+        WSUPath bar = wsu_path_create();
+        wsu_path_move_to(bar, {20, 50});
+        wsu_path_line_to(bar, {80, 50});
+        WSUStrokeStyle wide{20, WSULineCapButt, WSULineJoinMiter, 10, nullptr, 0, 0};
+        wsu_shape_set(shape, bar, &none, false, &vertical, &wide);
+        Pixels p = co_await Render{board, 240};
+        for (double y : {41.0, 45.0, 50.0, 55.0, 59.0}) log("  stroke y=%.0f %s\n", y, describe(p.at(50, y)).c_str());
+        wsu_shape_set(shape, bar, &vertical, false, &vertical, &wide);
+        p = co_await Render{board, 240};
+        for (double y : {41.0, 45.0, 50.0, 55.0, 59.0}) log("  with fill y=%.0f %s\n", y, describe(p.at(50, y)).c_str());
+        WSUStrokeStyle round_caps{20, WSULineCapRound, WSULineJoinMiter, 10, nullptr, 0, 0};
+        WSUPaint horizontal = gradient(WSUPaintLinearGradient, stops, 2);
+        horizontal.start = {0, 0.5};
+        horizontal.end = {1, 0.5};
+        wsu_shape_set(shape, bar, &none, false, &horizontal, &round_caps);
+        p = co_await Render{board, 240};
+        for (double x : {15.0, 30.0, 50.0, 70.0, 85.0}) log("  round caps x=%.0f %s\n", x, describe(p.at(x, 50)).c_str());
+        wsu_release(bar);
+    }
+    for (auto const &c : cases)
+    {
+        wsu_shape_set(shape, c.path, c.fill, c.even_odd, c.stroke, c.style);
+        wsu_canvas_begin(canvas, {100, 100});
+        if (c.fill && c.fill->kind != WSUPaintNone) wsu_canvas_fill(canvas, c.path, c.fill, c.even_odd);
+        if (c.stroke) wsu_canvas_stroke(canvas, c.path, c.stroke, c.style);
+        wsu_canvas_end(canvas);
+        Pixels p = co_await Render{board, 240};
+        const Difference d = compare(p, {0, 0, 100, 100}, {120, 0, 100, 100}, 24);
+        check(p.ok && d.over * 200 <= d.pixels, "%s looks the same in a shape and a canvas (%d of %d pixels differ by more than 24, worst %d)",
+              c.name, d.over, d.pixels, d.worst);
+    }
+
+    // An image element and a canvas drawing the same image in the same
+    // rectangle: as it is, stretched, without interpolation, and tinted.
+    const int w = 16, h = 16;
+    std::vector<uint8_t> source(w * h * 4);
+    for (int y = 0; y < h; ++y)
+    {
+        for (int x = 0; x < w; ++x)
+        {
+            uint8_t *px = source.data() + (y * w + x) * 4;
+            const int block = (y / 8) * 2 + (x / 8);
+            const uint8_t colours[4][4] = {{0, 0, 255, 255}, {0, 255, 0, 255}, {255, 0, 0, 255}, {64, 32, 16, 128}};
+            std::memcpy(px, colours[block], 4);
+        }
+    }
+    const double scale = wsu_window_scale(g_stage);
+    WSUImage image = wsu_image_create_pixels(source.data(), w, h, w * 4, WSUPixelFormatBGRA8Premultiplied, scale);
+    WSUImage symbol = wsu_image_create_symbol("Add", 24, 400);
+    WSUElement view = wsu_element_create(WSUElementImage);
+    wsu_element_set_hidden(shape, true);
+    wsu_element_insert_child(board, view, -1);
+    struct ImageCase
+    {
+        const char *name;
+        WSUImage image;
+        WSURect rect;
+        WSUImageInterpolation interpolation;
+        WSUColor tint;
+        int tolerance;
+    };
+    const ImageCase image_cases[] = {
+        {"an image at its own size", image, {8, 8, w / scale, h / scale}, WSUImageInterpolationDefault, {}, 2},
+        {"an image enlarged without interpolation", image, {4, 4, 64, 64}, WSUImageInterpolationNone, {}, 2},
+        {"an image enlarged with interpolation", image, {4, 4, 64, 80}, WSUImageInterpolationDefault, {}, 40},
+        {"a tinted template", symbol, {20, 20, 24, 24}, WSUImageInterpolationDefault, {1, 0, 0, 1}, 40},
+    };
+    for (auto const &c : image_cases)
+    {
+        wsu_element_set_frame(view, c.rect);
+        wsu_image_set(view, c.image, c.interpolation, c.tint);
+        wsu_canvas_begin(canvas, {100, 100});
+        wsu_canvas_draw_image(canvas, c.image, c.rect, c.interpolation, c.tint);
+        wsu_canvas_end(canvas);
+        Pixels p = co_await Render{board, 240};
+        const Difference d = compare(p, {0, 0, 100, 100}, {120, 0, 100, 100}, c.tolerance);
+        check(p.ok && d.over * 100 <= d.pixels, "%s looks the same in an image element and a canvas (%d of %d pixels differ by more than %d, worst %d)",
+              c.name, d.over, d.pixels, c.tolerance, d.worst);
+    }
+    // An image that is not a template ignores the tint, as in an image element.
+    wsu_canvas_begin(canvas, {100, 100});
+    wsu_canvas_draw_image(canvas, image, {0, 0, 32, 32}, WSUImageInterpolationNone, green);
+    wsu_canvas_end(canvas);
+    Pixels p = co_await Render{board, 240};
+    check(close_to(p.at(120 + 4, 4), 255, 0, 0, 255, 4) && close_to(p.at(120 + 20, 4), 0, 255, 0, 255, 4),
+          "a tint leaves an image that is not a template alone: %s %s", describe(p.at(124, 4)).c_str(),
+          describe(p.at(140, 4)).c_str());
+
+    wsu_release(view);
+    wsu_release(image);
+    wsu_release(symbol);
+    for (WSUPath path : {ellipse, whole, lower, rounded, zigzag, nested, arc}) wsu_release(path);
+    wsu_release(shape);
+    wsu_release(canvas);
+    stage_clear(board);
 }
 
 Task scenario_canvas_text()

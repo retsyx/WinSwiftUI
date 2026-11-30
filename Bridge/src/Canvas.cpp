@@ -157,11 +157,11 @@ com_ptr<ID2D1GradientStopCollection1> gradient_stops(ID2D1DeviceContext *context
     for (auto const &stop : stops)
         list.push_back({static_cast<float>(remap ? remap(stop.location) : stop.location), d2d_color(stop.color)});
     com_ptr<ID2D1GradientStopCollection1> collection;
-    // Interpolated in sRGB, as make_brush asks XAML to, and premultiplied,
-    // as Core Graphics and the bridge's angular gradients do.
+    // Interpolated in sRGB, as make_brush asks XAML to, with straight alpha,
+    // as XAML's gradient brushes interpolate.
     check_hresult(context->CreateGradientStopCollection(list.data(), static_cast<UINT32>(list.size()), D2D1_COLOR_SPACE_SRGB,
                                                         D2D1_COLOR_SPACE_SRGB, D2D1_BUFFER_PRECISION_8BPC_UNORM,
-                                                        D2D1_EXTEND_MODE_CLAMP, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+                                                        D2D1_EXTEND_MODE_CLAMP, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
                                                         collection.put()));
     return collection;
 }
@@ -871,7 +871,8 @@ extern "C" WSU_API void wsu_canvas_stroke(WSUElement handle, WSUPath path_handle
         D2D1_CAP_STYLE cap = D2D1_CAP_STYLE_FLAT;
         if (style.cap == WSULineCapRound) cap = D2D1_CAP_STYLE_ROUND;
         if (style.cap == WSULineCapSquare) cap = D2D1_CAP_STYLE_SQUARE;
-        D2D1_LINE_JOIN join = D2D1_LINE_JOIN_MITER_OR_BEVEL;
+        // XAML cuts a miter off at the limit, rather than bevelling it.
+        D2D1_LINE_JOIN join = D2D1_LINE_JOIN_MITER;
         if (style.join == WSULineJoinRound) join = D2D1_LINE_JOIN_ROUND;
         if (style.join == WSULineJoinBevel) join = D2D1_LINE_JOIN_BEVEL;
         // Dashes in multiples of the line width, as XAML takes them.

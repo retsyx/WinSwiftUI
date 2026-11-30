@@ -442,10 +442,13 @@ void shape_element_update(Element *element)
         return;
     }
     const WSUSize bounds{std::max(0.0, element->frame.width), std::max(0.0, element->frame.height)};
-    shape.Data(make_xaml_geometry(*element->shape_path.get(), element->even_odd));
+    auto geometry = make_xaml_geometry(*element->shape_path.get(), element->even_odd);
+    shape.Data(geometry);
     // Paints are in unit coordinates of the frame, but XAML maps a shape's
-    // brushes from its geometry's bounds.
-    const WSURect box = path_bounds(*element->shape_path.get());
+    // brushes from its geometry's bounds, as XAML computes them: for a curve
+    // those can reach past the curve itself.
+    const auto bounds_rect = geometry.Bounds();
+    const WSURect box{bounds_rect.X, bounds_rect.Y, bounds_rect.Width, bounds_rect.Height};
     shape.Fill(make_brush(element->fill, bounds, {box.x, box.y}));
     auto stroke_brush = make_brush(element->stroke, bounds, {box.x, box.y});
     for (auto brush : {shape.Fill(), stroke_brush})
