@@ -361,6 +361,7 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     /// Places the window in the upper middle of its screen.
     open func center() { unimplemented() }
 
+    @discardableResult
     open func setFrameAutosaveName(_ name: FrameAutosaveName) -> Bool { unimplemented() }
 
     private func _announce(_ name: NSNotification.Name, _ tellDelegate: (any NSWindowDelegate, Notification) -> Void) {
@@ -485,6 +486,7 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     /// Makes `responder` the first responder, or the window when it is nil.
     /// The current first responder may refuse to resign and the new one may
     /// refuse to accept; either way the result is false.
+    @discardableResult
     open func makeFirstResponder(_ responder: NSResponder?) -> Bool {
         let target = responder ?? self
         let current = _firstResponder ?? self

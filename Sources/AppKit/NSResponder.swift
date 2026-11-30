@@ -31,6 +31,7 @@ import ShimSupport
 
     /// Performs `action` on the first responder in the chain, starting with
     /// this one, that implements it.
+    @discardableResult
     open func tryToPerform(_ action: Selector, with object: Any?) -> Bool {
         if _objcSend(self, action, [object]).wasHandled { return true }
         return nextResponder?.tryToPerform(action, with: object) ?? false
@@ -98,6 +99,7 @@ import ShimSupport
         nextResponder?.validateProposedFirstResponder(responder, for: event) ?? true
     }
 
+    @discardableResult
     open func presentError(_ error: Error) -> Bool { unimplemented() }
     open func willPresentError(_ error: Error) -> Error { error }
 

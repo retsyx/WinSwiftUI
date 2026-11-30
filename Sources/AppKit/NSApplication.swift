@@ -191,11 +191,13 @@ import ShimSupport
     open func orderFrontStandardAboutPanel(_ sender: Any?) { unimplemented() }
     open func orderFrontColorPanel(_ sender: Any?) { unimplemented() }
     open func showHelp(_ sender: Any?) { unimplemented() }
+    @discardableResult
     open func requestUserAttention(_ requestType: RequestUserAttentionType) -> Int { unimplemented() }
     open func cancelUserAttentionRequest(_ request: Int) { unimplemented() }
 
     // MARK: Modal sessions
 
+    @discardableResult
     open func runModal(for window: NSWindow) -> ModalResponse { unimplemented() }
     open func stopModal() { unimplemented() }
     open func stopModal(withCode returnCode: ModalResponse) { unimplemented() }

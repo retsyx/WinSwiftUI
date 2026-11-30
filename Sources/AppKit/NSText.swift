@@ -295,13 +295,17 @@ extension NSTextDelegate {
     }
 
     /// Replaces the selection with the pasteboard's best readable type.
+    @discardableResult
     open func readSelection(from pboard: NSPasteboard) -> Bool {
         guard let type = preferredPasteboardType(from: pboard.types ?? [], restrictedToTypesFrom: nil) else { return false }
         return readSelection(from: pboard, type: type)
     }
 
+    @discardableResult
     open func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool { unimplemented() }
+    @discardableResult
     open func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool { unimplemented() }
+    @discardableResult
     open func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool { unimplemented() }
 
     open override func paste(_ sender: Any?) {

@@ -129,12 +129,14 @@ extension NSAlertDelegate {
     open func cancel(_ sender: Any?) { unimplemented() }
 
     /// Runs the panel as an application-modal dialog. Returns `.OK` or `.cancel`.
+    @discardableResult
     open func runModal() -> NSApplication.ModalResponse { unimplemented() }
 
     /// Shows the panel as a window of its own and calls `handler` when the
     /// user confirms or cancels.
     open func begin(completionHandler handler: @escaping (NSApplication.ModalResponse) -> Void) { unimplemented() }
 
+    @discardableResult
     open func begin() async -> NSApplication.ModalResponse {
         await withCheckedContinuation { continuation in
             begin { continuation.resume(returning: $0) }
@@ -146,6 +148,7 @@ extension NSAlertDelegate {
         unimplemented()
     }
 
+    @discardableResult
     open func beginSheetModal(for window: NSWindow) async -> NSApplication.ModalResponse {
         await withCheckedContinuation { continuation in
             beginSheetModal(for: window) { continuation.resume(returning: $0) }

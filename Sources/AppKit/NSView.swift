@@ -653,7 +653,9 @@ import ShimSupport
     // MARK: Scrolling
 
     open func scroll(_ point: NSPoint) { unimplemented() }
+    @discardableResult
     open func scrollToVisible(_ rect: NSRect) -> Bool { unimplemented() }
+    @discardableResult
     open func autoscroll(with event: NSEvent) -> Bool { unimplemented() }
 
     // MARK: Identification and appearance
