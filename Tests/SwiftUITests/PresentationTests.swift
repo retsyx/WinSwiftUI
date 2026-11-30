@@ -71,6 +71,24 @@ private struct SheetHost: View {
     }
 }
 
+private struct DoneSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+    }
+}
+
+private struct DoneSheetHost: View {
+    @State private var isShown = true
+    let flag: ControlCapture<Bool>
+
+    var body: some View {
+        flag.binding = $isShown
+        return Text("base").sheet(isPresented: $isShown) { DoneSheet() }
+    }
+}
+
 private struct Doc: Identifiable, Equatable {
     var id: Int
     var name: String
@@ -304,6 +322,22 @@ final class PresentationTests: XCTestCase {
         probe.dismiss?()
         XCTAssertNil(item.binding?.wrappedValue)
         XCTAssertEqual(log.take(), ["onDismiss"])
+    }
+
+    func testAButtonInASheetAnswersItsShortcutThroughThePresentedHosts() throws {
+        let flag = ControlCapture<Bool>()
+        let stage = controlStage(DoneSheetHost(flag: flag))
+        settle(stage)
+        // "Done" is 40 wide; the button adds 24 and is 32 high.
+        XCTAssertEqual(stage.window.currentSheet?.size, CGSize(width: 64, height: 32))
+        let escape = KeyEvent(virtualKey: 0x1B)
+        XCTAssertFalse(stage.host.performKeyShortcut(escape), "the sheet's button is not in the presenter's tree")
+        let hosts = stage.host.presentedHosts
+        XCTAssertEqual(hosts.count, 1)
+        XCTAssertTrue(try XCTUnwrap(hosts.last).performKeyShortcut(escape))
+        XCTAssertNil(stage.window.currentSheet)
+        XCTAssertEqual(flag.binding?.wrappedValue, false)
+        XCTAssertTrue(stage.host.presentedHosts.isEmpty)
     }
 
     // MARK: Popovers

@@ -104,13 +104,45 @@ internal final class _PresentationDismissTarget: _DismissTarget {
     }
 }
 
+/// A sheet's or a popover's node seen without its modifier's type.
+@MainActor
+internal protocol _AnyPresentingNode: _ViewNode {
+    /// The tree of the content shown now, if anything is shown and its
+    /// first pass has run.
+    var presentedViewHost: _ViewHost? { get }
+}
+
+extension _ViewHost {
+    /// The trees of the sheets and popovers shown from this tree and from
+    /// the content they show, in turn: those shown from a presentation come
+    /// after it. The window layer sends keys to the last of them first, so
+    /// that a button in a sheet answers its keyboard shortcut (LAD's image
+    /// sheet closes on Escape this way).
+    var presentedHosts: [_ViewHost] {
+        var hosts: [_ViewHost] = []
+        func gather(_ host: _ViewHost) {
+            host.root.walk { node in
+                guard let presenter = node as? any _AnyPresentingNode, let shown = presenter.presentedViewHost else {
+                    return
+                }
+                hosts.append(shown)
+                gather(shown)
+            }
+        }
+        gather(self)
+        return hosts
+    }
+}
+
 /// What sheets and popovers share: the binding, the content host, and when
 /// to show and end. A subclass says how the platform shows the content.
 @MainActor
-internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner {
+internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner, _AnyPresentingNode {
     /// What is shown now; nil when nothing is.
     private(set) var presentation: _Presentation?
     private var reconcileIsPosted = false
+
+    var presentedViewHost: _ViewHost? { presentation?.content.viewHost }
 
     // MARK: Subclass's part
 
