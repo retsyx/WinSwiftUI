@@ -130,6 +130,9 @@ private func listTests(_ parsed: [(SourceInput, SourceFileSyntax)], in module: i
             forFile: position, functionName: function, index: index, diagnostics: &module.diagnostics,
             displayPath: input.displayPath) else { continue }
         if !module.sources[position].text.hasSuffix("\n") { module.sources[position].text += "\n" }
+        // A file with Objective-C registrations has already left the
+        // original's line numbering; leaving it twice is an error.
+        if module.sources[position].registrationFunction == nil { module.sources[position].text += "#sourceLocation()\n" }
         module.sources[position].text += registration
         functions.append(function)
     }

@@ -307,7 +307,7 @@ $strays = @($after | Where-Object { -not $before.Contains($_) } | Sort-Object)
 $sourceCache = @{}
 function Resolve-Member([string]$member, [string]$site) {
     # A message written by hand already says what it is about.
-    if ($member -match '^[A-Z]\w*[.<( ]' -or $member -match ' ') { return $member }
+    if ($member -cmatch '^[A-Z]\w*[.<]' -or $member -match ' ') { return $member }
     $fileId, $lineText = $site -split ':', 2
     $module, $file = $fileId -split '/', 2
     $folder = Join-Path $root ('Sources\' + ($module -replace '^WSU', ''))
@@ -335,8 +335,11 @@ function Resolve-Member([string]$member, [string]$site) {
 }
 
 $trapped = @($results | Where-Object { $_.outcome -eq 'trapped' })
-$ranked = $trapped | Group-Object site | ForEach-Object {
-    [pscustomobject]@{ Count = $_.Count; Member = (Resolve-Member $_.Group[0].member $_.Name); Site = $_.Name }
+# Grouped by member as well as by site: every primitive SwiftUI view traps
+# from one line, naming its own type.
+$ranked = $trapped | Group-Object member, site | ForEach-Object {
+    $first = $_.Group[0]
+    [pscustomobject]@{ Count = $_.Count; Member = (Resolve-Member $first.member $first.site); Site = $first.site }
 } | Sort-Object @{ Expression = 'Count'; Descending = $true }, Member
 
 $summary = New-Object System.Collections.Generic.List[string]
