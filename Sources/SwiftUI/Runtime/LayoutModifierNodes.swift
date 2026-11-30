@@ -54,10 +54,10 @@ internal final class _AspectRatioNode: _ModifierNode<_AspectRatioModifier> {
         base.sizeThatFits(offer(proposal, to: base))
     }
 
-    override func place(_ base: any _LayoutItem, at origin: CGPoint, size: CGSize) {
+    override func frame(of base: any _LayoutItem, in size: CGSize) -> CGRect {
         let childSize = base.sizeThatFits(offer(ProposedViewSize(size), to: base))
-        base.place(at: _alignedOrigin(of: childSize, in: CGRect(origin: origin, size: size), alignment: .center),
-                   size: childSize)
+        return CGRect(origin: _alignedOrigin(of: childSize, in: CGRect(origin: .zero, size: size), alignment: .center),
+                      size: childSize)
     }
 }
 
@@ -80,11 +80,11 @@ internal final class _PositionNode: _ModifierNode<_PositionModifier> {
         proposal.replacingUnspecifiedDimensions()
     }
 
-    override func place(_ base: any _LayoutItem, at origin: CGPoint, size: CGSize) {
+    override func frame(of base: any _LayoutItem, in size: CGSize) -> CGRect {
         let childSize = base.sizeThatFits(ProposedViewSize(size))
         let position = modifier.position
-        base.place(at: CGPoint(x: origin.x + position.x - childSize.width / 2, y: origin.y + position.y - childSize.height / 2),
-                   size: childSize)
+        return CGRect(origin: CGPoint(x: position.x - childSize.width / 2, y: position.y - childSize.height / 2),
+                      size: childSize)
     }
 }
 
@@ -96,36 +96,35 @@ extension _PositionModifier {
 
 /// The modifier behind `alignmentGuide(_:computeValue:)`, which sets an
 /// explicit value for one guide, computed from the view's dimensions.
-///
-/// The module does not declare the public `alignmentGuide` methods yet. Their
-/// bodies are `_alignmentGuide(g, computeValue: computeValue)`, below.
 internal struct _AlignmentGuideModifier: _PrimitiveModifier {
-    /// The guide's identity: the `ObjectIdentifier` of its `AlignmentID` type.
-    var guide: ObjectIdentifier
+    var guide: _GuideKey
     var computeValue: (ViewDimensions) -> CGFloat
 }
 
 nonisolated extension View {
-    internal func _alignmentGuide(_ g: HorizontalAlignment, computeValue: @escaping (ViewDimensions) -> CGFloat) -> some View {
-        modifier(_AlignmentGuideModifier(guide: ObjectIdentifier(g._id), computeValue: computeValue))
+    /// Sets the position of a horizontal alignment guide of this view,
+    /// computed from the view's dimensions.
+    public func alignmentGuide(_ g: HorizontalAlignment, computeValue: @escaping (ViewDimensions) -> CGFloat) -> some View {
+        modifier(_AlignmentGuideModifier(guide: _GuideKey(g), computeValue: computeValue))
     }
 
-    internal func _alignmentGuide(_ g: VerticalAlignment, computeValue: @escaping (ViewDimensions) -> CGFloat) -> some View {
-        modifier(_AlignmentGuideModifier(guide: ObjectIdentifier(g._id), computeValue: computeValue))
+    /// Sets the position of a vertical alignment guide of this view,
+    /// computed from the view's dimensions.
+    public func alignmentGuide(_ g: VerticalAlignment, computeValue: @escaping (ViewDimensions) -> CGFloat) -> some View {
+        modifier(_AlignmentGuideModifier(guide: _GuideKey(g), computeValue: computeValue))
     }
 }
 
-/// The node of an alignment guide: it adds the guide's value to those the
-/// content already sets. The value is computed from the content's size and
-/// its other guides.
+/// The node of an alignment guide: it sets one guide and leaves the others
+/// to the content. The value is computed from the content's dimensions, in
+/// which the guide being set still has the content's own value.
 @MainActor
 internal final class _AlignmentGuideNode: _ModifierNode<_AlignmentGuideModifier> {
     override var affectsLayout: Bool { true }
 
-    override func explicitGuides(of base: any _LayoutItem, for size: CGSize) -> [ObjectIdentifier: CGFloat] {
-        var guides = base.explicitGuides(for: size)
-        guides[modifier.guide] = modifier.computeValue(ViewDimensions(size: size, explicit: guides))
-        return guides
+    override func explicitGuide(of base: any _LayoutItem, _ key: _GuideKey, for size: CGSize) -> CGFloat? {
+        guard key == modifier.guide else { return base.explicitGuide(key, for: size) }
+        return modifier.computeValue(ViewDimensions(size: size, source: base))
     }
 }
 
@@ -174,16 +173,17 @@ extension _HiddenModifier {
 /// safe-area insets yet, so it changes nothing.
 @MainActor
 internal final class _StyleLayerNode<Style: ShapeStyle, LayerShape: Shape>: _WrapperNode {
-    private var layer: _ViewNode?
+    /// The node of the shape that draws the style.
+    private(set) var layer: _ViewNode?
+    /// Whether the layer is drawn in front of the content, not behind it.
     private(set) var isOverlay = false
     private(set) var ignoredSafeAreaEdges: Edge.Set = []
 
     override var affectsLayout: Bool { true }
 
+    // View order: the content, then the layer, whichever of them is in front.
     override var children: [_ViewNode] {
-        // Drawing order: a background is behind the content, an overlay in front.
-        let content = content.map { [$0] } ?? [], layer = layer.map { [$0] } ?? []
-        return isOverlay ? content + layer : layer + content
+        (content.map { [$0] } ?? []) + (layer.map { [$0] } ?? [])
     }
 
     override func update(_ view: any View) {

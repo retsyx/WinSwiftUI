@@ -60,11 +60,24 @@ public struct HStackLayout: Layout, Sendable {
     }
 
     public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        _StackEngine(axis: .horizontal, spacing: spacing).solve(proposal, subviews).size
+        let alignment = alignment
+        return _StackEngine(axis: .horizontal, spacing: spacing).solve(proposal, subviews) { $0[alignment] }.size
     }
 
     public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let alignment = alignment
         _StackEngine(axis: .horizontal, spacing: spacing).place(in: bounds, subviews) { $0[alignment] }
+    }
+
+    /// The stack's own alignment guide is the line its children's guides
+    /// meet on. Any other guide is left to the children that set it.
+    public func explicitAlignment(
+        of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) -> CGFloat? {
+        guard guide == alignment, !subviews.isEmpty else { return nil }
+        let alignment = alignment
+        let engine = _StackEngine(axis: .horizontal, spacing: spacing)
+        return bounds.minY + engine.solve(ProposedViewSize(bounds.size), subviews) { $0[alignment] }.line
     }
 }
 
@@ -85,11 +98,24 @@ public struct VStackLayout: Layout, Sendable {
     }
 
     public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        _StackEngine(axis: .vertical, spacing: spacing).solve(proposal, subviews).size
+        let alignment = alignment
+        return _StackEngine(axis: .vertical, spacing: spacing).solve(proposal, subviews) { $0[alignment] }.size
     }
 
     public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let alignment = alignment
         _StackEngine(axis: .vertical, spacing: spacing).place(in: bounds, subviews) { $0[alignment] }
+    }
+
+    /// The stack's own alignment guide is the line its children's guides
+    /// meet on. Any other guide is left to the children that set it.
+    public func explicitAlignment(
+        of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) -> CGFloat? {
+        guard guide == alignment, !subviews.isEmpty else { return nil }
+        let alignment = alignment
+        let engine = _StackEngine(axis: .vertical, spacing: spacing)
+        return bounds.minX + engine.solve(ProposedViewSize(bounds.size), subviews) { $0[alignment] }.line
     }
 }
 
@@ -107,6 +133,21 @@ public struct ZStackLayout: Layout, Sendable {
 
     public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         _OverlayEngine(alignment: alignment).place(in: bounds, subviews)
+    }
+
+    /// The stack's own alignment guides are where its children's coincide.
+    public func explicitAlignment(
+        of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) -> CGFloat? {
+        guard guide == alignment.horizontal, !subviews.isEmpty else { return nil }
+        return bounds.minX + _OverlayEngine(alignment: alignment).anchor(in: bounds.size, subviews).x
+    }
+
+    public func explicitAlignment(
+        of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) -> CGFloat? {
+        guard guide == alignment.vertical, !subviews.isEmpty else { return nil }
+        return bounds.minY + _OverlayEngine(alignment: alignment).anchor(in: bounds.size, subviews).y
     }
 }
 

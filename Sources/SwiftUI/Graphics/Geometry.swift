@@ -261,18 +261,81 @@ public struct Alignment: Equatable, Sendable {
     public static let trailingLastTextBaseline = Alignment(horizontal: .trailing, vertical: .lastTextBaseline)
 }
 
+/// An alignment guide's identity together with the axis it is measured
+/// along: a horizontal alignment's guide is an x position, a vertical
+/// alignment's a y position. One `AlignmentID` type can back a guide of each
+/// kind, so the identity alone does not say which is meant.
+internal struct _GuideKey: Hashable {
+    let id: any AlignmentID.Type
+    let axis: Axis
+
+    init(_ guide: HorizontalAlignment) {
+        id = guide._id
+        axis = .horizontal
+    }
+
+    init(_ guide: VerticalAlignment) {
+        id = guide._id
+        axis = .vertical
+    }
+
+    static func == (lhs: _GuideKey, rhs: _GuideKey) -> Bool {
+        ObjectIdentifier(lhs.id) == ObjectIdentifier(rhs.id) && lhs.axis == rhs.axis
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(id))
+        hasher.combine(axis)
+    }
+
+    /// Makes one value of the explicit values several views give this guide,
+    /// each already in the coordinates of the container that holds them. The
+    /// first text baseline of a group is its topmost, the last its
+    /// bottommost; any other guide is the mean of the values.
+    func combine(_ values: [CGFloat]) -> CGFloat? {
+        guard let first = values.first else { return nil }
+        if self == _GuideKey(VerticalAlignment.firstTextBaseline) { return values.min() }
+        if self == _GuideKey(VerticalAlignment.lastTextBaseline) { return values.max() }
+        return values.count == 1 ? first : values.reduce(0, +) / CGFloat(values.count)
+    }
+}
+
+/// Something that can say where a view of a given size sets a guide
+/// explicitly. The runtime's layout items are the sources of the dimensions
+/// that layouts and `alignmentGuide` closures see.
+@MainActor
+internal protocol _GuideSource: AnyObject {
+    /// The explicit value of the guide for the view at `size`, in the view's
+    /// own coordinates, or nil if the view sets none.
+    func explicitGuide(_ key: _GuideKey, for size: CGSize) -> CGFloat?
+}
+
 /// A view's size and alignment guides, in its own coordinate space.
 public struct ViewDimensions: Equatable {
     public var width: CGFloat { _size.width }
     public var height: CGFloat { _size.height }
 
     internal var _size: CGSize
-    /// Guide positions the view sets explicitly, keyed by the guide's identity.
-    internal var _explicit: [ObjectIdentifier: CGFloat]
+    /// Where explicit guide values come from; nil for a view that sets none.
+    /// They are looked up when asked for: a view cannot list its guides, and
+    /// a container's depend on where it would put its children.
+    internal var _source: (any _GuideSource)?
 
-    internal init(size: CGSize, explicit: [ObjectIdentifier: CGFloat] = [:]) {
+    internal init(size: CGSize, source: (any _GuideSource)? = nil) {
         _size = size
-        _explicit = explicit
+        _source = source
+    }
+
+    public static func == (lhs: ViewDimensions, rhs: ViewDimensions) -> Bool {
+        lhs._size == rhs._size && lhs._source === rhs._source
+    }
+
+    /// The explicit value of a guide. Layout runs on the main actor; this
+    /// type is not isolated because `Layout` is not.
+    internal func _explicit(_ key: _GuideKey) -> CGFloat? {
+        guard let source = _source else { return nil }
+        let size = _size
+        return MainActor.assumeIsolated { source.explicitGuide(key, for: size) }
     }
 
     /// The position of a horizontal guide: its explicit value, or its default.
@@ -287,12 +350,17 @@ public struct ViewDimensions: Equatable {
 
     /// The explicit position of a horizontal guide, or nil if the view sets none.
     public subscript(explicit guide: HorizontalAlignment) -> CGFloat? {
-        _explicit[ObjectIdentifier(guide._id)]
+        _explicit(_GuideKey(guide))
     }
 
     /// The explicit position of a vertical guide, or nil if the view sets none.
     public subscript(explicit guide: VerticalAlignment) -> CGFloat? {
-        _explicit[ObjectIdentifier(guide._id)]
+        _explicit(_GuideKey(guide))
+    }
+
+    /// The position of a guide given by its key.
+    internal subscript(key: _GuideKey) -> CGFloat {
+        _explicit(key) ?? key.id.defaultValue(in: self)
     }
 }
 

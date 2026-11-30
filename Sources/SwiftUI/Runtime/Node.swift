@@ -14,6 +14,10 @@ internal protocol _Platform: AnyObject {
     /// The size `string` takes when drawn in `font`, wrapped to `width` (nil
     /// for no wrapping) and limited to `lineLimit` lines (nil for no limit).
     func measureText(_ string: String, font: Font?, lineLimit: Int?, width: CGFloat?) -> CGSize
+    /// The distances from the top of `string`, laid out as `measureText` lays
+    /// it out, down to its first and its last baseline. A default in
+    /// `Runtime/Leaves.swift` estimates them from the height of a line.
+    func textBaselines(_ string: String, font: Font?, lineLimit: Int?, width: CGFloat?) -> (first: CGFloat, last: CGFloat)
     /// The size of the system symbol `name` drawn in `font` (nil for the
     /// body style) at `scale`. Added for `Image(systemName:)`; a default in
     /// `Runtime/ImageNode.swift` derives it from the font's line height.
@@ -25,29 +29,78 @@ internal protocol _Platform: AnyObject {
 }
 
 /// Something a container lays out: a unary node, or a wrapper's view of one.
+///
+/// An item is also the source of its own alignment guides (`_GuideSource`):
+/// `explicitGuide(_:for:)` answers for one guide at one size, in the item's
+/// own coordinates.
 @MainActor
-internal protocol _LayoutItem: AnyObject {
+internal protocol _LayoutItem: _GuideSource {
     /// The size the item takes for a proposal. Cached for the layout pass.
     func sizeThatFits(_ proposal: ProposedViewSize) -> CGSize
     /// Gives the item its frame, in the host's coordinates, and lays out
     /// whatever is inside it.
     func place(at origin: CGPoint, size: CGSize)
+    /// The frame the item was last given, in the host's coordinates.
+    var frame: CGRect { get }
     var layoutPriority: Double { get }
+    /// The item's place from back to front among the items of its container.
+    /// It changes the order of drawing and nothing about layout.
+    var zIndex: Double { get }
     var spacing: ViewSpacing { get }
     /// A value set with `layoutValue(key:value:)`, by the key's type.
     func layoutValue(for key: ObjectIdentifier) -> Any?
-    /// Explicit alignment guide values, by the alignment's identifier.
-    func explicitGuides(for size: CGSize) -> [ObjectIdentifier: CGFloat]
     /// The axis of the stack that holds the item, which spacers and dividers
     /// follow. Set by the container before it measures.
     var stackOrientation: Axis? { get set }
+    /// The node that presents the item: the item itself when it is a node,
+    /// and otherwise the wrapper whose view of its content the item is.
+    var node: _ViewNode { get }
 }
 
 extension _LayoutItem {
     /// The item's size and alignment guides for a proposal.
     func dimensions(in proposal: ProposedViewSize) -> ViewDimensions {
-        let size = sizeThatFits(proposal)
-        return ViewDimensions(size: size, explicit: explicitGuides(for: size))
+        ViewDimensions(size: sizeThatFits(proposal), source: self)
+    }
+}
+
+/// Items in the order they are drawn, back to front: by z-index, and in view
+/// order among equal z-indices.
+@MainActor
+internal func _inDrawingOrder(_ items: [any _LayoutItem]) -> [any _LayoutItem] {
+    let indices = items.map(\.zIndex)
+    guard indices.contains(where: { $0 != 0 }) else { return items }
+    return items.indices
+        .sorted { indices[$0] < indices[$1] || (indices[$0] == indices[$1] && $0 < $1) }
+        .map { items[$0] }
+}
+
+/// Explicit guide values already worked out in the current layout pass. A
+/// guide of a wrapper or a container is found by asking what is inside it,
+/// and may be asked for by every level above; without this the questions
+/// multiply at each level.
+internal struct _GuideCache {
+    private var pass = -1
+    private var entries: [(key: _GuideKey, size: CGSize, value: CGFloat?)] = []
+
+    /// The cached answer: nil if there is none, and otherwise the value,
+    /// which is itself nil for a guide the item does not set.
+    func lookup(_ key: _GuideKey, size: CGSize, pass current: Int) -> CGFloat?? {
+        guard pass == current else { return nil }
+        for entry in entries where entry.size == size && entry.key == key { return .some(entry.value) }
+        return nil
+    }
+
+    mutating func store(_ value: CGFloat?, for key: _GuideKey, size: CGSize, pass current: Int) {
+        if pass != current {
+            pass = current
+            entries.removeAll(keepingCapacity: true)
+        }
+        entries.append((key, size, value))
+    }
+
+    mutating func reset() {
+        entries.removeAll(keepingCapacity: true)
     }
 }
 
@@ -121,7 +174,11 @@ internal class _ViewNode: _LayoutItem {
     /// override this.
     func refresh() {}
 
-    /// The nodes directly under this one.
+    /// The nodes directly under this one, in view order: the order in which
+    /// the views are written, which is the order preferences are folded in.
+    /// It is not the drawing order. Among a container's items that is set
+    /// by `zIndex` (see `_inDrawingOrder`), and a background is drawn before
+    /// its content although it is written after it.
     var children: [_ViewNode] { [] }
 
     /// Brings the child at one position in line with `view`: updates the
@@ -183,9 +240,23 @@ internal class _ViewNode: _LayoutItem {
     }
 
     var layoutPriority: Double { 0 }
+    var zIndex: Double { 0 }
     var spacing: ViewSpacing { ViewSpacing() }
     func layoutValue(for key: ObjectIdentifier) -> Any? { nil }
-    func explicitGuides(for size: CGSize) -> [ObjectIdentifier: CGFloat] { [:] }
+    func explicitGuide(_ key: _GuideKey, for size: CGSize) -> CGFloat? { nil }
+    final var node: _ViewNode { self }
+
+    /// The frame of what the node shows, in the host's coordinates: the
+    /// union of the frames its layout items were last given. For a modifier
+    /// that is the modified view's frame, so a padded view's includes the
+    /// padding. Nil for a node that shows nothing.
+    final var layoutBounds: CGRect? {
+        var items: [any _LayoutItem] = []
+        appendItems(to: &items)
+        guard var bounds = items.first?.frame else { return nil }
+        for item in items.dropFirst() { bounds = bounds.union(item.frame) }
+        return bounds
+    }
 
     // MARK: Values that travel upward
 
@@ -283,6 +354,7 @@ internal final class _ViewHost {
     private var rootView: (any View)?
     private var dirty: [_ViewNode] = []
     private var isScheduled = false
+    private var isUpdating = false
     private var updateObservers: [_ViewNode] = []
     private var layoutObservers: [_ViewNode] = []
     private(set) var needsLayout = true
@@ -326,6 +398,7 @@ internal final class _ViewHost {
 
     func setNeedsLayout() {
         needsLayout = true
+        schedule()
     }
 
     func forget(_ node: _ViewNode) {
@@ -345,7 +418,9 @@ internal final class _ViewHost {
     }
 
     private func schedule() {
-        guard !isScheduled else { return }
+        // A change made while `update()` runs is picked up by its loop, so
+        // asking for another call would only run one that finds nothing to do.
+        guard !isScheduled, !isUpdating else { return }
         isScheduled = true
         scheduleUpdate?()
     }
@@ -355,13 +430,17 @@ internal final class _ViewHost {
     /// layout. Observers may change state, which starts the pass again; a
     /// tree that never settles is cut off.
     func update() {
+        guard !isUpdating else { return }
         isScheduled = false
+        isUpdating = true
+        defer { isUpdating = false }
         var passes = 0
         repeat {
             passes += 1
             if passes > 20 {
                 assertionFailure("WinSwiftUI: the view tree did not settle after 20 passes")
                 dirty.removeAll()
+                needsLayout = false
                 break
             }
             refreshDirtyNodes()
@@ -371,7 +450,7 @@ internal final class _ViewHost {
                 layout()
                 for observer in layoutObservers where observer.isMounted { observer.treeDidLayout() }
             }
-        } while !dirty.isEmpty
+        } while !dirty.isEmpty || needsLayout
     }
 
     private func refreshDirtyNodes() {

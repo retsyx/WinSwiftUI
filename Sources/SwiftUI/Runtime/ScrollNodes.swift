@@ -235,20 +235,10 @@ extension ScrollViewReader {
 
 // MARK: - Geometry of a node
 
-/// The frame of what `node` shows, in the host's coordinates: the node's own
-/// frame if it is a layout item, and otherwise the union of the frames of
-/// the outermost layout items under it. A modifier's own frame is not
-/// recorded (only the items it wraps are), so for `Text("a").padding()` this
-/// is the text's frame, without the padding.
+/// The frame of what `node` shows, in the host's coordinates: the union of
+/// the frames of its layout items (see `_ViewNode.layoutBounds`). For
+/// `Text("a").padding()` that is the padded frame.
 @MainActor
 internal func _layoutBounds(of node: _ViewNode) -> CGRect? {
-    var items: [any _LayoutItem] = []
-    node.appendItems(to: &items)
-    if items.count == 1, items[0] === node { return node.frame }
-    var union: CGRect?
-    for child in node.children {
-        guard let bounds = _layoutBounds(of: child) else { continue }
-        union = union.map { $0.union(bounds) } ?? bounds
-    }
-    return union
+    node.layoutBounds
 }

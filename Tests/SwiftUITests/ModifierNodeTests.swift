@@ -56,8 +56,8 @@ final class LayoutModifierTests: XCTestCase {
         let host = layoutViewsHost(ZStack(alignment: .topLeading) {
             Text("aaaa")
             Text("b")
-                ._alignmentGuide(HorizontalAlignment.leading) { _ in -20 }
-                ._alignmentGuide(VerticalAlignment.top) { _ in -10 }
+                .alignmentGuide(HorizontalAlignment.leading) { _ in -20 }
+                .alignmentGuide(VerticalAlignment.top) { _ in -10 }
         })
         // "b" is 20 right of and 10 below the other's top-leading corner.
         // The stack reaches from 0 to 40 across and 0 to 30 down: 40 by 30, at (180, 135).
@@ -68,7 +68,7 @@ final class LayoutModifierTests: XCTestCase {
     func testAlignmentGuideComputedFromTheDimensions() {
         let host = layoutViewsHost(VStack(spacing: 0) {
             Text("aaaa")
-            Text("bb")._alignmentGuide(HorizontalAlignment.center) { $0[HorizontalAlignment.trailing] }
+            Text("bb").alignmentGuide(HorizontalAlignment.center) { $0[HorizontalAlignment.trailing] }
         }, width: 40, height: 40)
         // The trailing edge of "bb" meets the centre of "aaaa", 20 in.
         XCTAssertEqual(host.layoutFrame(ofText: "aaaa"), layoutRect(0, 0, 40, 20))
@@ -84,7 +84,7 @@ final class LayoutModifierTests: XCTestCase {
         try XCTSkipIf(true, "_StackEngine ignores alignment offsets when sizing a stack (see the 3.5 report)")
         let host = layoutViewsHost(HStack(alignment: .top, spacing: 0) {
             Text("a")
-            Text("b")._alignmentGuide(VerticalAlignment.top) { _ in -10 }
+            Text("b").alignmentGuide(VerticalAlignment.top) { _ in -10 }
         })
         XCTAssertEqual(host.layoutFrame(ofText: "a"), layoutRect(190, 135, 10, 20))
         XCTAssertEqual(host.layoutFrame(ofText: "b"), layoutRect(200, 145, 10, 20))
@@ -99,7 +99,7 @@ final class LayoutModifierTests: XCTestCase {
         // Reported, not fixed: LayoutNodes.swift belongs to the lead.
         try XCTSkipIf(true, "_PaddingNode shifts horizontal guides by the top inset (see the 3.5 report)")
         let host = layoutViewsHost(VStack(alignment: .leading, spacing: 0) {
-            Text("a")._alignmentGuide(HorizontalAlignment.leading) { _ in -10 }.padding(.top, 10)
+            Text("a").alignmentGuide(HorizontalAlignment.leading) { _ in -10 }.padding(.top, 10)
             Text("bb")
         }, width: 40, height: 50)
         XCTAssertEqual(host.layoutFrame(ofText: "a"), layoutRect(20, 10, 10, 20))

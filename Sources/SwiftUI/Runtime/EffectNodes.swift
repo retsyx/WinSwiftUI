@@ -93,42 +93,17 @@ extension _AllowsHitTestingModifier {
 
 // MARK: - Z-index
 
-/// The node of `zIndex(_:)`.
+/// The node of `zIndex(_:)`. A z-index is a trait of the layout item, like
+/// its layout priority: it travels with the item through the modifiers and
+/// view bodies around it to the container, which draws its items in the
+/// order `_inDrawingOrder` (Node.swift) gives. The tree's own order, and with
+/// it the order preferences are folded in, does not change.
 @MainActor
 internal final class _ZIndexNode: _ModifierNode<_ZIndexModifier> {
-    var zIndex: Double { modifier.value }
+    override var affectsLayout: Bool { true }
+    override func zIndex(of base: any _LayoutItem) -> Double { modifier.value }
 }
 
 extension _ZIndexModifier {
     @MainActor func _makeNode() -> _ViewNode { _ZIndexNode() }
-}
-
-/// The z-index of a node among its siblings. Like a layout trait, a z-index
-/// set inside a modifier or a view's body belongs to the item the sibling
-/// stands for, so it is found through wrappers and forwarding nodes; it is
-/// not looked for inside containers, tuples or `ForEach`.
-@MainActor
-internal func _zIndex(of node: _ViewNode) -> Double {
-    var current = node
-    while true {
-        if let indexed = current as? _ZIndexNode { return indexed.zIndex }
-        if let wrapper = current as? _WrapperNode, let content = wrapper.content {
-            current = content
-        } else if let forwarding = current as? _ForwardingNode, let child = forwarding.child {
-            current = child
-        } else {
-            return 0
-        }
-    }
-}
-
-/// Siblings in drawing order, back to front: by z-index, and in view order
-/// among equal z-indices. Without any z-index the order is unchanged.
-@MainActor
-internal func _inDrawingOrder(_ nodes: [_ViewNode]) -> [_ViewNode] {
-    let indices = nodes.map(_zIndex(of:))
-    guard indices.contains(where: { $0 != 0 }) else { return nodes }
-    return nodes.indices
-        .sorted { indices[$0] < indices[$1] || (indices[$0] == indices[$1] && $0 < $1) }
-        .map { nodes[$0] }
 }

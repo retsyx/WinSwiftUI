@@ -23,8 +23,7 @@ internal final class _TupleNode: _ViewNode {
         self.read = read
     }
 
-    /// In drawing order: by `zIndex`, then in view order (see EffectNodes.swift).
-    override var children: [_ViewNode] { _inDrawingOrder(nodes) }
+    override var children: [_ViewNode] { nodes }
 
     override func update(_ view: any View) {
         let views = read(view)
@@ -124,8 +123,7 @@ internal final class _ForEachNode<Data: RandomAccessCollection, ID: Hashable, Co
     private var order: [ID] = []
     private var nodes: [ID: _ViewNode] = [:]
 
-    /// In drawing order: by `zIndex`, then in view order (see EffectNodes.swift).
-    override var children: [_ViewNode] { _inDrawingOrder(order.compactMap { nodes[$0] }) }
+    override var children: [_ViewNode] { order.compactMap { nodes[$0] } }
 
     override func update(_ view: any View) {
         guard let forEach = view as? ForEach<Data, ID, Content> else { return }

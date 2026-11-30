@@ -46,11 +46,23 @@ internal class _WrapperNode: _ViewNode {
         base.sizeThatFits(proposal)
     }
 
+    /// Where the wrapped item goes when the wrapper's item has `size`, in
+    /// the wrapper's own coordinates. A wrapper that insets, aligns or
+    /// positions its content says so here, once: both placing the content
+    /// and moving its alignment guides into the wrapper's coordinates follow
+    /// from it.
+    func frame(of base: any _LayoutItem, in size: CGSize) -> CGRect {
+        CGRect(origin: .zero, size: size)
+    }
+
     func place(_ base: any _LayoutItem, at origin: CGPoint, size: CGSize) {
-        base.place(at: origin, size: size)
+        let inner = frame(of: base, in: size)
+        base.place(at: CGPoint(x: origin.x + inner.minX, y: origin.y + inner.minY), size: inner.size)
     }
 
     func priority(of base: any _LayoutItem) -> Double { base.layoutPriority }
+
+    func zIndex(of base: any _LayoutItem) -> Double { base.zIndex }
 
     func spacing(of base: any _LayoutItem) -> ViewSpacing { base.spacing }
 
@@ -58,8 +70,12 @@ internal class _WrapperNode: _ViewNode {
         base.layoutValue(for: key)
     }
 
-    func explicitGuides(of base: any _LayoutItem, for size: CGSize) -> [ObjectIdentifier: CGFloat] {
-        base.explicitGuides(for: size)
+    /// The explicit value of a guide for the wrapper's item at `size`: by
+    /// default the content's own, moved by where the content sits.
+    func explicitGuide(of base: any _LayoutItem, _ key: _GuideKey, for size: CGSize) -> CGFloat? {
+        let inner = frame(of: base, in: size)
+        guard let value = base.explicitGuide(key, for: inner.size) else { return nil }
+        return value + (key.axis == .horizontal ? inner.minX : inner.minY)
     }
 }
 
@@ -69,11 +85,15 @@ internal final class _WrappedItem: _LayoutItem {
     private unowned let wrapper: _WrapperNode
     private let base: any _LayoutItem
     private var cache = _SizeCache()
+    private var guides = _GuideCache()
+    private(set) var frame: CGRect = .zero
 
     init(wrapper: _WrapperNode, base: any _LayoutItem) {
         self.wrapper = wrapper
         self.base = base
     }
+
+    var node: _ViewNode { wrapper }
 
     var stackOrientation: Axis? {
         get { base.stackOrientation }
@@ -87,18 +107,24 @@ internal final class _WrappedItem: _LayoutItem {
     }
 
     func place(at origin: CGPoint, size: CGSize) {
+        frame = CGRect(origin: origin, size: size)
         wrapper.place(base, at: origin, size: size)
     }
 
     var layoutPriority: Double { wrapper.priority(of: base) }
+    var zIndex: Double { wrapper.zIndex(of: base) }
     var spacing: ViewSpacing { wrapper.spacing(of: base) }
 
     func layoutValue(for key: ObjectIdentifier) -> Any? {
         wrapper.layoutValue(of: base, for: key)
     }
 
-    func explicitGuides(for size: CGSize) -> [ObjectIdentifier: CGFloat] {
-        wrapper.explicitGuides(of: base, for: size)
+    func explicitGuide(_ key: _GuideKey, for size: CGSize) -> CGFloat? {
+        let pass = wrapper.host?.layoutPass ?? 0
+        if let known = guides.lookup(key, size: size, pass: pass) { return known }
+        let value = wrapper.explicitGuide(of: base, key, for: size)
+        guides.store(value, for: key, size: size, pass: pass)
+        return value
     }
 }
 
@@ -232,21 +258,11 @@ internal final class _PaddingNode: _ModifierNode<_PaddingModifier> {
         return CGSize(width: size.width + horizontal, height: size.height + vertical)
     }
 
-    override func place(_ base: any _LayoutItem, at origin: CGPoint, size: CGSize) {
+    override func frame(of base: any _LayoutItem, in size: CGSize) -> CGRect {
         let insets = insets
-        base.place(at: CGPoint(x: origin.x + insets.leading, y: origin.y + insets.top),
-                   size: CGSize(width: max(0, size.width - insets.leading - insets.trailing),
-                                height: max(0, size.height - insets.top - insets.bottom)))
-    }
-
-    override func explicitGuides(of base: any _LayoutItem, for size: CGSize) -> [ObjectIdentifier: CGFloat] {
-        // Guides of the content are measured from its own origin, which the
-        // padding moves. Only vertical text baselines are shifted here;
-        // horizontal explicit guides are not distinguished from them yet.
-        let insets = insets
-        let inner = CGSize(width: max(0, size.width - insets.leading - insets.trailing),
-                           height: max(0, size.height - insets.top - insets.bottom))
-        return base.explicitGuides(for: inner).mapValues { $0 + insets.top }
+        return CGRect(x: insets.leading, y: insets.top,
+                      width: max(0, size.width - insets.leading - insets.trailing),
+                      height: max(0, size.height - insets.top - insets.bottom))
     }
 }
 
@@ -257,9 +273,26 @@ extension _PaddingModifier {
 /// Where a box of `size` sits inside `bounds` for an alignment.
 @MainActor
 internal func _alignedOrigin(of size: CGSize, in bounds: CGRect, alignment: Alignment) -> CGPoint {
-    let outer = ViewDimensions(size: bounds.size), inner = ViewDimensions(size: size)
+    _alignedOrigin(of: ViewDimensions(size: size), in: bounds, alignment: alignment)
+}
+
+/// Where a view with the given dimensions sits inside `bounds` for an
+/// alignment: its guides meet the bounds' own. Explicit guides of the view
+/// count, so a view that moves its leading guide is moved in a
+/// leading-aligned frame.
+@MainActor
+internal func _alignedOrigin(of inner: ViewDimensions, in bounds: CGRect, alignment: Alignment) -> CGPoint {
+    let outer = ViewDimensions(size: bounds.size)
     return CGPoint(x: bounds.minX + outer[alignment.horizontal] - inner[alignment.horizontal],
                    y: bounds.minY + outer[alignment.vertical] - inner[alignment.vertical])
+}
+
+/// The frame of `base` aligned in a box of `size` that offers it all its space.
+@MainActor
+internal func _alignedFrame(of base: any _LayoutItem, in size: CGSize, alignment: Alignment) -> CGRect {
+    let dimensions = base.dimensions(in: ProposedViewSize(size))
+    let origin = _alignedOrigin(of: dimensions, in: CGRect(origin: .zero, size: size), alignment: alignment)
+    return CGRect(origin: origin, size: dimensions._size)
 }
 
 @MainActor
@@ -276,10 +309,8 @@ internal final class _FrameNode: _ModifierNode<_FrameModifier> {
         return CGSize(width: modifier.width ?? size.width, height: modifier.height ?? size.height)
     }
 
-    override func place(_ base: any _LayoutItem, at origin: CGPoint, size: CGSize) {
-        let childSize = base.sizeThatFits(ProposedViewSize(size))
-        let bounds = CGRect(origin: origin, size: size)
-        base.place(at: _alignedOrigin(of: childSize, in: bounds, alignment: modifier.alignment), size: childSize)
+    override func frame(of base: any _LayoutItem, in size: CGSize) -> CGRect {
+        _alignedFrame(of: base, in: size, alignment: modifier.alignment)
     }
 }
 
@@ -327,10 +358,8 @@ internal final class _FlexFrameNode: _ModifierNode<_FlexFrameModifier> {
             height: Self.length(content: content.height, offered: offer.height, min: m.minHeight, max: m.maxHeight))
     }
 
-    override func place(_ base: any _LayoutItem, at origin: CGPoint, size: CGSize) {
-        let childSize = base.sizeThatFits(ProposedViewSize(size))
-        let bounds = CGRect(origin: origin, size: size)
-        base.place(at: _alignedOrigin(of: childSize, in: bounds, alignment: modifier.alignment), size: childSize)
+    override func frame(of base: any _LayoutItem, in size: CGSize) -> CGRect {
+        _alignedFrame(of: base, in: size, alignment: modifier.alignment)
     }
 }
 
@@ -371,16 +400,17 @@ extension _OffsetModifier {
 /// size of the content and never affects it.
 @MainActor
 internal final class _LayerNode<Layer: View>: _WrapperNode {
-    private var layer: _ViewNode?
+    /// The node of the background or overlay view.
+    private(set) var layer: _ViewNode?
     private var alignment = Alignment.center
+    /// Whether the layer is drawn in front of the content, not behind it.
     private(set) var isOverlay = false
 
     override var affectsLayout: Bool { true }
 
+    // View order: the content, then the layer, whichever of them is in front.
     override var children: [_ViewNode] {
-        // Drawing order: a background is behind the content, an overlay in front.
-        let content = content.map { [$0] } ?? [], layer = layer.map { [$0] } ?? []
-        return isOverlay ? content + layer : layer + content
+        (content.map { [$0] } ?? []) + (layer.map { [$0] } ?? [])
     }
 
     override func update(_ view: any View) {
@@ -396,12 +426,15 @@ internal final class _LayerNode<Layer: View>: _WrapperNode {
         base.place(at: origin, size: size)
         // With several content items SwiftUI repeats the layer for each. This
         // node has one layer, so it follows whichever item is placed last.
-        let bounds = CGRect(origin: origin, size: size)
+        // The layer's guides meet the content's, explicit ones included.
+        let outer = ViewDimensions(size: size, source: base)
         var items: [any _LayoutItem] = []
         layer?.appendItems(to: &items)
         for item in items {
-            let layerSize = item.sizeThatFits(ProposedViewSize(size))
-            item.place(at: _alignedOrigin(of: layerSize, in: bounds, alignment: alignment), size: layerSize)
+            let inner = item.dimensions(in: ProposedViewSize(size))
+            item.place(at: CGPoint(x: origin.x + outer[alignment.horizontal] - inner[alignment.horizontal],
+                                   y: origin.y + outer[alignment.vertical] - inner[alignment.vertical]),
+                       size: inner._size)
         }
     }
 }
@@ -415,7 +448,12 @@ extension _LayerModifier {
 /// What a container's `Layout` sees of one item. `Layout` is not isolated to
 /// the main actor, but layout always runs on it.
 internal final class _ItemProxy: _LayoutSubviewProxy {
-    private let item: any _LayoutItem
+    let item: any _LayoutItem
+    /// While true, `place` notes in `trialFrame` where the layout would put
+    /// the item and leaves the item alone. A container uses this to learn
+    /// where its children would be at a size it has not been given.
+    var isTrial = false
+    var trialFrame: CGRect?
 
     init(_ item: any _LayoutItem) {
         self.item = item
@@ -441,8 +479,12 @@ internal final class _ItemProxy: _LayoutSubviewProxy {
     override func place(at position: CGPoint, anchor: UnitPoint, proposal: ProposedViewSize) {
         MainActor.assumeIsolated {
             let size = item.sizeThatFits(proposal)
-            item.place(at: CGPoint(x: position.x - anchor.x * size.width, y: position.y - anchor.y * size.height),
-                       size: size)
+            let origin = CGPoint(x: position.x - anchor.x * size.width, y: position.y - anchor.y * size.height)
+            if isTrial {
+                trialFrame = CGRect(origin: origin, size: size)
+            } else {
+                item.place(at: origin, size: size)
+            }
         }
     }
 
@@ -461,8 +503,11 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
     private var layout: L?
     private var content: _ViewNode?
     private var cache: L.Cache?
+    private var proxies: [_ItemProxy] = []
     private var subviews = LayoutSubviews([], layoutDirection: .leftToRight)
     private var subviewsPass = -1
+    private var guides = _GuideCache()
+    private var trial: (pass: Int, size: CGSize, frames: [CGRect?])?
 
     init(read: @escaping (any View) -> (layout: L, content: any View)?) {
         self.read = read
@@ -475,6 +520,8 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
         self.layout = layout
         content = reconcile(content, with: contentView, environment: environment)
         subviewsPass = -1
+        guides.reset()
+        trial = nil
     }
 
     /// The items of the content for the current layout pass. They are
@@ -488,7 +535,8 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
         content?.appendItems(to: &items)
         let orientation = L.layoutProperties.stackOrientation
         for item in items { item.stackOrientation = orientation }
-        subviews = LayoutSubviews(items.map { LayoutSubview(_proxy: _ItemProxy($0)) },
+        proxies = items.map { _ItemProxy($0) }
+        subviews = LayoutSubviews(proxies.map { LayoutSubview(_proxy: $0) },
                                   layoutDirection: environment.layoutDirection)
         if cache == nil {
             cache = layout.makeCache(subviews: subviews)
@@ -516,6 +564,59 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
         guard let layout else { return ViewSpacing() }
         let subviews = currentSubviews(for: layout)
         return layout.spacing(subviews: subviews, cache: &cache!)
+    }
+
+    /// Where the layout would put each item in a container of `size`, in the
+    /// container's own coordinates, without placing anything. Nil for an
+    /// item the layout does not place.
+    private func trialFrames(_ layout: L, for size: CGSize) -> [CGRect?] {
+        let pass = host?.layoutPass ?? 0
+        if let trial, trial.pass == pass, trial.size == size { return trial.frames }
+        let subviews = currentSubviews(for: layout)
+        let proxies = proxies
+        for proxy in proxies {
+            proxy.isTrial = true
+            proxy.trialFrame = nil
+        }
+        layout.placeSubviews(in: CGRect(origin: .zero, size: size), proposal: ProposedViewSize(size),
+                             subviews: subviews, cache: &cache!)
+        for proxy in proxies { proxy.isTrial = false }
+        let frames = proxies.map(\.trialFrame)
+        trial = (pass, size, frames)
+        return frames
+    }
+
+    /// A container's guide is where its layout says it is. A layout with no
+    /// answer leaves it to the children: the guide is where those that set
+    /// it explicitly put it, combined as the guide combines them (the
+    /// topmost first baseline, the bottommost last baseline, the mean of
+    /// anything else). That is how a stack of text has baselines.
+    override func explicitGuide(_ key: _GuideKey, for size: CGSize) -> CGFloat? {
+        guard let layout else { return nil }
+        let pass = host?.layoutPass ?? 0
+        if let known = guides.lookup(key, size: size, pass: pass) { return known }
+        let subviews = currentSubviews(for: layout)
+        let bounds = CGRect(origin: .zero, size: size)
+        var value: CGFloat?
+        switch key.axis {
+        case .horizontal:
+            value = layout.explicitAlignment(of: HorizontalAlignment(key.id), in: bounds, proposal: ProposedViewSize(size),
+                                             subviews: subviews, cache: &cache!)
+        case .vertical:
+            value = layout.explicitAlignment(of: VerticalAlignment(key.id), in: bounds, proposal: ProposedViewSize(size),
+                                             subviews: subviews, cache: &cache!)
+        }
+        if value == nil {
+            let frames = trialFrames(layout, for: size)
+            var values: [CGFloat] = []
+            for (proxy, frame) in zip(proxies, frames) {
+                guard let frame, let inner = proxy.item.explicitGuide(key, for: frame.size) else { continue }
+                values.append(inner + (key.axis == .horizontal ? frame.minX : frame.minY))
+            }
+            value = key.combine(values)
+        }
+        guides.store(value, for: key, size: size, pass: pass)
+        return value
     }
 
     override var debugName: String { "\(L.self)" }

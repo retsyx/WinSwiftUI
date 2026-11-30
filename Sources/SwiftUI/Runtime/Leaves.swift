@@ -20,7 +20,25 @@ internal final class _TextNode: _ViewNode {
         return host.platform.measureText(string, font: font, lineLimit: environment.lineLimit, width: proposal.width)
     }
 
+    /// Text sets its two baselines; every other guide has its default.
+    override func explicitGuide(_ key: _GuideKey, for size: CGSize) -> CGFloat? {
+        let isFirst = key == _GuideKey(VerticalAlignment.firstTextBaseline)
+        guard isFirst || key == _GuideKey(VerticalAlignment.lastTextBaseline), let host else { return nil }
+        let baselines = host.platform.textBaselines(string, font: font, lineLimit: environment.lineLimit, width: size.width)
+        return isFirst ? baselines.first : baselines.last
+    }
+
     override var debugName: String { "Text(\(string))" }
+}
+
+extension _Platform {
+    /// Without font metrics, a line's baseline is taken to be four fifths of
+    /// the way down it. A platform that knows the font's ascent replaces this.
+    func textBaselines(_ string: String, font: Font?, lineLimit: Int?, width: CGFloat?) -> (first: CGFloat, last: CGFloat) {
+        let line = measureText("x", font: font, lineLimit: 1, width: nil).height
+        let height = measureText(string, font: font, lineLimit: lineLimit, width: width).height
+        return (first: line * 0.8, last: max(line, height) - line * 0.2)
+    }
 }
 
 extension Text {

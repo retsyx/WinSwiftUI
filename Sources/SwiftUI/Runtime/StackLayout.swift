@@ -33,6 +33,10 @@ internal struct _StackEngine {
     struct Solution {
         var sizes: [CGSize] = []
         var gaps: [CGFloat] = []
+        /// Each child's alignment guide, from its own leading or top edge.
+        var guides: [CGFloat] = []
+        /// Where the guides meet, from the stack's leading or top edge.
+        var line: CGFloat = 0
         var size: CGSize = .zero
     }
 
@@ -47,7 +51,11 @@ internal struct _StackEngine {
         axis == .horizontal ? CGSize(width: main, height: cross) : CGSize(width: cross, height: main)
     }
 
-    func solve(_ proposed: ProposedViewSize, _ subviews: LayoutSubviews) -> Solution {
+    /// Sizes the children and the stack. `guide` reads the stack's alignment
+    /// guide from a child's dimensions; without it the children are taken to
+    /// be aligned at their leading or top edges.
+    func solve(_ proposed: ProposedViewSize, _ subviews: LayoutSubviews,
+               guide: ((ViewDimensions) -> CGFloat)? = nil) -> Solution {
         var solution = Solution()
         let count = subviews.count
         guard count > 0 else { return solution }
@@ -92,22 +100,33 @@ internal struct _StackEngine {
             for index in 0..<count { solution.sizes[index] = measure(index, nil) }
         }
 
+        // Across the stack the children's guides meet on one line. The stack
+        // reaches as far before the line as the furthest guide, and as far
+        // after it as the longest remainder, so a child whose guide moves it
+        // out past the others makes the stack larger.
+        if let guide {
+            solution.guides = views.indices.map { index in
+                guide(views[index].dimensions(in: ProposedViewSize(solution.sizes[index])))
+            }
+        } else {
+            solution.guides = Array(repeating: 0, count: count)
+        }
+        solution.line = solution.guides.max() ?? 0
+        var after: CGFloat = 0
+        for index in 0..<count { after = max(after, cross(solution.sizes[index]) - solution.guides[index]) }
+
         let length = solution.sizes.reduce(CGFloat(0)) { $0 + main($1) } + totalGap
-        let breadth = solution.sizes.reduce(CGFloat(0)) { max($0, cross($1)) }
-        solution.size = size(main: length, cross: breadth)
+        solution.size = size(main: length, cross: solution.line + after)
         return solution
     }
 
     /// Places the children one after another, each moved across the stack so
     /// that its alignment guide meets the others'.
-    func place(in bounds: CGRect, _ subviews: LayoutSubviews, guide: (ViewDimensions) -> CGFloat) {
-        let solution = solve(ProposedViewSize(bounds.size), subviews)
+    func place(in bounds: CGRect, _ subviews: LayoutSubviews, guide: @escaping (ViewDimensions) -> CGFloat) {
+        let solution = solve(ProposedViewSize(bounds.size), subviews, guide: guide)
         let views = Array(subviews)
         guard !views.isEmpty else { return }
-        let guides = views.indices.map { index in
-            guide(views[index].dimensions(in: ProposedViewSize(solution.sizes[index])))
-        }
-        let line = guides.max() ?? 0
+        let guides = solution.guides, line = solution.line
         var position = axis == .horizontal ? bounds.minX : bounds.minY
         for index in views.indices {
             let across = (axis == .horizontal ? bounds.minY : bounds.minX) + line - guides[index]
@@ -124,9 +143,9 @@ internal struct _StackEngine {
 internal struct _OverlayEngine {
     var alignment: Alignment
 
-    func size(_ proposed: ProposedViewSize, _ subviews: LayoutSubviews) -> CGSize {
-        // The stack is as wide as it needs to be to hold every child once
-        // their guides coincide: the furthest reach on each side of the guide.
+    /// How far the children reach before and after the point where their
+    /// guides coincide.
+    private func reach(_ proposed: ProposedViewSize, _ subviews: LayoutSubviews) -> (before: CGSize, after: CGSize) {
         var before = CGSize.zero, after = CGSize.zero
         for subview in subviews {
             let dimensions = subview.dimensions(in: proposed)
@@ -136,16 +155,30 @@ internal struct _OverlayEngine {
             after.width = max(after.width, dimensions.width - x)
             after.height = max(after.height, dimensions.height - y)
         }
+        return (before, after)
+    }
+
+    func size(_ proposed: ProposedViewSize, _ subviews: LayoutSubviews) -> CGSize {
+        // The stack is as wide as it needs to be to hold every child once
+        // their guides coincide: the furthest reach on each side of the guide.
+        let (before, after) = reach(proposed, subviews)
         return CGSize(width: before.width + after.width, height: before.height + after.height)
+    }
+
+    /// The point, from the stack's top-leading corner, where the children's
+    /// guides coincide in a stack of `size`.
+    func anchor(in size: CGSize, _ subviews: LayoutSubviews) -> CGPoint {
+        let before = reach(ProposedViewSize(size), subviews).before
+        return CGPoint(x: before.width, y: before.height)
     }
 
     func place(in bounds: CGRect, _ subviews: LayoutSubviews) {
         let proposal = ProposedViewSize(bounds.size)
-        let outer = ViewDimensions(size: bounds.size)
+        let anchor = anchor(in: bounds.size, subviews)
         for subview in subviews {
             let dimensions = subview.dimensions(in: proposal)
-            let point = CGPoint(x: bounds.minX + outer[alignment.horizontal] - dimensions[alignment.horizontal],
-                                y: bounds.minY + outer[alignment.vertical] - dimensions[alignment.vertical])
+            let point = CGPoint(x: bounds.minX + anchor.x - dimensions[alignment.horizontal],
+                                y: bounds.minY + anchor.y - dimensions[alignment.vertical])
             subview.place(at: point, anchor: .topLeading, proposal: proposal)
         }
     }
