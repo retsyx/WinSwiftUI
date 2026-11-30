@@ -494,7 +494,7 @@ static void checkVertexPlacement() {
     typedef std::pair<UINT, UINT> Pixel;
     const Pixel landing[3] = { { 40, 12 }, { 20, 50 }, { 5, 5 } };
 
-    auto run = [&](const MaskUniforms& data, const std::vector<uint32_t>* indices) {
+    auto run = [&](const MaskUniforms& data, const std::vector<uint32_t>* indices, UINT count = 3, UINT start = 0) {
         Target target = makeTarget(kMaskSize, kMaskSize, DXGI_FORMAT_R8G8B8A8_UNORM);
         beginPass(target, pipeline, 0.0f, D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
         ComPtr<ID3D11Buffer> constants = makeConstantBuffer(&data, sizeof(data));
@@ -506,7 +506,7 @@ static void checkVertexPlacement() {
             g_context->IASetIndexBuffer(indexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
             g_context->DrawIndexed(static_cast<UINT>(indices->size()), 0, 0);
         } else {
-            g_context->Draw(3, 0);
+            g_context->Draw(count, start);
         }
         return readBack<uint8_t>(target);
     };
@@ -542,6 +542,13 @@ static void checkVertexPlacement() {
     const float hidden[4] = { 0, 0, 0, 1 };
     memcpy(clipped.localSectionPlane, hidden, 16);
     verify(run(clipped, nullptr), {}, "placement: discard_fragment() removes points beyond the section plane");
+
+    // Not a check of the translator but a fact the Metal layer must handle. Metal's [[vertex_id]]
+    // counts from the draw's vertexStart; Direct3D's SV_VertexID counts from 0 whatever the start
+    // vertex. A draw of one vertex starting at vertex 2 therefore pulls positions[0], not positions[2].
+    // LAD always starts at 0, so it is unaffected.
+    verify(run(uniforms, nullptr, 1, 2), { landing[0] },
+           "difference: Draw(1 vertex, start 2) has SV_VertexID 0 and lands on (40,12); Metal's vertex_id would be 2");
 }
 
 // MARK: Check 4: stage plumbing
