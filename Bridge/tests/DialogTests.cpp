@@ -195,21 +195,6 @@ struct Automation
         element->Release();
         return done;
     }
-
-    /// Types into the focused element, as the user would: its value is set.
-    bool set_focused_value(const wchar_t *text)
-    {
-        IUIAutomationElement *element = nullptr;
-        if (!uia || FAILED(uia->GetFocusedElement(&element)) || !element) return false;
-        IUIAutomationValuePattern *pattern = nullptr;
-        BSTR value = SysAllocString(text);
-        bool done = SUCCEEDED(element->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&pattern))) && pattern &&
-                    SUCCEEDED(pattern->SetValue(value));
-        SysFreeString(value);
-        if (pattern) pattern->Release();
-        element->Release();
-        return done;
-    }
 };
 
 /// Runs `body` on a thread of its own after `delay` milliseconds.
@@ -504,10 +489,11 @@ std::string utf8(std::wstring const &text)
     return buffer;
 }
 
-/// Waits for this process's file dialog, then answers it: types `name` into
-/// the focused file name box (unless NULL) and presses the button with the
-/// automation id (1 is OK, 2 is Cancel), ticking `option` first.
-void answer_file_dialog(const wchar_t *name, const wchar_t *button, const wchar_t *option)
+/// Waits for this process's file dialog, then answers it: ticks `option` and
+/// presses the button with the automation id (1 is OK, 2 is Cancel). Only
+/// elements inside the dialog are touched; the name to choose is the one
+/// the dialog was given. A dialog still open after that is closed (Cancel).
+void answer_file_dialog(const wchar_t *button, const wchar_t *option)
 {
     HWND dialog = nullptr;
     for (int waited = 0; waited < 5000 && !dialog; waited += 100)
@@ -517,10 +503,13 @@ void answer_file_dialog(const wchar_t *name, const wchar_t *button, const wchar_
     }
     if (!dialog) return;
     Sleep(500);
-    Automation a;
-    if (option) a.toggle(dialog, option);
-    if (name) a.set_focused_value(name);
-    if (!a.invoke(dialog, UIA_AutomationIdPropertyId, button)) PostMessageW(dialog, WM_CLOSE, 0, 0);
+    {
+        Automation a;
+        if (option) a.toggle(dialog, option);
+        a.invoke(dialog, UIA_AutomationIdPropertyId, button);
+    }
+    for (int waited = 0; waited < 3000 && IsWindow(dialog); waited += 100) Sleep(100);
+    if (IsWindow(dialog)) PostMessageW(dialog, WM_CLOSE, 0, 0);
 }
 
 } // namespace
@@ -541,6 +530,7 @@ Task scenario_file_dialogs()
     open.prompt = "Open";
     open.message = "Choose a design to open.";
     open.directory = folder.c_str();
+    open.file_name = "design.lad";
     open.types = types;
     open.type_count = 1;
     open.can_choose_files = true;
@@ -548,7 +538,7 @@ Task scenario_file_dialogs()
     open.option_values = option_values;
     open.option_count = 1;
     paths.clear();
-    later(0, [] { answer_file_dialog(L"design.lad", L"1", L"Include hidden layers"); });
+    later(0, [] { answer_file_dialog(L"1", L"Include hidden layers"); });
     bool confirmed = wsu_file_dialog_run(nullptr, &open, [](void *, const char *path) { paths.push_back(path); }, nullptr);
     check(confirmed && paths.size() == 1 && paths[0] == folder + "\\design.lad", "the chosen file is reported: %s",
           paths.empty() ? "(none)" : paths[0].c_str());
@@ -556,7 +546,7 @@ Task scenario_file_dialogs()
 
     // Cancelled: nothing is reported.
     paths.clear();
-    later(0, [] { answer_file_dialog(nullptr, L"2", nullptr); });
+    later(0, [] { answer_file_dialog(L"2", nullptr); });
     confirmed = wsu_file_dialog_run(nullptr, &open, [](void *, const char *path) { paths.push_back(path); }, nullptr);
     check(!confirmed && paths.empty(), "a cancelled dialog returns false and reports nothing");
 
@@ -568,7 +558,7 @@ Task scenario_file_dialogs()
     save.types = types;
     save.type_count = 1;
     paths.clear();
-    later(0, [] { answer_file_dialog(nullptr, L"1", nullptr); });
+    later(0, [] { answer_file_dialog(L"1", nullptr); });
     confirmed = wsu_file_dialog_run(nullptr, &save, [](void *, const char *path) { paths.push_back(path); }, nullptr);
     check(confirmed && paths.size() == 1 && paths[0] == folder + "\\out.lad", "the suggested name is confirmed: %s",
           paths.empty() ? "(none)" : paths[0].c_str());
