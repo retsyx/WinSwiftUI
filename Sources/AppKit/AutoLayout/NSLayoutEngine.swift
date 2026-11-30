@@ -1,8 +1,6 @@
 import Foundation
 import ShimSupport
 
-let NEGATIVE_CONTROL = true
-
 // The layout engine: one per view tree, kept by the tree's root view (for a
 // window, its frame view). It turns the tree's active constraints into a
 // `_LayoutSolver`'s variables and constraints and brings them up to date
@@ -727,7 +725,7 @@ final class _NSLayoutEngine {
 
     /// How far below the top of `container` the item's top edge is.
     private func topOffset(of item: Item, in container: NSView) -> _LayoutExpression {
-        if container.isFlipped || NEGATIVE_CONTROL { return _LayoutExpression(item.minY) }
+        if container.isFlipped { return _LayoutExpression(item.minY) }
         guard let containerItem = items[ObjectIdentifier(container)] else {
             // Not reached: `collect` adds every container on the way.
             return _LayoutExpression(constant: Double(container._bounds.height)).plus(item.minY, times: -1).plus(item.height, times: -1)
