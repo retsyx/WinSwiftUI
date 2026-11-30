@@ -100,7 +100,7 @@ final class RenderDelegateTests: RenderTestCase {
         XCTAssertEqual(projection, viewpoint.clipSpaceProjection(usesReverseZ: true))
         XCTAssertEqual(model, SceneProjection.double(probeNode.simdWorldTransform))
         XCTAssertEqual(matrix(arguments, SCNModelViewTransform), view * model)
-        XCTAssertEqual(matrix(arguments, SCNModelViewProjectionTransform), projection * view * model)
+        XCTAssertEqual(matrix(arguments, SCNModelViewProjectionTransform), projection * (view * model))
         XCTAssertEqual(matrix(arguments, SCNNormalTransform), (view * model).inverse.transpose)
         // Metal's clip space: depth from 1 at the near plane to 0 at the far.
         let near = projection * SIMD4(0, 0, -viewpoint.zNear, 1), far = projection * SIMD4(0, 0, -viewpoint.zFar, 1)
