@@ -2,9 +2,9 @@ import Dispatch
 import ShimSupport
 
 // `DispatchSource.makeFileSystemObjectSource`, which Dispatch has only on
-// Apple platforms. (`DispatchSource.FileSystemEvent` it has everywhere.) Handlers, cancellation and the suspend count work here;
-// watching the file system itself is phase 2.2, so activating a source calls
-// `unimplemented()`.
+// Apple platforms. (`DispatchSource.FileSystemEvent` it has everywhere.)
+// Handlers, cancellation and the suspend count work here; watching the file
+// system itself is phase 2.2, so activating a source calls `unimplemented()`.
 
 extension DispatchSource {
     /// Creates a source that reports changes to the file or directory open

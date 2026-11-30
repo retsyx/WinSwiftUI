@@ -18,6 +18,9 @@
 // Owner: work package 1.5A. This file is the cross-module spine; expand freely.
 
 @_exported import Foundation
+// Apple's Foundation re-exports Combine: a file that imports only Foundation
+// can name `ObservableObject`, `Published` and `AnyCancellable`.
+@_exported import WSUCombine
 @_exported import WSUCoreFoundation
 @_exported import WSUDarwin
 @_exported import WSUObjectiveC
