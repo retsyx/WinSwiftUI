@@ -10,6 +10,15 @@
 import Foundation
 import FoundationCompat
 
+// `Process` is the shim's, which launches by the rules of
+// Docs/process-and-sandbox.md and keeps a sandboxed launch sandboxed.
+// FoundationCompat declares it under Foundation's name, which is enough
+// where the name is called (`Process()`), but a file that also imports
+// Foundation itself finds two types of that name wherever it writes the type
+// (`let process: Process`). A name declared in the app's own module wins
+// over both.
+typealias Process = FoundationCompat.Process
+
 extension FileHandle {
     // A descriptor in an app is one of the Darwin shim's, which has a table
     // of its own. Windows Foundation marks `fileDescriptor` unavailable and
