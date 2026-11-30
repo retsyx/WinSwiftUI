@@ -193,7 +193,7 @@ final class ServicesTests: XCTestCase {
         XCTAssertTrue(clipboard.hasType("public.png"))
         XCTAssertFalse(clipboard.hasType("public.tiff"))
         XCTAssertEqual(clipboard.data(forType: "public.utf8-plain-text"), Data("a".utf8))
-        XCTAssertEqual(platform.headlessClipboard.types, ["public.utf8-plain-text", "public.png"])
+        XCTAssertEqual(clipboard.types, ["public.utf8-plain-text", "public.png"])
         clipboard.set([])
         XCTAssertEqual(clipboard.changeCount, 2)
         XCTAssertNil(clipboard.data(forType: "public.png"))

@@ -193,11 +193,18 @@ final class PointerTests: XCTestCase {
         let f = Fixture()
         let outer = f.container(rect(0, 0, 200, 200))
         let inner = f.container(rect(10, 10, 50, 50), in: outer)
-        var seen: [String] = []
-        inner.input.magnified = { seen.append("inner\(HeadlessGeometry.format($0.location))"); return false }
-        outer.input.magnified = { seen.append("outer \($0.magnification)"); return true }
+        var events: [MagnifyEvent] = []
+        inner.input.magnified = { events.append($0); return false }
+        outer.input.magnified = { events.append($0); return true }
+        f.platform.advanceClock(by: 4)
+        f.window.userChangesModifiers(to: .control)
         XCTAssertTrue(f.window.userMagnify(at: point(20, 20), by: 0.25))
-        XCTAssertEqual(seen, ["inner(10, 10)", "outer 0.25"])
+        XCTAssertEqual(events, [
+            MagnifyEvent(location: point(10, 10), windowLocation: point(20, 20), magnification: 0.25,
+                         modifiers: .control, timestamp: 4),
+            MagnifyEvent(location: point(20, 20), windowLocation: point(20, 20), magnification: 0.25,
+                         modifiers: .control, timestamp: 4),
+        ])
     }
 
     func testARightClickOpensTheNearestContextMenu() {
@@ -215,6 +222,26 @@ final class PointerTests: XCTestCase {
         XCTAssertEqual(menu.popUpLocation, point(15, 20))
         XCTAssertTrue(menu.userChooses(tag: 1))
         XCTAssertEqual(f.log.entries, ["Context.open", "Context.chosen(1)", "Context.closed"])
+    }
+
+    func testAnElementsOwnContextMenuWinsAndAHandledReleaseOpensNone() {
+        let f = Fixture()
+        let outer = f.container(rect(0, 0, 200, 200))
+        let outerMenu = f.menu("Outer", [MenuItem(title: "A", tag: 1)])
+        outer.contextMenu = outerMenu
+        let inner = f.container(rect(0, 0, 50, 50), in: outer)
+        let innerMenu = f.menu("Inner", [MenuItem(title: "B", tag: 2)])
+        inner.contextMenu = innerMenu
+        f.window.userClick(at: point(10, 10), button: .secondary)
+        XCTAssertTrue(innerMenu.isOpen)
+        XCTAssertFalse(outerMenu.isOpen)
+        innerMenu.userDismisses()
+        f.window.userClick(at: point(100, 100), button: .secondary)
+        XCTAssertTrue(outerMenu.isOpen, "over the outer element outside the inner one")
+        outerMenu.userDismisses()
+        outer.input.pointerUp = { $0.button == .secondary }
+        f.window.userClick(at: point(100, 100), button: .secondary)
+        XCTAssertFalse(outerMenu.isOpen, "the release was handled")
     }
 
     func testAHandledRightClickOpensNoContextMenu() {
