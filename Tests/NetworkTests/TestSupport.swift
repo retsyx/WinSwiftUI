@@ -21,6 +21,13 @@ final class Log<Value>: @unchecked Sendable {
         return values
     }
 
+    /// Forgets the values, dropping the log's references to them.
+    func removeAllForTesting() {
+        condition.lock()
+        values.removeAll()
+        condition.unlock()
+    }
+
     /// Waits until `predicate` holds for the values so far, or the time runs out.
     @discardableResult
     func wait(timeout: TimeInterval = 10, until predicate: ([Value]) -> Bool) -> Bool {
