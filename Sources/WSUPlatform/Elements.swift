@@ -57,9 +57,11 @@ public struct InputHandlers {
     /// A press the element handled, or a capture it holds, ended without a
     /// release reaching it: a drag started from the element, the element
     /// left its window or was hidden or disabled, or its window was
-    /// minimized, hidden or closed. No `pointerUp` follows. The element that
-    /// was sent the press hears this once; so does the capturing element, if
-    /// it is a different one.
+    /// minimized, hidden or closed. The element that handled the press
+    /// hears this once; so does the capturing element, if it is a different
+    /// one; and so does the source of a drag, even if it did neither. The
+    /// release of a cancelled press reaches no element. When a pointer
+    /// handler causes the cancel, it is delivered after that handler returns.
     public var pointerCanceled: (@MainActor () -> Void)?
     public var scrolled: (@MainActor (ScrollEvent) -> Bool)?
     public var magnified: (@MainActor (MagnifyEvent) -> Bool)?
@@ -155,7 +157,8 @@ public protocol PlatformElement: AnyObject {
     var isFocusable: Bool { get set }
     /// Returns false when the element could not take keyboard focus: it
     /// must be focusable, enabled, visible and in a window. The window need
-    /// not be shown or active; the element is then focused when it is.
+    /// not be shown or active: the element takes focus at once and keeps it
+    /// when the window is shown.
     @discardableResult func focus() -> Bool
     /// Shown when the user releases the secondary button over the element
     /// or anything inside it that has no context menu of its own, provided
@@ -250,8 +253,8 @@ public protocol PlatformScrollElement: PlatformElement {
     func setAxes(horizontal: Bool, vertical: Bool)
     var showsIndicators: Bool { get set }
     var offset: CGPoint { get }
-    /// Scrolls to an offset, limited to what the content allows. Does not
-    /// call the handlers a user's scrolling calls.
+    /// Scrolls to an offset, limited to what the content allows. Calls
+    /// `offsetChanged` when the offset moves, but not `interactionChanged`.
     func setOffset(_ offset: CGPoint, animated: Bool)
 }
 
@@ -281,9 +284,9 @@ public struct ControlHandlers {
     public var editingChanged: (@MainActor (Bool) -> Void)?
     public var colorChanged: (@MainActor (PlatformColor) -> Void)?
     /// A field received a key the shim may want first (Enter, Escape, Tab,
-    /// arrows). Return true to consume it. A key in a field goes to
-    /// `command`, then to the field's own editing, and only then to the
-    /// element's `keyDown` handler and its ancestors'.
+    /// arrows). Return true to consume it. Those keys go to `command`, then
+    /// to the field's own editing, and only then to the element's `keyDown`
+    /// handler and its ancestors'. Other keys skip `command`.
     public var command: (@MainActor (KeyEvent) -> Bool)?
     /// A field's selection moved. In UTF-16 units, as AppKit counts.
     public var selectionChanged: (@MainActor (NSRange) -> Void)?

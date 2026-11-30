@@ -1,9 +1,12 @@
 // WSUBridge.h: the interface between the Swift shim modules and the native
 // Windows bridge (a C++/WinRT DLL hosting WinUI 3 and Direct3D 11).
 //
-// Status: version 0, written from the findings of spike 3.1
-// (Docs/winui-bridge-spike.md). Not yet implemented. Revise it freely until
-// the first implementation lands; after that, change it deliberately.
+// Status: version 1. Version 0 was written from the findings of spike 3.1
+// (Docs/winui-bridge-spike.md) and implemented in part by work package 3.3.
+// Version 1 rules on the questions that implementation raised
+// (Bridge/INTERFACE-NOTES.md; the rulings are in Bridge/INTERFACE-RULINGS.md)
+// and adds what the Swift face of the seam (Sources/WSUPlatform) had gained
+// since. Change it deliberately, and the Swift face with it.
 //
 // Shape of the interface
 // ----------------------
@@ -14,13 +17,23 @@
 //   WinUI is used for what it draws and for the controls it provides, not for
 //   its layout system. The one service layout needs from the bridge is
 //   measurement of text and of stock controls.
+// * Frames are applied exactly. The bridge does not round a frame to whole
+//   pixels, so an edge at a fractional pixel draws blurred. Snapping is the
+//   shim's decision, made with `wsu_window_scale`.
 // * One thread. Every function must be called on the UI thread unless its
 //   comment says "any thread". Swift's main actor is the UI thread, because
 //   the bridge drains Swift's main dispatch queue from WinUI's loop.
-//   Callbacks arrive on the UI thread.
+//   Callbacks arrive on the UI thread. Paths, fonts and images touch no
+//   WinUI object until they are shown, so making and reading them is "any
+//   thread" where marked.
 // * Coordinates are device-independent points with the origin at the top
 //   left, y growing downward. AppKit's bottom-left convention is the AppKit
 //   shim's business, not the bridge's.
+// * Screen coordinates are in points too. Each monitor's rectangle, and a
+//   position on it, is its pixel rectangle divided by that monitor's own
+//   scale, so monitors with different scales do not tile exactly. A window's
+//   frame is in the points of the monitor most of it is on.
+// * Time. Every timestamp is in seconds on one monotonic clock.
 // * Strings are UTF-8 and NUL-terminated. A string passed in is copied before
 //   the call returns. A string passed to a callback is valid only during it.
 // * A handle is a counted reference. The creating call returns one reference;
@@ -69,7 +82,8 @@ WSU_API void wsu_release(void *handle);
 /// Takes one more reference to any handle type.
 WSU_API void wsu_retain(void *handle);
 /// A description of the most recent failure on this thread. Valid until the
-/// next bridge call on the thread.
+/// next bridge call on the thread. Success does not clear it: it describes
+/// the last failure however long ago, so check a call's result first.
 WSU_API const char *wsu_last_error_message(void);
 
 // MARK: Application and run loop
@@ -88,10 +102,18 @@ typedef struct WSUApplicationCallbacks {
     bool (*should_terminate)(void *context);
     /// Last call before the process exits. The loop does not return to its caller.
     void (*will_terminate)(void *context);
-    /// The app was asked to open files or URLs, at launch or later.
+    /// The app was asked to open files or URLs, at launch or later. At
+    /// launch these are the command-line arguments that are existing files
+    /// (given as `file:` URLs) or that contain "://". Later ones come from
+    /// further launches of the app, when `single_instance_key` is set.
     void (*open_urls)(void *context, const char *const *urls, int32_t count);
-    /// The system theme, accent colour or high-contrast setting changed.
+    /// The system theme, accent colour, high-contrast or animation setting
+    /// changed. Called once for a burst of changes.
     void (*appearance_changed)(void *context);
+    /// The loop has run everything that was pending and is about to wait for
+    /// the next event. The shim runs what AppKit runs before waiting: run-loop
+    /// observers, and with them display and layout passes. May be NULL.
+    void (*will_wait)(void *context);
 } WSUApplicationCallbacks;
 
 typedef struct WSUApplicationOptions {
@@ -99,22 +121,32 @@ typedef struct WSUApplicationOptions {
     /// Shown by the system where an app name is needed.
     const char *display_name;
     /// When true the app keeps running with no windows open, as macOS apps do.
+    /// When false, closing the last window asks `should_terminate`, and a
+    /// refusal leaves the app running with no windows.
     bool keeps_running_without_windows;
+    /// Names the app so that only one instance of it runs: a further launch
+    /// passes its files and URLs to the first instance's `open_urls` and
+    /// exits. NULL lets every launch be its own process.
+    const char *single_instance_key;
 } WSUApplicationOptions;
 
 /// Starts WinUI and runs the UI loop on the calling thread. Does not return:
 /// the process exits when the app terminates. Call exactly once.
+/// Order at launch: `launched`, then `open_urls` if there is anything to
+/// open, then functions posted with `wsu_post` before the loop started.
 WSU_API WSUStatus wsu_application_run(const WSUApplicationOptions *options,
                                       const WSUApplicationCallbacks *callbacks);
 /// Asks the app to quit, consulting `should_terminate` unless `force`.
 WSU_API void wsu_application_terminate(bool force);
+/// Changes the theme of every window's content and title bar.
 WSU_API void wsu_application_set_theme(WSUTheme theme);
 
 /// Runs `function(context)` on the UI thread soon. Any thread.
 WSU_API void wsu_post(void (*function)(void *context), void *context);
 /// Runs `drain(context)` on the UI thread whenever the Win32 event `event`
 /// is signalled. The shim passes its main dispatch queue's wake-up event, so
-/// that `DispatchQueue.main` and the main actor run under WinUI's loop.
+/// that `DispatchQueue.main` and the main actor run under WinUI's loop. May
+/// be called before `wsu_application_run`; the watch starts at launch.
 WSU_API void wsu_watch_event(void *event, void (*drain)(void *context), void *context);
 
 // MARK: System services
@@ -141,6 +173,8 @@ typedef struct WSUScreenInfo {
 WSU_API int32_t wsu_screen_count(void);
 WSU_API WSUStatus wsu_screen_info(int32_t index, WSUScreenInfo *out);
 
+/// Windows has no open or closed hand cursor; the bridge supplies its own
+/// images for those two.
 typedef enum WSUCursor {
     WSUCursorArrow = 0,
     WSUCursorIBeam,
@@ -178,6 +212,11 @@ typedef struct WSUDataItem {
 WSU_API WSUStatus wsu_clipboard_set(const WSUDataItem *items, int32_t count);
 /// Incremented whenever the clipboard's contents change.
 WSU_API uint64_t wsu_clipboard_change_count(void);
+/// The types the clipboard offers, in the order their owner gave them,
+/// without repeats. `wsu_clipboard_type` returns NULL past the end; the string is valid until
+/// the next bridge call on the thread.
+WSU_API int32_t wsu_clipboard_type_count(void);
+WSU_API const char *wsu_clipboard_type(int32_t index);
 /// Whether the clipboard offers the type.
 WSU_API bool wsu_clipboard_has_type(const char *type);
 /// Calls `receive` with the bytes for `type`, or with NULL and 0 when absent.
@@ -195,11 +234,14 @@ typedef enum WSUWindowStyle {
     WSUWindowStyleResizable = 1 << 3,
     /// Content extends under the title bar; the app draws its own header.
     WSUWindowStyleFullSizeContent = 1 << 4,
-    /// A floating tool window: no taskbar entry, stays above its owner.
+    /// A tool window: a small caption and no taskbar entry. It stays above
+    /// another window only once `wsu_window_set_owner` gives it an owner.
     WSUWindowStyleUtility = 1 << 5,
     /// No frame at all.
     WSUWindowStyleBorderless = 1 << 6,
 } WSUWindowStyle;
+// Without `Titled` the window has no title bar. Without `Closable` the close
+// button is greyed out and Alt+F4 does nothing.
 
 typedef struct WSUWindowCallbacks {
     void *context;
@@ -212,26 +254,40 @@ typedef struct WSUWindowCallbacks {
     void (*moved)(void *context, WSUPoint origin);
     void (*scale_changed)(void *context, double scale);
     void (*minimized_changed)(void *context, bool is_minimized);
-    /// The window became fully hidden behind others, or visible again.
+    /// The window stopped being visible, or became visible again. Reported
+    /// for minimizing and hiding. Being covered by other windows is not
+    /// detected.
     void (*occlusion_changed)(void *context, bool is_visible);
 } WSUWindowCallbacks;
 
 /// Creates a hidden window. Its content is a root element created with it.
+/// An open window keeps itself alive until it closes, so releasing the
+/// handle does not close it. After it closes, calls on the handle fail with
+/// "the window is closed" until the handle is released; a closed window
+/// cannot be shown again.
 WSU_API WSUWindow wsu_window_create(uint32_t style, const WSUWindowCallbacks *callbacks);
-/// The element that fills the window's content area. Borrowed; do not release.
+/// The element that fills the window's content area. Borrowed; do not
+/// release. It always fills the content area: `wsu_element_set_frame` on it
+/// fails.
 WSU_API WSUElement wsu_window_root(WSUWindow window);
 WSU_API void wsu_window_set_title(WSUWindow window, const char *title);
 WSU_API void wsu_window_set_style(WSUWindow window, uint32_t style);
-/// The window's outer frame in screen coordinates, in points.
+/// The frame of the window as the user sees it, in screen coordinates, in
+/// points. The invisible border Windows adds around a window for resizing is
+/// not part of it.
 WSU_API WSURect wsu_window_frame(WSUWindow window);
 WSU_API void wsu_window_set_frame(WSUWindow window, WSURect frame);
 WSU_API WSUSize wsu_window_content_size(WSUWindow window);
 WSU_API void wsu_window_set_content_size(WSUWindow window, WSUSize size);
 WSU_API void wsu_window_set_min_content_size(WSUWindow window, WSUSize size);
+/// The height of the title area above the content, in points: zero for a
+/// window without a title bar, and for a borderless or full-size-content
+/// window.
+WSU_API double wsu_window_title_bar_height(WSUWindow window);
 WSU_API double wsu_window_scale(WSUWindow window);
 WSU_API void wsu_window_show(WSUWindow window, bool activate);
 WSU_API void wsu_window_hide(WSUWindow window);
-/// Closes without consulting `should_close`.
+/// Closes without consulting `should_close`. `closed` is still called.
 WSU_API void wsu_window_close(WSUWindow window);
 WSU_API void wsu_window_minimize(WSUWindow window);
 WSU_API void wsu_window_restore(WSUWindow window);
@@ -239,16 +295,19 @@ WSU_API void wsu_window_toggle_maximize(WSUWindow window);
 WSU_API bool wsu_window_is_visible(WSUWindow window);
 WSU_API bool wsu_window_is_active(WSUWindow window);
 WSU_API bool wsu_window_is_minimized(WSUWindow window);
+WSU_API bool wsu_window_is_maximized(WSUWindow window);
 /// Makes `window` float above `owner` and close with it. NULL clears.
 WSU_API void wsu_window_set_owner(WSUWindow window, WSUWindow owner);
 WSU_API void wsu_window_set_always_on_top(WSUWindow window, bool on_top);
+/// The opacity of the whole window. It does not appear in `wsu_element_render`.
 WSU_API void wsu_window_set_opacity(WSUWindow window, double opacity);
 /// The menu bar shown at the top of the window. NULL removes it.
 WSU_API void wsu_window_set_menu_bar(WSUWindow window, WSUMenu menu);
 /// With full-size content: the region that drags the window, in content
 /// coordinates. Everything else in the title area stays interactive.
 WSU_API void wsu_window_set_drag_region(WSUWindow window, const WSURect *rects, int32_t count);
-/// Marks the window's document as having unsaved changes.
+/// Marks the window's document as having unsaved changes: by Windows
+/// convention, an asterisk before the title.
 WSU_API void wsu_window_set_document_edited(WSUWindow window, bool edited);
 /// Starts moving the window with the pointer, for a custom header's drag.
 WSU_API void wsu_window_begin_drag(WSUWindow window);
@@ -303,15 +362,32 @@ WSU_API void wsu_element_set_hidden(WSUElement element, bool hidden);
 WSU_API void wsu_element_set_clip(WSUElement element, WSUPath path);
 /// Whether the element takes pointer input. When false, input passes to
 /// whatever is behind it.
+///
+/// Hit testing, here and in the headless platform alike: the target is the
+/// deepest element under the pointer, topmost child first. A hidden,
+/// disabled or non-hit-testable element is skipped with everything inside
+/// it. A container, text, shape or image with no input callbacks is
+/// transparent to the pointer; a control, a scroll element and an element
+/// with a context menu are not. Children outside their parent's frame are
+/// still hit, except inside a scroll element. A shape is hit over its whole
+/// frame, not only over its path.
 WSU_API void wsu_element_set_hit_testable(WSUElement element, bool hit_testable);
-/// Disabled controls are dimmed and take no input.
+/// A disabled element takes no input, and neither does anything inside it;
+/// it leaves the tab order. A disabled control is dimmed. Dimming anything
+/// else is the shim's job.
 WSU_API void wsu_element_set_enabled(WSUElement element, bool enabled);
 WSU_API void wsu_element_set_cursor(WSUElement element, WSUCursor cursor);
+/// A cursor drawn from an image, with `hot_spot` in the image's points
+/// from its top left. NULL goes back to the cursor set with
+/// `wsu_element_set_cursor`.
+WSU_API void wsu_element_set_cursor_image(WSUElement element, WSUImage image, WSUPoint hot_spot);
 /// Hover text. NULL removes it.
 WSU_API void wsu_element_set_tooltip(WSUElement element, const char *text);
 /// A background fill for a container. Alpha 0 removes it.
 WSU_API void wsu_element_set_background(WSUElement element, WSUColor color);
-/// Converts a point in the element's coordinates to its window's content coordinates.
+/// Converts a point in the element's coordinates to its window's content
+/// coordinates. Computed from the frames and transforms the shim set, so it
+/// is right immediately after a change, before WinUI has laid anything out.
 WSU_API WSUPoint wsu_element_convert_to_window(WSUElement element, WSUPoint point);
 /// The window showing the element, or NULL. Borrowed.
 WSU_API WSUWindow wsu_element_window(WSUElement element);
@@ -326,15 +402,25 @@ typedef enum WSUAccessibilityRole {
     WSUAccessibilityRoleGroup,
     WSUAccessibilityRoleList,
     WSUAccessibilityRoleListItem,
+    /// Reported as text with heading level 1.
     WSUAccessibilityRoleHeader,
     WSUAccessibilityRoleToggle,
     WSUAccessibilityRoleSlider,
     WSUAccessibilityRoleLink,
 } WSUAccessibilityRole;
 
+typedef enum WSUAccessibilityToggleState {
+    /// Not something that is on or off.
+    WSUAccessibilityToggleNone = 0,
+    WSUAccessibilityToggleOff,
+    WSUAccessibilityToggleOn,
+    WSUAccessibilityToggleMixed,
+} WSUAccessibilityToggleState;
+
 typedef struct WSUAccessibility {
     WSUAccessibilityRole role;
     const char *label;
+    /// Read-only to assistive technology.
     const char *value;
     const char *hint;
     /// A stable identifier for UI tests.
@@ -343,7 +429,15 @@ typedef struct WSUAccessibility {
     bool hidden;
     /// The default action is available (`accessibility_activated` fires).
     bool has_action;
+    /// For role Toggle: its state, exposed through the Toggle pattern.
+    WSUAccessibilityToggleState toggle_state;
+    /// For role Slider: when `has_range`, the number and its limits,
+    /// exposed read-only through the RangeValue pattern.
+    bool has_range;
+    double range_value, range_minimum, range_maximum;
 } WSUAccessibility;
+// An element with role None and no label stays out of the control view; its
+// children are presented as its parent's.
 
 WSU_API void wsu_element_set_accessibility(WSUElement element, const WSUAccessibility *info);
 
@@ -382,7 +476,10 @@ typedef struct WSUPointerEvent {
     /// Every button held.
     uint32_t buttons;
     uint32_t modifiers;
-    /// 1 for a single press, 2 for a double press, and so on.
+    /// 1 for a single press, 2 for a double press, and so on. A press counts
+    /// on from the last when it is the same button in the same window,
+    /// within the system's double-click time and distance. A release carries
+    /// its press's count; a move carries 0.
     int32_t click_count;
     WSUPointerDevice device;
     /// Seconds on a monotonic clock.
@@ -392,7 +489,9 @@ typedef struct WSUPointerEvent {
 typedef struct WSUScrollEvent {
     WSUPoint location;
     WSUPoint window_location;
-    /// In points. Positive y scrolls content down (towards its start).
+    /// In points. Positive y scrolls content down (towards its start), and
+    /// positive x scrolls it right (towards its start). A wheel notch is the
+    /// system's lines-per-notch setting times 16 points.
     double delta_x, delta_y;
     /// True for a touchpad's fine-grained deltas, false for wheel notches.
     bool is_precise;
@@ -400,10 +499,15 @@ typedef struct WSUScrollEvent {
     double timestamp;
 } WSUScrollEvent;
 
+/// A pinch. Reported for touch. A pinch on a precision touchpad reaches the
+/// app as a wheel turn with Control held, and arrives as `scrolled` with
+/// `WSUModifierControl`; reporting it here instead is future work.
 typedef struct WSUMagnifyEvent {
     WSUPoint location;
+    WSUPoint window_location;
     /// The change in scale since the last event; 0.05 means 5% larger.
     double magnification;
+    uint32_t modifiers;
     double timestamp;
 } WSUMagnifyEvent;
 
@@ -423,6 +527,15 @@ typedef struct WSUKeyEvent {
 
 /// A callback returning bool reports whether it handled the event. Unhandled
 /// pointer and key events continue to the parent element.
+///
+/// Order of a pointer move: exits, innermost first; then enters, outermost
+/// first; then the move. Enters and exits go only to elements that track the
+/// pointer, and stop while the pointer is captured.
+///
+/// Order of a key press: the window's key preview, then the menu bar's
+/// shortcuts, then the focused control's own handling, then `key_down` on
+/// the focused element and up its ancestors. With nothing focused, a key
+/// goes to the window's root element.
 typedef struct WSUInputCallbacks {
     void *context;
     bool (*pointer_down)(void *context, const WSUPointerEvent *event);
@@ -431,11 +544,25 @@ typedef struct WSUInputCallbacks {
     bool (*pointer_moved)(void *context, const WSUPointerEvent *event);
     void (*pointer_entered)(void *context, const WSUPointerEvent *event);
     void (*pointer_exited)(void *context, const WSUPointerEvent *event);
+    /// A press the element handled, or a capture it holds, ended without a
+    /// release reaching it: a drag started from the element, the element
+    /// left its window or was hidden or disabled, or its window was
+    /// minimized, hidden or closed. The element that handled the press
+    /// hears this once; so does the capturing element, if it is a different
+    /// one; and so does the source of a drag, even if it did neither. The
+    /// release of a cancelled press reaches no element. When a pointer
+    /// callback causes the cancel, it is delivered after that callback returns.
+    void (*pointer_canceled)(void *context);
     bool (*scrolled)(void *context, const WSUScrollEvent *event);
     bool (*magnified)(void *context, const WSUMagnifyEvent *event);
+    /// A modifier key alone is not a key press: Shift, Control, Alt, the
+    /// Windows keys and Caps Lock are reported through `modifiers_changed`
+    /// only, as AppKit reports them through `flagsChanged`.
     bool (*key_down)(void *context, const WSUKeyEvent *event);
     bool (*key_up)(void *context, const WSUKeyEvent *event);
     void (*modifiers_changed)(void *context, uint32_t modifiers);
+    /// May arrive before `wsu_element_focus` returns or on a later turn of
+    /// the loop; the shim must not depend on which.
     void (*focus_changed)(void *context, bool has_focus);
     /// Assistive technology invoked the element's default action.
     void (*accessibility_activated)(void *context);
@@ -445,14 +572,22 @@ typedef struct WSUInputCallbacks {
 WSU_API void wsu_element_set_input_callbacks(WSUElement element, const WSUInputCallbacks *callbacks);
 /// Delivers pointer moves, enters and exits even when no button is held.
 WSU_API void wsu_element_set_tracks_pointer(WSUElement element, bool tracks);
-/// Routes all pointer events to the element until the button comes up.
+/// Routes all pointer events to the element until the button comes up. Call
+/// it from `pointer_down` or while a button is held; it fails otherwise.
+/// Nothing is captured implicitly, except that a control captures its own
+/// presses.
 WSU_API void wsu_element_capture_pointer(WSUElement element);
 WSU_API void wsu_element_release_pointer(WSUElement element);
 /// Whether the element can take keyboard focus.
 WSU_API void wsu_element_set_focusable(WSUElement element, bool focusable);
-/// Returns false when the element could not take focus.
+/// Returns false when the element could not take focus: it must be
+/// focusable, enabled, visible and in a window. The window need not be shown
+/// or active: the element takes focus at once and keeps it when the window
+/// is shown. An element that stops being able to hold focus loses it, and
+/// nothing else is focused in its place.
 WSU_API bool wsu_element_focus(WSUElement element);
-/// The focused element in the window, or NULL. Borrowed.
+/// The focused element in the window, or NULL. Borrowed. Reflects a
+/// successful `wsu_element_focus` at once, whenever `focus_changed` arrives.
 WSU_API WSUElement wsu_window_focused_element(WSUWindow window);
 
 /// A window-level hook that sees key presses before any element. Return true
@@ -487,7 +622,13 @@ typedef struct WSUFontMetrics {
     double ascent, descent, leading, cap_height, x_height, line_height;
 } WSUFontMetrics;
 
+/// Any thread. The system font is Segoe UI Variable; monospaced is Cascadia
+/// Mono, then Consolas; serif is Cambria. Windows has no rounded system face,
+/// so the rounded design gives the system font. An unknown `family` returns
+/// NULL with a message, as `NSFont(name:size:)` does; a caller that wants a
+/// fallback asks again with a NULL family.
 WSU_API WSUFont wsu_font_create(const WSUFontDescription *description);
+/// Any thread.
 WSU_API void wsu_font_metrics(WSUFont font, WSUFontMetrics *out);
 
 typedef enum WSUTextAlignment {
@@ -503,9 +644,12 @@ typedef enum WSUTruncation {
 } WSUTruncation;
 
 /// A run of text with one set of attributes. `length` is in UTF-8 bytes of
-/// the layout's string, and runs follow one another without gaps.
+/// the layout's string, and runs follow one another without gaps. If the
+/// lengths do not add up to the string's, the last run covers the rest and
+/// an error message is set.
 typedef struct WSUTextRun {
     size_t length;
+    /// NULL for the system font at 13 points.
     WSUFont font;
     WSUColor color;
     bool underline;
@@ -513,23 +657,38 @@ typedef struct WSUTextRun {
     /// Extra space between characters, in points.
     double tracking;
 } WSUTextRun;
+// Text given no runs at all is drawn in the system font at 13 points, in the
+// theme's text colour: black, or white in the dark theme.
 
 typedef struct WSUTextLayoutOptions {
     WSUTextAlignment alignment;
     /// 0 means no limit.
     int32_t line_limit;
+    /// Head and middle truncation apply to a single line (a line limit of 1,
+    /// or a height that fits one line). Several lines are truncated at the tail.
     WSUTruncation truncation;
-    /// Extra space between lines, in points.
+    /// Extra space between lines, in points. None is added after the last
+    /// line, so a single line is no taller for it.
     double line_spacing;
     /// The smallest factor the text may be shrunk by to fit; 1 means never.
     double minimum_scale_factor;
 } WSUTextLayoutOptions;
 
 /// The size of the text when laid out in the given width. A width or height
-/// of infinity means unconstrained. This is the measurement the shim's layout
-/// uses for `Text`; it must agree exactly with how a text element draws.
+/// of infinity means unconstrained. A finite height that fits fewer lines
+/// than the text needs truncates it to the lines that fit. This is the
+/// measurement the shim's layout uses for `Text`; it must agree exactly with
+/// how a text element draws. The result is rounded up to 1/256 point: give a
+/// text element the returned size unchanged as its frame, and it shows
+/// exactly what was measured. Needs WinUI running, so it fails before
+/// `launched`.
 WSU_API WSUSize wsu_text_measure(const char *text, const WSUTextRun *runs, int32_t run_count,
                                  const WSUTextLayoutOptions *options, WSUSize proposed);
+/// The distances from the top of the text, laid out as `wsu_text_measure`
+/// lays it out, down to the baselines of its first and last lines.
+WSU_API WSUStatus wsu_text_baselines(const char *text, const WSUTextRun *runs, int32_t run_count,
+                                     const WSUTextLayoutOptions *options, WSUSize proposed,
+                                     double *first_baseline, double *last_baseline);
 
 /// Sets a text element's content.
 WSU_API void wsu_text_set(WSUElement element, const char *text, const WSUTextRun *runs, int32_t run_count,
@@ -538,6 +697,7 @@ WSU_API void wsu_text_set_selectable(WSUElement element, bool selectable);
 
 // MARK: Paths and shapes
 
+// Building a path is "any thread".
 WSU_API WSUPath wsu_path_create(void);
 WSU_API void wsu_path_move_to(WSUPath path, WSUPoint point);
 WSU_API void wsu_path_line_to(WSUPath path, WSUPoint point);
@@ -548,6 +708,10 @@ WSU_API void wsu_path_add_rect(WSUPath path, WSURect rect);
 /// `continuous` asks for the smooth corner shape Apple's rounded rectangles use.
 WSU_API void wsu_path_add_rounded_rect(WSUPath path, WSURect rect, WSUSize corner_radii, bool continuous);
 WSU_API void wsu_path_add_ellipse(WSUPath path, WSURect bounds);
+/// Angles are measured from the positive x axis towards the positive y axis.
+/// `clockwise` means what it means to SwiftUI's `Path.addArc`, whose y axis
+/// also points down: true draws in the direction of decreasing angle, which
+/// on screen runs counter-clockwise.
 WSU_API void wsu_path_add_arc(WSUPath path, WSUPoint center, double radius,
                               double start_radians, double end_radians, bool clockwise);
 
@@ -559,7 +723,8 @@ typedef struct WSUStrokeStyle {
     WSULineCap cap;
     WSULineJoin join;
     double miter_limit;
-    /// Alternating dash and gap lengths; NULL for a solid line.
+    /// Alternating dash and gap lengths in points; NULL for a solid line.
+    /// Ignored when the line width is zero.
     const double *dashes;
     int32_t dash_count;
     double dash_phase;
@@ -571,7 +736,9 @@ typedef enum WSUPaintKind {
     WSUPaintLinearGradient,
     WSUPaintRadialGradient,
     WSUPaintAngularGradient,
-    /// A translucent system material that shows what is behind the window.
+    /// A translucent system material. Until the bridge draws real materials
+    /// it is a translucent solid in the theme's background colour, more
+    /// opaque the thicker the material.
     WSUPaintMaterial,
 } WSUPaintKind;
 
@@ -582,10 +749,18 @@ typedef struct WSUPaint {
     WSUColor color;
     const WSUGradientStop *stops;
     int32_t stop_count;
-    /// In unit coordinates of the shape's bounds, 0-1.
+    /// In unit coordinates, 0-1, of the element's frame (not of the path's
+    /// bounding box). For a linear gradient, its two ends. For a radial
+    /// gradient, the centres of its start and end circles, as Core Graphics
+    /// draws one; SwiftUI's single centre is `start == end`. For an angular
+    /// gradient, `start` is the centre and `end` is unused.
     WSUPoint start, end;
     /// For radial gradients, in points.
     double start_radius, end_radius;
+    /// For angular gradients, in radians, measured as arcs are: the stops
+    /// are spread from `start_angle` to `end_angle`. Both zero means one
+    /// full turn from the positive x axis.
+    double start_angle, end_angle;
     /// For materials: 0 thinnest to 4 thickest.
     int32_t material_thickness;
 } WSUPaint;
@@ -597,11 +772,19 @@ WSU_API void wsu_shape_set(WSUElement element, WSUPath path, const WSUPaint *fil
 
 typedef struct WSUShadow {
     WSUColor color;
+    /// The blur radius, as SwiftUI's `shadow(radius:)` means it: a Gaussian
+    /// blur whose standard deviation is half the radius.
     double radius;
     WSUPoint offset;
 } WSUShadow;
 
-/// A drop shadow behind an element. NULL removes it.
+/// A drop shadow behind an element, drawn in its parent's coordinates and
+/// outside the element's own clip. NULL removes it. The shadow is of the
+/// element's own coverage: a shape's path, an image's or a text's pixels,
+/// and for a container its clip, or its frame when it has none. A
+/// container's shadow does not follow what its children draw, so the shim
+/// puts a shadow on the element whose outline it wants. A text's shadow does
+/// not appear in `wsu_element_render`.
 WSU_API void wsu_element_set_shadow(WSUElement element, const WSUShadow *shadow);
 
 // MARK: Images
@@ -612,16 +795,27 @@ typedef enum WSUPixelFormat {
     WSUPixelFormatRGBA8Premultiplied,
 } WSUPixelFormat;
 
+// Making an image, and reading its size, pixels or encoded form, is "any
+// thread", so the shim can decode off the main actor.
+
 /// Copies the pixels. `scale` is pixels per point.
 WSU_API WSUImage wsu_image_create_pixels(const uint8_t *pixels, int32_t width, int32_t height,
                                          int32_t bytes_per_row, WSUPixelFormat format, double scale);
-/// Decodes PNG, JPEG, GIF, TIFF, BMP, ICO or HEIF data. NULL when it cannot be decoded.
-WSU_API WSUImage wsu_image_create_encoded(const uint8_t *bytes, size_t length);
-/// A glyph from the system icon font, tinted where it is shown. `name` is a
-/// Segoe Fluent Icons glyph name or a "U+E8A5" code point.
+/// Decodes PNG, JPEG, GIF, TIFF, BMP, ICO or HEIF data. NULL when it cannot
+/// be decoded. `scale` is pixels per point; the resolution recorded in the
+/// file is ignored.
+WSU_API WSUImage wsu_image_create_encoded(const uint8_t *bytes, size_t length, double scale);
+/// A glyph from the system icon font, a template image tinted where it is
+/// shown. `name` is one of the Segoe Fluent Icons names in the bridge's
+/// table, or any glyph as a "U+E8A5" code point; mapping other symbol names
+/// to glyphs is the shim's job. The icon font has one weight, so `weight` is
+/// ignored.
 WSU_API WSUImage wsu_image_create_symbol(const char *name, double point_size, int32_t weight);
 /// The icon the system shows for a file or folder.
 WSU_API WSUImage wsu_image_create_file_icon(const char *path, double point_size);
+/// Marks an image as a template: only its coverage matters, and where it is
+/// shown it is filled with the tint. Symbols are templates from the start.
+WSU_API void wsu_image_set_template(WSUImage image, bool is_template);
 /// In points.
 WSU_API WSUSize wsu_image_size(WSUImage image);
 /// Calls `receive` with the image's pixels as BGRA8 premultiplied.
@@ -634,6 +828,8 @@ WSU_API WSUStatus wsu_image_encode(WSUImage image, const char *type, double qual
                                    void (*receive)(void *context, const uint8_t *bytes, size_t length),
                                    void *context);
 
+/// `None` resamples with nearest neighbour. `Default` and `High` both use
+/// WinUI's own filtering.
 typedef enum WSUImageInterpolation {
     WSUImageInterpolationDefault = 0,
     WSUImageInterpolationNone,
@@ -641,8 +837,9 @@ typedef enum WSUImageInterpolation {
 } WSUImageInterpolation;
 
 /// Sets an image element's content. The image is stretched to the element's
-/// frame; aspect handling is the shim's job. A tint with alpha above 0
-/// recolours template images and symbols.
+/// frame; aspect handling is the shim's job. A tint with alpha above 0 fills
+/// the coverage of a template image; an image that is not a template is
+/// drawn as it is, whatever the tint.
 WSU_API void wsu_image_set(WSUElement element, WSUImage image, WSUImageInterpolation interpolation, WSUColor tint);
 
 // MARK: Canvas: drawing the shim performs itself
@@ -703,10 +900,15 @@ WSU_API void wsu_scroll_set_callbacks(WSUElement element, const WSUScrollCallbac
 WSU_API void wsu_scroll_set_axes(WSUElement element, bool horizontal, bool vertical);
 WSU_API void wsu_scroll_set_indicators_visible(WSUElement element, bool visible);
 WSU_API WSUPoint wsu_scroll_offset(WSUElement element);
+/// Scrolls to an offset, limited to what the content allows. Calls
+/// `offset_changed` when the offset moves, but not `interaction_changed`.
 WSU_API void wsu_scroll_set_offset(WSUElement element, WSUPoint offset, bool animated);
 
 // MARK: Stock controls
 
+/// Only the user's actions call these. A change the shim makes through the
+/// functions below calls none of them. Only the primary button operates a
+/// control. A click moves focus to a field, and not to a button, as on macOS.
 typedef struct WSUControlCallbacks {
     void *context;
     /// A button was pressed, or a field's text was committed with Enter.
@@ -717,12 +919,17 @@ typedef struct WSUControlCallbacks {
     void (*value_changed)(void *context, double value);
     /// A text field's or editor's text changed.
     void (*text_changed)(void *context, const char *text);
-    /// A slider drag or a field edit began or ended.
+    /// A slider drag or a field edit began or ended. A field's edit begins
+    /// at the user's first change to its text, before `text_changed`. It
+    /// ends when the field loses focus, or on Enter in a single-line field,
+    /// where the end comes before `activated`.
     void (*editing_changed)(void *context, bool is_editing);
     /// A colour well's colour changed.
     void (*color_changed)(void *context, WSUColor color);
     /// A field received a key the shim may want first (Enter, Escape, Tab,
-    /// arrows). Return true to consume it.
+    /// arrows). Return true to consume it. Those keys go to `command`, then
+    /// to the field's own editing, and only then to the element's `key_down`
+    /// and its ancestors'. Other keys skip `command`.
     bool (*command)(void *context, const WSUKeyEvent *event);
     /// A field's selection moved. Offsets are in UTF-16 units, as AppKit counts.
     void (*selection_changed)(void *context, int32_t location, int32_t length);
@@ -753,6 +960,9 @@ WSU_API void wsu_control_set_size(WSUElement element, WSUControlSize size);
 WSU_API void wsu_control_set_prominence(WSUElement element, WSUControlProminence prominence);
 /// 0 or 1 for toggles and check boxes; the value for sliders, steppers and
 /// determinate progress; the selected index for pickers and segmented controls.
+/// A value set here is kept as given: `wsu_control_value` returns it even
+/// when it is outside the range or off the step, though the control shows
+/// the nearest value it can. A value the user sets is limited to both.
 WSU_API void wsu_control_set_value(WSUElement element, double value);
 WSU_API double wsu_control_value(WSUElement element);
 WSU_API void wsu_control_set_range(WSUElement element, double minimum, double maximum, double step);
@@ -779,7 +989,8 @@ WSU_API void wsu_field_set_alignment(WSUElement element, WSUTextAlignment alignm
 /// In UTF-16 units.
 WSU_API void wsu_field_set_selection(WSUElement element, int32_t location, int32_t length);
 WSU_API void wsu_field_selection(WSUElement element, int32_t *location, int32_t *length);
-/// Replaces the selected text, as typing would, so that undo records it.
+/// Replaces the selected text, as typing would, so that the field's own undo
+/// history records it. The interface itself has no undo.
 WSU_API void wsu_field_insert(WSUElement element, const char *text);
 /// For editors: the height the text needs at the given width.
 WSU_API double wsu_field_content_height(WSUElement element, double width);
@@ -828,8 +1039,17 @@ WSU_API void wsu_menu_set_items(WSUMenu menu, const WSUMenuItem *items, int32_t 
 /// Changes one item in place, found by tag.
 WSU_API void wsu_menu_update_item(WSUMenu menu, uint64_t tag, const WSUMenuItem *item);
 /// Shows the menu as a context menu at a point in the element's coordinates.
+/// Returns at once. `will_open` is called first; `chosen`, if the user
+/// chooses, and then `closed`, come later.
 WSU_API void wsu_menu_popup(WSUMenu menu, WSUElement anchor, WSUPoint location);
-/// The context menu shown when the user right-clicks the element. NULL removes it.
+/// As `wsu_menu_popup`, but does not return until the menu has closed, while
+/// still running the UI loop. Returns whether an item was chosen. For
+/// `NSMenu.popUp(positioning:at:in:)`, which waits.
+WSU_API bool wsu_menu_popup_modal(WSUMenu menu, WSUElement anchor, WSUPoint location);
+/// The context menu of the element. It is shown when the user releases the
+/// secondary button over the element or anything inside it that has no
+/// context menu of its own, provided no callback handled the press or the
+/// release. NULL removes it.
 WSU_API void wsu_element_set_context_menu(WSUElement element, WSUMenu menu);
 /// A menu that drops down from a button element when it is pressed.
 WSU_API void wsu_button_set_menu(WSUElement element, WSUMenu menu);
@@ -972,7 +1192,8 @@ WSU_API void wsu_element_set_drop_callbacks(WSUElement element, const WSUDropCal
 
 /// Starts dragging data out of the element, from within a pointer-down or
 /// pointer-move callback. `preview` is shown under the pointer. `completed`
-/// reports the operation the target performed.
+/// reports the operation the target performed. Once the drag has started it
+/// owns the pointer: the element gets `pointer_canceled` and no `pointer_up`.
 WSU_API WSUStatus wsu_drag_begin(WSUElement source, const WSUDataItem *items, int32_t count, WSUImage preview,
                                  uint32_t allowed, void (*completed)(void *context, uint32_t operation),
                                  void *context);
@@ -982,11 +1203,23 @@ WSU_API WSUStatus wsu_drag_begin(WSUElement source, const WSUDataItem *items, in
 /// Renders the element and its children as WinUI would show them, and calls
 /// `receive` with BGRA8 premultiplied pixels, or with NULL on failure. This is
 /// the supported way to check UI output: screen capture cannot see WinUI
-/// content (see Docs/winui-bridge-spike.md). Swap-chain content is not
-/// included; read that back through Direct3D.
+/// content (see Docs/winui-bridge-spike.md).
+///
+/// `receive` is called once, on the UI thread, usually after this function
+/// has returned, because WinUI renders on a later frame; `context` must stay
+/// valid until then. Only an argument error calls it at once.
+///
+/// The result is exactly the element's frame, in its own coordinates and
+/// without its own transform, at `scale` pixels per point: the scale of the
+/// element's window, or the system's for an element in no window. Content
+/// outside the frame is cut off. An element in no window is rendered too,
+/// which makes this usable for off-screen snapshots.
+///
+/// Not included: swap-chain content (read that back through Direct3D), the
+/// window's opacity, and the shadows of text.
 WSU_API void wsu_element_render(WSUElement element,
                                 void (*receive)(void *context, const uint8_t *pixels, int32_t width,
-                                                int32_t height, int32_t bytes_per_row),
+                                                int32_t height, int32_t bytes_per_row, double scale),
                                 void *context);
 
 #ifdef __cplusplus

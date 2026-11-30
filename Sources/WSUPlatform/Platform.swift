@@ -83,7 +83,7 @@ public protocol PlatformClipboard: AnyObject {
     func set(_ items: [DataItem])
     /// Goes up whenever the clipboard's contents change.
     var changeCount: UInt64 { get }
-    /// The types of the contents, in the order they were given.
+    /// The types of the contents, in the order they were given, without repeats.
     var types: [String] { get }
     func hasType(_ type: String) -> Bool
     func data(forType type: String) -> Data?
