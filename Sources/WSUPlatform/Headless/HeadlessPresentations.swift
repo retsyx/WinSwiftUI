@@ -1,0 +1,343 @@
+import Foundation
+
+// MARK: Clipboard
+
+/// An in-memory clipboard.
+@MainActor
+public final class HeadlessClipboard: PlatformClipboard {
+    public private(set) var items: [DataItem] = []
+    public private(set) var changeCount: UInt64 = 0
+
+    init() {}
+
+    public func set(_ items: [DataItem]) {
+        self.items = items
+        changeCount += 1
+    }
+
+    /// The types on the clipboard, without repeats, in order.
+    public var types: [String] {
+        var seen: [String] = []
+        for item in items where !seen.contains(item.type) { seen.append(item.type) }
+        return seen
+    }
+
+    public func hasType(_ type: String) -> Bool {
+        items.contains { $0.type == type }
+    }
+
+    /// The first item of the type.
+    public func data(forType type: String) -> Data? {
+        items.first { $0.type == type }?.data
+    }
+
+    /// The "public.utf8-plain-text" item as a string.
+    public var string: String? {
+        data(forType: "public.utf8-plain-text").map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Replaces the contents with one "public.utf8-plain-text" item.
+    public func setString(_ string: String) {
+        set([DataItem(type: "public.utf8-plain-text", data: Data(string.utf8))])
+    }
+}
+
+// MARK: Alerts and file dialogs
+
+/// An alert as it was presented. A non-modal one waits for the test to
+/// answer it with `respond`.
+@MainActor
+public final class HeadlessAlertPresentation {
+    public let alert: PlatformAlert
+    public let window: (any PlatformWindow)?
+    /// Shown by `runModalAlert` and answered from the queue.
+    public let isModal: Bool
+    public internal(set) var result: AlertResult?
+    public var isAnswered: Bool { result != nil }
+    private let completion: (@MainActor (AlertResult) -> Void)?
+
+    init(alert: PlatformAlert, window: (any PlatformWindow)?, isModal: Bool,
+         completion: (@MainActor (AlertResult) -> Void)?) {
+        self.alert = alert
+        self.window = window
+        self.isModal = isModal
+        self.completion = completion
+    }
+
+    /// The user chooses the button at `button` and closes the alert.
+    public func respond(button: Int, suppressed: Bool = false) {
+        precondition(!isModal, "HeadlessAlertPresentation.respond: a modal alert is answered from the queue")
+        precondition(result == nil, "HeadlessAlertPresentation.respond: the alert \"\(alert.title)\" was already answered")
+        precondition(alert.buttons.indices.contains(button),
+                     "HeadlessAlertPresentation.respond: the alert \"\(alert.title)\" has no button \(button)")
+        let answer = AlertResult(button: button, isSuppressed: suppressed)
+        result = answer
+        completion?(answer)
+    }
+
+    /// The user chooses the button with the title.
+    public func respond(buttonTitled title: String, suppressed: Bool = false) {
+        guard let index = alert.buttons.firstIndex(where: { $0.title == title }) else {
+            preconditionFailure("HeadlessAlertPresentation.respond: the alert \"\(alert.title)\" has no button \"\(title)\"")
+        }
+        respond(button: index, suppressed: suppressed)
+    }
+}
+
+/// A file dialog as it was presented, with the queued response it got.
+@MainActor
+public final class HeadlessFileDialogPresentation {
+    public let options: FileDialogOptions
+    public let parent: (any PlatformWindow)?
+    /// Nil when the dialog was cancelled.
+    public internal(set) var result: FileDialogResult?
+
+    init(options: FileDialogOptions, parent: (any PlatformWindow)?) {
+        self.options = options
+        self.parent = parent
+    }
+}
+
+// MARK: Sheets and popovers
+
+/// A sheet shown over a window. It sits at the top of the content area,
+/// centred across it.
+@MainActor
+public final class HeadlessSheetPresentation {
+    public unowned let window: HeadlessWindow
+    public let content: HeadlessElement
+    public let size: CGSize
+    public internal(set) var isShown = true
+
+    init(window: HeadlessWindow, content: HeadlessElement, size: CGSize) {
+        self.window = window
+        self.content = content
+        self.size = size
+    }
+
+    /// The sheet's area in the window's content coordinates.
+    public var frameInWindow: CGRect {
+        CGRect(x: (Double(window.contentSize.width) - Double(size.width)) / 2, y: 0,
+               width: size.width, height: size.height)
+    }
+}
+
+/// A popover as it was presented. It sits against the preferred edge of
+/// the anchor rectangle, centred along it, with no arrow, margin or flipping:
+/// below it for `.bottom`, above for `.top`, left of it for `.leading`,
+/// right of it for `.trailing`. Pressing outside it, an unhandled Escape, or
+/// `userDismisses()` dismisses it.
+@MainActor
+public final class HeadlessPopoverPresentation {
+    public let content: HeadlessElement
+    public let anchor: HeadlessElement
+    public let anchorRect: CGRect
+    public let preferredEdge: PopoverEdge
+    /// The window it was shown in: the anchor's.
+    public private(set) weak var window: HeadlessWindow?
+    public internal(set) var size: CGSize
+    /// Every size it had, starting with the first.
+    public internal(set) var sizes: [CGSize]
+    public internal(set) var isShown = true
+    let dismissed: @MainActor () -> Void
+
+    init(content: HeadlessElement, size: CGSize, anchor: HeadlessElement, anchorRect: CGRect,
+         preferredEdge: PopoverEdge, window: HeadlessWindow, dismissed: @escaping @MainActor () -> Void) {
+        self.content = content
+        self.size = size
+        sizes = [size]
+        self.anchor = anchor
+        self.anchorRect = anchorRect
+        self.preferredEdge = preferredEdge
+        self.window = window
+        self.dismissed = dismissed
+    }
+
+    /// The popover's area in its window's content coordinates.
+    public var frameInWindow: CGRect {
+        let corners = [CGPoint(x: anchorRect.minX, y: anchorRect.minY), CGPoint(x: anchorRect.maxX, y: anchorRect.minY),
+                       CGPoint(x: anchorRect.minX, y: anchorRect.maxY), CGPoint(x: anchorRect.maxX, y: anchorRect.maxY)]
+            .map(anchor.convertToWindow)
+        let minX = corners.map(\.x).min() ?? 0, maxX = corners.map(\.x).max() ?? 0
+        let minY = corners.map(\.y).min() ?? 0, maxY = corners.map(\.y).max() ?? 0
+        let w = size.width, h = size.height
+        switch preferredEdge {
+        case .bottom: return CGRect(x: (minX + maxX) / 2 - w / 2, y: maxY, width: w, height: h)
+        case .top: return CGRect(x: (minX + maxX) / 2 - w / 2, y: minY - h, width: w, height: h)
+        case .leading: return CGRect(x: minX - w, y: (minY + maxY) / 2 - h / 2, width: w, height: h)
+        case .trailing: return CGRect(x: maxX, y: (minY + maxY) / 2 - h / 2, width: w, height: h)
+        }
+    }
+
+    /// Light dismissal: the user clicks elsewhere. Calls `dismissed`.
+    public func userDismisses() {
+        anchor.platform.dismiss(self)
+    }
+}
+
+// MARK: Colour panel
+
+/// The shared colour panel.
+@MainActor
+public final class HeadlessColorPanel {
+    public private(set) var isVisible = false
+    public private(set) var color = PlatformColor.white
+    public private(set) var supportsAlpha = false
+    /// How many times it was shown.
+    public private(set) var showCount = 0
+    private var changed: (@MainActor (PlatformColor) -> Void)?
+
+    init() {}
+
+    func show(initial: PlatformColor, supportsAlpha: Bool, changed: @escaping @MainActor (PlatformColor) -> Void) {
+        isVisible = true
+        color = initial
+        self.supportsAlpha = supportsAlpha
+        self.changed = changed
+        showCount += 1
+    }
+
+    func hide() {
+        isVisible = false
+    }
+
+    /// The user picks a colour: it is recorded and passed to the handler the
+    /// panel was last shown with.
+    public func userChooses(_ newColor: PlatformColor) {
+        precondition(isVisible, "HeadlessColorPanel.userChooses: the colour panel is not shown")
+        color = newColor
+        changed?(newColor)
+    }
+}
+
+// MARK: Drag and drop
+
+/// A drag in progress, started by an element's `beginDrag` or by a test
+/// (`HeadlessWindow.userBeginsDrag`). The test moves it, drops it or
+/// cancels it; the window's pointer moves and releases do the same.
+///
+/// At each position the drop target is found by the window's hit testing
+/// among elements with drop handlers. A new target gets `entered`, the old
+/// one `exited`; the same target gets `updated` (keeping the last operation
+/// when it has no `updated` handler). The operation is what the target
+/// returned, intersected with the allowed operations. Dropping on a target
+/// with a non-empty operation calls `dropped` with it; otherwise the target
+/// is exited. Then every element entered during the drag gets `ended`, in the
+/// order first entered, and the source's completion gets the operation
+/// performed: the drop's operation if `dropped` returned true, else none.
+@MainActor
+public final class HeadlessDragSession: PlatformDragSession {
+    public unowned let platform: HeadlessPlatform
+    public let items: [DataItem]
+    public let allowed: DragOperations
+    public let preview: (any PlatformImage)?
+    /// The element that began the drag, if one did.
+    public private(set) weak var source: HeadlessElement?
+    private let completion: (@MainActor (DragOperations) -> Void)?
+
+    public private(set) var window: HeadlessWindow
+    /// In the window's content coordinates.
+    public private(set) var location: CGPoint
+    public private(set) var target: HeadlessElement?
+    public private(set) var operation: DragOperations = []
+    /// Elements entered so far, in the order first entered.
+    public private(set) var visited: [HeadlessElement] = []
+    /// The operation performed, once the drag is over.
+    public private(set) var result: DragOperations?
+    public var isFinished: Bool { result != nil }
+    private var hasMoved = false
+
+    init(platform: HeadlessPlatform, items: [DataItem], allowed: DragOperations, preview: (any PlatformImage)?,
+         source: HeadlessElement?, completion: (@MainActor (DragOperations) -> Void)?, window: HeadlessWindow,
+         location: CGPoint) {
+        self.platform = platform
+        self.items = items
+        self.allowed = allowed
+        self.preview = preview
+        self.source = source
+        self.completion = completion
+        self.window = window
+        self.location = location
+    }
+
+    public var types: [String] {
+        var seen: [String] = []
+        for item in items where !seen.contains(item.type) { seen.append(item.type) }
+        return seen
+    }
+
+    /// The first item of the type. Always available.
+    public func data(forType type: String) -> Data? {
+        items.first { $0.type == type }?.data
+    }
+
+    /// Moves the drag to a point in `window` (by default, the drag's window)
+    /// and returns the target's operation.
+    @discardableResult
+    public func move(to point: CGPoint, in window: HeadlessWindow? = nil) -> DragOperations {
+        precondition(!isFinished, "HeadlessDragSession.move: the drag is over")
+        hasMoved = true
+        if let window, window !== self.window {
+            if let target { target.dropHandlers?.exited?(self) }
+            target = nil
+            operation = []
+            self.window = window
+        }
+        location = point
+        self.window.movePointer(to: point)
+        let next = self.window.dropTarget(at: point)
+        if next !== target {
+            if let target { target.dropHandlers?.exited?(self) }
+            target = next
+            operation = []
+            if let next {
+                if !visited.contains(where: { $0 === next }) { visited.append(next) }
+                let local = next.convertFromWindow(point) ?? .zero
+                operation = (next.dropHandlers?.entered?(self, local, allowed) ?? []).intersection(allowed)
+            }
+        } else if let target, let updated = target.dropHandlers?.updated {
+            operation = updated(self, target.convertFromWindow(point) ?? .zero, allowed).intersection(allowed)
+        }
+        return operation
+    }
+
+    /// Drops the drag, after moving it to `point` if one is given (or to its
+    /// start, if it never moved). Returns the operation performed.
+    @discardableResult
+    public func drop(at point: CGPoint? = nil, in window: HeadlessWindow? = nil) -> DragOperations {
+        precondition(!isFinished, "HeadlessDragSession.drop: the drag is over")
+        if let point {
+            move(to: point, in: window)
+        } else if !hasMoved {
+            move(to: location)
+        }
+        var performed: DragOperations = []
+        if let target {
+            if !operation.isEmpty, let dropped = target.dropHandlers?.dropped {
+                let accepted = dropped(self, target.convertFromWindow(location) ?? .zero, operation)
+                performed = accepted ? operation : []
+            } else {
+                target.dropHandlers?.exited?(self)
+            }
+        }
+        finish(performed)
+        return performed
+    }
+
+    /// Ends the drag without a drop: the target is exited.
+    public func cancel() {
+        precondition(!isFinished, "HeadlessDragSession.cancel: the drag is over")
+        if let target { target.dropHandlers?.exited?(self) }
+        finish([])
+    }
+
+    private func finish(_ performed: DragOperations) {
+        result = performed
+        target = nil
+        if platform.activeDrag === self { platform.activeDrag = nil }
+        platform.currentPointerButtons = []
+        for element in visited { element.dropHandlers?.ended?() }
+        completion?(performed)
+        if window.isVisible && !window.isClosed { window.endCapture() }
+    }
+}

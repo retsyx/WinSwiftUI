@@ -155,6 +155,7 @@ let package = Package(
         .testTarget(name: "QuartzCoreTests", dependencies: [shim("QuartzCore")]),
         .testTarget(name: "SceneKitTests", dependencies: [shim("SceneKit")]),
         .testTarget(name: "QuartzTests", dependencies: [shim("Quartz")]),
+        .testTarget(name: "WSUPlatformTests", dependencies: ["WSUPlatform"]),
     ] + systemTests,
     swiftLanguageModes: [.v5]
 )
