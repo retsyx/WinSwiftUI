@@ -1,0 +1,480 @@
+import Foundation
+
+/// A platform that shows nothing, records everything it is asked to show,
+/// and lets a test act as the user. It makes the AppKit and SwiftUI layers
+/// testable without a window.
+///
+/// Install it with `Platform.install(HeadlessPlatform())`. Read back what
+/// the layers above did through the recorded windows, elements, menus and
+/// presentations; act as the user through the `user…` methods on windows,
+/// controls, fields, menus, presentations and drag sessions.
+///
+/// Changes made through the protocols call no handler, with the exceptions
+/// the protocols' comments state: `focus()` calls `focusChanged`, a scroll
+/// element's `setOffset` calls `offsetChanged`, showing a menu calls its
+/// `willOpen`, dismissing a popover calls its `dismissed`, and window
+/// changes are reported to the window's delegate. Only the simulated user
+/// calls the other handlers.
+@MainActor
+public final class HeadlessPlatform: PlatformServices {
+    public init() {}
+
+    // MARK: Settings a test may change
+
+    /// A character's width as a multiple of its font size.
+    public var characterWidthFactor: Double = 0.6
+    /// A line's height as a multiple of the largest font size on it.
+    public var lineHeightFactor: Double = 1.2
+    /// The title bar height of a titled window, in points.
+    public var titleBarHeight: Double = 32
+    /// The content size of a new window.
+    public var defaultContentSize = CGSize(width: 800, height: 600)
+    /// The longest time from one press to the next that still counts toward
+    /// a multiple click, in seconds. The next press may come at exactly this interval.
+    public var doubleClickInterval: Double = 0.5
+    /// How far, in points along each axis, a press may be from the previous
+    /// one and still count toward a multiple click.
+    public var doubleClickDistance: Double = 2
+    /// What `open(_:)` and `revealInFileManager(_:)` return.
+    public var opensSucceed = true
+    public var appearance = SystemAppearance(isDark: false, accent: PlatformColor(red: 0, green: 120 / 255, blue: 212 / 255))
+    public var screens = [
+        ScreenInfo(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                   workArea: CGRect(x: 0, y: 0, width: 1920, height: 1040), scale: 1, isPrimary: true),
+    ]
+
+    // MARK: Clock
+
+    /// Seconds on the platform's monotonic clock, which only
+    /// `advanceClock(by:)` moves. Events carry it as their timestamp.
+    public private(set) var now: Double = 0
+
+    public func advanceClock(by seconds: Double) {
+        precondition(seconds >= 0, "HeadlessPlatform.advanceClock: the clock does not go back")
+        now += seconds
+    }
+
+    struct Press {
+        var window: ObjectIdentifier
+        var location: CGPoint
+        var button: PointerButtons
+        var time: Double
+        var count: Int
+    }
+
+    private(set) var lastPress: Press?
+
+    /// The click count of a new press: one more than the last press's when
+    /// it is the same button in the same window, within the double-click
+    /// interval and distance; otherwise 1.
+    func registerPress(in window: HeadlessWindow, at location: CGPoint, button: PointerButtons) -> Int {
+        var count = 1
+        if let last = lastPress, last.window == ObjectIdentifier(window), last.button == button,
+           now - last.time <= doubleClickInterval,
+           abs(Double(location.x - last.location.x)) <= doubleClickDistance,
+           abs(Double(location.y - last.location.y)) <= doubleClickDistance {
+            count = last.count + 1
+        }
+        lastPress = Press(window: ObjectIdentifier(window), location: location, button: button, time: now, count: count)
+        return count
+    }
+
+    // MARK: Application
+
+    public private(set) var options: ApplicationOptions?
+    /// Held strongly.
+    public private(set) var delegate: (any PlatformApplicationDelegate)?
+    public private(set) var isLaunched = false
+    public private(set) var isTerminated = false
+    public private(set) var theme: PlatformTheme = .system
+    private var isRunning = false
+
+    /// The first half of `run`: records the options and delegate and calls
+    /// `applicationDidLaunch`, then returns.
+    public func launch(_ options: ApplicationOptions = ApplicationOptions(displayName: "Headless"),
+                       delegate: any PlatformApplicationDelegate) {
+        precondition(!isLaunched, "HeadlessPlatform.launch: the platform was already launched")
+        self.options = options
+        self.delegate = delegate
+        theme = options.theme
+        isLaunched = true
+        delegate.applicationDidLaunch()
+    }
+
+    /// Launches, then serves the main queue forever, calling
+    /// `applicationWillWait` before each wait. Exits the process when the
+    /// app terminates.
+    public func run(_ options: ApplicationOptions, delegate: any PlatformApplicationDelegate) -> Never {
+        isRunning = true
+        launch(options, delegate: delegate)
+        // Keeps the run loop from returning at once when nothing else is scheduled.
+        let keepAlive = Timer(timeInterval: 1e9, repeats: true) { _ in }
+        RunLoop.main.add(keepAlive, forMode: .default)
+        while true {
+            runPostedWork()
+            self.delegate?.applicationWillWait()
+            _ = RunLoop.main.run(mode: .default, before: .distantFuture)
+        }
+    }
+
+    /// Consults `applicationShouldTerminate` unless `force`, then calls
+    /// `applicationWillTerminate` and records the app as terminated. Windows
+    /// are left as they are. Only under `run` does the process exit.
+    public func terminate(force: Bool) {
+        guard !isTerminated else { return }
+        if !force, let delegate, !delegate.applicationShouldTerminate() { return }
+        isTerminated = true
+        delegate?.applicationWillTerminate()
+        if isRunning { exit(0) }
+    }
+
+    public func setTheme(_ theme: PlatformTheme) {
+        self.theme = theme
+    }
+
+    /// Runs on the main queue soon, in order. `runPostedWork()` runs what is
+    /// waiting at once. Any thread.
+    public nonisolated func post(_ work: @escaping @MainActor @Sendable () -> Void) {
+        postedWorkLock.lock()
+        postedWork.append(work)
+        postedWorkLock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { _ = self?.runPostedWork() }
+        }
+    }
+
+    private nonisolated let postedWorkLock = NSLock()
+    private nonisolated(unsafe) var postedWork: [@MainActor @Sendable () -> Void] = []
+
+    /// Runs posted work until none is left, including work posted meanwhile.
+    /// Returns how many items ran.
+    @discardableResult
+    public func runPostedWork() -> Int {
+        var count = 0
+        while let work = takePostedWork() {
+            work()
+            count += 1
+        }
+        return count
+    }
+
+    private func takePostedWork() -> (@MainActor @Sendable () -> Void)? {
+        postedWorkLock.lock()
+        defer { postedWorkLock.unlock() }
+        return postedWork.isEmpty ? nil : postedWork.removeFirst()
+    }
+
+    /// One turn of the UI loop: runs posted work, then calls `applicationWillWait`.
+    public func simulateLoopTurn() {
+        runPostedWork()
+        delegate?.applicationWillWait()
+    }
+
+    /// The system asks the app to open files or URLs.
+    public func userOpens(_ urls: [URL]) {
+        delegate?.application(open: urls)
+    }
+
+    /// The system's appearance changes: records it and calls
+    /// `applicationAppearanceDidChange`.
+    public func simulateAppearanceChange(to appearance: SystemAppearance) {
+        self.appearance = appearance
+        delegate?.applicationAppearanceDidChange()
+    }
+
+    // MARK: System
+
+    public internal(set) var currentModifiers: Modifiers = []
+    public internal(set) var currentPointerButtons: PointerButtons = []
+    /// In screen coordinates: where the last pointer event happened.
+    public internal(set) var pointerLocation: CGPoint = .zero
+    public private(set) var beepCount = 0
+    public private(set) var openedURLs: [URL] = []
+    public private(set) var revealedPaths: [String] = []
+    public let headlessClipboard = HeadlessClipboard()
+    public var clipboard: any PlatformClipboard { headlessClipboard }
+
+    public func beep() {
+        beepCount += 1
+    }
+
+    public func open(_ url: URL) -> Bool {
+        openedURLs.append(url)
+        return opensSucceed
+    }
+
+    public func revealInFileManager(_ path: String) -> Bool {
+        revealedPaths.append(path)
+        return opensSucceed
+    }
+
+    // MARK: Windows
+
+    /// Open windows, in the order they were made.
+    public private(set) var windows: [HeadlessWindow] = []
+    /// The active window, if any.
+    public internal(set) var activeWindow: HeadlessWindow?
+
+    func windowDidClose(_ window: HeadlessWindow) {
+        windows.removeAll { $0 === window }
+        if activeWindow === window { activeWindow = nil }
+    }
+
+    /// Terminates when the last window closed and the app does not keep
+    /// running without windows.
+    func lastWindowMayHaveClosed() {
+        guard windows.isEmpty, isLaunched, let options, !options.keepsRunningWithoutWindows else { return }
+        terminate(force: true)
+    }
+
+    // MARK: Making things
+
+    /// A hidden window with the platform's default content size at the
+    /// screen's origin.
+    public func makeWindow(style: WindowStyle) -> any PlatformWindow {
+        makeHeadlessWindow(style: style)
+    }
+
+    /// `makeWindow`, typed.
+    public func makeHeadlessWindow(style: WindowStyle = [.titled, .closable, .minimizable, .resizable]) -> HeadlessWindow {
+        let window = HeadlessWindow(platform: self, style: style)
+        windows.append(window)
+        return window
+    }
+
+    public func makeContainer() -> any PlatformElement {
+        HeadlessElement(platform: self, kind: .container)
+    }
+
+    public func makeText() -> any PlatformTextElement {
+        HeadlessTextElement(platform: self)
+    }
+
+    public func makeShape() -> any PlatformShapeElement {
+        HeadlessShapeElement(platform: self)
+    }
+
+    public func makeImageElement() -> any PlatformImageElement {
+        HeadlessImageElement(platform: self)
+    }
+
+    public func makeCanvas() -> any PlatformCanvasElement {
+        HeadlessCanvasElement(platform: self)
+    }
+
+    public func makeSwapChain() -> any PlatformSwapChainElement {
+        HeadlessSwapChainElement(platform: self)
+    }
+
+    public func makeScroll() -> any PlatformScrollElement {
+        HeadlessScrollElement(platform: self)
+    }
+
+    public func makeControl(_ kind: ControlKind) -> any PlatformControl {
+        precondition(!Self.isFieldKind(kind), "HeadlessPlatform.makeControl: make a \(kind) with makeField")
+        return HeadlessControl(platform: self, controlKind: kind)
+    }
+
+    public func makeField(_ kind: ControlKind) -> any PlatformField {
+        precondition(Self.isFieldKind(kind), "HeadlessPlatform.makeField: a \(kind) is not a field; use makeControl")
+        return HeadlessField(platform: self, controlKind: kind)
+    }
+
+    static func isFieldKind(_ kind: ControlKind) -> Bool {
+        kind == .textField || kind == .secureField || kind == .textEditor
+    }
+
+    public func makeMenu(title: String) -> any PlatformMenu {
+        HeadlessMenu(title: title)
+    }
+
+    // MARK: Text
+
+    var textLayout: HeadlessTextLayout {
+        HeadlessTextLayout(characterWidthFactor: characterWidthFactor, lineHeightFactor: lineHeightFactor)
+    }
+
+    /// See `HeadlessTextLayout` for the arithmetic.
+    public func measureText(_ runs: [TextRun], options: TextLayoutOptions, proposed: CGSize) -> CGSize {
+        textLayout.size(runs, options: options, proposed: proposed)
+    }
+
+    /// From the line height `lineHeightFactor × size`: ascent 3/4 of it,
+    /// descent 1/4, leading 0, cap height 1/2, x-height 3/8.
+    public func metrics(for font: FontDescription) -> FontMetrics {
+        textLayout.metrics(for: font)
+    }
+
+    // MARK: Images
+
+    /// Nil when the sizes do not describe the data.
+    public func makeImage(pixels: Data, width: Int, height: Int, bytesPerRow: Int, format: PixelFormat,
+                          scale: Double) -> (any PlatformImage)? {
+        guard width > 0, height > 0, bytesPerRow >= width * 4, scale > 0,
+              pixels.count >= bytesPerRow * (height - 1) + width * 4 else { return nil }
+        var bgra = Data(pixels.prefix(bytesPerRow * height))
+        if bgra.count < bytesPerRow * height { bgra.append(Data(count: bytesPerRow * height - bgra.count)) }
+        if format == .rgba8Premultiplied {
+            bgra.withUnsafeMutableBytes { buffer in
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let offset = y * bytesPerRow + x * 4
+                        buffer.swapAt(offset, offset + 2)
+                    }
+                }
+            }
+        }
+        let bitmap = PlatformBitmap(width: width, height: height, bytesPerRow: bytesPerRow, data: bgra)
+        return HeadlessImage(source: .pixels(format), size: CGSize(width: Double(width) / scale, height: Double(height) / scale),
+                             scale: scale, pixels: bitmap)
+    }
+
+    /// Nil when the data is no image format the platform decodes. The size
+    /// is read from the header (one point per pixel); nothing is decoded.
+    public func makeImage(encoded data: Data) -> (any PlatformImage)? {
+        guard let (type, pixelSize) = HeadlessImageCoding.identify(data) else { return nil }
+        return HeadlessImage(source: .encoded(type: type), size: pixelSize, encodedData: data)
+    }
+
+    /// A placeholder `pointSize` square.
+    public func makeSymbolImage(named name: String, pointSize: Double, weight: Int) -> (any PlatformImage)? {
+        HeadlessImage(source: .symbol(name: name, weight: weight), size: CGSize(width: pointSize, height: pointSize))
+    }
+
+    /// A placeholder `pointSize` square.
+    public func makeFileIcon(forPath path: String, pointSize: Double) -> (any PlatformImage)? {
+        HeadlessImage(source: .fileIcon(path: path), size: CGSize(width: pointSize, height: pointSize))
+    }
+
+    // MARK: Popovers
+
+    /// Every popover shown, in order.
+    public private(set) var popovers: [HeadlessPopoverPresentation] = []
+
+    /// Records the popover in the anchor's window. Fails when the anchor is
+    /// in no visible window, or the content is already in a tree or shown.
+    public func showPopover(_ content: any PlatformElement, size: CGSize, anchor: any PlatformElement,
+                            anchorRect: CGRect, preferredEdge: PopoverEdge,
+                            dismissed: @escaping @MainActor () -> Void) -> Bool {
+        guard let content = content as? HeadlessElement, let anchor = anchor as? HeadlessElement else {
+            preconditionFailure("HeadlessPlatform.showPopover: the content and anchor must be headless elements")
+        }
+        guard let window = anchor.headlessWindow, window.isVisible, content.parent == nil,
+              content.hostWindow == nil, content.hostOrigin == nil else { return false }
+        let popover = HeadlessPopoverPresentation(content: content, size: size, anchor: anchor, anchorRect: anchorRect,
+                                                  preferredEdge: preferredEdge, window: window, dismissed: dismissed)
+        popovers.append(popover)
+        content.hostWindow = window
+        content.hostOrigin = { [weak popover] in popover?.frameInWindow.origin ?? .zero }
+        return true
+    }
+
+    /// Calls `dismissed`. Does nothing when the content is not shown.
+    public func dismissPopover(_ content: any PlatformElement) {
+        guard let popover = popovers.last(where: { $0.isShown && $0.content === content }) else { return }
+        dismiss(popover)
+    }
+
+    public func setPopoverSize(_ size: CGSize, for content: any PlatformElement) {
+        guard let popover = popovers.last(where: { $0.isShown && $0.content === content }) else { return }
+        popover.size = size
+        popover.sizes.append(size)
+    }
+
+    func dismiss(_ popover: HeadlessPopoverPresentation) {
+        guard popover.isShown else { return }
+        popover.isShown = false
+        let window = popover.window
+        popover.content.hostWindow = nil
+        popover.content.hostOrigin = nil
+        window?.revalidateInteraction()
+        popover.dismissed()
+    }
+
+    // MARK: Alerts and dialogs
+
+    /// Every alert shown, modal or not, in order.
+    public private(set) var alerts: [HeadlessAlertPresentation] = []
+    /// Alerts from `showAlert` not yet answered.
+    public var pendingAlerts: [HeadlessAlertPresentation] { alerts.filter { !$0.isModal && !$0.isAnswered } }
+    private var queuedAlertResults: [AlertResult] = []
+
+    /// Every file dialog shown, in order.
+    public private(set) var fileDialogs: [HeadlessFileDialogPresentation] = []
+    private var queuedFileDialogResults: [FileDialogResult?] = []
+
+    public func showAlert(_ alert: PlatformAlert, in window: (any PlatformWindow)?,
+                          completion: @escaping @MainActor (AlertResult) -> Void) {
+        alerts.append(HeadlessAlertPresentation(alert: alert, window: window, isModal: false, completion: completion))
+    }
+
+    /// Queues the answer to the next `runModalAlert`.
+    public func queueAlertResponse(_ result: AlertResult) {
+        queuedAlertResults.append(result)
+    }
+
+    /// Queues the answer to the next `runModalAlert`: the button at `button`.
+    public func queueAlertResponse(button: Int, suppressed: Bool = false) {
+        queueAlertResponse(AlertResult(button: button, isSuppressed: suppressed))
+    }
+
+    /// Records the alert and returns the next queued response at once.
+    /// Stops, naming the alert, when none is queued.
+    public func runModalAlert(_ alert: PlatformAlert, in window: (any PlatformWindow)?) -> AlertResult {
+        let presentation = HeadlessAlertPresentation(alert: alert, window: window, isModal: true, completion: nil)
+        alerts.append(presentation)
+        guard !queuedAlertResults.isEmpty else {
+            fatalError("HeadlessPlatform.runModalAlert: the alert \"\(alert.title)\" was shown, but no response is "
+                       + "queued. Call queueAlertResponse before the code that shows it.")
+        }
+        let result = queuedAlertResults.removeFirst()
+        precondition(alert.buttons.indices.contains(result.button),
+                     "HeadlessPlatform.runModalAlert: the queued response chooses button \(result.button), but the "
+                     + "alert \"\(alert.title)\" has \(alert.buttons.count) buttons")
+        presentation.result = result
+        return result
+    }
+
+    /// Queues the answer to the next `runFileDialog`: the chosen paths, or
+    /// nil for Cancel.
+    public func queueFileDialogResponse(_ result: FileDialogResult?) {
+        queuedFileDialogResults.append(result)
+    }
+
+    /// Records the dialog and returns the next queued response at once.
+    /// Stops, naming the dialog, when none is queued.
+    public func runFileDialog(_ options: FileDialogOptions, parent: (any PlatformWindow)?) -> FileDialogResult? {
+        let presentation = HeadlessFileDialogPresentation(options: options, parent: parent)
+        fileDialogs.append(presentation)
+        guard !queuedFileDialogResults.isEmpty else {
+            let name = (options.isSave ? "save" : "open") + " dialog" + (options.title.map { " \"\($0)\"" } ?? "")
+            fatalError("HeadlessPlatform.runFileDialog: the \(name) was shown, but no response is queued. "
+                       + "Call queueFileDialogResponse before the code that shows it.")
+        }
+        let result = queuedFileDialogResults.removeFirst()
+        presentation.result = result
+        return result
+    }
+
+    /// The shared colour panel.
+    public let colorPanel = HeadlessColorPanel()
+
+    public func showColorPanel(initial: PlatformColor, supportsAlpha: Bool,
+                               changed: @escaping @MainActor (PlatformColor) -> Void) {
+        colorPanel.show(initial: initial, supportsAlpha: supportsAlpha, changed: changed)
+    }
+
+    public func hideColorPanel() {
+        colorPanel.hide()
+    }
+
+    // MARK: Drag and drop
+
+    /// The drag in progress, if any.
+    public internal(set) var activeDrag: HeadlessDragSession?
+
+    // MARK: Graphics
+
+    /// Always nil.
+    public var graphicsDevice: UnsafeMutableRawPointer? { nil }
+}
