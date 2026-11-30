@@ -9,7 +9,7 @@ import PackageDescription
 let appleModules = [
     "ObjectiveC", "Darwin", "CoreFoundation", "simd", "CoreGraphics", "UniformTypeIdentifiers",
     "Network", "Combine", "CryptoKit", "ImageIO", "Metal", "QuartzCore", "AppKit", "SceneKit",
-    "Quartz", "SwiftUI",
+    "Quartz", "SwiftUI", "zlib",
 ]
 
 let package = Package(

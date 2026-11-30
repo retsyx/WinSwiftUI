@@ -7,6 +7,9 @@
 # goes to Apps\LAD\build.log.
 param(
     [string]$ScratchPath,
+    # Where LAD's sources are. Defaults to the submodule in this checkout; a git
+    # worktree without the submodule passes the main checkout's copy.
+    [string]$Upstream,
     [switch]$LowerOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -14,7 +17,8 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'env.ps1')
 
 $adapter = Join-Path $root 'Apps\LAD'
-$upstream = Join-Path $adapter 'Upstream\Sources\LAD'
+$upstream = if ($Upstream) { $Upstream } elseif ($env:WSU_LAD_UPSTREAM) { $env:WSU_LAD_UPSTREAM } else { Join-Path $adapter 'Upstream\Sources\LAD' }
+if (-not (Test-Path (Join-Path $upstream 'LADApp.swift'))) { throw "LAD sources not found at $upstream" }
 
 $ErrorActionPreference = 'Continue'
 swift build --package-path $root --product objc-lower 2>&1 | Out-Null
@@ -27,22 +31,28 @@ $bin = (swift build --package-path $root --show-bin-path 2>$null | Select-Object
     --input (Join-Path $root 'Overlay\Standard') `
     --input (Join-Path $adapter 'Overlay') `
     --exclude 'Platform.swift' `
+    --runtime 'ObjectiveC' `
     --prelude 'FoundationCompat' `
     --copy "$(Join-Path $upstream 'Resources')=Resources"
 if ($LASTEXITCODE -ne 0) { throw 'lowering failed' }
 if ($LowerOnly) { return }
 
-$buildArgs = @('build', '--package-path', $adapter, '--product', 'LAD')
-if ($ScratchPath) { $buildArgs += @('--scratch-path', $ScratchPath) }
+# Keep compiling after errors so the log lists every file's errors, not just
+# the first batch's. Captured through cmd so that long lines are not wrapped.
+$buildArgs = @('build', '--package-path', "`"$adapter`"", '--product', 'LAD',
+               '-Xswiftc', '-continue-building-after-errors')
+if ($ScratchPath) { $buildArgs += @('--scratch-path', "`"$ScratchPath`"") }
 $log = Join-Path $adapter 'build.log'
-swift @buildArgs 2>&1 | Out-File -Encoding utf8 $log
+cmd /c "swift $($buildArgs -join ' ') > `"$log`" 2>&1"
 $status = $LASTEXITCODE
 
-$errors = Select-String -Path $log -Pattern '^(.*?\.swift):(\d+):(\d+): error: (.*)$' |
-    ForEach-Object { $_.Matches[0].Groups[4].Value } 
-$unique = $errors | Sort-Object -Unique
+# Each error is reported once per file and line; the build system repeats some.
+$errorLines = Select-String -Path $log -Pattern '^(.*?\.swift:\d+:\d+): error: (.*)$' |
+    ForEach-Object { $_.Matches[0].Groups[1].Value + '|' + $_.Matches[0].Groups[2].Value } | Sort-Object -Unique
+$errors = $errorLines | ForEach-Object { ($_ -split '\|', 2)[1] }
+$files = $errorLines | ForEach-Object { (($_ -split '\|', 2)[0] -replace ':\d+:\d+$', '') } | Sort-Object -Unique
 "LAD build exit code: $status"
-"compiler errors: $(@($errors).Count) lines, $(@($unique).Count) distinct messages"
+"compiler errors: $(@($errors).Count) in $(@($files).Count) files"
 $missing = $errors | ForEach-Object {
     if ($_ -match "cannot find (?:type )?'([^']+)' in scope") { "scope   $($Matches[1])" }
     elseif ($_ -match "has no member '([^']+)'") { "member  $($Matches[1])" }

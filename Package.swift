@@ -33,6 +33,7 @@ let shims: [Shim] = [
     Shim(apple: "CoreGraphics", dependencies: ["ShimSupport"]),
     Shim(apple: "UniformTypeIdentifiers", dependencies: ["ShimSupport"]),
     Shim(apple: "Network", dependencies: ["ShimSupport"]),
+    Shim(apple: "zlib", dependencies: ["ShimSupport"]),
     Shim(apple: "Combine", dependencies: [
         .product(name: "OpenCombine", package: "OpenCombine"),
         .product(name: "OpenCombineDispatch", package: "OpenCombine"),
