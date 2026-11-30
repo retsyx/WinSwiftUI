@@ -190,6 +190,11 @@ internal final class ConnectionCore: SocketChannel, @unchecked Sendable {
     private func finish(_ kind: Cancel) {
         var dropped: [Any] = []
         let wake = lock.withLock { () -> Bool in
+            if cancel == .graceful, kind == .force, !cancelProcessed {
+                // Not carried out yet: the forced cancel takes its place.
+                cancel = .force
+                return false
+            }
             guard cancel == nil else { return false }
             cancel = kind
             if registered { return true }
