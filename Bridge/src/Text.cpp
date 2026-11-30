@@ -187,8 +187,9 @@ void apply_layout(muxc::TextBlock const &block, TextSpec const &original, TextLa
 muxc::TextBlock &measurer()
 {
     // Never destroyed: XAML may be gone by the time statics are.
-    static auto block = new muxc::TextBlock(make_text_block());
-    return *block;
+    struct Holder { muxc::TextBlock block; };
+    static auto holder = new Holder{make_text_block()};
+    return holder->block;
 }
 
 WSUSize measure(TextSpec const &spec, TextLayout const &layout, double width)

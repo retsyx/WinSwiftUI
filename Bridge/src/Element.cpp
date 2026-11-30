@@ -17,6 +17,10 @@ namespace wsu {
 
 namespace {
 
+// From UIAutomationCoreApi.h, which the precompiled header leaves out.
+constexpr HRESULT uia_element_not_enabled = static_cast<HRESULT>(0x80040200);
+constexpr HRESULT uia_invalid_operation = static_cast<HRESULT>(0x80131509);
+
 muxap::AutomationControlType control_type(Element const *element)
 {
     using T = muxap::AutomationControlType;
@@ -127,8 +131,8 @@ struct ElementPeer : muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr:
     void Invoke()
     {
         auto e = element();
-        if (!e || !e->accessibility.has_action) throw hresult_error(UIA_E_INVALIDOPERATION, L"no default action");
-        if (!element_enabled(e)) throw hresult_error(UIA_E_ELEMENTNOTENABLED, L"the element is disabled");
+        if (!e || !e->accessibility.has_action) throw hresult_error(uia_invalid_operation, L"no default action");
+        if (!element_enabled(e)) throw hresult_error(uia_element_not_enabled, L"the element is disabled");
         if (e->has_input && e->input.accessibility_activated) e->input.accessibility_activated(e->input.context);
     }
 
@@ -430,21 +434,21 @@ void on_pressed(HostPanel *self, muxi::PointerRoutedEventArgs const &args)
     auto element = self->element;
     if (!deliverable(element)) return;
     auto event = make_pointer_event(element, args);
-    // The click count belongs to the press, whichever element handles it.
-    if (!args.Handled() && is_own_event(element, args.OriginalSource()) == is_own_event(element, args.OriginalSource()))
+    // A press bubbles through several elements; count it once, by its
+    // input frame.
+    static uint32_t last_frame = 0;
+    static uint32_t last_pointer = 0;
+    auto point = args.GetCurrentPoint(nullptr);
+    if (point.FrameId() != last_frame || point.PointerId() != last_pointer || g_clicks.time < 0)
     {
-        static const void *last_args = nullptr;
-        const void *identity = get_abi(args);
-        if (identity != last_args)
-        {
-            last_args = identity;
-            count_click(event);
-            g_pressed_pointer = args.Pointer();
-        }
-        else
-        {
-            event.click_count = g_clicks.count;
-        }
+        last_frame = point.FrameId();
+        last_pointer = point.PointerId();
+        count_click(event);
+        g_pressed_pointer = args.Pointer();
+    }
+    else
+    {
+        event.click_count = g_clicks.count;
     }
     if (element->input.pointer_down && element->input.pointer_down(element->input.context, &event)) args.Handled(true);
 }

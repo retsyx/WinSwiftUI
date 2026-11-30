@@ -1,0 +1,158 @@
+# Builds WSUBridge.dll, its import library and the bridge's test programs
+# with the Visual Studio C++ compiler.
+#
+#   .\Bridge\build.ps1                     # Release, incremental
+#   .\Bridge\build.ps1 -Configuration Debug  # with UI-thread checks
+#   .\Bridge\build.ps1 -Clean              # rebuild everything
+#
+# Output goes to Bridge\build\<Configuration>. The packages and generated
+# C++/WinRT headers come from Bridge\packages and Bridge\generated in this
+# checkout when present, otherwise from the main checkout's
+# (see fetch-dependencies.ps1 to recreate them).
+param(
+    [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
+    [switch]$Clean,
+    [switch]$NoTests
+)
+$ErrorActionPreference = 'Stop'
+$here = $PSScriptRoot
+$started = Get-Date
+
+# MARK: Dependencies
+
+function Find-Dependencies {
+    $candidates = @($here)
+    # A worktree falls back to the main checkout's copies.
+    $common = & git -C $here rev-parse --path-format=absolute --git-common-dir 2>$null
+    if ($LASTEXITCODE -eq 0 -and $common) {
+        $candidates += Join-Path (Split-Path $common -Parent) 'Bridge'
+    }
+    foreach ($bridge in $candidates) {
+        $packages = Join-Path $bridge 'packages'
+        $generated = Join-Path $bridge 'generated'
+        $sdk = Get-ChildItem $packages -Directory -Filter 'microsoft.windowsappsdk.*' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($sdk -and (Test-Path (Join-Path $generated 'winrt\base.h'))) {
+            return @{ Sdk = $sdk.FullName; Generated = $generated }
+        }
+    }
+    throw 'Windows App SDK packages or generated headers not found; run Bridge\fetch-dependencies.ps1'
+}
+$deps = Find-Dependencies
+"dependencies: $($deps.Sdk)"
+
+# MARK: Compiler environment
+
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vs) { throw 'Visual Studio with the C++ x64 tools was not found' }
+$vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+# Import the compiler environment into this process once.
+$environment = cmd /c "`"$vcvars`" >nul 2>&1 && set"
+foreach ($line in $environment) {
+    if ($line -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2]) }
+}
+
+# MARK: Paths and flags
+
+$src = Join-Path $here 'src'
+$tests = Join-Path $here 'tests'
+$include = Join-Path $here 'include'
+$out = Join-Path $here "build\$Configuration"
+$obj = Join-Path $out 'obj'
+if ($Clean -and (Test-Path $out)) { Remove-Item -Recurse -Force $out }
+New-Item -ItemType Directory -Force $obj | Out-Null
+
+$common = @('/nologo', '/std:c++20', '/EHsc', '/permissive-', '/bigobj', '/utf-8', '/W3', '/Z7',
+    '/DUNICODE', '/D_UNICODE', '/DNOMINMAX', '/DWIN32_LEAN_AND_MEAN',
+    "/I$($deps.Generated)", "/I$(Join-Path $deps.Sdk 'include')", "/I$include")
+if ($Configuration -eq 'Debug') {
+    $common += @('/Od', '/MDd', '/D_DEBUG', '/DWSU_DEBUG')
+} else {
+    $common += @('/O2', '/MD', '/DNDEBUG')
+}
+$flagStamp = Join-Path $obj 'flags.txt'
+$flagText = $common -join ' '
+if (-not (Test-Path $flagStamp) -or (Get-Content $flagStamp -Raw) -ne $flagText) {
+    Get-ChildItem $obj -Filter '*.obj' | Remove-Item -Force
+    Get-ChildItem $obj -Filter '*.pch' | Remove-Item -Force
+    Set-Content -Path $flagStamp -Value $flagText -NoNewline
+}
+
+function Invoke-Tool([string]$tool, [string[]]$arguments, [string]$what) {
+    $log = Join-Path $out "$what.log"
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    & $tool @arguments *> $log
+    $code = $LASTEXITCODE
+    $timer.Stop()
+    if ($code -ne 0) {
+        Get-Content $log | Where-Object { $_ -match 'error|warning C4' } | Select-Object -First 40 | ForEach-Object { Write-Host $_ }
+        throw "$what failed with exit code $code; full output in $log"
+    }
+    Get-Content $log | Where-Object { $_ -match 'warning' } | Select-Object -First 20
+    '{0,-28} {1,7:N1} s' -f $what, $timer.Elapsed.TotalSeconds
+}
+
+function Newest([string[]]$paths) {
+    ($paths | Where-Object { Test-Path $_ } | ForEach-Object { (Get-Item $_).LastWriteTimeUtc } | Measure-Object -Maximum).Maximum
+}
+
+# MARK: Precompiled header
+
+$pch = Join-Path $obj 'pch.pch'
+$pchObj = Join-Path $obj 'pch.obj'
+$pchInputs = @((Join-Path $src 'pch.h'), (Join-Path $src 'pch.cpp'))
+if (-not (Test-Path $pch) -or (Newest $pchInputs) -gt (Get-Item $pch).LastWriteTimeUtc) {
+    Invoke-Tool 'cl.exe' ($common + @('/c', '/Ycpch.h', "/Fp$pch", "/Fo$pchObj", (Join-Path $src 'pch.cpp'))) 'precompiled header'
+}
+
+# MARK: Bridge sources
+
+$headers = @((Join-Path $src 'Internal.h'), (Join-Path $include 'WSUBridge.h'), $pch)
+$headerTime = Newest $headers
+$sources = Get-ChildItem $src -Filter '*.cpp' | Where-Object { $_.Name -ne 'pch.cpp' }
+$stale = @()
+foreach ($source in $sources) {
+    $objectFile = Join-Path $obj ($source.BaseName + '.obj')
+    if (-not (Test-Path $objectFile) -or
+        $source.LastWriteTimeUtc -gt (Get-Item $objectFile).LastWriteTimeUtc -or
+        $headerTime -gt (Get-Item $objectFile).LastWriteTimeUtc) {
+        $stale += $source.FullName
+    }
+}
+if ($stale.Count -gt 0) {
+    Invoke-Tool 'cl.exe' ($common + @('/c', '/MP', '/Yupch.h', "/Fp$pch", "/Fo$obj\") + $stale) "compile $($stale.Count) source(s)"
+}
+
+$dll = Join-Path $out 'WSUBridge.dll'
+$lib = Join-Path $out 'WSUBridge.lib'
+$objects = @($pchObj) + ($sources | ForEach-Object { Join-Path $obj ($_.BaseName + '.obj') })
+$bootstrapLib = Join-Path $deps.Sdk 'lib\win10-x64\Microsoft.WindowsAppRuntime.Bootstrap.lib'
+$systemLibs = @('WindowsApp.lib', 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'ole32.lib', 'oleaut32.lib',
+    'shell32.lib', 'shlwapi.lib', 'shcore.lib', 'comctl32.lib', 'dwmapi.lib', 'd2d1.lib', 'dwrite.lib',
+    'windowscodecs.lib', 'd3d11.lib', 'dxgi.lib')
+if (-not (Test-Path $dll) -or (Newest $objects) -gt (Get-Item $dll).LastWriteTimeUtc) {
+    Invoke-Tool 'link.exe' (@('/nologo', '/DLL', '/DEBUG', "/OUT:$dll", "/IMPLIB:$lib", "/PDB:$(Join-Path $out 'WSUBridge.pdb')") +
+        $objects + @($bootstrapLib) + $systemLibs) 'link WSUBridge.dll'
+}
+Copy-Item (Join-Path $deps.Sdk 'runtimes\win-x64\native\Microsoft.WindowsAppRuntime.Bootstrap.dll') $out -Force
+
+# MARK: Test programs
+
+if (-not $NoTests) {
+    $manifest = Join-Path $tests 'app.manifest'
+    $testFlags = @('/nologo', '/std:c++20', '/EHsc', '/permissive-', '/utf-8', '/W3', '/Z7', '/DUNICODE', '/D_UNICODE',
+        '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS', "/I$include")
+    if ($Configuration -eq 'Debug') { $testFlags += @('/Od', '/MDd') } else { $testFlags += @('/O2', '/MD') }
+    foreach ($program in @('BridgeTests', 'ManualInput')) {
+        $source = Join-Path $tests "$program.cpp"
+        $exe = Join-Path $out "$program.exe"
+        $inputs = @($source, (Join-Path $include 'WSUBridge.h'), $manifest, $lib)
+        if (-not (Test-Path $exe) -or (Newest $inputs) -gt (Get-Item $exe).LastWriteTimeUtc) {
+            Invoke-Tool 'cl.exe' ($testFlags + @($source, "/Fo$obj\", "/Fe$exe", '/link', '/DEBUG', '/SUBSYSTEM:CONSOLE',
+                '/MANIFEST:EMBED', "/MANIFESTINPUT:$manifest", $lib, 'kernel32.lib', 'user32.lib', 'ole32.lib',
+                'oleaut32.lib', 'uuid.lib', 'psapi.lib')) "build $program.exe"
+        }
+    }
+}
+
+'built {0} in {1:N1} s' -f $out, ((Get-Date) - $started).TotalSeconds
