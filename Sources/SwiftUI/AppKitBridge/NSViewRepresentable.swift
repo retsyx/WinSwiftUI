@@ -107,8 +107,12 @@ open class NSHostingView<Content: View>: NSView {
     /// Makes a hosting view for a SwiftUI view.
     public required init(rootView: Content) {
         self.rootView = rootView
-        // AppKit's spine gives NSView only NSObject's initializer. Once NSView
-        // declares `init(frame:)`, this becomes `super.init(frame: .zero)`.
-        super.init()
+        super.init(frame: .zero)
+    }
+
+    /// Hosting views are not archived.
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) {
+        fatalError("NSHostingView cannot be decoded from an archive")
     }
 }

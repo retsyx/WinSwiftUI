@@ -148,6 +148,13 @@ let package = Package(
         .testTarget(name: "ObjCLoweringTests", dependencies: ["ObjCLowering", shim("ObjectiveC")]),
         .testTarget(name: "AppKitTests", dependencies: [shim("AppKit"), shim("ObjectiveC")]),
         .testTarget(name: "SwiftUITests", dependencies: [shim("SwiftUI")]),
+        .testTarget(name: "simdTests", dependencies: [shim("simd")]),
+        .testTarget(name: "CoreGraphicsTests", dependencies: [shim("CoreGraphics")]),
+        .testTarget(name: "ImageIOTests", dependencies: [shim("ImageIO")]),
+        .testTarget(name: "MetalTests", dependencies: [shim("Metal")]),
+        .testTarget(name: "QuartzCoreTests", dependencies: [shim("QuartzCore")]),
+        .testTarget(name: "SceneKitTests", dependencies: [shim("SceneKit")]),
+        .testTarget(name: "QuartzTests", dependencies: [shim("Quartz")]),
     ] + systemTests,
     swiftLanguageModes: [.v5]
 )
