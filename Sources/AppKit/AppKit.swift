@@ -1,48 +1,23 @@
 // WSUAppKit: stands in for Apple's AppKit.
-// Owner: work package 1.5C. This file is the cross-module spine: the class
-// names and inheritance that other shim modules refer to. Expand freely, and
-// move declarations into other files of this module as it grows.
+// Owner: work package 1.5C.
+//
+// The module is split into files by area. This file holds only what Apple's
+// AppKit re-exports, so that an app file with nothing but `import AppKit`
+// sees Foundation, Core Graphics and Core Animation as it does on macOS.
+//
+// Conventions used throughout the module:
+//
+// - Classes that Apple marks `NS_SWIFT_UI_ACTOR` are `@preconcurrency
+//   @MainActor`. Apple's are imported from Objective-C, which makes their
+//   isolation "preconcurrency": in Swift 5 mode a violation is a warning, not
+//   an error. Mac code relies on that, so a plain `@MainActor` here would
+//   reject code that compiles on macOS.
+// - Bookkeeping (the view tree, frames, coordinate conversion, stored
+//   settings) is implemented. Whatever needs the platform, a renderer, text
+//   layout or an event loop calls `unimplemented()`.
+// - Optional requirements of Apple's delegate protocols are ordinary
+//   requirements with a default implementation in a protocol extension.
 
 @_exported import FoundationCompat
 @_exported import WSUCoreGraphics
 @_exported import WSUQuartzCore
-
-@MainActor open class NSResponder: NSObject {}
-@MainActor open class NSView: NSResponder {}
-@MainActor open class NSWindow: NSResponder {}
-@MainActor open class NSPanel: NSWindow {}
-@MainActor open class NSApplication: NSResponder {}
-@MainActor open class NSViewController: NSResponder {}
-@MainActor open class NSWindowController: NSResponder {}
-
-@MainActor open class NSControl: NSView {}
-@MainActor open class NSButton: NSControl {}
-@MainActor open class NSTextField: NSControl {}
-@MainActor open class NSImageView: NSControl {}
-@MainActor open class NSColorWell: NSControl {}
-@MainActor open class NSText: NSView {}
-@MainActor open class NSTextView: NSText {}
-@MainActor open class NSScrollView: NSView {}
-@MainActor open class NSSplitView: NSView {}
-@MainActor open class NSStackView: NSView {}
-
-@MainActor open class NSSavePanel: NSPanel {}
-@MainActor open class NSOpenPanel: NSSavePanel {}
-@MainActor open class NSColorPanel: NSPanel {}
-@MainActor open class NSAlert: NSObject {}
-@MainActor open class NSMenu: NSObject {}
-@MainActor open class NSMenuItem: NSObject {}
-
-open class NSColor: NSObject, @unchecked Sendable {}
-open class NSColorSpace: NSObject, @unchecked Sendable {}
-open class NSImage: NSObject, @unchecked Sendable {}
-open class NSFont: NSObject, @unchecked Sendable {}
-open class NSEvent: NSObject {}
-open class NSCursor: NSObject {}
-open class NSPasteboard: NSObject {}
-open class NSScreen: NSObject {}
-open class NSBezierPath: NSObject {}
-open class NSGraphicsContext: NSObject {}
-open class NSAppearance: NSObject {}
-open class NSTrackingArea: NSObject {}
-open class NSWorkspace: NSObject {}
