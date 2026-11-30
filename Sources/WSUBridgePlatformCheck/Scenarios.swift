@@ -680,6 +680,32 @@ func lifetimeScenario(_ h: Harness, _ runner: Runner) async {
     }
 
     await churn(2000)
+    // Where the time goes: 200 of each kind, made, configured and released.
+    var timings: [String] = []
+    for (kind, make) in [("container", { () -> any PlatformElement in
+                             let element = h.platform.makeContainer()
+                             element.background = red
+                             return element
+                         }),
+                         ("text", { () -> any PlatformElement in
+                             let text = h.platform.makeText()
+                             text.setText(run, options: TextLayoutOptions())
+                             return text
+                         }),
+                         ("shape", { () -> any PlatformElement in
+                             let shape = h.platform.makeShape()
+                             shape.setShape(square, fill: .color(green), usesEvenOddFill: false, stroke: nil,
+                                            strokeStyle: StrokeStyle())
+                             return shape
+                         })] as [(String, @MainActor () -> any PlatformElement)] {
+        let start = Date()
+        for _ in 0..<200 { _ = make() }
+        let made = Date()
+        await h.turns(2)
+        timings.append(kind + String(format: " %.2f ms made, %.2f ms released", made.timeIntervalSince(start) * 5,
+                                     Date().timeIntervalSince(made) * 5))
+    }
+    Harness.log("  note per element: " + timings.joined(separator: "; "))
     let handlesBefore = BridgePlatform.liveHandleCount
     let usageBefore = h.usage()
     let started = Date()
