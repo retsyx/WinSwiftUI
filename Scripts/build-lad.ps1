@@ -44,6 +44,11 @@ if ($LowerOnly) { return }
 $buildArgs = @('build', '--package-path', "`"$adapter`"", '--product', 'LAD',
                '--build-system', 'native', '-Xswiftc', '-continue-building-after-errors')
 if ($ScratchPath) { $buildArgs += @('--scratch-path', "`"$ScratchPath`"") }
+# The native backend caches its build plan and misses new source files and new
+# dependency edges in the root package. Drop the cache so every run plans afresh;
+# a stale plan shows up as "0 errors" with a failing exit code.
+$scratch = if ($ScratchPath) { $ScratchPath } else { Join-Path $adapter '.build' }
+Get-ChildItem $scratch -Recurse -Filter description.json -ErrorAction SilentlyContinue | Remove-Item -Force
 $log = Join-Path $adapter 'build.log'
 cmd /c "swift $($buildArgs -join ' ') > `"$log`" 2>&1"
 $status = $LASTEXITCODE

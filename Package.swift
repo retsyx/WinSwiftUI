@@ -146,6 +146,8 @@ let package = Package(
 
         .testTarget(name: "ObjectiveCTests", dependencies: [shim("ObjectiveC")]),
         .testTarget(name: "ObjCLoweringTests", dependencies: ["ObjCLowering", shim("ObjectiveC")]),
+        .testTarget(name: "AppKitTests", dependencies: [shim("AppKit"), shim("ObjectiveC")]),
+        .testTarget(name: "SwiftUITests", dependencies: [shim("SwiftUI")]),
     ] + systemTests,
     swiftLanguageModes: [.v5]
 )

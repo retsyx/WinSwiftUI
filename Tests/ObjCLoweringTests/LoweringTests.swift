@@ -36,6 +36,9 @@ final class LoweringTests: XCTestCase {
                     _ = #selector(presentation.windowChanged(_:))
                     _ = #selector(tableView(_:didSelectRowAt:))
                     _ = #selector(move(to:))
+                    _ = #selector(select(item:))
+                    _ = #selector(keyDown(with:))
+                    _ = #selector(scrollTo(point:))
                     _ = #selector(getter: Model.title)
                     _ = #selector(setter: Model.title)
                     _ = #selector(paste)
@@ -44,7 +47,8 @@ final class LoweringTests: XCTestCase {
             """)
         XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
         for name in ["insertNewline:", "colorChanged:", "windowChanged:", "tableView:didSelectRowAt:",
-                     "moveWithTo:", "\"title\"", "setTitle:", "\"paste:\""] {
+                     "\"moveTo:\"", "selectWithItem:", "keyDownWith:", "scrollToPoint:",
+                     "\"title\"", "setTitle:", "\"paste:\""] {
             XCTAssertTrue(text.contains(name), "missing \(name) in\n\(text)")
         }
     }
@@ -108,7 +112,7 @@ final class LoweringTests: XCTestCase {
         XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
         XCTAssertTrue(text.contains(#"_objcRegisterMethod(Session.self, "clicked:") { o, a in o.clicked(a[0] as NSButton) }"#), text)
         XCTAssertTrue(text.contains(#"_objcRegisterMethod(Session.self, "plain") { o, a in o.plain() }"#), text)
-        XCTAssertTrue(text.contains(#""resizeWithTo:animated:") { o, a in o.resize(to: a[0] as CGSize, animated: a[1] as Bool) }"#), text)
+        XCTAssertTrue(text.contains(#""resizeTo:animated:") { o, a in o.resize(to: a[0] as CGSize, animated: a[1] as Bool) }"#), text)
         XCTAssertTrue(text.contains(#""customName:") { o, a in o.renamed(a[0] as Int) }"#), text)
         XCTAssertTrue(text.contains(#"_objcRegisterClassMethod(Session.self, "make") { c, a in c.make() }"#), text)
         XCTAssertFalse(text.contains("notExposed()\") "))

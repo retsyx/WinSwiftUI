@@ -8,16 +8,24 @@ enum ObjCNaming {
     ///
     ///     ping()                -> ping
     ///     clicked(_:)           -> clicked:
-    ///     move(to:)             -> moveWithTo:
+    ///     select(item:)         -> selectWithItem:
+    ///     move(to:)             -> moveTo:
+    ///     keyDown(with:)        -> keyDownWith:
     ///     tableView(_:didAdd:)  -> tableView:didAdd:
     ///
     /// This is the Swift compiler's own rule for exposing a method to
-    /// Objective-C: a labelled first argument is folded into the first piece
-    /// with "With".
+    /// Objective-C: a labelled first argument is folded into the first piece,
+    /// joined by "With" unless the label starts with a preposition or the
+    /// base name ends with one.
     static func methodSelector(base: String, labels: [String?]) -> String {
         guard let first = labels.first else { return base }
         var name = base
-        if let first { name += "With" + capitalized(first) }
+        if let first {
+            if !prepositions.contains(firstWord(of: first)), !prepositions.contains(lastWord(of: base)) {
+                name += "With"
+            }
+            name += capitalized(first)
+        }
         name += ":"
         for label in labels.dropFirst() {
             name += (label ?? "") + ":"
@@ -27,6 +35,33 @@ enum ObjCNaming {
 
     static func setterSelector(property: String) -> String {
         "set" + capitalized(property) + ":"
+    }
+
+    /// The words the compiler treats as prepositions when it names a selector.
+    static let prepositions: Set<String> = [
+        "above", "after", "along", "alongside", "as", "at", "before", "below", "by", "following",
+        "for", "from", "given", "in", "including", "inside", "into", "matching", "of", "on",
+        "passing", "preceding", "since", "to", "until", "using", "via", "when", "with", "within",
+    ]
+
+    /// The first camel-case word of an identifier, lowercased: `byExtending` -> `by`.
+    static func firstWord(of identifier: String) -> String {
+        var word = ""
+        for character in identifier {
+            if character.isUppercase, !word.isEmpty { break }
+            word.append(character)
+        }
+        return word.lowercased()
+    }
+
+    /// The last camel-case word of an identifier, lowercased: `moveTo` -> `to`.
+    static func lastWord(of identifier: String) -> String {
+        var word = ""
+        for character in identifier.reversed() {
+            word.insert(character, at: word.startIndex)
+            if character.isUppercase { break }
+        }
+        return word.lowercased()
     }
 
     static func capitalized(_ text: String) -> String {
