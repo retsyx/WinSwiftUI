@@ -102,6 +102,14 @@ func copyDirectoryIfChanged(from source: URL, to destination: URL) throws {
     }
 }
 
+/// The path, relative to the output directory, of the lowered copy of a
+/// source: `Views/Sidebar.swift` becomes `Views/Sidebar.lowered.swift`.
+func loweredName(for relativePath: String) -> String {
+    let suffix = ".swift"
+    guard relativePath.hasSuffix(suffix) else { return relativePath }
+    return String(relativePath.dropLast(suffix.count)) + ".lowered" + suffix
+}
+
 let arguments = parseArguments()
 let output = arguments.output!.standardizedFileURL
 
@@ -136,8 +144,14 @@ do {
     var produced: Set<String> = [LoweredModule.bootstrapFileName]
     var written = 0
     for source in lowered.sources {
-        produced.insert(source.relativePath)
-        if try writeIfChanged(source.text, to: output.appendingPathComponent(source.relativePath)) { written += 1 }
+        // A lowered file is named differently from its original. Its
+        // `#sourceLocation` gives the original's path, and the compiler
+        // warns, once per file in every compile job, when two paths in a
+        // module have the same `#fileID`, which is the module and the file's
+        // base name.
+        let name = loweredName(for: source.relativePath)
+        produced.insert(name)
+        if try writeIfChanged(source.text, to: output.appendingPathComponent(name)) { written += 1 }
     }
     if try writeIfChanged(lowered.bootstrapSource, to: output.appendingPathComponent(LoweredModule.bootstrapFileName)) {
         written += 1

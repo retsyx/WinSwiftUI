@@ -40,14 +40,7 @@ if Context.environment["WSU_LAD_TESTS"] == "1" {
         name: "LADTests",
         dependencies: ["LAD"] + shimDependencies,
         path: "Generated/LADTests",
-        swiftSettings: moduleAliases + [
-            // Every compile job warns once per lowered file that its
-            // `#sourceLocation` gives it the `#fileID` of another path: with
-            // 228 files that is over a million warnings and a log of 700 MB.
-            // The tests are LAD's code, which this project does not edit, so
-            // their warnings are not acted on here; errors are still reported.
-            .unsafeFlags(["-suppress-warnings"]),
-        ]
+        swiftSettings: moduleAliases
     ))
 }
 

@@ -60,7 +60,7 @@ if (-not $ExclusionsPath) { $ExclusionsPath = Join-Path $adapter 'test-exclusion
 if (-not $OutputPath) { $OutputPath = Join-Path $adapter 'test-results' }
 if (-not $UpstreamRoot) {
     # Every lowered file starts by naming its original: <root>/Tests/LADTests/<file>.
-    $lowered = Get-ChildItem (Join-Path $adapter 'Generated\LADTests') -Filter '*Tests.swift' | Select-Object -First 1
+    $lowered = Get-ChildItem (Join-Path $adapter 'Generated\LADTests') -Filter '*Tests.lowered.swift' | Select-Object -First 1
     $origin = [regex]::Match((Get-Content -LiteralPath $lowered.FullName -TotalCount 4 | Out-String), '#sourceLocation\(file: "([^"]+)"')
     $UpstreamRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $origin.Groups[1].Value))
 }
