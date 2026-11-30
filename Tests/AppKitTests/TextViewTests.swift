@@ -1,0 +1,240 @@
+@testable import WSUAppKit
+import WSUPlatform
+import XCTest
+
+/// Records a text view's delegate calls in order, and can refuse changes
+/// and take commands.
+private final class TextRecorder: NSObject, NSTextViewDelegate {
+    var log: [String] = []
+    var refusesChanges = false
+    var takes: Set<Selector> = []
+
+    func textDidBeginEditing(_ notification: Notification) { log.append("begin") }
+    func textDidEndEditing(_ notification: Notification) { log.append("end") }
+
+    func textDidChange(_ notification: Notification) {
+        log.append("change(\((notification.object as? NSTextView)?.string ?? "?"))")
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        let range = (notification.object as? NSTextView)?.selectedRange() ?? NSRange(location: -1, length: 0)
+        log.append("selection(\(range.location),\(range.length))")
+    }
+
+    func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        log.append("should(\(affectedCharRange.location),\(affectedCharRange.length),\(replacementString ?? "nil"))")
+        return !refusesChanges
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        log.append("command(\(commandSelector))")
+        return takes.contains(commandSelector)
+    }
+}
+
+/// A text view that submits on Return, as LAD's prompt editor does, and
+/// counts the keys it is given.
+private final class SubmittingTextView: NSTextView {
+    var submitted = 0
+    var keyDowns = 0
+
+    override func keyDown(with event: NSEvent) {
+        keyDowns += 1
+        if !hasMarkedText(), event.keyCode == 36, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
+            submitted += 1
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+private final class CancelCatcher: NSView {
+    var cancelled = 0
+    override func cancelOperation(_ sender: Any?) { cancelled += 1 }
+}
+
+private final class Item: NSObject, NSValidatedUserInterfaceItem {
+    let action: Selector?
+    let tag = 0
+    init(_ action: Selector) { self.action = action }
+}
+
+final class TextViewTests: XCTestCase {
+    /// A shown window with a text view holding "ab", in a view that
+    /// catches cancelOperation:, and the view's editor.
+    @MainActor
+    private func makeTextView() -> (NSWindow, SubmittingTextView, HeadlessField, TextRecorder, CancelCatcher) {
+        let window = makeShownWindow()
+        let catcher = CancelCatcher(frame: rect(0, 0, 400, 300))
+        window.contentView?.addSubview(catcher)
+        let text = SubmittingTextView(frame: rect(10, 10, 300, 200))
+        text.drawsBackground = false
+        text.string = "ab"
+        let recorder = TextRecorder()
+        text.delegate = recorder
+        catcher.addSubview(text)
+        let editor = text.headless.children.first { $0 is HeadlessField } as! HeadlessField
+        return (window, text, editor, recorder, catcher)
+    }
+
+    func testTheEditorShowsTheTextView() {
+        onMainActor {
+            installHeadlessPlatform()
+            let (_, text, editor, recorder, _) = makeTextView()
+            XCTAssertEqual(editor.controlKind, .textEditor)
+            XCTAssertEqual(editor.text, "ab")
+            XCTAssertEqual(editor.frame, CGRect(x: 0, y: 0, width: 300, height: 200))
+            XCTAssertTrue(editor.isPlain)
+            XCTAssertNil(editor.font, "the platform's font until one is set")
+
+            // Programmatic changes are shown and tell nobody but the
+            // selection's observers, as in AppKit.
+            text.string = "hello"
+            text.setSelectedRange(NSRange(location: 1, length: 3))
+            text.isEditable = false
+            text.textColor = NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
+            text.font = .systemFont(ofSize: 15)
+            XCTAssertEqual(editor.text, "hello")
+            XCTAssertEqual(editor.selection, NSRange(location: 1, length: 3))
+            XCTAssertFalse(editor.isEditable)
+            XCTAssertEqual(editor.font?.size, 15)
+            XCTAssertEqual(editor.textColor, PlatformColor(red: 0, green: 0, blue: 1))
+            XCTAssertEqual(recorder.log, ["selection(1,3)"])
+            XCTAssertEqual(text.typingAttributes[.font] as? NSFont, .systemFont(ofSize: 15))
+
+            // The platform measures the text for sizing: one line of 15 points.
+            text.isHorizontallyResizable = false
+            text.minSize = .zero
+            text.sizeToFit()
+            XCTAssertEqual(text.frame.size, NSSize(width: 300, height: 18))
+        }
+    }
+
+    func testTheUserTypesAndTheDelegateIsAskedAndTold() {
+        onMainActor {
+            installHeadlessPlatform()
+            let (window, text, editor, recorder, _) = makeTextView()
+            editor.userSelects(NSRange(location: 2, length: 0))
+            XCTAssertEqual(text.selectedRange(), NSRange(location: 2, length: 0))
+            recorder.log = []
+            editor.userTypes("c")
+            XCTAssertTrue(window.firstResponder === text, "the user focused it")
+            XCTAssertEqual(text.string, "abc")
+            XCTAssertEqual(recorder.log, ["begin", "should(2,0,c)", "change(abc)", "selection(3,0)"])
+
+            // A refused change is undone in the editor.
+            recorder.log = []
+            recorder.refusesChanges = true
+            editor.userTypes("d")
+            XCTAssertEqual(text.string, "abc")
+            XCTAssertEqual(editor.text, "abc")
+            XCTAssertEqual(editor.selection, NSRange(location: 3, length: 0))
+            XCTAssertEqual(recorder.log, ["should(3,0,d)"])
+
+            // Inserting as typing does asks and tells too.
+            recorder.log = []
+            recorder.refusesChanges = false
+            text.insertText("XY", replacementRange: NSRange(location: 0, length: 1))
+            XCTAssertEqual(text.string, "XYbc")
+            XCTAssertEqual(editor.text, "XYbc")
+            XCTAssertEqual(editor.insertions, ["XY"])
+            XCTAssertEqual(recorder.log, ["should(0,1,XY)", "change(XYbc)", "selection(2,0)"])
+
+            // Resigning ends the session.
+            recorder.log = []
+            window.makeFirstResponder(nil)
+            XCTAssertEqual(recorder.log, ["end"])
+        }
+    }
+
+    func testKeysTheEditorOffersGoThroughKeyDownAndCommands() {
+        onMainActor {
+            installHeadlessPlatform()
+            let (_, text, editor, recorder, catcher) = makeTextView()
+            editor.userSelects(NSRange(location: 2, length: 0))
+
+            // Return: the subclass takes it, and the editor does nothing.
+            editor.userPressesKey(VirtualKey.enter, characters: "\r")
+            XCTAssertEqual(text.submitted, 1)
+            XCTAssertEqual(text.keyDowns, 1)
+            XCTAssertEqual(editor.text, "ab")
+
+            // Alt+Return: the subclass passes it on, and insertNewline:
+            // inserts a newline as typing does.
+            recorder.log = []
+            editor.userPressesKey(VirtualKey.enter, characters: "\r", modifiers: [.alt])
+            XCTAssertEqual(text.string, "ab\n")
+            XCTAssertEqual(editor.text, "ab\n")
+            XCTAssertEqual(recorder.log.first, "command(insertNewlineIgnoringFieldEditor:)")
+            XCTAssertTrue(recorder.log.contains("change(ab\n)"))
+
+            // Left: the command is the editor's to carry out.
+            recorder.log = []
+            editor.userPressesKey(VirtualKey.left)
+            XCTAssertEqual(text.selectedRange(), NSRange(location: 2, length: 0))
+            XCTAssertEqual(recorder.log, ["command(moveLeft:)", "selection(2,0)"])
+
+            // The delegate may take a command: the editor does nothing.
+            recorder.log = []
+            recorder.takes = [Selector("moveLeft:")]
+            editor.userPressesKey(VirtualKey.left)
+            XCTAssertEqual(text.selectedRange(), NSRange(location: 2, length: 0))
+            XCTAssertEqual(recorder.log, ["command(moveLeft:)"])
+
+            // Escape goes up the responder chain.
+            editor.userPressesKey(VirtualKey.escape, characters: "\u{1b}")
+            XCTAssertEqual(catcher.cancelled, 1)
+
+            // Up, which the editor here leaves alone, reaches keyDown once.
+            text.keyDowns = 0
+            editor.userPressesKey(VirtualKey.up)
+            XCTAssertEqual(text.keyDowns, 1)
+
+            // Tab is typed.
+            editor.userPressesKey(VirtualKey.tab, characters: "\t")
+            XCTAssertEqual(text.string, "ab\t\n", "inserted at the insertion point")
+        }
+    }
+
+    func testPasteboardActionsAndTheirValidation() {
+        onMainActor {
+            installHeadlessPlatform()
+            let (_, text, editor, recorder, _) = makeTextView()
+            text.setSelectedRange(NSRange(location: 0, length: 1))
+            XCTAssertTrue(text.validateUserInterfaceItem(Item(Selector("copy:"))))
+            text.copy(nil)
+            XCTAssertEqual(NSPasteboard.general.string(forType: .string), "a")
+
+            text.setSelectedRange(NSRange(location: 2, length: 0))
+            XCTAssertFalse(text.validateUserInterfaceItem(Item(Selector("copy:"))))
+            XCTAssertTrue(text.validateUserInterfaceItem(Item(Selector("paste:"))))
+            recorder.log = []
+            text.paste(nil)
+            XCTAssertEqual(text.string, "aba")
+            XCTAssertEqual(editor.text, "aba")
+            XCTAssertEqual(recorder.log, ["begin", "should(2,0,a)", "change(aba)", "selection(3,0)"])
+
+            text.isEditable = false
+            XCTAssertFalse(text.validateUserInterfaceItem(Item(Selector("paste:"))))
+            XCTAssertFalse(text.hasMarkedText())
+        }
+    }
+
+    func testFocusFollowsTheFirstResponder() {
+        onMainActor {
+            installHeadlessPlatform()
+            let (window, text, editor, _, _) = makeTextView()
+            XCTAssertFalse(editor.isFocused)
+            window.makeFirstResponder(text)
+            XCTAssertTrue(editor.isFocused)
+            window.makeFirstResponder(nil)
+            XCTAssertFalse(editor.isFocused)
+
+            // A view that cannot be selected cannot be focused.
+            text.isSelectable = false
+            text.isEditable = false
+            XCTAssertFalse(editor.isFocusable)
+            XCTAssertFalse(text.acceptsFirstResponder)
+        }
+    }
+}
