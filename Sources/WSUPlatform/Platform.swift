@@ -83,6 +83,8 @@ public protocol PlatformClipboard: AnyObject {
     func set(_ items: [DataItem])
     /// Goes up whenever the clipboard's contents change.
     var changeCount: UInt64 { get }
+    /// The types of the contents, in the order they were given.
+    var types: [String] { get }
     func hasType(_ type: String) -> Bool
     func data(forType type: String) -> Data?
 }
@@ -197,14 +199,17 @@ public protocol PlatformWindow: AnyObject {
     var contentSize: CGSize { get set }
     var minimumContentSize: CGSize { get set }
     /// The height of the title area above the content, in points: zero for a
-    /// borderless or full-size-content window.
+    /// window without a title bar, and for a borderless or
+    /// full-size-content window.
     var titleBarHeight: Double { get }
     /// Pixels per point on the window's screen.
     var scale: Double { get }
 
     func show(activating: Bool)
     func hide()
-    /// Closes without consulting the delegate.
+    /// Closes without asking the delegate's `windowShouldClose`. The
+    /// delegate's `windowDidClose` is still called. A closed window cannot
+    /// be shown again.
     func close()
     func minimize()
     func restore()
@@ -212,6 +217,7 @@ public protocol PlatformWindow: AnyObject {
     var isVisible: Bool { get }
     var isActive: Bool { get }
     var isMinimized: Bool { get }
+    var isMaximized: Bool { get }
 
     /// A window that floats above its owner and closes with it.
     var owner: (any PlatformWindow)? { get set }

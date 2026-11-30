@@ -295,13 +295,18 @@ public struct ScrollEvent: Equatable, Sendable {
 
 public struct MagnifyEvent: Equatable, Sendable {
     public var location: CGPoint
+    public var windowLocation: CGPoint
     /// The change in scale since the last event; 0.05 means 5% larger.
     public var magnification: Double
+    public var modifiers: Modifiers
     public var timestamp: Double
 
-    public init(location: CGPoint, magnification: Double, timestamp: Double = 0) {
+    public init(location: CGPoint, windowLocation: CGPoint, magnification: Double, modifiers: Modifiers = [],
+                timestamp: Double = 0) {
         self.location = location
+        self.windowLocation = windowLocation
         self.magnification = magnification
+        self.modifiers = modifiers
         self.timestamp = timestamp
     }
 }

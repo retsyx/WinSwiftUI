@@ -516,7 +516,8 @@ public final class HeadlessWindow: PlatformWindow {
         var element = capturedElement ?? hitTest(point)
         while let current = element {
             if let handler = current.input.magnified, let local = current.convertFromWindow(point) {
-                if handler(MagnifyEvent(location: local, magnification: magnification, timestamp: platform.now)) {
+                if handler(MagnifyEvent(location: local, windowLocation: point, magnification: magnification,
+                                        modifiers: platform.currentModifiers, timestamp: platform.now)) {
                     return true
                 }
             }

@@ -10,7 +10,7 @@ import Foundation
 // Everything here is used on the main actor, which is the platform's UI
 // thread, unless marked `nonisolated`.
 
-public enum ElementKind: Sendable {
+public enum ElementKind: Hashable, Sendable {
     /// An empty container.
     case container
     case text
@@ -54,6 +54,13 @@ public struct InputHandlers {
     public var pointerMoved: (@MainActor (PointerEvent) -> Bool)?
     public var pointerEntered: (@MainActor (PointerEvent) -> Void)?
     public var pointerExited: (@MainActor (PointerEvent) -> Void)?
+    /// A press the element handled, or a capture it holds, ended without a
+    /// release reaching it: a drag started from the element, the element
+    /// left its window or was hidden or disabled, or its window was
+    /// minimized, hidden or closed. No `pointerUp` follows. The element that
+    /// was sent the press hears this once; so does the capturing element, if
+    /// it is a different one.
+    public var pointerCanceled: (@MainActor () -> Void)?
     public var scrolled: (@MainActor (ScrollEvent) -> Bool)?
     public var magnified: (@MainActor (MagnifyEvent) -> Bool)?
     public var keyDown: (@MainActor (KeyEvent) -> Bool)?
@@ -68,7 +75,8 @@ public struct InputHandlers {
     /// Whether no handler is set.
     public var isEmpty: Bool {
         pointerDown == nil && pointerUp == nil && pointerMoved == nil && pointerEntered == nil
-            && pointerExited == nil && scrolled == nil && magnified == nil && keyDown == nil && keyUp == nil
+            && pointerExited == nil && pointerCanceled == nil && scrolled == nil && magnified == nil
+            && keyDown == nil && keyUp == nil
             && modifiersChanged == nil && focusChanged == nil && accessibilityActivated == nil
     }
 }
@@ -145,9 +153,13 @@ public protocol PlatformElement: AnyObject {
     func capturePointer()
     func releasePointer()
     var isFocusable: Bool { get set }
-    /// Returns false when the element could not take keyboard focus.
+    /// Returns false when the element could not take keyboard focus: it
+    /// must be focusable, enabled, visible and in a window. The window need
+    /// not be shown or active; the element is then focused when it is.
     @discardableResult func focus() -> Bool
-    /// Shown when the user right-clicks the element.
+    /// Shown when the user releases the secondary button over the element
+    /// or anything inside it that has no context menu of its own, provided
+    /// no handler handled the press or the release.
     var contextMenu: (any PlatformMenu)? { get set }
     var accessibility: PlatformAccessibility { get set }
 
@@ -157,7 +169,9 @@ public protocol PlatformElement: AnyObject {
     var dropHandlers: DropHandlers? { get set }
     /// Starts dragging data out of the element, from within a pointer
     /// handler. `completion` reports the operation the target performed.
-    /// Returns false when the drag could not start.
+    /// Returns false when the drag could not start. Once it has started the
+    /// drag owns the pointer: the element gets `pointerCanceled` and no
+    /// `pointerUp`.
     func beginDrag(items: [DataItem], preview: (any PlatformImage)?, allowed: DragOperations,
                    completion: @escaping @MainActor (DragOperations) -> Void) -> Bool
 
@@ -236,6 +250,8 @@ public protocol PlatformScrollElement: PlatformElement {
     func setAxes(horizontal: Bool, vertical: Bool)
     var showsIndicators: Bool { get set }
     var offset: CGPoint { get }
+    /// Scrolls to an offset, limited to what the content allows. Does not
+    /// call the handlers a user's scrolling calls.
     func setOffset(_ offset: CGPoint, animated: Bool)
 }
 
@@ -258,11 +274,16 @@ public struct ControlHandlers {
     public var valueChanged: (@MainActor (Double) -> Void)?
     /// A field's text changed.
     public var textChanged: (@MainActor (String) -> Void)?
-    /// A slider drag or a field edit began (true) or ended (false).
+    /// A slider drag or a field edit began (true) or ended (false). A
+    /// field's edit begins at the user's first change to its text, before
+    /// `textChanged`. It ends when the field loses focus, or on Enter in a
+    /// single-line field, where the end comes before `activated`.
     public var editingChanged: (@MainActor (Bool) -> Void)?
     public var colorChanged: (@MainActor (PlatformColor) -> Void)?
     /// A field received a key the shim may want first (Enter, Escape, Tab,
-    /// arrows). Return true to consume it.
+    /// arrows). Return true to consume it. A key in a field goes to
+    /// `command`, then to the field's own editing, and only then to the
+    /// element's `keyDown` handler and its ancestors'.
     public var command: (@MainActor (KeyEvent) -> Bool)?
     /// A field's selection moved. In UTF-16 units, as AppKit counts.
     public var selectionChanged: (@MainActor (NSRange) -> Void)?
@@ -281,6 +302,8 @@ public protocol PlatformControl: PlatformElement {
     var prominence: ControlProminence { get set }
     /// 0 or 1 for toggles and check boxes; the value for sliders, steppers
     /// and determinate progress; the selected index for pickers and segmented controls.
+    /// A value set here is kept as given, not limited to the range or the
+    /// step, and calls no handler; a value the user sets is limited to both.
     var value: Double { get set }
     func setRange(minimum: Double, maximum: Double, step: Double)
     /// The items of a picker or segmented control.
@@ -308,7 +331,9 @@ public protocol PlatformField: PlatformControl {
     var alignment: TextAlignment { get set }
     /// In UTF-16 units.
     var selection: NSRange { get set }
-    /// Replaces the selected text as typing would, so that undo records it.
+    /// Replaces the selected text as typing would. Where the platform's
+    /// field keeps its own undo history, the insertion is recorded in it;
+    /// the protocol itself has no undo.
     func insert(_ text: String)
     /// For an editor: the height its text needs at a width.
     func contentHeight(forWidth width: Double) -> Double
