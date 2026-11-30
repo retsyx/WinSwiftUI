@@ -231,6 +231,9 @@ public enum NSDraggingFormation: Int, Sendable {
     var numberOfValidItemsForDrop: Int { get set }
     var springLoadingHighlight: NSSpringLoadingHighlight { get }
     func slideDraggedImage(to screenPoint: NSPoint)
+    /// The names of the files that the source promised and has now created
+    /// in `dropDestination`. Deprecated on macOS in favour of file promises.
+    func namesOfPromisedFilesDropped(atDestination dropDestination: URL) -> [String]?
     func resetSpringLoading()
 
     /// Calls `block` with each dragged item that can be read as one of

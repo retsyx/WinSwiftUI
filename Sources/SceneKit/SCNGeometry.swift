@@ -136,7 +136,7 @@ open class SCNGeometryElement: NSObject {
 
 /// A three-dimensional shape: vertex sources, the elements that connect the
 /// vertices, and one material for each element.
-open class SCNGeometry: NSObject, NSCopying, SCNShadable {
+open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume {
     public override init() {
         super.init()
     }
@@ -221,6 +221,62 @@ open class SCNGeometry: NSObject, NSCopying, SCNShadable {
         customValues[key]
     }
 
+    // MARK: Bounding volume
+
+    /// A box set through `boundingBox`, which replaces the measured one.
+    private var assignedBoundingBox: (min: SCNVector3, max: SCNVector3)?
+
+    /// The smallest box, with sides along the axes, that holds the geometry's
+    /// vertices. Without vertices both corners are zero. Assigning a box
+    /// replaces the measured one.
+    open var boundingBox: (min: SCNVector3, max: SCNVector3) {
+        get {
+            guard let box = _measuredBounds() else { return (SCNVector3Zero, SCNVector3Zero) }
+            return (SCNVector3(box.min), SCNVector3(box.max))
+        }
+        set { assignedBoundingBox = newValue }
+    }
+
+    /// The smallest sphere that SceneKit finds to hold the geometry's vertices.
+    open var boundingSphere: (center: SCNVector3, radius: Float) { unimplemented() }
+
+    /// The box around the geometry, or nil when it has no vertices. A node
+    /// uses this to measure itself.
+    func _measuredBounds() -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
+        if let assignedBoundingBox {
+            return (SIMD3<Float>(assignedBoundingBox.min), SIMD3<Float>(assignedBoundingBox.max))
+        }
+        return _vertexBounds()
+    }
+
+    /// The box around the vertices. A subclass that knows its shape without
+    /// building vertices overrides this.
+    func _vertexBounds() -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
+        var result: (min: SIMD3<Float>, max: SIMD3<Float>)?
+        for source in sources(for: .vertex) {
+            guard source.usesFloatComponents, source.componentsPerVector >= 2,
+                  source.bytesPerComponent == 4 || source.bytesPerComponent == 8 else {
+                unimplemented("SCNGeometry.boundingBox for vertices that are not Float or Double")
+            }
+            let components = min(source.componentsPerVector, 3)
+            source.data.withUnsafeBytes { bytes in
+                for index in 0..<source.vectorCount {
+                    let start = source.dataOffset + index * source.dataStride
+                    guard start + components * source.bytesPerComponent <= bytes.count else { break }
+                    var position = SIMD3<Float>()
+                    for component in 0..<components {
+                        let offset = start + component * source.bytesPerComponent
+                        position[component] = source.bytesPerComponent == 4
+                            ? bytes.loadUnaligned(fromByteOffset: offset, as: Float.self)
+                            : Float(bytes.loadUnaligned(fromByteOffset: offset, as: Double.self))
+                    }
+                    result = result.map { (simd_min($0.min, position), simd_max($0.max, position)) } ?? (position, position)
+                }
+            }
+        }
+        return result
+    }
+
     // MARK: Copying
 
     /// A geometry that shares this one's sources and elements and has its own
@@ -231,9 +287,15 @@ open class SCNGeometry: NSObject, NSCopying, SCNShadable {
             unimplemented("SCNGeometry.copy(with:) of a subclass; override it to create the subclass")
         }
         let copy = SCNGeometry(sources: sources, elements: elements)
+        _copyAttributes(to: copy)
+        return copy
+    }
+
+    /// Copies what every geometry carries besides its shape.
+    func _copyAttributes(to copy: SCNGeometry) {
         copy.name = name
         copy.materials = materials
         copy.shaderModifiers = shaderModifiers
-        return copy
+        copy.assignedBoundingBox = assignedBoundingBox
     }
 }

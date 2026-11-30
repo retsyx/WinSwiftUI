@@ -237,6 +237,11 @@ extension NSTextDelegate {
     open func markedRange() -> NSRange { unimplemented() }
     open func unmarkText() { unimplemented() }
 
+    /// Replaces `replacementRange`, or the marked text or selection when its
+    /// location is `NSNotFound`, with text that an input method is still
+    /// composing. `selectedRange` is relative to the start of the new text.
+    open func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) { unimplemented() }
+
     open func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
         guard isEditable else { return false }
         return delegate?.textView(self, shouldChangeTextIn: affectedCharRange, replacementString: replacementString) ?? true

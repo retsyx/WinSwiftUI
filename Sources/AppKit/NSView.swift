@@ -547,6 +547,13 @@ import ShimSupport
 
     open func display() { unimplemented() }
     open func displayIfNeeded() { unimplemented() }
+
+    /// A bitmap of the right size and format to hold the view's drawing of
+    /// `rect`, for `cacheDisplay(in:to:)`.
+    open func bitmapImageRepForCachingDisplay(in rect: NSRect) -> NSBitmapImageRep? { unimplemented() }
+
+    /// Draws the part of the view and its subviews inside `rect` into a bitmap.
+    open func cacheDisplay(in rect: NSRect, to bitmapImageRep: NSBitmapImageRep) { unimplemented() }
     open var wantsDefaultClipping: Bool { true }
     open var canDraw: Bool { _window != nil && !isHiddenOrHasHiddenAncestor }
     open var inLiveResize: Bool { _window?.inLiveResize ?? false }
