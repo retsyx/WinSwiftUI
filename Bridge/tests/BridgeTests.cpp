@@ -27,6 +27,8 @@
 
 #include "WSUBridge.h"
 
+int g_appearance_changes = 0;
+
 namespace {
 
 // MARK: Checks
@@ -285,6 +287,35 @@ Task scenario_frames()
     WSUPoint w = wsu_element_convert_to_window(b, {5, 6});
     check(std::abs(w.x - 5) < 1e-9 && std::abs(w.y - 106) < 1e-9, "convert_to_window gives (%.1f, %.1f)", w.x, w.y);
     check(wsu_element_window(b) == g_stage, "element_window finds the stage window");
+
+    // A render covers exactly the element's frame, in its own coordinates,
+    // even when it has no background and its children overflow it.
+    WSUElement clear = container({0, 0, 40, 40}, {0, 0, 0, 0});
+    WSUElement inner = container({10, 10, 10, 10}, green);
+    WSUElement overflow = container({30, 30, 30, 30}, red);
+    wsu_element_insert_child(clear, inner, -1);
+    wsu_element_insert_child(clear, overflow, -1);
+    wsu_release(inner);
+    wsu_release(overflow);
+    wsu_element_insert_child(board, clear, -1);
+    wsu_element_set_transform(clear, {1, 0, 0, 1, 100, 0});
+    p = co_await Render{clear, 40};
+    check(p.ok && p.width == static_cast<int>(std::lround(40 * p.scale)), "a transparent element renders at its frame size (%dx%d)",
+          p.width, p.height);
+    check(close_to(p.at(15, 15), 0, 255, 0) && p.at(5, 5).a == 0 && close_to(p.at(35, 35), 255, 0, 0),
+          "children land at their frames: %s %s %s", describe(p.at(15, 15)).c_str(), describe(p.at(5, 5)).c_str(),
+          describe(p.at(35, 35)).c_str());
+    p = co_await Render{board, 200};
+    check(close_to(p.at(115, 15), 0, 255, 0), "rendering it did not disturb its transform: %s", describe(p.at(115, 15)).c_str());
+    wsu_element_remove_from_parent(clear);
+
+    // An element in no window is rendered too.
+    p = co_await Render{clear, 40};
+    check(p.ok && close_to(p.at(15, 15), 0, 255, 0), "a detached element renders: %s", describe(p.at(15, 15)).c_str());
+    wsu_element_insert_child(board, clear, -1);
+    check(std::strlen(wsu_last_error_message()) == 0 || std::strstr(wsu_last_error_message(), "insert") == nullptr,
+          "and can be inserted afterwards");
+    wsu_release(clear);
     stage_clear(board);
 }
 
@@ -330,8 +361,9 @@ Task scenario_stacking()
     wsu_element_set_frame(moved, {5, 5, 10, 10});
     wsu_element_set_transform(moved, {2, 0, 0, 2, 0, 0});
     p = co_await Render{board, 200};
-    check(close_to(p.at(23, 23), 0, 0, 255) && close_to(p.at(4, 4), 255, 255, 255) && close_to(p.at(26, 10), 255, 255, 255) == false,
-          "a scale of 2 grows it from its top-left corner: (23,23) %s", describe(p.at(23, 23)).c_str());
+    check(close_to(p.at(23, 23), 0, 0, 255) && close_to(p.at(4, 4), 255, 255, 255) && close_to(p.at(26, 10), 255, 255, 255),
+          "a scale of 2 grows it from its top-left corner: (23,23) %s, (4,4) %s, (26,10) %s", describe(p.at(23, 23)).c_str(),
+          describe(p.at(4, 4)).c_str(), describe(p.at(26, 10)).c_str());
     check(close_to(p.at(26, 26), 255, 255, 255) || close_to(p.at(26, 26), 255, 0, 0),
           "it ends at 25 points: (26,26) %s", describe(p.at(26, 26)).c_str());
     WSUPoint w = wsu_element_convert_to_window(moved, {10, 10});
@@ -1219,40 +1251,78 @@ Task scenario_input()
     wsu_window_show(window, false);
     co_await Delay{400};
     const bool focused = wsu_element_focus(field);
-    co_await NextTurn{};
-    check(focused && probe.focus_in == 1, "programmatic focus calls focus_changed(true) (%d)", probe.focus_in);
+    check(focused, "wsu_element_focus succeeds in a shown window");
+    // WinUI raises focus events asynchronously.
+    co_await Delay{300};
+    check(probe.focus_in == 1, "programmatic focus calls focus_changed(true) once (%d)", probe.focus_in);
     check(wsu_window_focused_element(window) == field, "the window reports the focused element");
 
     // Keys reach the focused element through the window's own input window.
     // These are messages posted to this process's own window, not system input.
     HWND top = find_window(L"WSU bridge input test");
-    HWND input = top;
+    HWND input = nullptr;
     EnumChildWindows(
         top,
         [](HWND child, LPARAM data) -> BOOL {
+            wchar_t name[64];
+            GetClassNameW(child, name, 64);
+            if (std::wcscmp(name, L"InputSiteWindowClass") != 0) return TRUE;
             *reinterpret_cast<HWND *>(data) = child;
             return FALSE;
         },
         reinterpret_cast<LPARAM>(&input));
+    check(input != nullptr, "the window's input site is found");
     PostMessageW(input, WM_KEYDOWN, 'A', 0x001E0001);
     PostMessageW(input, WM_KEYUP, 'A', 0xC01E0001);
     co_await Delay{300};
-    if (probe.key_down == 0)
-    {
-        log("  note: posted key messages did not reach XAML; key callbacks are left to the manual test\n");
-    }
-    else
-    {
-        check(probe.key_down == 1 && probe.last_key == 'A', "key_down arrives with the virtual key (%d, %u)", probe.key_down,
-              probe.last_key);
-        check(probe.key_up == 1, "key_up arrives (%d)", probe.key_up);
-        check(probe.parent_key_down == 0, "a handled key does not reach the parent");
-        check(probe.preview >= 1, "the window's key preview sees it first (%d)", probe.preview);
-        probe.handle = false;
-        PostMessageW(input, WM_KEYDOWN, 'B', 0x00300001);
-        co_await Delay{300};
-        check(probe.parent_key_down == 1, "an unhandled key continues to the parent (%d)", probe.parent_key_down);
-    }
+    check(probe.key_down == 1 && probe.last_key == 'A', "key_down arrives with the virtual key (%d, %u)", probe.key_down,
+          probe.last_key);
+    check(probe.characters == "a" || probe.characters == "A", "with the characters it types: \"%s\"", probe.characters.c_str());
+    check(probe.key_up == 1, "key_up arrives (%d)", probe.key_up);
+    check(probe.parent_key_down == 0, "a handled key does not reach the parent (%d)", probe.parent_key_down);
+    check(probe.preview == 2, "the window's key preview sees down and up first (%d)", probe.preview);
+    probe.handle = false;
+    PostMessageW(input, WM_KEYDOWN, 'B', 0x00300001);
+    co_await Delay{300};
+    check(probe.key_down == 2 && probe.parent_key_down == 1, "an unhandled key continues to the parent (%d)",
+          probe.parent_key_down);
+
+    // The preview hook can consume a key before any element sees it.
+    wsu_window_set_key_preview(
+        window, [](void *c, const WSUKeyEvent *, bool) {
+            static_cast<InputProbe *>(c)->preview++;
+            return true;
+        },
+        &probe);
+    PostMessageW(input, WM_KEYDOWN, 'C', 0x002E0001);
+    co_await Delay{300};
+    check(probe.key_down == 2, "a key the preview consumes reaches no element (%d)", probe.key_down);
+    wsu_window_set_key_preview(window, nullptr, nullptr);
+
+    // Modifier keys report the modifier state.
+    static int modifier_calls = 0;
+    callbacks.modifiers_changed = [](void *, uint32_t) { modifier_calls++; };
+    wsu_element_set_input_callbacks(field, &callbacks);
+    PostMessageW(input, WM_KEYDOWN, VK_SHIFT, 0x002A0001);
+    PostMessageW(input, WM_KEYUP, VK_SHIFT, 0xC02A0001);
+    co_await Delay{300};
+    check(modifier_calls == 2, "modifiers_changed is called for a modifier key going down and up (%d)", modifier_calls);
+
+    // A disabled element takes no input.
+    wsu_element_set_enabled(field, false);
+    PostMessageW(input, WM_KEYDOWN, 'D', 0x00200001);
+    co_await Delay{300};
+    check(probe.key_down == 2, "a disabled element gets no key events (%d)", probe.key_down);
+    wsu_element_set_enabled(field, true);
+
+    // Focus leaves when another element takes it.
+    WSUElement other = container({20, 60, 100, 30}, {0.8f, 0.8f, 0.8f, 1});
+    wsu_element_set_focusable(other, true);
+    wsu_element_insert_child(parent, other, -1);
+    wsu_element_focus(other);
+    co_await Delay{300};
+    check(probe.focus_out == 1, "focus_changed(false) when focus moves away (%d)", probe.focus_out);
+    wsu_release(other);
 
     wsu_element_set_focusable(field, false);
     wsu_window_close(window);
@@ -1338,6 +1408,17 @@ Task scenario_system()
     SetEvent(event);
     co_await Delay{200};
     check(drained == 2, "and again when signalled again (%d)", drained);
+
+    // A theme change arrives as a WM_SETTINGCHANGE broadcast; send one to
+    // the bridge's own notification window (not a real settings change).
+    const int before = g_appearance_changes;
+    HWND notifications = FindWindowW(L"WSUBridgeNotifications", nullptr);
+    check(notifications != nullptr, "the bridge listens for system setting changes");
+    SendMessageW(notifications, WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(L"ImmersiveColorSet"));
+    SendMessageW(notifications, WM_SETTINGCHANGE, SPI_SETHIGHCONTRAST, 0);
+    co_await Delay{100};
+    check(g_appearance_changes == before + 1, "appearance_changed is called once for a burst of changes (%d)",
+          g_appearance_changes - before);
 }
 
 Task scenario_errors()
@@ -1483,6 +1564,106 @@ void check_exports()
     check(declared > 150 && missing == 0, "all %d functions in the header are exported (%d missing)", declared, missing);
 }
 
+Task scenario_probe()
+{
+    // Not part of the suite: questions about WinUI, answered by running.
+    WSUElement detached = container({0, 0, 20, 20}, red);
+    Pixels p = co_await Render{detached, 20};
+    log("  detached element: ok=%d %dx%d %s\n", p.ok, p.width, p.height, describe(p.at(10, 10)).c_str());
+    wsu_release(detached);
+
+    WSUElement clear_board = container({0, 0, 40, 40}, {0, 0, 0, 0});
+    WSUElement child = container({10, 10, 10, 10}, green);
+    wsu_element_insert_child(clear_board, child, -1);
+    wsu_release(child);
+    stage_add(clear_board);
+    p = co_await Render{clear_board, 40};
+    log("  transparent board with a child: ok=%d %dx%d %s\n", p.ok, p.width, p.height, describe(p.at(15, 15)).c_str());
+    stage_clear(clear_board);
+
+    for (int round = 0; round < 7; ++round)
+    {
+        // A capture of a single image element.
+        std::vector<uint8_t> pixels(16 * 16 * 4, 255);
+        WSUImage image = wsu_image_create_pixels(pixels.data(), 16, 16, 64, WSUPixelFormatBGRA8Premultiplied, 1);
+        WSUElement view = wsu_element_create(WSUElementImage);
+        wsu_element_set_frame(view, {0, 0, 16, 16});
+        wsu_image_set(view, image, WSUImageInterpolationDefault, {0, 0, 0, 0});
+        stage_add(view);
+        const char *how = "at once";
+        if (round == 1) { co_await NextTurn{}; how = "after a turn"; }
+        if (round == 2) { co_await Delay{16}; how = "after 16 ms"; }
+        if (round == 3) { co_await Delay{50}; how = "after 50 ms"; }
+        if (round == 4) { co_await Delay{100}; how = "after 100 ms"; }
+        if (round == 5) { co_await Render{view, 16}; how = "after a first render"; }
+        if (round == 6) { co_await Render{view, 16}; co_await Render{view, 16}; how = "after two renders"; }
+        p = co_await Render{view, 16};
+        log("  image element %s: ok=%d %dx%d %s\n", how, p.ok, p.width, p.height, describe(p.at(8, 8)).c_str());
+        stage_clear(view);
+        wsu_release(image);
+    }
+
+    // Focus in a window shown without activation.
+    static int focus_events = 0;
+    WSUWindow window = wsu_window_create(WSUWindowStyleTitled, nullptr);
+    wsu_window_set_title(window, "WSU probe");
+    WSUElement target = container({10, 10, 50, 50}, red);
+    WSUInputCallbacks callbacks{};
+    callbacks.focus_changed = [](void *, bool has) { focus_events += has ? 1 : 100; };
+    wsu_element_set_input_callbacks(target, &callbacks);
+    wsu_element_set_focusable(target, true);
+    wsu_element_insert_child(wsu_window_root(window), target, -1);
+    log("  focus before showing: %d (%s)\n", wsu_element_focus(target), wsu_last_error_message());
+    wsu_window_show(window, false);
+    co_await Delay{300};
+    const bool focused = wsu_element_focus(target);
+    log("  focus after showing: returned %d, events %d, focused element %p\n", focused, focus_events,
+        static_cast<void *>(wsu_window_focused_element(window)));
+    co_await Delay{300};
+    log("  focus 300 ms later: events %d, focused element is target: %d\n", focus_events,
+        wsu_window_focused_element(window) == target);
+    HWND top = FindWindowW(nullptr, L"WSU probe");
+    static HWND input = nullptr;
+    EnumChildWindows(
+        top,
+        [](HWND child, LPARAM) -> BOOL {
+            wchar_t name[128];
+            GetClassNameW(child, name, 128);
+            log("  child window %p class %ls parent %p\n", static_cast<void *>(child), name, static_cast<void *>(GetParent(child)));
+            if (std::wcscmp(name, L"InputSiteWindowClass") == 0) input = child;
+            return TRUE;
+        },
+        0);
+
+    // Do window messages posted to the input site reach XAML's pointer and
+    // key events? (Messages to this process's own window, not system input.)
+    static int downs = 0, keys = 0;
+    callbacks.pointer_down = [](void *, const WSUPointerEvent *e) {
+        log("  pointer_down at (%.1f, %.1f) buttons %u\n", e->location.x, e->location.y, e->buttons);
+        downs++;
+        return true;
+    };
+    callbacks.key_down = [](void *, const WSUKeyEvent *e) {
+        log("  key_down vk %u chars \"%s\"\n", e->virtual_key, e->characters);
+        keys++;
+        return true;
+    };
+    wsu_element_set_input_callbacks(target, &callbacks);
+    const double scale = wsu_window_scale(window);
+    const LPARAM where = MAKELPARAM(static_cast<int>(30 * scale), static_cast<int>(30 * scale));
+    PostMessageW(input, WM_MOUSEMOVE, 0, where);
+    PostMessageW(input, WM_LBUTTONDOWN, MK_LBUTTON, where);
+    PostMessageW(input, WM_LBUTTONUP, 0, where);
+    PostMessageW(input, WM_KEYDOWN, 'A', 0x001E0001);
+    PostMessageW(input, WM_CHAR, 'a', 0x001E0001);
+    PostMessageW(input, WM_KEYUP, 'A', 0xC01E0001);
+    co_await Delay{400};
+    log("  posted messages: %d pointer downs, %d key downs\n", downs, keys);
+    wsu_window_close(window);
+    wsu_release(window);
+    wsu_release(target);
+}
+
 // MARK: Runner
 
 struct Scenario
@@ -1496,14 +1677,14 @@ const Scenario scenarios[] = {
     {"shapes", scenario_shapes},       {"text", scenario_text},         {"images", scenario_images},
     {"handles", scenario_handles},     {"windows", scenario_windows},   {"accessibility", scenario_accessibility},
     {"input", scenario_input},         {"hit_testing", scenario_hit_testing}, {"system", scenario_system},
-    {"errors", scenario_errors},
+    {"errors", scenario_errors},       {"probe", scenario_probe},
 };
 
 std::vector<std::string> g_selected;
 
 bool selected(const char *name)
 {
-    if (g_selected.empty()) return true;
+    if (g_selected.empty()) return std::strcmp(name, "probe") != 0;
     for (auto const &s : g_selected)
         if (s == name) return true;
     return false;
@@ -1563,6 +1744,7 @@ int main(int argc, char **argv)
             g_main_task = new Task(run_all());
             g_main_task->start();
         };
+        callbacks.appearance_changed = [](void *) { g_appearance_changes++; };
     }
     const WSUStatus status = wsu_application_run(&options, &callbacks);
     log("wsu_application_run returned 0x%08X: %s\n", static_cast<unsigned>(status), wsu_last_error_message());

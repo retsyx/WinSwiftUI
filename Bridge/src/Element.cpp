@@ -557,6 +557,10 @@ void on_focus(HostPanel *self, mux::RoutedEventArgs const &args, bool has_focus)
 {
     auto element = self->element;
     if (!deliverable(element) || !is_own_event(element, args.OriginalSource())) return;
+    // WinUI can report the same focus twice (programmatic focus, then the
+    // window's activation); report changes only.
+    if (element->has_focus == has_focus) return;
+    element->has_focus = has_focus;
     if (element->input.focus_changed) element->input.focus_changed(element->input.context, has_focus);
 }
 
@@ -752,6 +756,57 @@ WSUPoint apply_transform(WSUTransform const &t, WSUPoint p)
     return {t.a * p.x + t.c * p.y + t.tx, t.b * p.x + t.d * p.y + t.ty};
 }
 
+void apply_render_transform(Element *element)
+{
+    if (!element->has_transform)
+    {
+        element->host.RenderTransform(nullptr);
+        return;
+    }
+    auto const &t = element->transform;
+    // XAML multiplies row vectors: x' = x*M11 + y*M21 + OffsetX.
+    muxm::MatrixTransform matrix;
+    matrix.Matrix({t.a, t.b, t.c, t.d, t.tx, t.ty});
+    element->host.RenderTransformOrigin({0, 0});
+    element->host.RenderTransform(matrix);
+}
+
+/// A window that is never shown, for rendering elements that are in no
+/// window: WinUI renders only elements in a live tree.
+muxc::Canvas render_host()
+{
+    struct Holder
+    {
+        mux::Window window;
+        muxc::Canvas canvas;
+    };
+    static Holder *holder = [] {
+        auto h = new Holder{mux::Window(), muxc::Canvas()};
+        h->window.Content(h->canvas);
+        return h;
+    }();
+    return holder->canvas;
+}
+
+void remove_from_render_host(Element *element)
+{
+    auto children = render_host().Children();
+    uint32_t index = 0;
+    if (children.IndexOf(element->host, index)) children.RemoveAt(index);
+}
+
+void leave_render_host(Element *element)
+{
+    if (!element->render_hosted) return;
+    remove_from_render_host(element);
+    element->render_hosted = 0;
+}
+
+void return_from_render_host(Element *element)
+{
+    if (element->render_hosted > 0 && --element->render_hosted == 0) remove_from_render_host(element);
+}
+
 } // namespace
 
 } // namespace wsu
@@ -857,6 +912,8 @@ extern "C" WSU_API void wsu_element_insert_child(WSUElement parent_handle, WSUEl
     }
     guarded_void(__func__, [&] {
         Ref<Element> keep(child);
+        // A render may have lent the element to the hidden render window.
+        leave_render_host(child);
         if (child->parent)
         {
             auto old_parent = child->parent;
@@ -928,16 +985,7 @@ extern "C" WSU_API void wsu_element_set_transform(WSUElement handle, WSUTransfor
         element->transform = transform;
         element->has_transform = !(transform.a == 1 && transform.b == 0 && transform.c == 0 && transform.d == 1 &&
                                    transform.tx == 0 && transform.ty == 0);
-        if (!element->has_transform)
-        {
-            element->host.RenderTransform(nullptr);
-            return;
-        }
-        // XAML multiplies row vectors: x' = x*M11 + y*M21 + OffsetX.
-        muxm::MatrixTransform matrix;
-        matrix.Matrix({transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty});
-        element->host.RenderTransformOrigin({0, 0});
-        element->host.RenderTransform(matrix);
+        apply_render_transform(element);
     });
 }
 
@@ -1222,29 +1270,125 @@ extern "C" WSU_API bool wsu_element_focus(WSUElement handle)
 
 namespace {
 
+WSURect intersect(WSURect a, WSURect b)
+{
+    const double x0 = std::max(a.x, b.x), y0 = std::max(a.y, b.y);
+    const double x1 = std::min(a.x + a.width, b.x + b.width), y1 = std::min(a.y + a.height, b.y + b.height);
+    if (x1 <= x0 || y1 <= y0) return {0, 0, 0, 0};
+    return {x0, y0, x1 - x0, y1 - y0};
+}
+
+/// Renders with RenderTargetBitmap, which captures the bounds of what an
+/// element draws rather than its frame, and only for elements in a live tree.
+/// So for the capture the element gets a transparent background (its bounds
+/// then cover its frame), a clip to its frame (nothing outside counts), and
+/// no transform of its own (the result is in its own coordinates); a
+/// detached element is lent to a hidden window. A first pass lets images
+/// that were just set finish loading: WinUI shows them from the next frame.
 fire_and_forget render_element(Ref<Element> element,
                                void (*receive)(void *, const uint8_t *, int32_t, int32_t, int32_t), void *context)
 {
     bool delivered = false;
+    Element *top = element.get();
+    while (top->parent) top = top->parent;
+    Ref<Element> lent;
     try
     {
-        muxm::Imaging::RenderTargetBitmap bitmap;
-        co_await bitmap.RenderAsync(element->host);
-        auto buffer = co_await bitmap.GetPixelsAsync();
-        const int32_t width = bitmap.PixelWidth(), height = bitmap.PixelHeight();
-        if (width > 0 && height > 0 && buffer.Length() >= static_cast<uint32_t>(width) * height * 4)
+        if (!top->window)
         {
-            delivered = true;
-            receive(context, buffer.data(), width, height, width * 4);
+            if (top->render_hosted++ == 0) render_host().Children().Append(top->host);
+            lent = Ref<Element>(top);
         }
-        else
+        auto host = element->host;
+        WSUSize size{element->frame.width, element->frame.height};
+        double scale = 1;
+        if (auto window = element_window(element.get()))
         {
-            set_error(E_FAIL, "wsu_element_render: WinUI rendered nothing (%dx%d)", width, height);
+            scale = window_scale(window);
+            if (element->window)
+            {
+                auto client = window->app_window.ClientSize();
+                size = {client.Width / scale, client.Height / scale};
+            }
         }
+        if (auto root = host.XamlRoot()) scale = root.RasterizationScale();
+        const int32_t width = static_cast<int32_t>(std::lround(std::max(0.0, size.width) * scale));
+        const int32_t height = static_cast<int32_t>(std::lround(std::max(0.0, size.height) * scale));
+        if (width <= 0 || height <= 0) throw hresult_error(E_INVALIDARG, L"the element has no area to render");
+
+        WSURect capture{0, 0, size.width, size.height};
+        bool geometric = false;
+        if (auto clip = element->clip.get())
+        {
+            if (clip->simple == Path::Simple::Empty) capture = {0, 0, 0, 0};
+            else if (clip->simple == Path::Simple::Rect) capture = intersect(capture, clip->simple_rect);
+            else
+            {
+                geometric = true;
+                capture = intersect(capture, path_bounds(*clip));
+            }
+        }
+        std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4, 0);
+        if (!element->hidden && capture.width > 0 && capture.height > 0)
+        {
+            if (!host.Background()) host.Background(muxm::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
+            if (!geometric)
+            {
+                muxm::RectangleGeometry rectangle;
+                rectangle.Rect({static_cast<float>(capture.x), static_cast<float>(capture.y),
+                                static_cast<float>(capture.width), static_cast<float>(capture.height)});
+                host.Clip(rectangle);
+            }
+            host.RenderTransform(nullptr);
+            {
+                muxm::Imaging::RenderTargetBitmap first;
+                try
+                {
+                    co_await first.RenderAsync(host);
+                }
+                catch (...)
+                {
+                }
+            }
+            muxm::Imaging::RenderTargetBitmap bitmap;
+            co_await bitmap.RenderAsync(host);
+            auto buffer = co_await bitmap.GetPixelsAsync();
+            const int32_t bw = bitmap.PixelWidth(), bh = bitmap.PixelHeight();
+            if (buffer.Length() < static_cast<uint32_t>(bw) * bh * 4) throw hresult_error(E_FAIL, L"short pixel buffer");
+            // Place what was captured at its offset within the frame.
+            const int32_t ox = static_cast<int32_t>(std::lround(capture.x * scale));
+            const int32_t oy = static_cast<int32_t>(std::lround(capture.y * scale));
+            const uint8_t *source = buffer.data();
+            for (int32_t y = 0; y < bh && oy + y < height; ++y)
+            {
+                const int32_t count = std::min(bw, width - ox);
+                if (count <= 0 || oy + y < 0) continue;
+                std::memcpy(pixels.data() + (static_cast<size_t>(oy + y) * width + ox) * 4,
+                            source + static_cast<size_t>(y) * bw * 4, static_cast<size_t>(count) * 4);
+            }
+        }
+        // Put back what the shim set, as it is now.
+        element_update_hit_testing(element.get());
+        apply_clip(element.get());
+        apply_render_transform(element.get());
+        if (lent) return_from_render_host(top);
+        lent = Ref<Element>();
+        delivered = true;
+        receive(context, pixels.data(), width, height, width * 4);
     }
     catch (...)
     {
         report_exception("wsu_element_render");
+        try
+        {
+            element_update_hit_testing(element.get());
+            apply_clip(element.get());
+            apply_render_transform(element.get());
+            if (lent) return_from_render_host(top);
+        }
+        catch (...)
+        {
+        }
     }
     if (!delivered) receive(context, nullptr, 0, 0, 0);
 }

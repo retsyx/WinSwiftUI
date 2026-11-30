@@ -163,23 +163,61 @@ void arm(EventWatch *watch)
 }
 
 winrt::Windows::UI::ViewManagement::UISettings g_ui_settings{nullptr};
-winrt::Windows::UI::ViewManagement::AccessibilitySettings g_accessibility_settings{nullptr};
+
+std::atomic<bool> g_appearance_pending{false};
 
 void notify_appearance_changed()
 {
+    // Several sources report one change; coalesce them into one callback.
+    if (g_appearance_pending.exchange(true)) return;
     post_to_ui([] {
+        g_appearance_pending = false;
         if (app().theme == WSUThemeSystem) windows_apply_theme(WSUThemeSystem);
         if (app().callbacks.appearance_changed) app().callbacks.appearance_changed(app().callbacks.context);
     });
 }
 
+LRESULT CALLBACK notification_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    switch (message)
+    {
+    case WM_SETTINGCHANGE: {
+        auto area = reinterpret_cast<const wchar_t *>(lparam);
+        if ((area && std::wcscmp(area, L"ImmersiveColorSet") == 0) || wparam == SPI_SETHIGHCONTRAST ||
+            wparam == SPI_SETCLIENTAREAANIMATION)
+            notify_appearance_changed();
+        break;
+    }
+    case WM_SYSCOLORCHANGE:
+    case WM_THEMECHANGED:
+        notify_appearance_changed();
+        break;
+    }
+    return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
 void watch_appearance()
 {
-    g_ui_settings = winrt::Windows::UI::ViewManagement::UISettings();
-    g_ui_settings.ColorValuesChanged([](auto &&, auto &&) { notify_appearance_changed(); });
-    g_ui_settings.AnimationsEnabledChanged([](auto &&, auto &&) { notify_appearance_changed(); });
-    g_accessibility_settings = winrt::Windows::UI::ViewManagement::AccessibilitySettings();
-    g_accessibility_settings.HighContrastChanged([](auto &&, auto &&) { notify_appearance_changed(); });
+    // A hidden top-level window receives the system's setting broadcasts
+    // whether or not the app has windows open: theme, high contrast and
+    // animation changes all arrive as WM_SETTINGCHANGE.
+    WNDCLASSW window_class{};
+    window_class.lpfnWndProc = notification_window_proc;
+    window_class.hInstance = GetModuleHandleW(nullptr);
+    window_class.lpszClassName = L"WSUBridgeNotifications";
+    RegisterClassW(&window_class);
+    CreateWindowExW(WS_EX_TOOLWINDOW, window_class.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
+                    window_class.hInstance, nullptr);
+    // The accent colour changes without a broadcast.
+    try
+    {
+        g_ui_settings = winrt::Windows::UI::ViewManagement::UISettings();
+        g_ui_settings.ColorValuesChanged([](auto &&, auto &&) { notify_appearance_changed(); });
+    }
+    catch (...)
+    {
+        report_exception("UISettings.ColorValuesChanged");
+    }
 }
 
 /// Files and URLs named on the command line, as URLs.
@@ -517,14 +555,16 @@ extern "C" WSU_API void wsu_system_appearance(WSUSystemAppearance *out)
     }
     *out = {};
     guarded_void(__func__, [&] {
+        HIGHCONTRASTW contrast{sizeof contrast};
+        if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0))
+            out->is_high_contrast = (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
+        BOOL animations = TRUE;
+        if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0)) out->reduces_motion = !animations;
         winrt::Windows::UI::ViewManagement::UISettings settings;
         auto background = settings.GetColorValue(winrt::Windows::UI::ViewManagement::UIColorType::Background);
         out->is_dark = static_cast<int>(background.R) + background.G + background.B < 384;
-        out->reduces_motion = !settings.AnimationsEnabled();
         auto accent = settings.GetColorValue(winrt::Windows::UI::ViewManagement::UIColorType::Accent);
         out->accent = {accent.R / 255.0f, accent.G / 255.0f, accent.B / 255.0f, accent.A / 255.0f};
-        winrt::Windows::UI::ViewManagement::AccessibilitySettings accessibility;
-        out->is_high_contrast = accessibility.HighContrast();
     });
 }
 

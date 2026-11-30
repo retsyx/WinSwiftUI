@@ -342,8 +342,13 @@ muxm::Brush angular_brush(PaintSpec const &paint, WSUSize bounds)
 
 } // namespace
 
-muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds)
+muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds, WSUPoint origin)
 {
+    // Unit points of the frame, in the brush's absolute coordinates.
+    auto point = [&](WSUPoint unit) {
+        return wf::Point{static_cast<float>(unit.x * bounds.width - origin.x),
+                         static_cast<float>(unit.y * bounds.height - origin.y)};
+    };
     switch (paint.kind)
     {
     case WSUPaintColor:
@@ -351,8 +356,8 @@ muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds)
     case WSUPaintLinearGradient: {
         muxm::LinearGradientBrush brush;
         brush.MappingMode(muxm::BrushMappingMode::Absolute);
-        brush.StartPoint({static_cast<float>(paint.start.x * bounds.width), static_cast<float>(paint.start.y * bounds.height)});
-        brush.EndPoint({static_cast<float>(paint.end.x * bounds.width), static_cast<float>(paint.end.y * bounds.height)});
+        brush.StartPoint(point(paint.start));
+        brush.EndPoint(point(paint.end));
         brush.GradientStops(gradient_stops(paint.stops));
         brush.ColorInterpolationMode(muxm::ColorInterpolationMode::SRgbLinearInterpolation);
         return brush;
@@ -360,9 +365,8 @@ muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds)
     case WSUPaintRadialGradient: {
         muxm::RadialGradientBrush brush;
         brush.MappingMode(muxm::BrushMappingMode::Absolute);
-        const wf::Point center{static_cast<float>(paint.end.x * bounds.width), static_cast<float>(paint.end.y * bounds.height)};
-        brush.Center(center);
-        brush.GradientOrigin({static_cast<float>(paint.start.x * bounds.width), static_cast<float>(paint.start.y * bounds.height)});
+        brush.Center(point(paint.end));
+        brush.GradientOrigin(point(paint.start));
         const double outer = std::max(paint.end_radius, 1e-3);
         brush.RadiusX(outer);
         brush.RadiusY(outer);
@@ -401,21 +405,21 @@ void shape_element_update(Element *element)
     }
     const WSUSize bounds{std::max(0.0, element->frame.width), std::max(0.0, element->frame.height)};
     shape.Data(make_xaml_geometry(*element->shape_path.get(), element->even_odd));
-    shape.Fill(make_brush(element->fill, bounds));
-    auto stroke_brush = make_brush(element->stroke, bounds);
-    // An image brush maps to the geometry's bounds; map it to the frame.
+    // Paints are in unit coordinates of the frame, but XAML maps a shape's
+    // brushes from its geometry's bounds.
+    const WSURect box = path_bounds(*element->shape_path.get());
+    shape.Fill(make_brush(element->fill, bounds, {box.x, box.y}));
+    auto stroke_brush = make_brush(element->stroke, bounds, {box.x, box.y});
     for (auto brush : {shape.Fill(), stroke_brush})
     {
-        if (auto image = brush.try_as<muxm::ImageBrush>())
+        // An image brush stretches over the geometry's bounds; scale and
+        // move it back over the frame.
+        auto image = brush ? brush.try_as<muxm::ImageBrush>() : nullptr;
+        if (image && box.width > 0 && box.height > 0)
         {
-            const WSURect box = path_bounds(*element->shape_path.get());
-            if (box.width > 0 && box.height > 0)
-            {
-                muxm::MatrixTransform transform;
-                transform.Matrix({bounds.width / box.width, 0, 0, bounds.height / box.height,
-                                  -box.x * bounds.width / box.width, -box.y * bounds.height / box.height});
-                image.Transform(transform);
-            }
+            muxm::MatrixTransform transform;
+            transform.Matrix({bounds.width / box.width, 0, 0, bounds.height / box.height, -box.x, -box.y});
+            image.Transform(transform);
         }
     }
     shape.Stroke(stroke_brush);

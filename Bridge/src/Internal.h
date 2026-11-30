@@ -345,6 +345,10 @@ struct Element : Object
     std::vector<Element *> children;
     /// Set for a window's root element.
     Window *window = nullptr;
+    /// Renders in progress that put this detached element in the hidden
+    /// render window.
+    int32_t render_hosted = 0;
+    bool has_focus = false;
 
     WSURect frame{};
     WSUTransform transform{1, 0, 0, 1, 0, 0};
@@ -420,7 +424,9 @@ bool window_preview_key(Window *window, const WSUKeyEvent *event, bool is_down);
 void fill_key_event(WSUKeyEvent &event, uint32_t virtual_key, uint32_t scan_code, bool is_repeat,
                     std::string &characters, std::string &unmodified);
 
-muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds);
+/// A brush for `paint` over a frame of size `bounds`. XAML maps a shape's
+/// absolute brush coordinates from its geometry's top-left corner, `origin`.
+muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds, WSUPoint origin = {});
 winrt::Windows::UI::Color to_color(WSUColor color) noexcept;
 
 } // namespace wsu
