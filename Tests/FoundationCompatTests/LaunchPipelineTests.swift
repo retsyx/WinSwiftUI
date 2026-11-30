@@ -1,0 +1,283 @@
+@testable import FoundationCompat
+import WSUDarwin
+import XCTest
+
+/// The launch pipeline, one step at a time and without starting anything:
+/// Docs/process-and-sandbox.md, "The launch pipeline".
+final class LaunchPipelineTests: XCTestCase {
+    private let system = "C:\\Windows\\System32"
+
+    /// A resolver over files that exist only in the test.
+    private func context(
+        files: [String: [UInt8]], configured: [String: String] = [:], search: [String] = [], withoutExecuteBit: Set<String> = []
+    ) -> ProcessLaunch.Context {
+        let known = Dictionary(uniqueKeysWithValues: files.map { ($0.key.lowercased(), $0.value) })
+        return ProcessLaunch.Context(
+            systemDirectory: system, configured: configured, searchDirectories: search,
+            isFile: { known[$0.lowercased()] != nil }, head: { known[$0.lowercased()] ?? [] },
+            hasExecuteBit: { !withoutExecuteBit.contains($0) })
+    }
+
+    private let program: [UInt8] = [0x4D, 0x5A, 0x90, 0x00]
+    private func script(_ firstLine: String) -> [UInt8] { Array((firstLine + "\necho hello\n").utf8) }
+
+    private func failureCode(_ body: () throws -> Void) -> Int32? {
+        do {
+            try body()
+            return nil
+        } catch let failure as LaunchFailure {
+            return failure.code
+        } catch {
+            return -1
+        }
+    }
+
+    // MARK: Paths
+
+    func testPOSIXDriveFormBecomesAWindowsPath() {
+        XCTAssertEqual(_wsuWindowsPath("/c/Users/me/bin"), "C:/Users/me/bin")
+        XCTAssertEqual(_wsuWindowsPath("/d"), "D:/")
+        XCTAssertEqual(_wsuWindowsPath("/c/"), "C:/")
+        // Everything else is left as it is.
+        XCTAssertEqual(_wsuWindowsPath("C:/Users/me"), "C:/Users/me")
+        XCTAssertEqual(_wsuWindowsPath("C:\\Users\\me"), "C:\\Users\\me")
+        XCTAssertEqual(_wsuWindowsPath("/usr/bin/tar"), "/usr/bin/tar")
+        XCTAssertEqual(_wsuWindowsPath("/C:/Users/me"), "/C:/Users/me")
+        XCTAssertEqual(_wsuWindowsPath("relative/x"), "relative/x")
+        XCTAssertEqual(_wsuWindowsPath(""), "")
+    }
+
+    func testAWindowsPathInPOSIXDriveForm() {
+        XCTAssertEqual(_wsuPOSIXPath("C:\\Users\\me\\bin"), "/c/Users/me/bin")
+        XCTAssertEqual(_wsuPOSIXPath("C:/Users/me/"), "/c/Users/me")
+        XCTAssertEqual(_wsuPOSIXPath("D:\\"), "/d")
+        XCTAssertEqual(_wsuPOSIXPath("/C:/Users/me"), "/c/Users/me")
+        XCTAssertEqual(_wsuWindowsPath(_wsuPOSIXPath("C:\\Program Files\\Git\\bin")), "C:/Program Files/Git/bin")
+    }
+
+    func testSearchPathIsPresentedWithColons() {
+        let presented = SearchPath.posix(fromWindows: "C:\\Windows\\System32;C:\\Program Files\\Git\\cmd;relative;\"D:\\quoted dir\";")
+        XCTAssertEqual(presented, "/c/Windows/System32:/c/Program Files/Git/cmd:/d/quoted dir")
+        XCTAssertFalse(presented.split(separator: ":").contains { !$0.hasPrefix("/") })
+    }
+
+    func testAPathWrittenByAMacAppIsTakenApartAgain() {
+        // What LAD builds: a URL's path, the PATH it was shown, and Mac directories.
+        let written = "C:/Users/me/tools:/c/Windows/System32:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:C:/Users/me/.local/bin"
+        XCTAssertEqual(
+            SearchPath.entries(ofPOSIX: written),
+            ["C:/Users/me/tools", "/c/Windows/System32", "/usr/bin", "/bin", "/opt/homebrew/bin", "/usr/local/bin", "C:/Users/me/.local/bin"])
+        XCTAssertEqual(
+            SearchPath.windowsDirectories(ofPOSIX: written, systemDirectory: system),
+            ["C:\\Users\\me\\tools", "C:\\Windows\\System32", "C:\\Users\\me\\.local\\bin"])
+        XCTAssertEqual(SearchPath.windowsDirectories(ofPOSIX: "/usr/bin:/bin", systemDirectory: system), [system])
+        XCTAssertEqual(SearchPath.windowsDirectories(ofPOSIX: "/opt/homebrew/bin", systemDirectory: system), [])
+    }
+
+    // MARK: Step 1, virtual executables
+
+    func testTarStandsForTheSystemsTar() throws {
+        let resolved = try ProcessLaunch.resolve("/usr/bin/tar", context: context(files: [system + "\\tar.exe": program]))
+        XCTAssertEqual(resolved, ProcessLaunch.Resolution(program: system + "\\tar.exe"))
+    }
+
+    func testSandboxExecIsASwitchNotAProgram() throws {
+        XCTAssertTrue(try ProcessLaunch.resolve("/usr/bin/sandbox-exec", context: context(files: [:])).isSandbox)
+    }
+
+    func testAnUnknownSystemPathIsNotThere() {
+        for path in ["/bin/sh", "/usr/bin/env", "/usr/bin/unzip", "/opt/homebrew/bin/codex"] {
+            XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve(path, context: context(files: [:])) }, WSUDarwin.ENOENT, path)
+        }
+    }
+
+    func testConfiguredEntriesAddToTheTable() throws {
+        let configured = ProcessLaunch.configuredVirtualExecutables("/bin/sh=C:\\Git\\bin\\sh.exe; /usr/bin/python3 = C:/Python/python.exe;nonsense;relative=x")
+        XCTAssertEqual(configured, ["/bin/sh": "C:\\Git\\bin\\sh.exe", "/usr/bin/python3": "C:\\Python\\python.exe"])
+        let files = ["C:\\Git\\bin\\sh.exe": program]
+        XCTAssertEqual(
+            try ProcessLaunch.resolve("/bin/sh", context: context(files: files, configured: configured)).program, "C:\\Git\\bin\\sh.exe")
+        // An entry whose target is missing is as good as no entry.
+        XCTAssertEqual(
+            failureCode { _ = try ProcessLaunch.resolve("/usr/bin/python3", context: self.context(files: files, configured: configured)) },
+            WSUDarwin.ENOENT)
+        XCTAssertEqual(ProcessLaunch.configuredVirtualExecutables(nil), [:])
+    }
+
+    // MARK: Step 2, executable resolution
+
+    func testAPathWithoutExtensionMeansTheExeBesideIt() throws {
+        let files = ["C:\\venv\\bin\\python.exe": program]
+        for written in ["C:/venv/bin/python", "/c/venv/bin/python", "C:\\venv\\bin\\python", "/C:/venv/bin/python"] {
+            XCTAssertEqual(try ProcessLaunch.resolve(written, context: context(files: files)).program, "C:\\venv\\bin\\python.exe", written)
+        }
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/venv/bin/ruby", context: self.context(files: files)) }, WSUDarwin.ENOENT)
+        // A name with an extension is taken as written.
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/venv/bin/python.sh", context: self.context(files: files)) }, WSUDarwin.ENOENT)
+    }
+
+    func testAFileThatIsNeitherProgramNorScriptDoesNotRun() {
+        let files = ["C:\\x\\notes": Array("plain text".utf8)]
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/notes", context: self.context(files: files)) }, WSUDarwin.ENOEXEC)
+    }
+
+    func testAScriptRunsThroughTheInterpreterItNames() throws {
+        let files: [String: [UInt8]] = [
+            "C:\\x\\codex": script("#!/bin/sh"), "C:\\x\\flagged": script("#! /usr/bin/python3 -u -B"),
+            "C:\\Git\\sh.exe": program, "C:\\Python\\python.exe": program, "C:\\x\\direct": script("#!C:/Python/python"),
+        ]
+        let configured = ["/bin/sh": "C:\\Git\\sh.exe", "/usr/bin/python3": "C:\\Python\\python.exe"]
+        XCTAssertEqual(
+            try ProcessLaunch.resolve("C:/x/codex", context: context(files: files, configured: configured)),
+            ProcessLaunch.Resolution(program: "C:\\Git\\sh.exe", leadingArguments: ["C:\\x\\codex"]))
+        // Everything after the interpreter is one argument, as the kernel passes it.
+        XCTAssertEqual(
+            try ProcessLaunch.resolve("C:/x/flagged", context: context(files: files, configured: configured)),
+            ProcessLaunch.Resolution(program: "C:\\Python\\python.exe", leadingArguments: ["-u -B", "C:\\x\\flagged"]))
+        // An interpreter given as a path is resolved like any executable.
+        XCTAssertEqual(
+            try ProcessLaunch.resolve("C:/x/direct", context: context(files: files)),
+            ProcessLaunch.Resolution(program: "C:\\Python\\python.exe", leadingArguments: ["C:\\x\\direct"]))
+        // Without something standing for /bin/sh there is nothing to run it.
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/codex", context: self.context(files: files)) }, WSUDarwin.ENOENT)
+    }
+
+    func testEnvLooksTheInterpreterUpInThePath() throws {
+        let files: [String: [UInt8]] = [
+            "C:\\x\\tool": script("#!/usr/bin/env node"), "C:\\node\\node.exe": program, "C:\\x\\other": script("#!/usr/bin/env -S deno run"),
+        ]
+        XCTAssertEqual(
+            try ProcessLaunch.resolve("C:/x/tool", context: context(files: files, search: ["C:\\empty", "C:\\node"])),
+            ProcessLaunch.Resolution(program: "C:\\node\\node.exe", leadingArguments: ["C:\\x\\tool"]))
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/tool", context: self.context(files: files, search: ["C:\\empty"])) }, WSUDarwin.ENOENT)
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/other", context: self.context(files: files, search: ["C:\\node"])) }, WSUDarwin.ENOEXEC)
+    }
+
+    func testAScriptWithoutAnExecuteBitDoesNotRun() {
+        let files: [String: [UInt8]] = ["C:\\x\\codex": script("#!/bin/sh"), "C:\\Git\\sh.exe": program]
+        let blocked = context(files: files, configured: ["/bin/sh": "C:\\Git\\sh.exe"], withoutExecuteBit: ["C:\\x\\codex"])
+        XCTAssertEqual(failureCode { _ = try ProcessLaunch.resolve("C:/x/codex", context: blocked) }, WSUDarwin.EACCES)
+    }
+
+    func testInterpreterLine() {
+        XCTAssertEqual(ProcessLaunch.interpreterLine(Array("#!/bin/sh\nrest".utf8))?.interpreter, "/bin/sh")
+        XCTAssertNil(ProcessLaunch.interpreterLine(Array("#!/bin/sh\r\nrest".utf8))?.argument)
+        XCTAssertEqual(ProcessLaunch.interpreterLine(Array("#! /usr/bin/env  python3 \n".utf8))?.argument, "python3")
+        XCTAssertNil(ProcessLaunch.interpreterLine(Array("#!\n".utf8)))
+        XCTAssertNil(ProcessLaunch.interpreterLine(Array("echo".utf8)))
+    }
+
+    // MARK: Step 3, FIFO arguments
+
+    func testAFIFOAmongTheArgumentsBecomesItsPipeName() {
+        let replaced = ProcessLaunch.replacingFIFOs(
+            in: ["worker.py", "--await-build", "C:/out/start", "--output", "C:/out"],
+            pipeName: { $0 == "C:/out/start" ? "\\\\.\\pipe\\wsu-fifo-1" : nil })
+        XCTAssertEqual(replaced.arguments, ["worker.py", "--await-build", "\\\\.\\pipe\\wsu-fifo-1", "--output", "C:/out"])
+        XCTAssertEqual(replaced.fifos, ["C:/out/start"])
+    }
+
+    func testARealFIFOIsRecognisedByItsPathInEitherForm() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WSULaunch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("start").path
+        XCTAssertEqual(WSUDarwin.mkfifo(path, 0o600), 0)
+        let name = try XCTUnwrap(_wsuPipeName(forFIFO: path))
+        XCTAssertEqual(ProcessLaunch.replacingFIFOs(in: ["a", path, _wsuPOSIXPath(path)]).arguments, ["a", name, name])
+        XCTAssertEqual(unlinkat(AT_FDCWD, path, 0), 0)
+    }
+
+    // MARK: Step 4, the environment
+
+    func testAnExplicitEnvironmentGetsWhatWindowsNeeds() throws {
+        let parent = ["SystemRoot": "C:\\Windows", "Path": "C:\\Windows\\System32;C:\\Tools", "SECRET": "1"]
+        let child = try XCTUnwrap(ProcessLaunch.childEnvironment(
+            explicit: ["PATH": "/usr/bin:/bin", "HOME": "C:/Users/me", "TMPDIR": "C:/out/tmp", "LANG": "en_US.UTF-8"],
+            parent: parent, systemDirectory: system, sandboxed: false))
+        XCTAssertEqual(child["PATH"], system)
+        XCTAssertEqual(child["SystemRoot"], "C:\\Windows")
+        XCTAssertEqual(child["TEMP"], "C:\\out\\tmp")
+        XCTAssertEqual(child["TMP"], "C:\\out\\tmp")
+        XCTAssertEqual(child["USERPROFILE"], "C:\\Users\\me")
+        XCTAssertEqual(child["LANG"], "en_US.UTF-8")
+        // Nothing else of the parent's leaks into an explicit environment.
+        XCTAssertNil(child["SECRET"])
+        XCTAssertEqual(child.count, 8)
+    }
+
+    func testAPathFromTheAppGoesBackToWindowsForm() throws {
+        let child = try XCTUnwrap(ProcessLaunch.childEnvironment(
+            explicit: ["PATH": "C:/Users/me/tools:/c/Program Files/Git/cmd:/usr/bin:/opt/homebrew/bin"], parent: [:],
+            systemDirectory: system, sandboxed: false))
+        XCTAssertEqual(child["PATH"], "C:\\Users\\me\\tools;C:\\Program Files\\Git\\cmd;" + system)
+    }
+
+    func testNoExplicitEnvironmentMeansTheParents() {
+        XCTAssertNil(ProcessLaunch.childEnvironment(explicit: nil, parent: ["A": "1"], systemDirectory: system, sandboxed: false))
+        XCTAssertNil(ProcessLaunch.childEnvironment(explicit: nil, parent: ["A": "1"], systemDirectory: system, sandboxed: true))
+    }
+
+    func testConfiguredExecutablesFollowTheProcessTreeButNotIntoASandbox() throws {
+        let parent = ["WSU_VIRTUAL_EXECUTABLES": "/bin/sh=C:\\sh.exe", "A": "1"]
+        let open = try XCTUnwrap(ProcessLaunch.childEnvironment(explicit: ["B": "2"], parent: parent, systemDirectory: system, sandboxed: false))
+        XCTAssertEqual(open["WSU_VIRTUAL_EXECUTABLES"], "/bin/sh=C:\\sh.exe")
+        let closed = try XCTUnwrap(ProcessLaunch.childEnvironment(
+            explicit: ["B": "2", "WSU_VIRTUAL_EXECUTABLES": "/bin/sh=C:\\sh.exe"], parent: parent, systemDirectory: system, sandboxed: true))
+        XCTAssertNil(closed["WSU_VIRTUAL_EXECUTABLES"])
+        let inherited = try XCTUnwrap(ProcessLaunch.childEnvironment(explicit: nil, parent: parent, systemDirectory: system, sandboxed: true))
+        XCTAssertEqual(inherited, ["A": "1"])
+    }
+
+    // MARK: Step 5, the command line
+
+    func testArgumentsAreQuotedForTheCRuntime() {
+        XCTAssertEqual(ProcessLaunch.quoted("plain"), "plain")
+        XCTAssertEqual(ProcessLaunch.quoted(""), "\"\"")
+        XCTAssertEqual(ProcessLaunch.quoted("a b"), "\"a b\"")
+        XCTAssertEqual(ProcessLaunch.quoted("say \"hi\""), "\"say \\\"hi\\\"\"")
+        XCTAssertEqual(ProcessLaunch.quoted("C:\\dir with space\\"), "\"C:\\dir with space\\\\\"")
+        XCTAssertEqual(ProcessLaunch.quoted("a\\\"b c"), "\"a\\\\\\\"b c\"")
+        XCTAssertEqual(ProcessLaunch.commandLine(program: "C:\\a b\\p.exe", arguments: ["x", "y z"]), "\"C:\\a b\\p.exe\" x \"y z\"")
+    }
+
+    func testEnvironmentBlockIsSortedAndEndsWithTwoZeros() {
+        let block = ProcessLaunch.environmentBlock(["b": "2", "A": "1", "": "x", "a=b": "y"])
+        XCTAssertEqual(String(decoding: block, as: UTF16.self), "A=1\0b=2\0\0")
+        XCTAssertEqual(ProcessLaunch.environmentBlock([:]), [0, 0])
+    }
+
+    // MARK: What the app is shown
+
+    func testThePresentedEnvironmentHasAPOSIXPath() throws {
+        let environment = ProcessInfo.processInfo._wsuEnvironment
+        let path = try XCTUnwrap(environment["PATH"])
+        XCTAssertFalse(path.isEmpty)
+        for entry in path.split(separator: ":") {
+            XCTAssertTrue(entry.hasPrefix("/"), "\(entry) is not in POSIX form")
+            XCTAssertFalse(entry.contains("\\"), "\(entry)")
+        }
+        XCTAssertEqual(environment.keys.filter { $0.caseInsensitiveCompare("PATH") == .orderedSame }, ["PATH"])
+        // The entries name the directories Windows has in its PATH.
+        let system = ProcessLaunch.systemDirectory(ProcessInfo.processInfo.environment)
+        XCTAssertTrue(SearchPath.windowsDirectories(ofPOSIX: path, systemDirectory: system).contains { $0.caseInsensitiveCompare(system) == .orderedSame })
+    }
+
+    func testExistenceAndExecutabilityByTheLaunchRules() {
+        let manager = FileManager.default
+        XCTAssertTrue(manager._wsuIsExecutableFile(atPath: "/usr/bin/tar"))
+        XCTAssertTrue(manager._wsuIsExecutableFile(atPath: "/usr/bin/sandbox-exec"))
+        XCTAssertFalse(manager._wsuIsExecutableFile(atPath: "/bin/definitely-not-a-tool"))
+        // The system's tar, named as a Mac app would find it in the presented PATH.
+        XCTAssertTrue(manager._wsuIsExecutableFile(atPath: "/c/Windows/System32/tar"))
+        XCTAssertTrue(manager._wsuFileExists(atPath: "/c/Windows/System32/tar"))
+        XCTAssertTrue(manager._wsuFileExists(atPath: "/c/Windows/System32"))
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(manager._wsuFileExists(atPath: "/c/Windows", isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue)
+        XCTAssertFalse(manager._wsuFileExists(atPath: "/c/Windows/System32/no-such-tool"))
+        // A directory is not executable, and neither is a text file.
+        XCTAssertFalse(manager._wsuIsExecutableFile(atPath: "C:/Windows/System32"))
+        XCTAssertFalse(manager._wsuIsExecutableFile(atPath: "C:/Windows/win.ini"))
+    }
+}

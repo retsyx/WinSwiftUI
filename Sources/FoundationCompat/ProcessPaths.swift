@@ -1,0 +1,156 @@
+// Paths and `PATH` as a Mac app expects them: Docs/process-and-sandbox.md,
+// "The launch pipeline".
+//
+// A Mac app splits `PATH` on colons and takes a path for absolute when it
+// starts with a slash. A Windows path has a colon after its drive letter and
+// starts with the letter. So `ProcessInfo.environment["PATH"]` is presented
+// in POSIX form, entries separated by `:` and each written `/c/Users/...`,
+// and whatever takes a path from the app accepts that form back: the
+// `FileManager` pins of the standard overlay, and `Process`.
+
+/// The path in a form Windows and Foundation understand.
+///
+/// A path in POSIX drive form, `/c/Users/me`, becomes `C:/Users/me`. The
+/// first component must be one letter, which is how the form is recognised;
+/// a folder with a one-letter name at the root of the current drive cannot
+/// be named that way. Every other path is returned as it is: Foundation
+/// takes `C:\...`, `C:/...` and `/C:/...` already.
+///
+/// Not Apple API.
+public func _wsuWindowsPath(_ path: String) -> String {
+    let units = Array(path.utf8)
+    guard units.count >= 2, units[0] == UInt8(ascii: "/"), isDriveLetter(units[1]),
+          units.count == 2 || units[2] == UInt8(ascii: "/")
+    else { return path }
+    let letter = String(UnicodeScalar(units[1])).uppercased()
+    return letter + ":/" + String(decoding: units.dropFirst(3), as: UTF8.self)
+}
+
+/// The path in POSIX drive form: `C:\Users\me` becomes `/c/Users/me`. A path
+/// that does not start with a drive is returned with its separators turned,
+/// and nothing else done to it.
+///
+/// Not Apple API.
+public func _wsuPOSIXPath(_ path: String) -> String {
+    var units = Array(path.utf8)
+    for index in units.indices where units[index] == UInt8(ascii: "\\") { units[index] = UInt8(ascii: "/") }
+    // `/C:/...`, as a file URL's path is sometimes written.
+    if units.count >= 3, units[0] == UInt8(ascii: "/"), isDriveLetter(units[1]), units[2] == UInt8(ascii: ":") {
+        units.removeFirst()
+    }
+    guard units.count >= 2, isDriveLetter(units[0]), units[1] == UInt8(ascii: ":") else {
+        return String(decoding: units, as: UTF8.self)
+    }
+    let letter = String(UnicodeScalar(units[0])).lowercased()
+    var rest = String(decoding: units.dropFirst(2), as: UTF8.self)
+    while rest.count > 1, rest.hasSuffix("/") { rest.removeLast() }
+    if rest == "/" { rest = "" }
+    if !rest.isEmpty, !rest.hasPrefix("/") { rest = "/" + rest }
+    return "/" + letter + rest
+}
+
+private func isDriveLetter(_ unit: UInt8) -> Bool {
+    (unit >= UInt8(ascii: "a") && unit <= UInt8(ascii: "z")) || (unit >= UInt8(ascii: "A") && unit <= UInt8(ascii: "Z"))
+}
+
+/// The directories macOS keeps its own tools in. In a `PATH` they stand for
+/// "the system's tools", which on Windows are in the system directory.
+internal let macSystemDirectories: Set<String> = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+
+internal enum SearchPath {
+    /// A Windows `PATH` in POSIX form: entries separated by `:`, each in
+    /// POSIX drive form. Entries that have no such form (relative ones,
+    /// which a Mac app must not search anyway) are left out.
+    static func posix(fromWindows path: String) -> String {
+        path.split(separator: ";").compactMap { entry -> String? in
+            let entry = entry.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\"", with: "")
+            let converted = _wsuPOSIXPath(entry)
+            return converted.hasPrefix("/") ? converted : nil
+        }.joined(separator: ":")
+    }
+
+    /// The entries of a `PATH` written by a Mac app.
+    ///
+    /// The app joins with `:` what it has: entries of the `PATH` it was
+    /// shown, in POSIX form, but also paths it took from URLs, which are in
+    /// Windows form (`C:/Users/me/bin`) and so contain a colon themselves.
+    /// A one-letter entry followed by one that starts with a slash is such a
+    /// path cut in two, and is put together again.
+    static func entries(ofPOSIX path: String) -> [String] {
+        var entries: [String] = []
+        var pendingDrive: String?
+        for piece in path.split(separator: ":", omittingEmptySubsequences: false).map(String.init) {
+            if let drive = pendingDrive {
+                pendingDrive = nil
+                if piece.hasPrefix("/") || piece.hasPrefix("\\") {
+                    entries.append(drive + ":" + piece)
+                    continue
+                }
+                entries.append(drive)
+            }
+            if piece.utf8.count == 1, let unit = piece.utf8.first, isDriveLetter(unit) {
+                pendingDrive = piece
+            } else if !piece.isEmpty {
+                entries.append(piece)
+            }
+        }
+        if let pendingDrive { entries.append(pendingDrive) }
+        return entries
+    }
+
+    /// The Windows directories a `PATH` written by a Mac app names, in order.
+    ///
+    /// Entries with a drive are converted. The Mac system directories become
+    /// the Windows system directory, once. Any other entry (`/opt/homebrew/bin`,
+    /// a relative one) names nothing on Windows and is dropped.
+    static func windowsDirectories(ofPOSIX path: String, systemDirectory: String) -> [String] {
+        var directories: [String] = []
+        var seen = Set<String>()
+        func add(_ directory: String) {
+            let directory = directory.replacingOccurrences(of: "/", with: "\\")
+            if seen.insert(directory.lowercased()).inserted { directories.append(directory) }
+        }
+        for entry in entries(ofPOSIX: path) {
+            if macSystemDirectories.contains(entry) {
+                add(systemDirectory)
+                continue
+            }
+            let converted = _wsuWindowsPath(entry)
+            let units = Array(converted.utf8)
+            if units.count >= 3, isDriveLetter(units[0]), units[1] == UInt8(ascii: ":"),
+               units[2] == UInt8(ascii: "/") || units[2] == UInt8(ascii: "\\") {
+                add(converted)
+            } else if converted.hasPrefix("\\\\") || converted.hasPrefix("//") {
+                add(converted)
+            }
+        }
+        return directories
+    }
+}
+
+extension ProcessInfo {
+    /// `environment`, with `PATH` in POSIX form under that name.
+    ///
+    /// Windows spells the variable `Path`, and a Swift dictionary tells the
+    /// two apart, so the entry is also renamed. Nothing else is changed.
+    ///
+    /// Not Apple API. The standard overlay pins `environment` to this.
+    public var _wsuEnvironment: [String: String] {
+        var environment = self.environment
+        let keys = environment.keys.filter { $0.caseInsensitiveCompare("PATH") == .orderedSame }
+        guard let value = keys.sorted().compactMap({ environment[$0] }).first else { return environment }
+        for key in keys { environment.removeValue(forKey: key) }
+        environment["PATH"] = SearchPath.posix(fromWindows: value)
+        return environment
+    }
+}
+
+extension URL {
+    /// Foundation's `appendingPathComponent(_:)`, for an adapter's pin of that
+    /// member to forward to: inside an app module the pin would find itself.
+    ///
+    /// Not Apple API.
+    public func _wsuAppendingPathComponent(_ pathComponent: String) -> URL {
+        appendingPathComponent(pathComponent)
+    }
+}

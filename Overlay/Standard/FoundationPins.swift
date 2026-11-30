@@ -10,6 +10,15 @@
 import Foundation
 import FoundationCompat
 
+// `Process` is the shim's, which launches by the rules of
+// Docs/process-and-sandbox.md and keeps a sandboxed launch sandboxed.
+// FoundationCompat declares it under Foundation's name, which is enough
+// where the name is called (`Process()`), but a file that also imports
+// Foundation itself finds two types of that name wherever it writes the type
+// (`let process: Process`). A name declared in the app's own module wins
+// over both.
+typealias Process = FoundationCompat.Process
+
 extension FileHandle {
     // A descriptor in an app is one of the Darwin shim's, which has a table
     // of its own. Windows Foundation marks `fileDescriptor` unavailable and
@@ -81,6 +90,37 @@ extension FileManager {
     /// The attributes of an item, with its real permissions and owner.
     func attributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {
         try _wsuAttributesOfItem(atPath: path)
+    }
+}
+
+extension FileManager {
+    // Launching. A Mac app asks whether a path is executable before it
+    // launches it, and finds its tools by looking for their names in the
+    // directories of `PATH`. Both are answered by the rules `Process`
+    // launches by, and both take a path in the POSIX form `PATH` is shown
+    // in. See Docs/process-and-sandbox.md.
+
+    /// Whether launching the path would find something to run.
+    func isExecutableFile(atPath path: String) -> Bool {
+        _wsuIsExecutableFile(atPath: path)
+    }
+
+    /// Whether an item exists; a program named without its `.exe` does.
+    func fileExists(atPath path: String) -> Bool {
+        _wsuFileExists(atPath: path)
+    }
+
+    /// Whether an item exists, and whether it is a directory.
+    func fileExists(atPath path: String, isDirectory: UnsafeMutablePointer<ObjCBool>?) -> Bool {
+        _wsuFileExists(atPath: path, isDirectory: isDirectory)
+    }
+}
+
+extension ProcessInfo {
+    /// The environment, with `PATH` in POSIX form: entries separated by
+    /// `:`, each written `/c/Users/...`. A Mac app splits it on colons.
+    var environment: [String: String] {
+        _wsuEnvironment
     }
 }
 
