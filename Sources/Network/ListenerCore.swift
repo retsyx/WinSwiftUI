@@ -74,6 +74,9 @@ internal final class ListenerCore: SocketChannel, @unchecked Sendable {
     var port: NWEndpoint.Port? { lock.withLock { _port } }
     var queue: DispatchQueue? { lock.withLock { _queue } }
 
+    /// The listening socket, for tests that look at it with Winsock.
+    var currentSocket: SOCKET? { lock.withLock { socket == Winsock.invalid ? nil : socket } }
+
     var stateUpdateHandler: (@Sendable (NWListener.State) -> Void)? {
         get { lock.withLock { _stateUpdateHandler } }
         set { lock.withLock { _stateUpdateHandler = newValue } }
@@ -279,7 +282,13 @@ internal final class ListenerCore: SocketChannel, @unchecked Sendable {
             return fail(error)
         }
         if let error = ParameterSupport.setAddressReuse(socket, allowed: reuse) { return fail(error) }
-        guard address.withSockaddr({ WinSDK.bind(socket, $0, $1) }) == 0 else { return fail(NWError(winsock: Winsock.lastError)) }
+        guard address.withSockaddr({ WinSDK.bind(socket, $0, $1) }) == 0 else {
+            // Windows refuses with "access denied" when the port is held
+            // exclusively by another socket, or reserved by the system;
+            // either way the port is in use, which is what macOS reports.
+            let code = Winsock.lastError
+            return fail(NWError(winsock: code == WSAEACCES ? WSAEADDRINUSE : code))
+        }
         guard WinSDK.listen(socket, SOMAXCONN) == 0 else { return fail(NWError(winsock: Winsock.lastError)) }
         return .success(socket)
     }

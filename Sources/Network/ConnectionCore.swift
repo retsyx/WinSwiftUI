@@ -120,6 +120,9 @@ internal final class ConnectionCore: SocketChannel, @unchecked Sendable {
     var state: NWConnection.State { lock.withLock { _state } }
     var queue: DispatchQueue? { lock.withLock { _queue } }
 
+    /// The socket, for tests that look at it with Winsock.
+    var currentSocket: SOCKET? { lock.withLock { socket == Winsock.invalid ? nil : socket } }
+
     var stateUpdateHandler: (@Sendable (NWConnection.State) -> Void)? {
         get { lock.withLock { _stateUpdateHandler } }
         set { lock.withLock { _stateUpdateHandler = newValue } }
