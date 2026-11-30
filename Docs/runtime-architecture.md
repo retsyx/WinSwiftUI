@@ -154,3 +154,33 @@ The node receives the view value in `update(_:)`, on creation and again on every
 - Anything that needs the platform goes through `_Platform`. If a view needs a new platform service, add it to the protocol with a doc comment and give the test fake a simple arithmetic implementation.
 
 **Tests.** Each node gets tests in the style of the existing ones: build a view, run a pass with the fake platform, assert exact frames or the order of callbacks. The fake measures text at 10 points per character and 20 per line, so expected frames are computed by hand in a comment.
+
+## From nodes to elements: the commit step (design, not yet built)
+
+The update and layout steps leave every node with a frame in the host's coordinates. The commit step makes the platform's element tree agree with it. It belongs to the lead and is built once the headless platform and the AppKit runtime have landed.
+
+**Which nodes own an element.**
+
+| Node | Element |
+| --- | --- |
+| Text | A text element, with runs resolved from the environment (font, foreground style, line limit) |
+| Shapes, `Color`, style backgrounds | A shape element: path, fill and stroke |
+| `Image` | An image element |
+| `Canvas` | A canvas element fed the recorded commands |
+| Stock controls | The matching platform control |
+| Opacity, clip, shadow, scale, rotation, hit-testing and gesture modifiers | A container element around their content |
+| `ScrollView` | A scroll element whose content is a container |
+| Everything else | None |
+
+**The pass.** After layout, the host walks the nodes in drawing order with a cursor: the element that is currently the parent, that element's origin in host coordinates, and the next child index.
+
+- A node with an element puts it at the cursor's index in the cursor's parent (inserting or moving only when it is not already there), sets its frame relative to the parent's origin, and pushes whatever appearance changed.
+- If that element is a container, the node's children are walked with it as the new parent; otherwise the walk continues in the same parent.
+- When the walk leaves a parent, children beyond the cursor's index that belong to nodes no longer present are removed. A node being unmounted also removes its own element.
+- Nothing is pushed to the platform that has not changed since the last pass. Each node remembers what it last pushed.
+
+**Representables.** An `NSViewRepresentable` node owns no element of its own. Its `NSView` is a subview of the `NSHostingView`, positioned by setting the view's frame, and AppKit keeps that view's element in step. Its place in the drawing order is fixed by reordering the hosting view's subviews to match the nodes' order. A representable's element therefore always sits directly inside the hosting view's element, and an effect wrapper around a representable does not apply to it in the first version; that is a known gap, to be closed by giving such wrappers a container view of their own.
+
+**Input.** A node that handles gestures installs input handlers on its container element and returns "handled" for what it consumes. Everything else bubbles to the window's root element, where AppKit dispatches it (see "AppKit runtime").
+
+**Text measurement** switches from the test fake to the platform's `measureText`, through an adapter that builds runs from a `Text` and its environment. The headless platform's arithmetic text keeps the layout tests exact.
