@@ -1,7 +1,7 @@
 // Paths: sequences of lines and Bézier curves.
 //
-// Building a path, its bounding boxes and the containment test are computed
-// here. Stroking and dashing a path are not implemented yet.
+// Building a path, its bounding boxes, the containment test and stroking are
+// computed here. Dashing a path is not implemented yet.
 
 import ShimSupport
 
@@ -85,16 +85,25 @@ public class CGPath: Hashable, @unchecked Sendable {
         return copy
     }
 
-    /// The outline of this path as it would be stroked with a dash pattern.
+    /// A copy of this path cut into dashes: lengths of the path drawn and
+    /// skipped in turn.
     public func copy(dashingWithPhase phase: CGFloat, lengths: [CGFloat],
                      transform: CGAffineTransform = .identity) -> CGPath {
         unimplemented()
     }
 
-    /// A path whose interior is the area this path covers when stroked.
+    /// A path that, filled, covers what this path covers when stroked.
+    ///
+    /// The result is made of closed pieces that overlap: one for each
+    /// segment, join and cap. Their union under the winding rule, which is
+    /// the default for filling and for `contains`, is the stroked area. The
+    /// even-odd rule does not give it. Curves are stroked as fine polylines.
+    /// `transform` is applied to the result.
     public func copy(strokingWithWidth lineWidth: CGFloat, lineCap: CGLineCap, lineJoin: CGLineJoin,
                      miterLimit: CGFloat, transform: CGAffineTransform = .identity) -> CGPath {
-        unimplemented()
+        let pieces = PathStroker(halfWidth: abs(lineWidth) / 2, cap: lineCap, join: lineJoin, miterLimit: miterLimit)
+            .stroke(PathBuilder.subpaths(elements))
+        return CGPath(elements: PathBuilder.transformed(pieces, by: transform))
     }
 
     // MARK: Queries
@@ -544,6 +553,12 @@ enum PathBuilder {
 
     /// Each subpath as a polygon, with curves replaced by short chords.
     static func flattened(_ elements: [Element]) -> [[CGPoint]] {
+        subpaths(elements).map(\.points)
+    }
+
+    /// Each subpath as a polyline, with curves replaced by short chords, and
+    /// whether the subpath was closed.
+    static func subpaths(_ elements: [Element]) -> [(points: [CGPoint], closed: Bool)] {
         func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
             ((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)).squareRoot()
         }
@@ -553,13 +568,13 @@ enum PathBuilder {
             guard controlLength.isFinite else { return 4 }
             return max(4, min(256, Int((controlLength.squareRoot() * 1.5).rounded(.up))))
         }
-        var polygons: [[CGPoint]] = []
+        var polygons: [(points: [CGPoint], closed: Bool)] = []
         var polygon: [CGPoint] = []
         var current = CGPoint.zero, start = CGPoint.zero
         for element in elements {
             switch element {
             case .move(let p):
-                if !polygon.isEmpty { polygons.append(polygon) }
+                if !polygon.isEmpty { polygons.append((polygon, false)) }
                 polygon = [p]; current = p; start = p
             case .line(let p):
                 if polygon.isEmpty { polygon = [current] }
@@ -579,11 +594,124 @@ enum PathBuilder {
                 }
                 current = to
             case .close:
-                if !polygon.isEmpty { polygons.append(polygon) }
+                if !polygon.isEmpty { polygons.append((polygon, true)) }
                 polygon = []; current = start
             }
         }
-        if !polygon.isEmpty { polygons.append(polygon) }
+        if !polygon.isEmpty { polygons.append((polygon, false)) }
         return polygons
+    }
+}
+
+/// Builds the pieces of a stroked path: a quadrilateral for each segment and
+/// a shape for each join and cap, every one wound the same way so that their
+/// union is what the winding rule fills.
+struct PathStroker {
+    typealias Element = CGPath.Element
+
+    let halfWidth: CGFloat
+    let cap: CGLineCap
+    let join: CGLineJoin
+    let miterLimit: CGFloat
+
+    func stroke(_ subpaths: [(points: [CGPoint], closed: Bool)]) -> [Element] {
+        guard halfWidth > 0, halfWidth.isFinite else { return [] }
+        var pieces: [Element] = []
+        for subpath in subpaths {
+            // Coincident neighbours have no direction; drop them.
+            var points: [CGPoint] = []
+            for point in subpath.points where points.last != point { points.append(point) }
+            if subpath.closed, points.count > 1, points.first == points.last { points.removeLast() }
+            guard points.count > 1 else {
+                if let point = points.first { pieces += dot(at: point) }
+                continue
+            }
+            let count = points.count
+            let segmentCount = subpath.closed ? count : count - 1
+            for index in 0..<segmentCount {
+                var from = points[index], to = points[(index + 1) % count]
+                let direction = unit(from, to)
+                if !subpath.closed, cap == .square {
+                    if index == 0 { from = offset(from, direction, -halfWidth) }
+                    if index == segmentCount - 1 { to = offset(to, direction, halfWidth) }
+                }
+                let side = CGVector(dx: -direction.dy * halfWidth, dy: direction.dx * halfWidth)
+                pieces += polygon([CGPoint(x: from.x - side.dx, y: from.y - side.dy),
+                                   CGPoint(x: to.x - side.dx, y: to.y - side.dy),
+                                   CGPoint(x: to.x + side.dx, y: to.y + side.dy),
+                                   CGPoint(x: from.x + side.dx, y: from.y + side.dy)])
+            }
+            for index in subpath.closed ? Array(0..<count) : Array(1..<(count - 1)) {
+                pieces += joint(points[(index + count - 1) % count], points[index], points[(index + 1) % count])
+            }
+            if !subpath.closed, cap == .round {
+                pieces += circle(at: points[0])
+                pieces += circle(at: points[count - 1])
+            }
+        }
+        return pieces
+    }
+
+    /// What a subpath of a single point draws: its caps alone.
+    private func dot(at point: CGPoint) -> [Element] {
+        switch cap {
+        case .butt: return []
+        case .round: return circle(at: point)
+        case .square:
+            return PathBuilder.rect(CGRect(x: point.x - halfWidth, y: point.y - halfWidth,
+                                           width: 2 * halfWidth, height: 2 * halfWidth))
+        }
+    }
+
+    private func circle(at center: CGPoint) -> [Element] {
+        PathBuilder.ellipse(in: CGRect(x: center.x - halfWidth, y: center.y - halfWidth,
+                                       width: 2 * halfWidth, height: 2 * halfWidth))
+    }
+
+    /// The shape that fills the outer side of the corner at `vertex`.
+    private func joint(_ previous: CGPoint, _ vertex: CGPoint, _ next: CGPoint) -> [Element] {
+        let incoming = unit(previous, vertex), outgoing = unit(vertex, next)
+        let cross = incoming.dx * outgoing.dy - incoming.dy * outgoing.dx
+        let cosine = incoming.dx * outgoing.dx + incoming.dy * outgoing.dy
+        // Segments that continue straight on leave no gap.
+        if abs(cross) < 1e-12, cosine > 0 { return [] }
+        if join == .round { return circle(at: vertex) }
+        // The gap is on the right of a left turn and on the left of a right turn.
+        let outward: CGFloat = cross > 0 ? -halfWidth : halfWidth
+        let first = CGVector(dx: -incoming.dy * outward, dy: incoming.dx * outward)
+        let second = CGVector(dx: -outgoing.dy * outward, dy: outgoing.dx * outward)
+        let firstCorner = CGPoint(x: vertex.x + first.dx, y: vertex.y + first.dy)
+        let secondCorner = CGPoint(x: vertex.x + second.dx, y: vertex.y + second.dy)
+        // The mitre reaches halfWidth / cos(turn / 2) from the vertex, and
+        // cos²(turn / 2) is (1 + cosine) / 2.
+        let halfTurnCosineSquared = (1 + cosine) / 2
+        if join == .miter, halfTurnCosineSquared > 0, 1 / halfTurnCosineSquared <= miterLimit * miterLimit {
+            let tip = CGPoint(x: vertex.x + (first.dx + second.dx) / (2 * halfTurnCosineSquared),
+                              y: vertex.y + (first.dy + second.dy) / (2 * halfTurnCosineSquared))
+            return polygon([vertex, firstCorner, tip, secondCorner])
+        }
+        return polygon([vertex, firstCorner, secondCorner])
+    }
+
+    /// A closed polygon wound counterclockwise where the Y axis points up,
+    /// which is the way `PathBuilder.rect` and `PathBuilder.ellipse` wind.
+    private func polygon(_ points: [CGPoint]) -> [Element] {
+        var doubledArea: CGFloat = 0
+        for index in points.indices {
+            let a = points[index], b = points[(index + 1) % points.count]
+            doubledArea += a.x * b.y - b.x * a.y
+        }
+        let ordered = doubledArea < 0 ? Array(points.reversed()) : points
+        return [.move(ordered[0])] + ordered.dropFirst().map { Element.line($0) } + [.close]
+    }
+
+    private func unit(_ from: CGPoint, _ to: CGPoint) -> CGVector {
+        let dx = to.x - from.x, dy = to.y - from.y
+        let length = (dx * dx + dy * dy).squareRoot()
+        return CGVector(dx: dx / length, dy: dy / length)
+    }
+
+    private func offset(_ point: CGPoint, _ direction: CGVector, _ distance: CGFloat) -> CGPoint {
+        CGPoint(x: point.x + direction.dx * distance, y: point.y + direction.dy * distance)
     }
 }

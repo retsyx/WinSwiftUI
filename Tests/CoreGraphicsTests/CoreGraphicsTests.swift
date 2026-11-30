@@ -238,6 +238,125 @@ final class CGPathTests: XCTestCase {
         XCTAssertTrue(path.contains(CGPoint(x: 0.5, y: 0.5), transform: move))
     }
 
+    // MARK: Stroking
+
+    private func segment(_ points: CGPoint...) -> CGMutablePath {
+        let path = CGMutablePath()
+        path.addLines(between: points)
+        return path
+    }
+
+    func testStrokedSegmentAndItsCaps() {
+        let line = segment(CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0))
+        let butt = line.copy(strokingWithWidth: 4, lineCap: .butt, lineJoin: .miter, miterLimit: 10)
+        XCTAssertTrue(butt.contains(CGPoint(x: 5, y: 1.9)))
+        XCTAssertTrue(butt.contains(CGPoint(x: 5, y: -1.9)))
+        XCTAssertFalse(butt.contains(CGPoint(x: 5, y: 2.1)))
+        XCTAssertFalse(butt.contains(CGPoint(x: -0.5, y: 0)))
+        XCTAssertFalse(butt.contains(CGPoint(x: 10.5, y: 0)))
+        XCTAssertEqual(butt.boundingBox, CGRect(x: 0, y: -2, width: 10, height: 4))
+
+        let round = line.copy(strokingWithWidth: 4, lineCap: .round, lineJoin: .miter, miterLimit: 10)
+        XCTAssertTrue(round.contains(CGPoint(x: -1.9, y: 0)))
+        XCTAssertTrue(round.contains(CGPoint(x: 11.9, y: 0)))
+        XCTAssertFalse(round.contains(CGPoint(x: -2.1, y: 0)))
+        // The corner of the box around a round cap is outside it.
+        XCTAssertFalse(round.contains(CGPoint(x: -1.6, y: 1.6)))
+        XCTAssertTrue(round.contains(CGPoint(x: 5, y: 1.9)))
+
+        let square = line.copy(strokingWithWidth: 4, lineCap: .square, lineJoin: .miter, miterLimit: 10)
+        XCTAssertTrue(square.contains(CGPoint(x: -1.9, y: 1.9)))
+        XCTAssertTrue(square.contains(CGPoint(x: 11.9, y: -1.9)))
+        XCTAssertFalse(square.contains(CGPoint(x: -2.1, y: 0)))
+    }
+
+    func testStrokeJoins() {
+        // A left turn at (10, 0): the outer corner is at (12, -2).
+        let corner = segment(CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 10))
+        let outerCorner = CGPoint(x: 11.9, y: -1.9), nearCorner = CGPoint(x: 11.3, y: -1.3)
+        let cutCorner = CGPoint(x: 11, y: -0.5)
+
+        let miter = corner.copy(strokingWithWidth: 4, lineCap: .butt, lineJoin: .miter, miterLimit: 10)
+        XCTAssertTrue(miter.contains(outerCorner))
+        XCTAssertTrue(miter.contains(cutCorner))
+        XCTAssertFalse(miter.contains(CGPoint(x: 12.1, y: -2.1)))
+
+        let round = corner.copy(strokingWithWidth: 4, lineCap: .butt, lineJoin: .round, miterLimit: 10)
+        XCTAssertFalse(round.contains(outerCorner))
+        XCTAssertTrue(round.contains(nearCorner))
+
+        let bevel = corner.copy(strokingWithWidth: 4, lineCap: .butt, lineJoin: .bevel, miterLimit: 10)
+        XCTAssertFalse(bevel.contains(outerCorner))
+        XCTAssertFalse(bevel.contains(nearCorner))
+        XCTAssertTrue(bevel.contains(cutCorner))
+
+        // The inner side of the corner is covered by the two segments.
+        for stroked in [miter, round, bevel] {
+            XCTAssertTrue(stroked.contains(CGPoint(x: 9, y: 1)))
+            XCTAssertTrue(stroked.contains(CGPoint(x: 10, y: 0)))
+            XCTAssertFalse(stroked.contains(CGPoint(x: 7, y: 3)))
+        }
+
+        // A right turn puts the outer corner on the other side.
+        let right = segment(CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 10, y: -10))
+        XCTAssertTrue(right.copy(strokingWithWidth: 4, lineCap: .butt, lineJoin: .miter, miterLimit: 10)
+            .contains(CGPoint(x: 11.9, y: 1.9)))
+    }
+
+    func testMiterLimitFallsBackToABevel() {
+        // A hairpin: the mitre would reach far beyond the turn.
+        let hairpin = segment(CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 0, y: 1))
+        let limited = hairpin.copy(strokingWithWidth: 2, lineCap: .butt, lineJoin: .miter, miterLimit: 2)
+        XCTAssertFalse(limited.contains(CGPoint(x: 13, y: 0.4)))
+        XCTAssertLessThan(limited.boundingBox.maxX, 11.1)
+        let unlimited = hairpin.copy(strokingWithWidth: 2, lineCap: .butt, lineJoin: .miter, miterLimit: 100)
+        XCTAssertTrue(unlimited.contains(CGPoint(x: 13, y: 0.4)))
+        XCTAssertGreaterThan(unlimited.boundingBox.maxX, 15)
+    }
+
+    func testStrokedClosedPathIsABand() {
+        let square = CGPath(rect: CGRect(x: 0, y: 0, width: 10, height: 10), transform: nil)
+        let band = square.copy(strokingWithWidth: 2, lineCap: .butt, lineJoin: .miter, miterLimit: 10)
+        XCTAssertTrue(band.contains(CGPoint(x: 0.5, y: 5)))
+        XCTAssertTrue(band.contains(CGPoint(x: -0.9, y: 5)))
+        XCTAssertFalse(band.contains(CGPoint(x: -1.1, y: 5)))
+        XCTAssertFalse(band.contains(CGPoint(x: 5, y: 5)))
+        // Every corner is joined, the one that closes the path included.
+        XCTAssertTrue(band.contains(CGPoint(x: -0.9, y: -0.9)))
+        XCTAssertTrue(band.contains(CGPoint(x: 10.9, y: 10.9)))
+        XCTAssertEqual(band.boundingBox, CGRect(x: -1, y: -1, width: 12, height: 12))
+    }
+
+    func testStrokedCurveAndTransform() {
+        let ring = CGPath(ellipseIn: CGRect(x: -10, y: -10, width: 20, height: 20), transform: nil)
+        let stroked = ring.copy(strokingWithWidth: 2, lineCap: .butt, lineJoin: .round, miterLimit: 10)
+        for angle in stride(from: 0.0, to: 2 * Double.pi, by: 0.37) {
+            XCTAssertTrue(stroked.contains(CGPoint(x: 10 * cos(angle), y: 10 * sin(angle))))
+            XCTAssertTrue(stroked.contains(CGPoint(x: 10.8 * cos(angle), y: 10.8 * sin(angle))))
+            XCTAssertFalse(stroked.contains(CGPoint(x: 11.3 * cos(angle), y: 11.3 * sin(angle))))
+            XCTAssertFalse(stroked.contains(CGPoint(x: 8.7 * cos(angle), y: 8.7 * sin(angle))))
+        }
+        // The transform moves the result.
+        let moved = segment(CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0))
+            .copy(strokingWithWidth: 4, lineCap: .butt, lineJoin: .miter, miterLimit: 10,
+                  transform: CGAffineTransform(translationX: 100, y: 0))
+        XCTAssertTrue(moved.contains(CGPoint(x: 105, y: 1)))
+        XCTAssertFalse(moved.contains(CGPoint(x: 5, y: 1)))
+    }
+
+    func testStrokedPointAndEmptyPath() {
+        let point = CGMutablePath()
+        point.move(to: CGPoint(x: 5, y: 5))
+        XCTAssertTrue(point.copy(strokingWithWidth: 4, lineCap: .butt, lineJoin: .miter, miterLimit: 10).isEmpty)
+        XCTAssertTrue(point.copy(strokingWithWidth: 4, lineCap: .round, lineJoin: .miter, miterLimit: 10)
+            .contains(CGPoint(x: 6, y: 6)))
+        XCTAssertTrue(point.copy(strokingWithWidth: 4, lineCap: .square, lineJoin: .miter, miterLimit: 10)
+            .contains(CGPoint(x: 6.9, y: 6.9)))
+        XCTAssertTrue(CGMutablePath().copy(strokingWithWidth: 4, lineCap: .round, lineJoin: .round, miterLimit: 10).isEmpty)
+        XCTAssertTrue(segment(.zero, CGPoint(x: 1, y: 0))
+            .copy(strokingWithWidth: 0, lineCap: .round, lineJoin: .round, miterLimit: 10).isEmpty)
+    }
+
     func testElementsAreReportedInOrder() {
         let path = CGMutablePath()
         path.move(to: CGPoint(x: 1, y: 1))
