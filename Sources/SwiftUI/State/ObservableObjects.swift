@@ -22,23 +22,23 @@ public struct ObservedObject<ObjectType: ObservableObject>: DynamicProperty {
         }
     }
 
-    internal let _object: ObjectType
+    /// The observed object. Settable, so that an initializer can assign the
+    /// property directly.
+    @MainActor @preconcurrency
+    public var wrappedValue: ObjectType
 
     @MainActor @preconcurrency
     public init(initialValue: ObjectType) {
-        _object = initialValue
+        wrappedValue = initialValue
     }
 
     @MainActor @preconcurrency
     public init(wrappedValue: ObjectType) {
-        _object = wrappedValue
+        self.wrappedValue = wrappedValue
     }
 
     @MainActor @preconcurrency
-    public var wrappedValue: ObjectType { _object }
-
-    @MainActor @preconcurrency
-    public var projectedValue: Wrapper { Wrapper(_root: _object) }
+    public var projectedValue: Wrapper { Wrapper(_root: wrappedValue) }
 }
 
 // MARK: - StateObject

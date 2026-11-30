@@ -102,7 +102,10 @@ public struct Text: Equatable, Sendable {
         _storage = .verbatim(content)
     }
 
-    /// Text with the attributes of an attributed string.
+    /// Text with the attributes of an attributed string. Disfavoured so that
+    /// a string literal, which an attributed string can also be written as,
+    /// makes a localization key.
+    @_disfavoredOverload
     public init(_ attributedContent: AttributedString) {
         _storage = .attributed(attributedContent)
     }
