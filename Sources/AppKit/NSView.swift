@@ -113,6 +113,10 @@ import WSUPlatform
         view.viewWillMove(toSuperview: self)
         if let old = view._superview {
             old.willRemoveSubview(view)
+            // Constraints held outside the view that name it go with it, as
+            // in AppKit; a view only moved among its superview's subviews
+            // keeps them.
+            if old !== self { view._deactivateConstraintsLeaving(old) }
             old._subviews.removeAll { $0 === view }
             old.needsDisplay = true
             // A host that was placing the view's element loses it with the view.
@@ -146,6 +150,7 @@ import WSUPlatform
         }
         viewWillMove(toSuperview: nil)
         parent.willRemoveSubview(self)
+        _deactivateConstraintsLeaving(parent)
         parent._subviews.removeAll { $0 === self }
         _superview = nil
         _linkResponder(to: nil)
