@@ -1566,6 +1566,19 @@ Task scenario_appearance()
           describe(disc_shadow).c_str());
     auto corner_shadow = p.at(106, 22);
     check(close_to(corner_shadow, 255, 255, 255, 255, 12), "but not its bounding box: %s", describe(corner_shadow).c_str());
+    // A container's shadow takes the shape of its clip.
+    WSUShadow sharp{{0, 0, 0, 1}, 0, {10, 10}};
+    wsu_element_set_shadow(card, &sharp);
+    p = co_await Render{board, 120};
+    check(p.at(68, 58).r < 30, "a sharp shadow's offset corner is dark: %s", describe(p.at(68, 58)).c_str());
+    WSUPath rounded = wsu_path_create();
+    wsu_path_add_rounded_rect(rounded, {0, 0, 40, 30}, {14, 14}, false);
+    wsu_element_set_clip(card, rounded);
+    wsu_release(rounded);
+    p = co_await Render{board, 120};
+    check(close_to(p.at(68, 58), 255, 255, 255) && p.at(50, 50).r < 30,
+          "with a rounded clip the shadow's corner is rounded: %s at the corner, %s inside", describe(p.at(68, 58)).c_str(),
+          describe(p.at(50, 50)).c_str());
     wsu_element_set_shadow(card, nullptr);
     p = co_await Render{board, 120};
     check(close_to(p.at(65, 55), 255, 255, 255), "removing the shadow removes it: %s", describe(p.at(65, 55)).c_str());

@@ -46,8 +46,16 @@ $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.e
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { throw 'Visual Studio with the C++ x64 tools was not found' }
 $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
-# Import the compiler environment into this process once.
-$environment = cmd /c "`"$vcvars`" >nul 2>&1 && set"
+# Import the compiler environment into this process. Running vcvars64.bat
+# takes seconds, so its result is kept in build\ until Visual Studio changes.
+$environmentCache = Join-Path $here 'build\vcvars64-environment.txt'
+if ((Test-Path $environmentCache) -and (Get-Item $environmentCache).LastWriteTimeUtc -gt (Get-Item $vcvars).LastWriteTimeUtc) {
+    $environment = Get-Content $environmentCache
+} else {
+    $environment = cmd /c "`"$vcvars`" >nul 2>&1 && set"
+    New-Item -ItemType Directory -Force (Split-Path $environmentCache) | Out-Null
+    Set-Content -Path $environmentCache -Value $environment
+}
 foreach ($line in $environment) {
     if ($line -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2]) }
 }

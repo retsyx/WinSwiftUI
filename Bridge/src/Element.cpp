@@ -260,9 +260,66 @@ void apply_frame(Element *element)
     element->host.Height(std::max(0.0, f.height));
     muxc::Canvas::SetLeft(element->host, f.x);
     muxc::Canvas::SetTop(element->host, f.y);
+    if (element->shadow_layer) shadow_layer_sync(element);
+}
+
+/// Takes the element out of its parent, with its shadow, dropping the
+/// parent's reference.
+void detach_from_parent(Element *element)
+{
+    auto parent = element->parent;
+    shadow_layer_detach(element);
+    auto &list = parent->children;
+    auto position = std::find(list.begin(), list.end(), element);
+    uint32_t xaml_index = 0;
+    if (parent->host.Children().IndexOf(element->host, xaml_index)) parent->host.Children().RemoveAt(xaml_index);
+    if (position != list.end()) list.erase(position);
+    element->parent = nullptr;
+    element->pointer_inside = false;
+    element->release();
 }
 
 } // namespace
+
+void shadow_layer_attach(Element *element)
+{
+    if (!element->shadow_layer || !element->parent) return;
+    auto children = element->parent->host.Children();
+    uint32_t index = 0;
+    if (children.IndexOf(element->shadow_layer, index)) return;
+    if (!children.IndexOf(element->host, index)) return;
+    children.InsertAt(index, element->shadow_layer);
+    shadow_layer_sync(element);
+}
+
+void shadow_layer_detach(Element *element)
+{
+    if (!element->shadow_layer || !element->parent) return;
+    auto children = element->parent->host.Children();
+    uint32_t index = 0;
+    if (children.IndexOf(element->shadow_layer, index)) children.RemoveAt(index);
+}
+
+void shadow_layer_sync(Element *element)
+{
+    auto &layer = element->shadow_layer;
+    if (!layer) return;
+    muxc::Canvas::SetLeft(layer, element->frame.x);
+    muxc::Canvas::SetTop(layer, element->frame.y);
+    layer.Opacity(element->opacity);
+    layer.Visibility(element->hidden ? mux::Visibility::Collapsed : mux::Visibility::Visible);
+    if (element->has_transform)
+    {
+        auto const &t = element->transform;
+        muxm::MatrixTransform matrix;
+        matrix.Matrix({t.a, t.b, t.c, t.d, t.tx, t.ty});
+        layer.RenderTransform(matrix);
+    }
+    else
+    {
+        layer.RenderTransform(nullptr);
+    }
+}
 
 Element *make_root_element()
 {
@@ -919,24 +976,24 @@ extern "C" WSU_API void wsu_element_insert_child(WSUElement parent_handle, WSUEl
         Ref<Element> keep(child);
         // A render may have lent the element to the hidden render window.
         leave_render_host(child);
-        if (child->parent)
-        {
-            auto old_parent = child->parent;
-            auto &list = old_parent->children;
-            auto position = std::find(list.begin(), list.end(), child);
-            uint32_t xaml_index = 0;
-            if (old_parent->host.Children().IndexOf(child->host, xaml_index))
-                old_parent->host.Children().RemoveAt(xaml_index);
-            if (position != list.end()) list.erase(position);
-            child->parent = nullptr;
-            child->release();
-        }
+        if (child->parent) detach_from_parent(child);
         const auto count = static_cast<int32_t>(parent->children.size());
         const int32_t at = (index < 0 || index > count) ? count : index;
+        // In XAML the child goes before the next element child (or its
+        // shadow), or last; the parent's own drawing object stays first.
+        auto xaml_children = parent->host.Children();
+        uint32_t xaml_at = xaml_children.Size();
+        if (at < count)
+        {
+            Element *next = parent->children[static_cast<size_t>(at)];
+            uint32_t found = 0;
+            if (xaml_children.IndexOf(next->shadow_layer ? next->shadow_layer : next->host, found)) xaml_at = found;
+        }
         parent->children.insert(parent->children.begin() + at, child);
         child->retain();
         child->parent = parent;
-        parent->host.Children().InsertAt(static_cast<uint32_t>(parent->child_base() + at), child->host);
+        xaml_children.InsertAt(xaml_at, child->host);
+        shadow_layer_attach(child);
     });
 }
 
@@ -945,17 +1002,7 @@ extern "C" WSU_API void wsu_element_remove_from_parent(WSUElement handle)
     WSU_UI_THREAD();
     auto element = checked(handle, __func__);
     if (!element || !element->parent) return;
-    guarded_void(__func__, [&] {
-        auto parent = element->parent;
-        auto &list = parent->children;
-        auto position = std::find(list.begin(), list.end(), element);
-        uint32_t xaml_index = 0;
-        if (parent->host.Children().IndexOf(element->host, xaml_index)) parent->host.Children().RemoveAt(xaml_index);
-        if (position != list.end()) list.erase(position);
-        element->parent = nullptr;
-        element->pointer_inside = false;
-        element->release();
-    });
+    guarded_void(__func__, [&] { detach_from_parent(element); });
 }
 
 extern "C" WSU_API void wsu_element_set_frame(WSUElement handle, WSURect frame)
@@ -991,6 +1038,7 @@ extern "C" WSU_API void wsu_element_set_transform(WSUElement handle, WSUTransfor
         element->has_transform = !(transform.a == 1 && transform.b == 0 && transform.c == 0 && transform.d == 1 &&
                                    transform.tx == 0 && transform.ty == 0);
         apply_render_transform(element);
+        shadow_layer_sync(element);
     });
 }
 
@@ -1002,6 +1050,7 @@ extern "C" WSU_API void wsu_element_set_opacity(WSUElement handle, double opacit
     guarded_void(__func__, [&] {
         element->opacity = std::clamp(std::isfinite(opacity) ? opacity : 1.0, 0.0, 1.0);
         element->host.Opacity(element->opacity);
+        shadow_layer_sync(element);
     });
 }
 
@@ -1013,6 +1062,7 @@ extern "C" WSU_API void wsu_element_set_hidden(WSUElement handle, bool hidden)
     guarded_void(__func__, [&] {
         element->hidden = hidden;
         element->host.Visibility(hidden ? mux::Visibility::Collapsed : mux::Visibility::Visible);
+        shadow_layer_sync(element);
     });
 }
 
@@ -1044,6 +1094,8 @@ extern "C" WSU_API void wsu_element_set_clip(WSUElement handle, WSUPath path_han
             element->clip = Ref<Path>();
         }
         apply_clip(element);
+        // A container's shadow takes the clip's shape.
+        if (element->has_shadow) element_update_shadow(element);
     });
 }
 
@@ -1345,7 +1397,10 @@ void restore_after_render(Element *element, std::vector<Element *> const &collap
     // Put back what the shim set, as it is now.
     apply_render_transform(element);
     for (auto child : collapsed)
+    {
         child->host.Visibility(child->hidden ? mux::Visibility::Collapsed : mux::Visibility::Visible);
+        shadow_layer_sync(child);
+    }
     if (anchor)
     {
         uint32_t index = 0;
@@ -1412,6 +1467,7 @@ fire_and_forget render_element(Ref<Element> element,
                 if (!b.intersects(frame))
                 {
                     child->host.Visibility(mux::Visibility::Collapsed);
+                    if (child->shadow_layer) child->shadow_layer.Visibility(mux::Visibility::Collapsed);
                     collapsed.push_back(child);
                     continue;
                 }

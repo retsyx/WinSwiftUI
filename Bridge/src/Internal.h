@@ -337,8 +337,10 @@ struct Element : Object
     /// The drawing object of a text, shape or image element; the host's
     /// first child.
     mux::FrameworkElement content{nullptr};
-    /// Hosts a drop shadow's visual, below the content.
-    muxc::Canvas shadow_host{nullptr};
+    /// A drop shadow: a sibling just below the host in the parent's
+    /// children, following the element's frame, transform, opacity and
+    /// visibility.
+    muxc::Canvas shadow_layer{nullptr};
 
     Element *parent = nullptr;
     /// Children, each holding a reference.
@@ -399,9 +401,13 @@ struct Element : Object
     bool has_shadow = false;
     WSUShadow shadow{};
 
-    /// Index in the host's children where element children start.
-    int32_t child_base() const { return (shadow_host ? 1 : 0) + (content ? 1 : 0); }
 };
+
+/// Puts the shadow layer into the parent, just below the element.
+void shadow_layer_attach(Element *element);
+void shadow_layer_detach(Element *element);
+/// Copies the element's frame origin, transform, opacity and visibility.
+void shadow_layer_sync(Element *element);
 
 /// The element an XAML object belongs to, walking up the visual tree.
 Element *element_for_xaml(mux::DependencyObject object) noexcept;

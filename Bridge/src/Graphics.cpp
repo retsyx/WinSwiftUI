@@ -525,6 +525,20 @@ std::vector<uint8_t> coverage(Element *element, double scale, WSURect area, int3
             target->DrawGeometry(geometry.get(), brush.get(), static_cast<float>(element->stroke_style.line_width));
         }
     }
+    else if (element->kind == WSUElementContainer)
+    {
+        // A container's shadow takes its clip's shape, or its frame's, as
+        // dense as its background.
+        const float alpha = element->background.alpha > 0 ? element->background.alpha : 1.0f;
+        com_ptr<ID2D1SolidColorBrush> brush;
+        check_hresult(target->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, alpha), brush.put()));
+        if (element->clip && element->clip->simple != Path::Simple::Empty)
+            target->FillGeometry(make_d2d_geometry(*element->clip.get(), false).get(), brush.get());
+        else if (!element->clip)
+            target->FillRectangle(D2D1::RectF(0, 0, static_cast<float>(element->frame.width),
+                                              static_cast<float>(element->frame.height)),
+                                  brush.get());
+    }
     else if (element->kind == WSUElementImage && element->image)
     {
         auto &image = *element->image.get();
@@ -554,6 +568,8 @@ void software_shadow(Element *element)
     double scale = GetDpiForSystem() / 96.0;
     if (auto window = element_window(element)) scale = window_scale(window);
     WSURect area{0, 0, std::max(0.0, element->frame.width), std::max(0.0, element->frame.height)};
+    if (element->kind == WSUElementContainer && element->clip && element->clip->simple != Path::Simple::Empty)
+        area = path_bounds(*element->clip.get());
     if (element->kind == WSUElementShape && element->shape_path)
     {
         area = path_bounds(*element->shape_path.get());
@@ -589,39 +605,44 @@ void software_shadow(Element *element)
     view.UseLayoutRounding(false);
     muxc::Canvas::SetLeft(view, area.x + s.offset.x);
     muxc::Canvas::SetTop(view, area.y + s.offset.y);
-    element->shadow_host.Children().Clear();
-    element->shadow_host.Children().Append(view);
+    element->shadow_layer.Children().Clear();
+    element->shadow_layer.Children().Append(view);
 }
 
 } // namespace
 
 void element_update_shadow(Element *element)
 {
-    auto &host = element->host;
     if (!element->has_shadow)
     {
-        if (element->shadow_host)
+        if (element->shadow_layer)
         {
-            uint32_t index = 0;
-            if (host.Children().IndexOf(element->shadow_host, index)) host.Children().RemoveAt(index);
-            element->shadow_host = nullptr;
+            shadow_layer_detach(element);
+            element->shadow_layer = nullptr;
         }
         return;
     }
-    if (!element->shadow_host)
+    // The shadow lives in the parent, just below the element: behind the
+    // element's own background, and outside the element's clip.
+    if (!element->shadow_layer)
     {
-        element->shadow_host = muxc::Canvas();
-        element->shadow_host.IsHitTestVisible(false);
-        element->shadow_host.UseLayoutRounding(false);
-        host.Children().InsertAt(0, element->shadow_host);
+        element->shadow_layer = muxc::Canvas();
+        element->shadow_layer.IsHitTestVisible(false);
+        element->shadow_layer.UseLayoutRounding(false);
+        shadow_layer_attach(element);
     }
-    if (element->kind == WSUElementShape || element->kind == WSUElementImage)
+    shadow_layer_sync(element);
+    if (element->kind != WSUElementText)
     {
-        mux::Hosting::ElementCompositionPreview::SetElementChildVisual(element->shadow_host, nullptr);
+        mux::Hosting::ElementCompositionPreview::SetElementChildVisual(element->shadow_layer, nullptr);
         software_shadow(element);
         return;
     }
-    auto compositor = mux::Hosting::ElementCompositionPreview::GetElementVisual(host).Compositor();
+    // Text: the shadow follows the glyphs through XAML's alpha mask. It
+    // cannot be checked with wsu_element_render: RenderTargetBitmap leaves
+    // alpha-masked shadows out.
+    element->shadow_layer.Children().Clear();
+    auto compositor = mux::Hosting::ElementCompositionPreview::GetElementVisual(element->host).Compositor();
     auto sprite = compositor.CreateSpriteVisual();
     sprite.Size({static_cast<float>(std::max(0.0, element->frame.width)), static_cast<float>(std::max(0.0, element->frame.height))});
     auto shadow = compositor.CreateDropShadow();
@@ -630,15 +651,9 @@ void element_update_shadow(Element *element)
     shadow.Opacity(std::clamp(s.color.alpha, 0.0f, 1.0f));
     shadow.BlurRadius(static_cast<float>(std::max(0.0, s.radius)));
     shadow.Offset({static_cast<float>(s.offset.x), static_cast<float>(s.offset.y), 0});
-    // The shadow takes the shape of what the element draws.
-    muc::CompositionBrush mask{nullptr};
-    if (auto shape = element->content.try_as<muxs::Shape>()) mask = shape.GetAlphaMask();
-    else if (auto text = element->content.try_as<muxc::TextBlock>()) mask = text.GetAlphaMask();
-    else if (auto image = element->content.try_as<muxc::Image>()) mask = image.GetAlphaMask();
-    if (mask) shadow.Mask(mask);
-    else sprite.Brush(compositor.CreateColorBrush(to_color(element->background.alpha > 0 ? element->background : WSUColor{0, 0, 0, 1})));
+    shadow.Mask(element->content.as<muxc::TextBlock>().GetAlphaMask());
     sprite.Shadow(shadow);
-    mux::Hosting::ElementCompositionPreview::SetElementChildVisual(element->shadow_host, sprite);
+    mux::Hosting::ElementCompositionPreview::SetElementChildVisual(element->shadow_layer, sprite);
 }
 
 // MARK: Images
