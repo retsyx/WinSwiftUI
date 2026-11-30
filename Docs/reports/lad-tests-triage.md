@@ -24,10 +24,11 @@ Work package 2.6, 2026-11-30, branch `wp/2.6-lad-tests`. LAD's own XCTest suite 
 ## How it was run
 
 ```powershell
-python <copy LAD's checkout with repository line endings to %TEMP%\wl-lf>   # see "The checkout" below
-.\Scripts\test-lad.ps1 -Upstream $env:TEMP\wl-lf\Sources\LAD              # lower, build: exit 0, 0 errors, product linked
-.\Scripts\run-lad-tests.ps1 -Jobs 6 -TimeoutSeconds 120                    # 1,332 processes, 10.5 minutes
+.\Scripts\test-lad.ps1 -Upstream <LAD checkout>\Sources\LAD    # lower and build: exit 0, 0 errors, product linked
+.\Scripts\run-lad-tests.ps1 -Jobs 6 -TimeoutSeconds 120        # 1,332 processes, 10.5 minutes
 ```
+
+`<LAD checkout>` was a copy of the main checkout's `Apps\LAD\Upstream` with the repository's line endings, for the reason under "The checkout" below.
 
 The raw results are in `Apps\LAD\test-results` (ignored by git): `results.jsonl`, one output file per test, `run.json` and `summary.md`. `Scripts\summarize-lad-tests.ps1` rebuilds the summary from them.
 
@@ -43,7 +44,7 @@ Every unimplemented member that stopped a test, most tests first. A test stops a
 
 | # | Tests | Member | Declared at | Most often reached from |
 | ---: | ---: | --- | --- | --- |
-| 1 | 136 | `MTLCreateSystemDefaultDevice()` | Metal/Metal.swift:21 | `CADSceneView.init(frame:)` for 23; the tests' own renderers for the rest |
+| 1 | 136 | `MTLCreateSystemDefaultDevice()` | Metal/Metal.swift:21 | the tests for 108; `CADSceneView.init(frame:)` for 23; `CADAgentRenderer.renderWithMetadata(…)` for 5 |
 | 2 | 64 | `NSScreen.screens` | AppKit/NSApplication.swift:404 | the tests |
 | 3 | 27 | `mkdirat(_:_:_:)` | Darwin/Files.swift:79 | `CADAgentWorkspace.parentDescriptor(_:create:)` |
 | 4 | 27 | `NSWindow` with a title bar: its title-bar metrics | AppKit/NSWindow.swift:206 | the tests |
@@ -112,8 +113,8 @@ guard fsync(descriptor) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, co
 
 `WSUDarwin.fsync` is `_commit`, which is `FlushFileBuffers`, which refuses a handle without write access and any directory handle (measured: error 5). The C runtime reports that as `EBADF`, and the save fails with "Bad file descriptor". POSIX `fsync` succeeds on a descriptor opened for reading and on a directory.
 
-- 85 tests show the error itself. 24 more unwrap `state.projectURL`, or assert that nothing is unsaved, after an autosave that failed this way.
-- By test case: `ProjectAutosaveStoreTests` 21, `ProjectPackageTests` 17, `ProjectSaveConflictTests` 10, `AppStateActivityTests` 6, `AppStateSaveConflictTests` 5, and 50 more across 27 cases.
+- 84 tests show the error itself. The other 25 unwrap `state.projectURL`, or assert that nothing is unsaved, after an autosave; they are assigned here by inference, which the experiment below bears out.
+- By test case: `ProjectAutosaveStoreTests` 21, `ProjectPackageTests` 17, `ProjectSaveConflictTests` 10, `AppStateActivityTests` 6, `AppStateSaveConflictTests` 5, and 50 more across 28 cases.
 - The fix is a few lines in `Sources/Darwin/Descriptors.swift`: treat a directory, and a handle without write access, as already synchronised. That file is being rewritten by work package 2.2, so it was not edited here. **This is the cheapest large gain on the list.**
 
 What these tests do once `fsync` works was measured with an experiment that is not in the repository; see "Behind `fsync`" below.
@@ -138,9 +139,9 @@ Foundation on Windows declares it and its body is `fatalError("replaceItemAt(_:w
 
 ### B. The test launches a fake agent or a Unix tool: 66, Windows difference
 
-LAD's agent tests replace Codex and Claude Code with a file named `codex` or `claude` that starts with `#!/bin/sh` or `#!/usr/bin/env python3` and is made executable with `chmod`. LAD refuses it before launching (`executableMissing(".../LAD-FakeCodex-…/codex")`, 33 tests) because `FileManager.isExecutableFile` is false for it, and the tests that get further wait for an agent that never starts (4 time out). One test runs `/usr/bin/unzip`.
+LAD's agent tests replace Codex and Claude Code with a file named `codex` or `claude` that starts with `#!/bin/sh` or `#!/usr/bin/env python3` and is made executable with `chmod`. LAD refuses it before launching (`executableMissing(".../LAD-FakeCodex-…/codex")`, 35 tests) because `FileManager.isExecutableFile` is false for it (measured for a `#!/bin/sh` file with mode `0o755`), and the tests that get further wait for an agent that never starts (4 time out). One test runs `/usr/bin/unzip`.
 
-By test case: `CodexServiceTests` 29, then 20 other cases with one to four each.
+By test case: `CodexServiceTests` 29, then 17 other cases with one to four each.
 
 To design for, in work package 2.5 (process launch mapping):
 
@@ -160,7 +161,7 @@ To design for, in work package 2.5 (process launch mapping):
 
 A design package holds files named by a 64-digit hash two folders down: `<name>.lad\revisions\<uuid>\recipe-<hash>.json` is 123 characters after the package's own name. Measured in a plain Foundation program on a 339-character path: `Data.write`, `Data(contentsOf:)`, `attributesOfItem` and `moveItem` work; **`FileHandle(forWritingTo:)`, `FileHandle(forReadingFrom:)` and `URL.resourceValues(forKeys:)` fail with "The file doesn't exist"**. LAD uses all three in its save path.
 
-The four tests here have paths of 270 to 309 characters even though the runner keeps its sandbox paths short; one of them tests a file name at the 255-byte limit on purpose. With the first run's longer sandbox paths this cause took 18 tests. Users with a long profile or OneDrive path will meet it. The shim should pin those three members to implementations that take long paths, or the app must be marked long-path aware and the machine set to allow it.
+The four tests here (two fail, two wait for the save until they time out) have paths of 270 to 309 characters even though the runner keeps its sandbox paths short; one of them tests a file name at the 255-byte limit on purpose. With the first run's longer sandbox paths this cause took 18 tests. Users with a long profile or OneDrive path will meet it. The shim should pin those three members to implementations that take long paths, or the app must be marked long-path aware and the machine set to allow it.
 
 ### F. A path is recognised by its leading slash: 3, Windows difference
 
@@ -173,16 +174,31 @@ This is the path translation that DESIGN.md gives to work package 2.5: LAD's own
 
 No test that ran to an assertion failed on something Windows cannot do. The candidates are behind traps, and should be reviewed as the traps are implemented:
 
-- **Exact pixels.** The viewport tests (about 60 files import SceneKit or Metal) compare rendered colours and coverage. How many survive a different renderer cannot be told until one exists.
+- **Exact pixels.** The viewport tests (42 test files import SceneKit, 39 import Metal) compare rendered colours and coverage. How many survive a different renderer cannot be told until one exists.
 - **Finder metadata.** `ProjectFolderIconTests` writes `com.apple.FinderInfo` with `setxattr` and reads it back; `STEPIndividualExportTests` checks `st_flags & UF_HIDDEN`. Both could be emulated (alternate data streams, the hidden attribute), which is a design choice.
 - **The macOS sandbox.** 59 skipped tests need `LAD_RUN_ENGINE_TESTS=1`, the native CAD runtime and `sandbox-exec`. They belong to work packages 2.5 and 2.7.
 - **iCloud.** The save-location tests build `Library/Mobile Documents/com~apple~CloudDocs` under a fake home. They pass or fail on path logic alone and need no decision.
 
 ## Behind `fsync`
 
-To see what the 109 tests of cause A reach next, the suite was run once more with `fsync` made to succeed on directories. The change was a nine-line pin compiled into the LAD module from a file outside the repository; nothing of it is committed.
+To see what the 109 tests of cause A reach next, the suite was run once more with `fsync` made to succeed on directories. The change was a nine-line pin compiled into the LAD module from a file outside the repository; nothing of it is committed, and the product was rebuilt without it afterwards.
 
-WHATIF_SECTION
+| The 109 tests of cause A, with `fsync` working | Tests |
+| --- | ---: |
+| pass | 73 |
+| trap at `renamex_np(_:_:_:)` | 18 |
+| trap at a titled `NSWindow` | 1 |
+| fail on a path longer than 260 characters (cause I) | 11 |
+| fail because a symbolic link cannot be made (cause D) | 4 |
+| fail otherwise | 2 |
+
+In the suite as a whole, 681 passed instead of 615. Six tests that pass today trap at `renamex_np` in that run: they pass now only because the save they start fails quietly before reaching it. So:
+
+- **Fixing `fsync` is worth about 66 passing tests at once.**
+- **`renamex_np` then stops 30 tests, not 5,** which puts it third on the work list, after the Metal device and the screens. LAD uses it to put a saved package in place.
+- **Long paths then stop 14, not 4.** LAD saves a copy of a package through a temporary folder named `.LAD-copy-<uuid>.lad`, 50 characters by itself.
+
+Two tests did not run in that experiment, because its output folder made the name of their output file too long for `cmd`; the runner now shortens such names.
 
 ## Skipped: 88
 
@@ -208,9 +224,30 @@ No test was excluded; `Apps\LAD\test-exclusions.txt` is empty. The reasoning:
 
 **This will not stay true.** 28 test files put windows on screen (`makeKeyAndOrderFront`) and 22 activate the application. Once the platform layer exists they will open windows on the desktop and take the keyboard focus. Before that lands, the runner needs an off-screen mode from the bridge, or those files go on the exclusion list.
 
+## How the tests were made to compile
+
+The first census in which every dependency built showed 126 errors in 42 test files. It now shows none, with exit code 0 and a linked product of 137 MB.
+
+**Declarations added,** all Apple's API, none shaped to the tests:
+
+- `WSUos` (new module): `OSAllocatedUnfairLock`, complete and working.
+- `WSUDarwin`: `setenv` and `unsetenv` (working), `setxattr` (traps), the `UF_` file flags.
+- `FoundationCompat`: re-exports `FoundationNetworking` (the tests use `URLSession`) and `Observation`; `NSDictionary(dictionary:)` taking an `NSDictionary`, which Mac source reaches through implicit bridging.
+- `WSUCoreGraphics`: `CGEvent` as a record in memory, with `CGEventSource` and the event enumerations. Posting an event traps.
+- `WSUMetal`: `MTLDevice.currentAllocatedSize`.
+- `WSUAppKit`: `NSRunningApplication`; `NSEvent(cgEvent:)`; `NSView.bitmapImageRepForCachingDisplay(in:)` and `cacheDisplay(in:to:)`; `NSTextView.setMarkedText`; `NSGraphicsContext(bitmapImageRep:)`; `NSRect.fill`, `frame` and `clip`; `RunLoop.Mode.eventTracking`; `NSString` and `NSURL` as `NSPasteboardWriting`; `NSDraggingInfo.namesOfPromisedFilesDropped(atDestination:)`.
+- `WSUSceneKit`: `SCNBoundingVolume`; bounding boxes of geometries and nodes (working); `SCNPlane`, `SCNBox`, `SCNSphere` with their measurements and bounds (their vertices trap); `SCNNode.look(at:)`, `localTranslate(by:)`, `convertPosition`, `convertVector` and `presentation` (working); `SCNCamera.projectionTransform` (traps).
+
+**Two changes to the lowering tool,** each with unit tests:
+
+1. **Overrides of `NSObject` category methods.** Four test classes write `override func namesOfPromisedFilesDropped(atDestination:)`. On macOS the overridden declaration is in a category on `NSObject`; a Swift extension member cannot be overridden, so the shim cannot supply it. The tool now treats such an override as what it implicitly is on macOS, an `@objc` method: it blanks `override` and registers the method under its selector. It does so only when the class's superclasses, followed through the module, end at `NSObject` itself, and only for selectors in a table (`ObjCNaming.objectCategorySelectors`, the seven of AppKit's informal dragging-source protocol so far). Under any other framework class the source is left for the compiler, because the shim's class can declare the member properly. The protocol requirement has a default that traps as "unrecognized selector", since on macOS the category declares the method without implementing it.
+2. **XCTest discovery.** SwiftPM's generated test list names every test method as an unapplied reference in one array literal per class. That does not type-check for a class that mixes `@MainActor` and non-isolated synchronous tests, which five of LAD's do. With `--xctest-entry-point`, the tool now lists the tests itself, as the Objective-C runtime does on macOS: beside each test case it generates the list of its tests, each a closure of one stated type, and it writes an `XCTMain.swift` that SwiftPM uses in place of its own discovery. Its count and SwiftPM's agree.
+
+The adapter declares the test target only when `WSU_LAD_TESTS=1`, which `test-lad.ps1` sets, so `build-lad.ps1` works unchanged in a checkout where the tests were never lowered.
+
 ## Things found on the way
 
 - **`#sourceLocation` warnings.** Every lowered file names its original in `#sourceLocation`, and the compiler warns that two paths share a `#fileID`: once per file, in every compile job. For the tests that was 1.4 million warnings and a 700 MB log; the app's own build log is 110 MB for the same reason. The test target now passes `-suppress-warnings`. A fix in `objc-lower` would be to give the lowered file a different base name from its original.
 - **Trap messages name the member without its type** (`screens`, `init(_:)`), because `unimplemented()` uses `#function`. The summary script reads the type from the shim's source at the file and line in the message. That works, and it would be simpler if the message carried the type.
-- **`swift test` cannot run this suite,** for two reasons that the scripts work around: one trap ends the whole run, and SwiftPM's generated test list does not compile for LAD (see the package report).
+- **`swift test` cannot run this suite,** for two reasons that the scripts work around: one trap ends the whole run, and SwiftPM's generated test list does not compile for LAD (previous section).
 - **SwiftPM's test product has no `.exe` extension** on Windows (`LADPackageTests.xctest`), so neither PowerShell nor `cmd` will start it; the runner starts it through hard links named `.exe`.

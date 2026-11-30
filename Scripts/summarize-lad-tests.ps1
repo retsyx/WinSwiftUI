@@ -69,8 +69,9 @@ function Resolve-Member([string]$member, [string]$site) {
 
 # The function of the app's own code that led to a trap: the first frame of
 # the backtrace that lies in the app's sources and not in its tests.
-function Get-AppCaller([string]$test) {
-    $file = Join-Path $ResultsPath ('output\' + ($test -replace '[\\/:]', '.') + '.txt')
+function Get-AppCaller($record) {
+    $leaf = if ($record.output) { $record.output } else { ($record.test -replace '[\\/:]', '.') + '.txt' }
+    $file = Join-Path $ResultsPath "output\$leaf"
     if (-not (Test-Path -LiteralPath $file)) { return '' }
     foreach ($line in [IO.File]::ReadLines($file)) {
         $frame = [regex]::Match($line, '^\s*\d+\s+(?:\[\w+\]\s+)?0x[0-9a-fA-F]+\s+(.+?) \+ \d+ in \S+ at (.+?):(\d+):\d+\s*$')
@@ -120,7 +121,7 @@ $summary.Add("| **total** | **$($run.selected)** |")
 $trapped = @($results | Where-Object { $_.outcome -eq 'trapped' })
 $ranked = @($trapped | Group-Object member, site | ForEach-Object {
     $first = $_.Group[0]
-    $callers = $_.Group | ForEach-Object { Get-AppCaller $_.test } | Where-Object { $_ } | Group-Object |
+    $callers = $_.Group | ForEach-Object { Get-AppCaller $_ } | Where-Object { $_ } | Group-Object |
         Sort-Object Count -Descending | Select-Object -First 1
     [pscustomobject]@{
         Count = $_.Count; Member = (Resolve-Member $first.member $first.site); Site = $first.site

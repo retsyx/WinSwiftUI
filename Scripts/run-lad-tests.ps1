@@ -197,7 +197,12 @@ function Start-Test($worker, [string]$name, [int]$number) {
     foreach ($sub in '', 't', 'AppData\Local', 'AppData\Roaming', 'Documents', 'Desktop', 'Downloads') {
         New-Item -ItemType Directory -Force (Join-Path $box $sub) | Out-Null
     }
-    $outFile = Join-Path $rawDir (($name -replace '[\\/:]', '.') + '.txt')
+    # Named after the test, and cut short where the whole path would pass
+    # what cmd can redirect to; the record says which file is the test's.
+    $leaf = $name -replace '[\\/:]', '.'
+    $room = 240 - $rawDir.Length - 5
+    if ($leaf.Length -gt $room) { $leaf = $leaf.Substring(0, [Math]::Max(8, $room - 8)) + "~$number" }
+    $outFile = Join-Path $rawDir ($leaf + '.txt')
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $env:ComSpec
     $psi.Arguments = "/d /s /c `"`"$($worker.Link)`" `"$name`" > `"$outFile`" 2>&1`""
@@ -242,7 +247,7 @@ function Complete-Test($worker, [bool]$timedOut) {
     $text = if (Test-Path -LiteralPath $run.Output) { [IO.File]::ReadAllText($run.Output) } else { '' }
     $record = [ordered]@{
         test = $run.Name; outcome = ''; seconds = $seconds; exitCode = $exitCode; message = ''
-        member = ''; site = ''; wrotePreferences = $wrotePreferences
+        member = ''; site = ''; wrotePreferences = $wrotePreferences; output = (Split-Path -Leaf $run.Output)
     }
     $caseLine = [regex]::Match($text, "Test Case '[^']+' (passed|failed|skipped) \(")
     $trap = [regex]::Match($text, 'Fatal error: WinSwiftUI: (.+) is not implemented yet \(([^():]+):(\d+)\)')
