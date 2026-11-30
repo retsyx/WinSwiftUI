@@ -24,7 +24,7 @@ $binPath = (cmd /c "swift build --package-path `"$package`" --show-bin-path 2>nu
 $translator = Join-Path $binPath 'msl2hlsl.exe'
 if (-not (Test-Path $translator)) { throw "msl2hlsl.exe not found at $translator" }
 
-$fixtures = Join-Path $package 'Tests\ShaderTranslatorTests\Fixtures'
+$fixtures = Join-Path $root 'Tests\ShaderTranslatorTests\Fixtures'
 $hlsl = Join-Path $here 'build\hlsl'
 if (Test-Path $hlsl) { Remove-Item -Recurse -Force $hlsl }
 & $translator (Join-Path $fixtures 'shaderSource.metal') --out (Join-Path $hlsl 'corpus') | Out-Null

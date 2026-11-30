@@ -118,6 +118,9 @@ internal protocol _AnyPresentingNode: _ViewNode {
     /// The tree of the content shown now, if anything is shown and its
     /// first pass has run.
     var presentedViewHost: _ViewHost? { get }
+    /// Whether what is shown keeps input from what is under it: a sheet
+    /// does, a popover does not.
+    var presentationIsModal: Bool { get }
 }
 
 extension _ViewHost {
@@ -151,6 +154,7 @@ internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner, _AnyPre
     private var reconcileIsPosted = false
 
     var presentedViewHost: _ViewHost? { presentation?.content.viewHost }
+    var presentationIsModal: Bool { false }
 
     // MARK: Subclass's part
 
@@ -300,6 +304,7 @@ internal final class _SheetNode<Item, SheetContent: View>: _PresentingNode<_Shee
     }
 
     override var dismissAction: (() -> Void)? { modifier.onDismiss }
+    override var presentationIsModal: Bool { true }
 
     private var window: (any PlatformWindow)? { host?.rootElement?.window }
 

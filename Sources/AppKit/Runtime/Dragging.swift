@@ -36,9 +36,9 @@ final class _NSPlatformDraggingInfo: NSObject, NSDraggingInfo {
     /// The platform shows the dragged image itself and does not hand it over.
     var draggedImage: NSImage? { nil }
     var draggingPasteboard: NSPasteboard { pasteboard }
-    /// The platform does not say which of the application's own elements a
-    /// drag came from, so every drag looks like one from elsewhere.
-    var draggingSource: Any? { nil }
+    /// The source of a drag this application started (Panels/DraggingSource.swift),
+    /// or nil for a drag from elsewhere.
+    var draggingSource: Any? { _NSDraggingSessions.activeSource }
     var draggingSequenceNumber: Int { sequenceNumber }
     var draggingFormation: NSDraggingFormation = .default
     var animatesToDestination = false

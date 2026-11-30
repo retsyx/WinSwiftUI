@@ -256,6 +256,7 @@ extension NSWindow {
             $0.charactersIgnoringModifiers = characters.ignoringModifiers
             $0.isARepeat = key.isRepeat
             $0.keyCode = _NSKey.macKeyCode(forVirtualKey: key.virtualKey)
+            $0.platformKey = key
             if _NSKey.isFunctionKey(key.virtualKey) { $0.modifierFlags.insert(.function) }
             if _NSKey.isNumericPadKey(key.virtualKey) { $0.modifierFlags.insert(.numericPad) }
         }

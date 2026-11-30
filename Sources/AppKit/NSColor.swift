@@ -121,6 +121,8 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
         case pattern(NSImage)
         /// What `NSColor()` makes: a colour with no value.
         case abstract
+        /// A colour whose provider gives its value for the appearance in effect.
+        case dynamic(_NSDynamicColorProvider)
     }
 
     let _storage: _Storage
@@ -209,6 +211,20 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
 
     public convenience init(patternImage image: NSImage) {
         self.init(.pattern(image))
+    }
+
+    /// A colour whose value `dynamicProvider` gives for the appearance in
+    /// effect each time the colour is used: when it is converted, drawn with
+    /// or asked for its components. A provider may give another dynamic or
+    /// system colour, which is resolved in turn.
+    public convenience init(name colorName: NSColor.Name?, dynamicProvider: @escaping @Sendable (NSAppearance) -> NSColor) {
+        self.init(.dynamic(_NSDynamicColorProvider(name: colorName, provider: dynamicProvider)))
+    }
+
+    /// A colour equal to `color`: the same components, system colour,
+    /// pattern or provider. For the SwiftUI module.
+    package convenience init(_copying color: NSColor) {
+        self.init(color._storage)
     }
 
     /// A colour with a Core Graphics colour's components, or nil when its
@@ -311,7 +327,7 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
     open var type: ColorType {
         switch _storage {
         case .rgb, .gray, .components, .abstract: return .componentBased
-        case .catalog, .named: return .catalog
+        case .catalog, .named, .dynamic: return .catalog
         case .pattern: return .pattern
         }
     }
@@ -347,7 +363,7 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
         case .rgb(_, _, _, _, let alpha), .gray(_, _, let alpha): return alpha
         case .components(_, let values): return values.last ?? 1
         case .pattern: return 1
-        case .catalog, .named: return _resolved().alphaComponent
+        case .catalog, .named, .dynamic: return _resolved().alphaComponent
         case .abstract: fatalError("NSColor() has no alpha component")
         }
     }
@@ -418,15 +434,16 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
 
     // MARK: Deriving colours
 
-    /// The system colour's values for the current appearance. The accent
-    /// colour is the platform's. The rest of the catalogue has no table yet.
+    /// The system colour's values for the appearance in effect where it is
+    /// used: the current drawing appearance (a view's, while it draws). See
+    /// `_NSSystemColors` for the table.
     private func _resolved() -> NSColor {
-        if case .catalog("controlAccentColor") = _storage {
-            let accent = _onMain { Platform.current.appearance.accent }
-            return NSColor(srgbRed: CGFloat(accent.red), green: CGFloat(accent.green), blue: CGFloat(accent.blue),
-                           alpha: CGFloat(accent.alpha))
+        switch _storage {
+        case .catalog(let name): return _NSSystemColors.resolve(name, in: NSAppearance.currentDrawing())
+        case .named: unimplemented("a colour from an asset catalogue")
+        case .dynamic(let provider): return provider.provider(NSAppearance.currentDrawing())._resolved()
+        default: return self
         }
-        unimplemented("resolving a system colour against the appearance")
     }
 
     // Colour space conversion.
@@ -453,7 +470,7 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
         switch _storage {
         case .pattern, .abstract:
             return nil
-        case .catalog, .named:
+        case .catalog, .named, .dynamic:
             return _resolved()._extendedSRGB
         case .gray(_, let white, let alpha):
             return (white, white, white, alpha)
@@ -499,7 +516,7 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
         case .pattern, .abstract: return nil
         case .rgb(let current, _, _, _, _), .gray(let current, _, _), .components(let current, _):
             if current == space { return self }
-        case .catalog, .named: break
+        case .catalog, .named, .dynamic: break
         }
         guard let (r, g, b, a) = _extendedSRGB else { return nil }
         // Leaving the extended range clips to the unit range.
@@ -531,17 +548,25 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
         if self.type == type { return self }
         guard type == .componentBased else { return nil }
         switch _storage {
-        case .catalog, .named: return _resolved()
+        case .catalog, .named, .dynamic: return _resolved()
         default: return nil
         }
     }
 
+    /// The colour with another opacity. A system or dynamic colour stays
+    /// one: the result follows the appearance as the colour does.
     open func withAlphaComponent(_ alpha: CGFloat) -> NSColor {
         switch _storage {
         case .rgb(let space, let r, let g, let b, _): return NSColor(.rgb(space, r, g, b, alpha))
         case .gray(let space, let w, _): return NSColor(.gray(space, w, alpha))
         case .components(let space, let values): return NSColor(.components(space, Array(values.dropLast()) + [alpha]))
-        case .catalog, .named: return _resolved().withAlphaComponent(alpha)
+        case .catalog, .named, .dynamic:
+            let base = self
+            return NSColor(name: nil) { appearance in
+                var resolved = base
+                appearance.performAsCurrentDrawingAppearance { resolved = base._resolved() }
+                return resolved.withAlphaComponent(alpha)
+            }
         case .pattern, .abstract: return self
         }
     }
@@ -581,7 +606,7 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
             return NSColor._cgColor(space, [white, alpha])
         case .components(let space, let values):
             return NSColor._cgColor(space, values)
-        case .catalog, .named:
+        case .catalog, .named, .dynamic:
             return _resolved().cgColor
         case .pattern, .abstract:
             unimplemented("the Core Graphics colour of a pattern colour")
@@ -636,6 +661,10 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
             return n1 == n2 && b1 == b2
         case (.pattern(let i1), .pattern(let i2)):
             return i1 === i2
+        case (.dynamic(let p1), .dynamic(let p2)):
+            // A provider cannot be compared, so the same provider is equal,
+            // and so are two with the same name.
+            return p1 === p2 || (p1.name != nil && p1.name == p2.name)
         default:
             return false
         }
@@ -659,7 +688,104 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
             hasher.combine(ObjectIdentifier(image))
         case .abstract:
             hasher.combine(0)
+        case .dynamic(let provider):
+            if let name = provider.name { hasher.combine(name) } else { hasher.combine(ObjectIdentifier(provider)) }
         }
         return hasher.finalize()
+    }
+}
+
+/// The provider of a dynamic colour, shared by the colours copied from it.
+final class _NSDynamicColorProvider: @unchecked Sendable {
+    let name: NSColor.Name?
+    let provider: @Sendable (NSAppearance) -> NSColor
+
+    init(name: NSColor.Name?, provider: @escaping @Sendable (NSAppearance) -> NSColor) {
+        self.name = name
+        self.provider = provider
+    }
+}
+
+// MARK: System colours
+
+/// The values of the system colours, light and dark.
+///
+/// The `system…` colours are the macOS values of the colour table in Apple's
+/// Human Interface Guidelines. Apple publishes no values for the semantic
+/// colours (labels, backgrounds, selection, separators); those here are the
+/// ones macOS shows, to the nearest unit, and are this layer's choice. The
+/// high-contrast appearances use the values of the light or dark one they
+/// belong to. The accent colour is the platform's, and the colours macOS
+/// derives from it (keyboard focus, selected content) are derived from the
+/// platform's in the same way.
+enum _NSSystemColors {
+    /// Red, green and blue from 0 to 255, and alpha from 0 to 1.
+    typealias Value = (red: Double, green: Double, blue: Double, alpha: Double)
+
+    private static func gray(_ level: Double, _ alpha: Double = 1) -> Value { (level, level, level, alpha) }
+    private static func rgb(_ red: Double, _ green: Double, _ blue: Double, _ alpha: Double = 1) -> Value {
+        (red, green, blue, alpha)
+    }
+
+    /// Light value, dark value, by catalogue name.
+    static let table: [String: (light: Value, dark: Value)] = [
+        "labelColor": (gray(0, 0.85), gray(255, 0.85)),
+        "secondaryLabelColor": (gray(0, 0.5), gray(255, 0.55)),
+        "tertiaryLabelColor": (gray(0, 0.26), gray(255, 0.25)),
+        "quaternaryLabelColor": (gray(0, 0.1), gray(255, 0.1)),
+        "textColor": (gray(0), gray(255)),
+        "placeholderTextColor": (gray(0, 0.25), gray(255, 0.25)),
+        "selectedTextColor": (gray(0), gray(255)),
+        "textBackgroundColor": (gray(255), gray(30)),
+        "selectedTextBackgroundColor": (rgb(179, 215, 255), rgb(63, 99, 139)),
+        "linkColor": (rgb(0, 104, 218), rgb(65, 156, 255)),
+        "separatorColor": (gray(0, 0.1), gray(255, 0.1)),
+        "gridColor": (gray(230), gray(26)),
+        "unemphasizedSelectedContentBackgroundColor": (gray(220), gray(70)),
+        "windowBackgroundColor": (gray(236), gray(50)),
+        "underPageBackgroundColor": (gray(150), gray(40)),
+        "controlBackgroundColor": (gray(255), gray(30)),
+        "controlColor": (gray(255), gray(255, 0.25)),
+        "controlTextColor": (gray(0, 0.85), gray(255, 0.85)),
+        "disabledControlTextColor": (gray(0, 0.25), gray(255, 0.25)),
+        "selectedControlColor": (rgb(179, 215, 255), rgb(63, 99, 139)),
+        "selectedControlTextColor": (gray(0, 0.85), gray(255, 0.85)),
+        "windowFrameTextColor": (gray(0, 0.85), gray(255, 0.85)),
+        "headerTextColor": (gray(0, 0.85), gray(255)),
+        "shadowColor": (gray(0), gray(0)),
+        "highlightColor": (gray(255), gray(180)),
+        "systemRedColor": (rgb(255, 59, 48), rgb(255, 69, 58)),
+        "systemOrangeColor": (rgb(255, 149, 0), rgb(255, 159, 10)),
+        "systemYellowColor": (rgb(255, 204, 0), rgb(255, 214, 10)),
+        "systemGreenColor": (rgb(40, 205, 65), rgb(50, 215, 75)),
+        "systemMintColor": (rgb(0, 199, 190), rgb(102, 212, 207)),
+        "systemTealColor": (rgb(89, 173, 196), rgb(106, 196, 220)),
+        "systemCyanColor": (rgb(85, 190, 240), rgb(90, 200, 245)),
+        "systemBlueColor": (rgb(0, 122, 255), rgb(10, 132, 255)),
+        "systemIndigoColor": (rgb(88, 86, 214), rgb(94, 92, 230)),
+        "systemPurpleColor": (rgb(175, 82, 222), rgb(191, 90, 242)),
+        "systemPinkColor": (rgb(255, 45, 85), rgb(255, 55, 95)),
+        "systemBrownColor": (rgb(162, 132, 94), rgb(172, 142, 104)),
+        "systemGrayColor": (rgb(142, 142, 147), rgb(152, 152, 157)),
+    ]
+
+    /// The colours that follow the accent colour, as the accent with this alpha.
+    static let accentDerived: [String: Double] = [
+        "controlAccentColor": 1,
+        "selectedContentBackgroundColor": 1,
+        "keyboardFocusIndicatorColor": 0.5,
+    ]
+
+    /// A system colour's value in an appearance, as an sRGB colour.
+    static func resolve(_ name: String, in appearance: NSAppearance) -> NSColor {
+        if let alpha = accentDerived[name] {
+            let accent = _onMain { Platform.current.appearance.accent }
+            return NSColor(srgbRed: CGFloat(accent.red), green: CGFloat(accent.green), blue: CGFloat(accent.blue),
+                           alpha: CGFloat(Double(accent.alpha) * alpha))
+        }
+        guard let values = table[name] else { unimplemented("a system colour that has no values in the table") }
+        let value = appearance._isDark ? values.dark : values.light
+        return NSColor(srgbRed: CGFloat(value.red / 255), green: CGFloat(value.green / 255), blue: CGFloat(value.blue / 255),
+                       alpha: CGFloat(value.alpha))
     }
 }

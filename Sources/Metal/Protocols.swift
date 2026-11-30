@@ -35,6 +35,9 @@ public protocol MTLDevice: NSObjectProtocol, Sendable {
     func makeLibrary(source: String, options: MTLCompileOptions?) throws -> any MTLLibrary
 
     func makeRenderPipelineState(descriptor: MTLRenderPipelineDescriptor) throws -> any MTLRenderPipelineState
+
+    func makeDepthStencilState(descriptor: MTLDepthStencilDescriptor) -> (any MTLDepthStencilState)?
+    func makeSamplerState(descriptor: MTLSamplerDescriptor) -> (any MTLSamplerState)?
 }
 
 extension MTLDevice {
@@ -122,6 +125,15 @@ public protocol MTLRenderCommandEncoder: MTLCommandEncoder {
     func setFragmentBuffer(_ buffer: (any MTLBuffer)?, offset: Int, index: Int)
     func setFragmentBufferOffset(_ offset: Int, index: Int)
     func setFragmentTexture(_ texture: (any MTLTexture)?, index: Int)
+
+    // Samplers.
+    func setVertexSamplerState(_ sampler: (any MTLSamplerState)?, index: Int)
+    func setFragmentSamplerState(_ sampler: (any MTLSamplerState)?, index: Int)
+
+    // Depth and stencil.
+    func setDepthStencilState(_ depthStencilState: (any MTLDepthStencilState)?)
+    func setStencilReferenceValue(_ referenceValue: UInt32)
+    func setStencilReferenceValues(front frontReferenceValue: UInt32, back backReferenceValue: UInt32)
 
     // Rasterisation state.
     func setViewport(_ viewport: MTLViewport)
@@ -221,6 +233,18 @@ public protocol MTLFunction: NSObjectProtocol, Sendable {
 /// A compiled render pipeline: the graphics functions and the configuration
 /// a render pass draws with.
 public protocol MTLRenderPipelineState: NSObjectProtocol, Sendable {
+    var label: String? { get }
+    var device: any MTLDevice { get }
+}
+
+/// The depth and stencil tests a render pass applies.
+public protocol MTLDepthStencilState: NSObjectProtocol, Sendable {
+    var label: String? { get }
+    var device: any MTLDevice { get }
+}
+
+/// How a shader reads a texture through a sampler.
+public protocol MTLSamplerState: NSObjectProtocol, Sendable {
     var label: String? { get }
     var device: any MTLDevice { get }
 }

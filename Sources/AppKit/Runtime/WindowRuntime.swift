@@ -92,6 +92,7 @@ extension NSWindow {
         _willMiniaturizeAnnounced = false
         _installInput(on: platformWindow)
         NSCursor._apply(to: platformWindow.root)
+        _installMainMenu()
         _frameView._adoptRootElement(platformWindow.root)
     }
 

@@ -543,6 +543,11 @@ import WSUPlatform
         return false
     }
 
+    /// The view's context menu, which is its element's (Menus/ContextMenus.swift).
+    open override var menu: NSMenu? {
+        didSet { if menu !== oldValue { _syncContextMenu() } }
+    }
+
     /// The menu to show for a context click. The default is the view's menu.
     open func menu(for event: NSEvent) -> NSMenu? { menu }
 
@@ -682,7 +687,9 @@ import WSUPlatform
     var _canvas: (any PlatformCanvasElement)?
     /// Shows the view's `CAMetalLayer`, when its layer is one.
     var _swapChain: (any PlatformSwapChainElement)?
-    var _metalSurface: _NSMetalLayerSurface?
+    /// The Metal layer that element was given to, so that the same layer is
+    /// disconnected when the element goes, whatever the view's layer is then.
+    weak var _attachedMetalLayer: CAMetalLayer?
     /// What of the layer was last pushed to the element.
     var _committedLayerState: _NSLayerState?
     /// Drawing commands for the layer's background and border, which go

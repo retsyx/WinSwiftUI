@@ -322,11 +322,26 @@ muxm::Brush angular_brush(PaintSpec const &paint, WSUSize bounds)
 {
     // XAML has no conic gradient; draw one into a bitmap that covers the
     // shape's frame at twice its size.
-    const double scale = 2;
-    const int32_t width = std::max(1, static_cast<int32_t>(std::ceil(bounds.width * scale)));
-    const int32_t height = std::max(1, static_cast<int32_t>(std::ceil(bounds.height * scale)));
+    int32_t width = 0, height = 0;
+    auto pixels = angular_gradient_pixels(paint, bounds, angular_gradient_scale, width, height);
     muxm::Imaging::WriteableBitmap bitmap(width, height);
-    uint8_t *pixels = bitmap.PixelBuffer().data();
+    std::memcpy(bitmap.PixelBuffer().data(), pixels.data(), pixels.size());
+    bitmap.Invalidate();
+    muxm::ImageBrush brush;
+    brush.ImageSource(bitmap);
+    brush.Stretch(muxm::Stretch::Fill);
+    return brush;
+}
+
+} // namespace
+
+std::vector<uint8_t> angular_gradient_pixels(PaintSpec const &paint, WSUSize bounds, double scale, int32_t &width,
+                                             int32_t &height)
+{
+    width = std::max(1, static_cast<int32_t>(std::ceil(bounds.width * scale)));
+    height = std::max(1, static_cast<int32_t>(std::ceil(bounds.height * scale)));
+    std::vector<uint8_t> result(static_cast<size_t>(width) * height * 4);
+    uint8_t *pixels = result.data();
     // `start` is the centre. The stops run from `start_angle` to `end_angle`,
     // measured as arcs are (from +x towards +y); both zero is one full turn
     // from +x. Beyond the end the last colour holds, as before the start the
@@ -354,14 +369,18 @@ muxm::Brush angular_brush(PaintSpec const &paint, WSUSize bounds)
             p[3] = static_cast<uint8_t>(std::lround(a * 255));
         }
     }
-    bitmap.Invalidate();
-    muxm::ImageBrush brush;
-    brush.ImageSource(bitmap);
-    brush.Stretch(muxm::Stretch::Fill);
-    return brush;
+    return result;
 }
 
-} // namespace
+WSUColor material_color(int32_t thickness)
+{
+    // Fallback until materials are implemented: a translucent solid in
+    // the theme's background colour, thicker materials more opaque.
+    static const float alphas[] = {0.45f, 0.6f, 0.72f, 0.82f, 0.9f};
+    const bool dark = app().theme == WSUThemeDark || (app().theme == WSUThemeSystem && system_is_dark());
+    const float alpha = alphas[std::clamp(thickness, 0, 4)];
+    return dark ? WSUColor{0.13f, 0.13f, 0.14f, alpha} : WSUColor{0.97f, 0.97f, 0.97f, alpha};
+}
 
 muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds, WSUPoint origin)
 {
@@ -403,14 +422,8 @@ muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds, WSUPoint origin)
     }
     case WSUPaintAngularGradient:
         return angular_brush(paint, bounds);
-    case WSUPaintMaterial: {
-        // Fallback until materials are implemented: a translucent solid in
-        // the theme's background colour, thicker materials more opaque.
-        static const float alphas[] = {0.45f, 0.6f, 0.72f, 0.82f, 0.9f};
-        const bool dark = app().theme == WSUThemeDark || (app().theme == WSUThemeSystem && system_is_dark());
-        const float alpha = alphas[std::clamp(paint.material_thickness, 0, 4)];
-        return muxm::SolidColorBrush(dark ? to_color({0.13f, 0.13f, 0.14f, alpha}) : to_color({0.97f, 0.97f, 0.97f, alpha}));
-    }
+    case WSUPaintMaterial:
+        return muxm::SolidColorBrush(to_color(material_color(paint.material_thickness)));
     default:
         return nullptr;
     }
@@ -429,10 +442,34 @@ void shape_element_update(Element *element)
         return;
     }
     const WSUSize bounds{std::max(0.0, element->frame.width), std::max(0.0, element->frame.height)};
-    shape.Data(make_xaml_geometry(*element->shape_path.get(), element->even_odd));
-    // Paints are in unit coordinates of the frame, but XAML maps a shape's
-    // brushes from its geometry's bounds.
-    const WSURect box = path_bounds(*element->shape_path.get());
+    auto geometry = make_xaml_geometry(*element->shape_path.get(), element->even_odd);
+    shape.Data(geometry);
+    auto const &style = element->stroke_style;
+    const double width = element->stroke.kind == WSUPaintNone ? 0 : std::max(0.0, style.line_width);
+    // Paints are in unit coordinates of the frame, but XAML maps both of a
+    // shape's brushes from the bounds of what it draws: its geometry, widened
+    // by the stroke when there is one.
+    const auto bounds_rect = geometry.Bounds();
+    WSURect box{bounds_rect.X, bounds_rect.Y, bounds_rect.Width, bounds_rect.Height};
+    if (width > 0)
+    {
+        D2D1_CAP_STYLE d2d_cap = D2D1_CAP_STYLE_FLAT;
+        if (style.cap == WSULineCapRound) d2d_cap = D2D1_CAP_STYLE_ROUND;
+        if (style.cap == WSULineCapSquare) d2d_cap = D2D1_CAP_STYLE_SQUARE;
+        D2D1_LINE_JOIN d2d_join = D2D1_LINE_JOIN_MITER;
+        if (style.join == WSULineJoinRound) d2d_join = D2D1_LINE_JOIN_ROUND;
+        if (style.join == WSULineJoinBevel) d2d_join = D2D1_LINE_JOIN_BEVEL;
+        com_ptr<ID2D1StrokeStyle> pen;
+        check_hresult(d2d_factory()->CreateStrokeStyle(
+            D2D1::StrokeStyleProperties(d2d_cap, d2d_cap, d2d_cap, d2d_join,
+                                        static_cast<float>(style.miter_limit > 0 ? style.miter_limit : 10.0)),
+            nullptr, 0, pen.put()));
+        D2D1_RECT_F widened{};
+        check_hresult(make_d2d_geometry(*element->shape_path.get(), element->even_odd)
+                          ->GetWidenedBounds(static_cast<float>(width), pen.get(), nullptr, &widened));
+        if (widened.left <= widened.right && widened.top <= widened.bottom)
+            box = {widened.left, widened.top, widened.right - widened.left, widened.bottom - widened.top};
+    }
     shape.Fill(make_brush(element->fill, bounds, {box.x, box.y}));
     auto stroke_brush = make_brush(element->stroke, bounds, {box.x, box.y});
     for (auto brush : {shape.Fill(), stroke_brush})
@@ -448,8 +485,6 @@ void shape_element_update(Element *element)
         }
     }
     shape.Stroke(stroke_brush);
-    auto const &style = element->stroke_style;
-    const double width = element->stroke.kind == WSUPaintNone ? 0 : std::max(0.0, style.line_width);
     shape.StrokeThickness(width);
     muxm::PenLineCap cap = muxm::PenLineCap::Flat;
     if (style.cap == WSULineCapRound) cap = muxm::PenLineCap::Round;
@@ -574,6 +609,10 @@ std::vector<uint8_t> coverage(Element *element, double scale, WSURect area, int3
                                            source.put()));
         target->DrawBitmap(source.get(), D2D1::RectF(0, 0, static_cast<float>(element->frame.width),
                                                      static_cast<float>(element->frame.height)));
+    }
+    else if (element->kind == WSUElementCanvas)
+    {
+        canvas_draw_coverage(element, target.get());
     }
     check_hresult(target->EndDraw());
     std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);

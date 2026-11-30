@@ -640,7 +640,7 @@ extension NSAffineTransform {
     /// Shows the current cursor over an element: a window's root, whose
     /// cursor is the cursor wherever nothing inside it has its own.
     static func _apply(to root: any PlatformElement) {
-        root.cursor = _current._platformCursor
+        _current._show(on: root)
     }
 
     open var image: NSImage {
@@ -658,9 +658,10 @@ extension NSAffineTransform {
     /// on every window's root element, and shows over whichever window the
     /// pointer is in.
     open func set() {
-        let cursor = _platformCursor
         NSCursor._current = self
-        for window in NSApplication.shared.windows { window._platformWindow?.root.cursor = cursor }
+        for window in NSApplication.shared.windows {
+            if let root = window._platformWindow?.root { _show(on: root) }
+        }
     }
 
     /// Makes this the current cursor and remembers the one it replaces.

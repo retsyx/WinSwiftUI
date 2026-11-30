@@ -14,6 +14,10 @@ let appleModules = [
 
 let shimDependencies: [Target.Dependency] = appleModules.map { .product(name: "WSU" + $0, package: "WinSwiftUI") } + [
     .product(name: "FoundationCompat", package: "WinSwiftUI"),
+    // The platform over the native bridge. Linking it makes WinUI the default
+    // platform; with WSU_PLATFORM=headless, as the tests run, it is not used
+    // and WSUBridge.dll is not loaded.
+    .product(name: "WSUBridgePlatform", package: "WinSwiftUI"),
 ]
 
 // The app's `import AppKit` must find the shim. See the root manifest.

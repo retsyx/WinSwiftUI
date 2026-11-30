@@ -117,6 +117,90 @@ extension Color {
     }
 }
 
+extension Color {
+    /// The colour as an AppKit colour, for `NSColor(_:)`.
+    ///
+    /// A colour with fixed components becomes that component colour. One
+    /// that follows the appearance stays dynamic, resolved by AppKit each
+    /// time it is used: a system colour is AppKit's system colour of the
+    /// same name (the two tables hold the same numbers), `primary` and
+    /// `secondary` are the label colours, the accent is the control accent
+    /// colour, and any of them made fainter is a dynamic colour that fades
+    /// whatever the base resolves to. There is no environment here, so a
+    /// tint set on a view is not seen: the accent is the app's.
+    internal var _nsColor: NSColor { Color._nsColor(_storage) }
+
+    private static func _nsColor(_ storage: Storage) -> NSColor {
+        switch storage {
+        case .rgba(let space, let red, let green, let blue, let opacity):
+            switch space {
+            case .sRGB:
+                return NSColor(srgbRed: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue), alpha: CGFloat(opacity))
+            case .sRGBLinear:
+                // AppKit's extended sRGB carries the encoded components.
+                return NSColor(red: CGFloat(_encodeSRGBExtended(red)), green: CGFloat(_encodeSRGBExtended(green)),
+                               blue: CGFloat(_encodeSRGBExtended(blue)), alpha: CGFloat(opacity))
+            case .displayP3:
+                return NSColor(displayP3Red: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue),
+                               alpha: CGFloat(opacity))
+            }
+        case .hsba(let hue, let saturation, let brightness, let opacity):
+            let rgb = Color._rgb(hue: hue, saturation: saturation, brightness: brightness)
+            return NSColor(srgbRed: CGFloat(rgb.red), green: CGFloat(rgb.green), blue: CGFloat(rgb.blue),
+                           alpha: CGFloat(opacity))
+        case .system(let system):
+            switch system {
+            case .red: return .systemRed
+            case .orange: return .systemOrange
+            case .yellow: return .systemYellow
+            case .green: return .systemGreen
+            case .mint: return .systemMint
+            case .teal: return .systemTeal
+            case .cyan: return .systemCyan
+            case .blue: return .systemBlue
+            case .indigo: return .systemIndigo
+            case .purple: return .systemPurple
+            case .pink: return .systemPink
+            case .brown: return .systemBrown
+            case .gray: return .systemGray
+            case .primary: return .labelColor
+            case .secondary: return .secondaryLabelColor
+            case .accentColor: return .controlAccentColor
+            }
+        case .named(let name, _):
+            fatalError("WinSwiftUI: Color(\"\(name)\") is not implemented yet: colours from asset catalogues")
+        case .platform(let box):
+            return box.object
+        case .cgColor(let box):
+            if let color = NSColor(cgColor: box.object) { return color }
+            // A colour space AppKit has no name for: its components as sRGB.
+            let color = _platformColor(box.object)
+            return NSColor(srgbRed: CGFloat(color.red), green: CGFloat(color.green), blue: CGFloat(color.blue),
+                           alpha: CGFloat(color.alpha))
+        case .opacity(let base, let factor):
+            let color = _nsColor(base)
+            if color.type == .componentBased {
+                return color.withAlphaComponent(color.alphaComponent * CGFloat(factor))
+            }
+            // The base's alpha depends on the appearance, so the product does.
+            return NSColor(name: nil) { appearance in
+                var faded = color
+                appearance.performAsCurrentDrawingAppearance {
+                    guard let resolved = color.usingColorSpace(.sRGB) else { return }
+                    faded = resolved.withAlphaComponent(resolved.alphaComponent * CGFloat(factor))
+                }
+                return faded
+            }
+        }
+    }
+}
+
+/// sRGB's encoding carried past 0 to 1, as extended sRGB carries it: a
+/// negative value is the mirror of its positive.
+private func _encodeSRGBExtended(_ linear: Double) -> Double {
+    linear < 0 ? -_encodeSRGB(-linear) : _encodeSRGB(linear)
+}
+
 /// An AppKit colour as the platform draws it. A colour that cannot be
 /// expressed in sRGB (a pattern, say) is drawn black.
 @MainActor

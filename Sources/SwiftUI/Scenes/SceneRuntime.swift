@@ -247,6 +247,68 @@ internal final class _AppRuntime {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.openInitialWindow() }
         })
+        NSApplication._sceneOpenURLs = { [weak self] urls in self?.open(urls) ?? urls }
+        NSApplication._sceneReopen = { [weak self] hasVisibleWindows in
+            self?.reopen(hasVisibleWindows: hasVisibleWindows)
+        }
+    }
+
+    // MARK: External events
+
+    /// The app was started again while it runs. With a window on screen, or
+    /// one minimized that AppKit has just restored, there is nothing to add;
+    /// with none, a window opens as at launch.
+    func reopen(hasVisibleWindows: Bool) {
+        if !hasVisibleWindows, windows.isEmpty { openInitialWindow() }
+    }
+
+    /// Gives each URL the app is asked to open to a window, and returns the
+    /// URLs no scene takes.
+    ///
+    /// A window that is open takes a URL only if its content says so with
+    /// `handlesExternalEvents(preferring:allowing:)`: one that prefers it
+    /// before one that allows it, the key window first among equals.
+    /// Otherwise the URL opens a new window: of the first scene whose
+    /// `handlesExternalEvents(matching:)` matches it, or, when no scene has
+    /// any conditions, of the first scene that has windows. (That a window
+    /// group gets a new window for each URL unless a view claims it is
+    /// SwiftUI's behaviour on macOS, and is why apps write the modifier.) A
+    /// condition matches when it is "*" or is contained in the URL's string.
+    /// The window's `onOpenURL` actions are then called.
+    func open(_ urls: [URL]) -> [URL] {
+        var remaining: [URL] = []
+        for url in urls {
+            if let window = openWindowTaking(url) {
+                window.window.makeKeyAndOrderFront(nil)
+                window.deliver(url)
+            } else if let index = sceneIndex(forExternalEvent: url) {
+                let existing = scenes[index].kind == .windowGroup ? nil : windows.first { $0.sceneIndex == index }
+                let window = existing ?? openWindow(ofSceneAt: index, value: nil)
+                window.window.makeKeyAndOrderFront(nil)
+                window.deliver(url)
+            } else {
+                remaining.append(url)
+            }
+        }
+        return remaining
+    }
+
+    private func openWindowTaking(_ url: URL) -> _SceneWindow? {
+        let key = NSApplication.shared.keyWindow
+        // The key window first; the rest in the order they were opened.
+        let ordered = windows.filter { $0.window === key } + windows.filter { $0.window !== key }
+        return ordered.first { $0.interest(inExternalEvent: url) == .preferred }
+            ?? ordered.first { $0.interest(inExternalEvent: url) == .allowed }
+    }
+
+    private func sceneIndex(forExternalEvent url: URL) -> Int? {
+        let candidates = scenes.indices.filter { scenes[$0].kind != .settings }
+        if let matching = candidates.first(where: { index in
+            scenes[index].externalEvents.map { _externalEvent(url, matches: $0) } == true
+        }) {
+            return matching
+        }
+        return candidates.first { scenes[$0].externalEvents == nil }
     }
 
     /// Opens a window of the first scene that has windows, as SwiftUI does
@@ -367,6 +429,9 @@ internal final class _SceneWindow {
     private weak var runtime: _AppRuntime?
     private let scene: _WindowSceneDescription
     private var closeObserver: (any NSObjectProtocol)?
+    /// The window's menu bar and the commands it is built from; nil once
+    /// the window has closed. See CommandsRuntime.swift.
+    private(set) var commands: _WindowCommands?
 
     init(runtime: _AppRuntime, scene: _WindowSceneDescription, sceneIndex: Int, value: (any Hashable)?) {
         self.runtime = runtime
@@ -397,16 +462,32 @@ internal final class _SceneWindow {
         environment._windowValue = valueBox
         hosting._core.baseEnvironment = environment
         hosting._core.host.didUpdate = { [weak self] in self?.contentDidUpdate() }
+        // The commands read the content's focused values.
+        hosting._core.host.dataFlow.focusedValuesDidChange = { [weak self] in
+            self?.commands?.contentFocusedValuesDidChange()
+        }
 
         window.setContentSize(initialSize())
         window.contentView = hosting
         window.center()
+
+        // The window's own menu bar, from its scene's commands, with the
+        // window's environment.
+        let context = _MenuBarContext(window: window, runtime: runtime, sceneIndex: sceneIndex, sceneKind: scene.kind,
+                                      hasSettings: runtime.scenes.contains { $0.kind == .settings })
+        commands = _WindowCommands(commands: scene.commands, environment: environment, content: hosting._core.host,
+                                   context: context)
+        window._menuBar = commands?.bar
 
         closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: nil
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                // The commands' host goes with the window.
+                self.commands?.close()
+                self.commands = nil
+                self.window._menuBar = nil
                 self.runtime?.windowDidClose(self)
             }
         }
@@ -423,6 +504,29 @@ internal final class _SceneWindow {
         case let (mine?, theirs?): return AnyHashable(mine) == AnyHashable(theirs)
         default: return false
         }
+    }
+
+    // MARK: External events
+
+    /// How the window's content regards an opened URL, from the
+    /// `handlesExternalEvents(preferring:allowing:)` modifiers in it; nil
+    /// when none of them covers the URL.
+    func interest(inExternalEvent url: URL) -> _ExternalEventInterest? {
+        var interest: _ExternalEventInterest?
+        hosting._core.host.root.walk { node in
+            guard let node = node as? _ExternalEventsNode else { return }
+            if _externalEvent(url, matches: node.preferring) {
+                interest = .preferred
+            } else if interest == nil, _externalEvent(url, matches: node.allowing) {
+                interest = .allowed
+            }
+        }
+        return interest
+    }
+
+    /// Calls the content's `onOpenURL` actions, in view order.
+    func deliver(_ url: URL) {
+        for action in hosting._core.host.openURLActions { action(url) }
     }
 
     /// The smallest size the content can take: its least width at its ideal
@@ -467,6 +571,19 @@ internal final class _SceneWindow {
             if window.contentMaxSize != limit { window.contentMaxSize = limit }
         }
     }
+}
+
+/// How a window's content regards an external event.
+internal enum _ExternalEventInterest {
+    case preferred, allowed
+}
+
+/// Whether a set of conditions covers a URL: "*" covers everything, and any
+/// other condition covers a URL whose string contains it. An empty set covers
+/// nothing.
+internal func _externalEvent(_ url: URL, matches conditions: Set<String>) -> Bool {
+    let identifier = url.absoluteString
+    return conditions.contains { $0 == "*" || identifier.contains($0) }
 }
 
 /// A view with its type hidden.

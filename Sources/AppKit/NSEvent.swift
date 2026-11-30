@@ -149,6 +149,10 @@ open class NSEvent: NSObject {
         public var subtype: Int16 = 0
         public var data1: Int = 0
         public var data2: Int = 0
+        /// The platform's key event a key event was made from; nil for an
+        /// event an app made itself. What matches keyboard shortcuts by
+        /// the key pressed, as the platform's menus do, reads it.
+        public var platformKey: KeyEvent?
         public init() {}
     }
 

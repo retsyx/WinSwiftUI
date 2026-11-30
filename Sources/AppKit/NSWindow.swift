@@ -487,7 +487,7 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     }
 
     @discardableResult
-    open func setFrameAutosaveName(_ name: FrameAutosaveName) -> Bool { unimplemented() }
+    open func setFrameAutosaveName(_ name: FrameAutosaveName) -> Bool { _setFrameAutosaveName(name) }
 
     /// Tells the delegate, then posts the notification.
     func _announce(_ name: NSNotification.Name, userInfo: [AnyHashable: Any]? = nil,
@@ -903,15 +903,15 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     open var isSheet: Bool { _sheetParent != nil }
 
     open func beginSheet(_ sheetWindow: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil) {
-        unimplemented()
+        _beginSheet(sheetWindow, critical: false, completionHandler: handler)
     }
 
     open func beginCriticalSheet(_ sheetWindow: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil) {
-        unimplemented()
+        _beginSheet(sheetWindow, critical: true, completionHandler: handler)
     }
 
     open func endSheet(_ sheetWindow: NSWindow) { endSheet(sheetWindow, returnCode: .stop) }
-    open func endSheet(_ sheetWindow: NSWindow, returnCode: NSApplication.ModalResponse) { unimplemented() }
+    open func endSheet(_ sheetWindow: NSWindow, returnCode: NSApplication.ModalResponse) { _endSheet(sheetWindow, returnCode: returnCode) }
 
     /// The window this one is a child of. Setting it attaches or detaches
     /// the window as `addChildWindow(_:ordered:)` and
