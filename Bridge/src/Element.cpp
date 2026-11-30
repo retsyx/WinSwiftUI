@@ -543,8 +543,13 @@ void on_key(HostPanel *self, muxi::KeyRoutedEventArgs const &args, bool down)
     if (!deliverable(element)) return;
     auto status = args.KeyStatus();
     const auto key = static_cast<uint32_t>(args.Key());
-    if (is_modifier_key(key) && element->input.modifiers_changed)
-        element->input.modifiers_changed(element->input.context, modifiers_now());
+    // As in AppKit, a modifier key on its own is a change of modifiers
+    // (flagsChanged), not a key press.
+    if (is_modifier_key(key))
+    {
+        if (element->input.modifiers_changed) element->input.modifiers_changed(element->input.context, modifiers_now());
+        return;
+    }
     auto callback = down ? element->input.key_down : element->input.key_up;
     if (!callback) return;
     WSUKeyEvent event{};
@@ -1270,21 +1275,97 @@ extern "C" WSU_API bool wsu_element_focus(WSUElement handle)
 
 namespace {
 
-WSURect intersect(WSURect a, WSURect b)
+struct Bounds
 {
-    const double x0 = std::max(a.x, b.x), y0 = std::max(a.y, b.y);
-    const double x1 = std::min(a.x + a.width, b.x + b.width), y1 = std::min(a.y + a.height, b.y + b.height);
-    if (x1 <= x0 || y1 <= y0) return {0, 0, 0, 0};
-    return {x0, y0, x1 - x0, y1 - y0};
+    double x0, y0, x1, y1;
+    void add(double x, double y)
+    {
+        x0 = std::min(x0, x);
+        y0 = std::min(y0, y);
+        x1 = std::max(x1, x);
+        y1 = std::max(y1, y);
+    }
+    void add(Bounds const &b)
+    {
+        add(b.x0, b.y0);
+        add(b.x1, b.y1);
+    }
+    bool intersects(Bounds const &b) const { return x0 < b.x1 && b.x0 < x1 && y0 < b.y1 && b.y0 < y1; }
+};
+
+/// The rectangle an element's own drawing can reach, in its coordinates,
+/// erring large: its frame, a shape's path and stroke, a shadow.
+Bounds own_bounds(Element const *element, WSUSize size)
+{
+    Bounds b{0, 0, std::max(0.0, size.width), std::max(0.0, size.height)};
+    if (element->kind == WSUElementShape && element->shape_path)
+    {
+        const WSURect path = path_bounds(*element->shape_path.get());
+        double stroke = 0;
+        if (element->stroke.kind != WSUPaintNone)
+            stroke = element->stroke_style.line_width * std::max(1.0, element->stroke_style.miter_limit);
+        b.add(path.x - stroke, path.y - stroke);
+        b.add(path.x + path.width + stroke, path.y + path.height + stroke);
+    }
+    if (element->has_shadow)
+    {
+        const double reach = std::abs(element->shadow.offset.x) + std::abs(element->shadow.offset.y) + 3 * element->shadow.radius;
+        b.add(b.x0 - reach, b.y0 - reach);
+        b.add(b.x1 + reach, b.y1 + reach);
+    }
+    return b;
 }
 
-/// Renders with RenderTargetBitmap, which captures the bounds of what an
-/// element draws rather than its frame, and only for elements in a live tree.
-/// So for the capture the element gets a transparent background (its bounds
-/// then cover its frame), a clip to its frame (nothing outside counts), and
-/// no transform of its own (the result is in its own coordinates); a
-/// detached element is lent to a hidden window. A first pass lets images
-/// that were just set finish loading: WinUI shows them from the next frame.
+/// A child's reach in its parent's coordinates.
+Bounds child_bounds(Element const *child);
+
+Bounds subtree_bounds(Element const *element, WSUSize size)
+{
+    Bounds b = own_bounds(element, size);
+    for (auto child : element->children)
+        if (!child->hidden) b.add(child_bounds(child));
+    return b;
+}
+
+Bounds child_bounds(Element const *child)
+{
+    const Bounds local = subtree_bounds(child, {child->frame.width, child->frame.height});
+    Bounds result{INFINITY, INFINITY, -INFINITY, -INFINITY};
+    const WSUPoint corners[4] = {{local.x0, local.y0}, {local.x1, local.y0}, {local.x0, local.y1}, {local.x1, local.y1}};
+    for (auto corner : corners)
+    {
+        const WSUPoint p = child->has_transform ? apply_transform(child->transform, corner) : corner;
+        result.add(p.x + child->frame.x, p.y + child->frame.y);
+    }
+    return result;
+}
+
+void restore_after_render(Element *element, std::vector<Element *> const &collapsed, muxc::Canvas const &anchor)
+{
+    // Put back what the shim set, as it is now.
+    apply_render_transform(element);
+    for (auto child : collapsed)
+        child->host.Visibility(child->hidden ? mux::Visibility::Collapsed : mux::Visibility::Visible);
+    if (anchor)
+    {
+        uint32_t index = 0;
+        if (element->host.Children().IndexOf(anchor, index)) element->host.Children().RemoveAt(index);
+    }
+}
+
+/// Renders with RenderTargetBitmap, which has three quirks this works around:
+///  * It renders only elements in a live tree, so a detached element is lent
+///    to a hidden window for the capture.
+///  * Its bitmap spans everything the element's subtree draws, clipped or
+///    not, starting wherever that is. A transparent 1x1 anchor placed at or
+///    beyond the furthest any content can reach up and to the left fixes the
+///    bitmap's origin, and the frame is cut out of it from there. Children
+///    wholly outside the frame are collapsed for the capture, so that they do
+///    not stretch the bitmap.
+///  * An image set in this turn shows from the next frame, so a first pass
+///    lets it load.
+/// The element's own transform is removed for the capture, so the result is
+/// in its own coordinates.
 fire_and_forget render_element(Ref<Element> element,
                                void (*receive)(void *, const uint8_t *, int32_t, int32_t, int32_t), void *context)
 {
@@ -1292,6 +1373,8 @@ fire_and_forget render_element(Ref<Element> element,
     Element *top = element.get();
     while (top->parent) top = top->parent;
     Ref<Element> lent;
+    std::vector<Element *> collapsed;
+    muxc::Canvas anchor{nullptr};
     try
     {
         if (!top->window)
@@ -1301,7 +1384,7 @@ fire_and_forget render_element(Ref<Element> element,
         }
         auto host = element->host;
         WSUSize size{element->frame.width, element->frame.height};
-        double scale = 1;
+        double scale = GetDpiForSystem() / 96.0;
         if (auto window = element_window(element.get()))
         {
             scale = window_scale(window);
@@ -1316,29 +1399,36 @@ fire_and_forget render_element(Ref<Element> element,
         const int32_t height = static_cast<int32_t>(std::lround(std::max(0.0, size.height) * scale));
         if (width <= 0 || height <= 0) throw hresult_error(E_INVALIDARG, L"the element has no area to render");
 
-        WSURect capture{0, 0, size.width, size.height};
-        bool geometric = false;
-        if (auto clip = element->clip.get())
-        {
-            if (clip->simple == Path::Simple::Empty) capture = {0, 0, 0, 0};
-            else if (clip->simple == Path::Simple::Rect) capture = intersect(capture, clip->simple_rect);
-            else
-            {
-                geometric = true;
-                capture = intersect(capture, path_bounds(*clip));
-            }
-        }
         std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4, 0);
-        if (!element->hidden && capture.width > 0 && capture.height > 0)
+        const bool empty_clip = element->clip && element->clip->simple == Path::Simple::Empty;
+        if (!element->hidden && !empty_clip)
         {
-            if (!host.Background()) host.Background(muxm::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
-            if (!geometric)
+            const Bounds frame{0, 0, size.width, size.height};
+            Bounds reach = own_bounds(element.get(), size);
+            for (auto child : element->children)
             {
-                muxm::RectangleGeometry rectangle;
-                rectangle.Rect({static_cast<float>(capture.x), static_cast<float>(capture.y),
-                                static_cast<float>(capture.width), static_cast<float>(capture.height)});
-                host.Clip(rectangle);
+                if (child->hidden) continue;
+                const Bounds b = child_bounds(child);
+                if (!b.intersects(frame))
+                {
+                    child->host.Visibility(mux::Visibility::Collapsed);
+                    collapsed.push_back(child);
+                    continue;
+                }
+                reach.add(b);
             }
+            // The anchor sits on a whole pixel, with room for text and
+            // antialiasing that the estimate does not model.
+            const double overflow = std::max({0.0, -reach.x0, -reach.y0});
+            const double margin = overflow > 0 ? std::ceil((overflow + 16) * scale) / scale : 0;
+            anchor = muxc::Canvas();
+            anchor.Width(1);
+            anchor.Height(1);
+            anchor.IsHitTestVisible(false);
+            anchor.Background(muxm::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
+            muxc::Canvas::SetLeft(anchor, -margin);
+            muxc::Canvas::SetTop(anchor, -margin);
+            host.Children().Append(anchor);
             host.RenderTransform(nullptr);
             {
                 muxm::Imaging::RenderTargetBitmap first;
@@ -1355,22 +1445,19 @@ fire_and_forget render_element(Ref<Element> element,
             auto buffer = co_await bitmap.GetPixelsAsync();
             const int32_t bw = bitmap.PixelWidth(), bh = bitmap.PixelHeight();
             if (buffer.Length() < static_cast<uint32_t>(bw) * bh * 4) throw hresult_error(E_FAIL, L"short pixel buffer");
-            // Place what was captured at its offset within the frame.
-            const int32_t ox = static_cast<int32_t>(std::lround(capture.x * scale));
-            const int32_t oy = static_cast<int32_t>(std::lround(capture.y * scale));
+            // Cut the frame out of the bitmap, which starts at the anchor.
+            const int32_t ox = static_cast<int32_t>(std::lround(margin * scale));
             const uint8_t *source = buffer.data();
-            for (int32_t y = 0; y < bh && oy + y < height; ++y)
+            const int32_t count = std::min(width, bw - ox);
+            for (int32_t y = 0; y < height && y + ox < bh && count > 0; ++y)
             {
-                const int32_t count = std::min(bw, width - ox);
-                if (count <= 0 || oy + y < 0) continue;
-                std::memcpy(pixels.data() + (static_cast<size_t>(oy + y) * width + ox) * 4,
-                            source + static_cast<size_t>(y) * bw * 4, static_cast<size_t>(count) * 4);
+                std::memcpy(pixels.data() + static_cast<size_t>(y) * width * 4,
+                            source + (static_cast<size_t>(y + ox) * bw + ox) * 4, static_cast<size_t>(count) * 4);
             }
+            restore_after_render(element.get(), collapsed, anchor);
+            collapsed.clear();
+            anchor = nullptr;
         }
-        // Put back what the shim set, as it is now.
-        element_update_hit_testing(element.get());
-        apply_clip(element.get());
-        apply_render_transform(element.get());
         if (lent) return_from_render_host(top);
         lent = Ref<Element>();
         delivered = true;
@@ -1381,9 +1468,7 @@ fire_and_forget render_element(Ref<Element> element,
         report_exception("wsu_element_render");
         try
         {
-            element_update_hit_testing(element.get());
-            apply_clip(element.get());
-            apply_render_transform(element.get());
+            restore_after_render(element.get(), collapsed, anchor);
             if (lent) return_from_render_host(top);
         }
         catch (...)

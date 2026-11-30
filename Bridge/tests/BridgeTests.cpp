@@ -166,6 +166,33 @@ std::string describe(Pixels::Color c)
     return text;
 }
 
+/// With WSU_TEST_DUMP set to a directory, every render is saved there as a
+/// numbered BMP, for looking at failures.
+void dump(Pixels const &p)
+{
+    static int counter = 0;
+    char directory[MAX_PATH];
+    if (!GetEnvironmentVariableA("WSU_TEST_DUMP", directory, MAX_PATH)) return;
+    char path[MAX_PATH + 64];
+    std::snprintf(path, sizeof path, "%s\\%03d-%s.bmp", directory, counter++, g_scenario.c_str());
+    FILE *file = std::fopen(path, "wb");
+    if (!file) return;
+    BITMAPFILEHEADER header{};
+    BITMAPINFOHEADER info{};
+    info.biSize = sizeof info;
+    info.biWidth = p.width;
+    info.biHeight = -p.height;
+    info.biPlanes = 1;
+    info.biBitCount = 32;
+    header.bfType = 0x4D42;
+    header.bfOffBits = sizeof header + sizeof info;
+    header.bfSize = header.bfOffBits + static_cast<DWORD>(p.width) * p.height * 4;
+    std::fwrite(&header, sizeof header, 1, file);
+    std::fwrite(&info, sizeof info, 1, file);
+    for (int y = 0; y < p.height; ++y) std::fwrite(p.data.data() + static_cast<size_t>(y) * p.stride, 4, p.width, file);
+    std::fclose(file);
+}
+
 bool close_to(Pixels::Color c, int r, int g, int b, int a = 255, int tolerance = 6)
 {
     return std::abs(c.r - r) <= tolerance && std::abs(c.g - g) <= tolerance && std::abs(c.b - b) <= tolerance &&
@@ -198,6 +225,7 @@ struct Render
             self->result.stride = stride;
             self->result.data.assign(pixels, pixels + static_cast<size_t>(stride) * height);
             self->result.scale = self->width_points > 0 ? width / self->width_points : 1;
+            dump(self->result);
         }
         else
         {
@@ -317,6 +345,30 @@ Task scenario_frames()
           "and can be inserted afterwards");
     wsu_release(clear);
     stage_clear(board);
+
+    // Children reaching outside the frame on any side do not shift the
+    // render, and one wholly outside does not matter.
+    WSUElement framed = container({0, 0, 100, 50}, white);
+    WSUElement left = container({-10, 10, 20, 20}, blue);
+    WSUElement right = container({90, 30, 30, 30}, red);
+    WSUElement far_away = container({-5000, -5000, 10, 10}, green);
+    wsu_element_insert_child(framed, left, -1);
+    wsu_element_insert_child(framed, right, -1);
+    wsu_element_insert_child(framed, far_away, -1);
+    wsu_release(left);
+    wsu_release(right);
+    wsu_release(far_away);
+    stage_add(framed);
+    p = co_await Render{framed, 100};
+    check(p.ok && p.width == static_cast<int>(std::lround(100 * p.scale)), "overflowing children: the render is the frame (%dx%d)",
+          p.width, p.height);
+    check(close_to(p.at(1, 15), 0, 0, 255) && close_to(p.at(11, 15), 255, 255, 255) && close_to(p.at(5, 5), 255, 255, 255),
+          "a child over the left edge is cut at the frame: %s %s %s", describe(p.at(1, 15)).c_str(),
+          describe(p.at(11, 15)).c_str(), describe(p.at(5, 5)).c_str());
+    check(close_to(p.at(95, 45), 255, 0, 0) && close_to(p.at(85, 45), 255, 255, 255),
+          "a child over the bottom-right corner is cut at the frame: %s %s", describe(p.at(95, 45)).c_str(),
+          describe(p.at(85, 45)).c_str());
+    stage_clear(framed);
 }
 
 Task scenario_stacking()
