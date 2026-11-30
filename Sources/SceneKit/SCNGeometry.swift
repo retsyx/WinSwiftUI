@@ -45,6 +45,10 @@ open class SCNGeometrySource: NSObject {
     /// The number of bytes from one vector to the next.
     open private(set) var dataStride: Int = 0
 
+    /// The vectors decoded for queries. Geometries that share a source (LAD's
+    /// solids share one vertex source) share this too.
+    let _decoded = DecodedSourceCache()
+
     public override init() {
         super.init()
     }

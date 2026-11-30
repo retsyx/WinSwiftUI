@@ -63,10 +63,28 @@ final class GeometryQueryCache: @unchecked Sendable {
 
 // MARK: Reading sources and elements
 
+/// A source's vectors decoded to Floats, by the number of components asked
+/// for. A source's data cannot change, so they are decoded once.
+final class DecodedSourceCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var floats: [Int: [Float]] = [:]
+
+    func floats(components: Int, _ decode: () -> [Float]) -> [Float] {
+        if let cached = lock.withLock({ floats[components] }) { return cached }
+        let value = decode()
+        lock.withLock { floats[components] = value }
+        return value
+    }
+}
+
 extension SCNGeometrySource {
     /// The vectors, `components` Floats each, with components the source does
-    /// not have read as zero.
+    /// not have read as zero. Decoded once and shared.
     func _floats(components: Int) -> [Float] {
+        _decoded.floats(components: components) { _decode(components: components) }
+    }
+
+    private func _decode(components: Int) -> [Float] {
         guard usesFloatComponents, bytesPerComponent == 4 || bytesPerComponent == 8 else {
             unimplemented("SCNGeometrySource data that is not Float or Double, for queries")
         }

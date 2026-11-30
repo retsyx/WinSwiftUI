@@ -122,9 +122,11 @@ final class CameraProjectionTests: XCTestCase {
         XCTAssertEqual(camera.fieldOfView, 60)
         XCTAssertEqual(camera.focalLength, 50)
         XCTAssertEqual(camera.sensorHeight, 24)
-        // A 50 mm lens on a 24 mm sensor: 2·atan(24 / 100) = 26.9914945 degrees.
+        // A 50 mm lens on a 24 mm sensor: 2·atan(24 / 100). atan(0.24) =
+        // 0.24 - 0.24³/3 + 0.24⁵/5 - 0.24⁷/7 + ... = 0.2355450 radians,
+        // 13.4957333 degrees; twice that is 26.9914666.
         camera.focalLength = 50
-        XCTAssertEqual(Double(camera.fieldOfView), 26.9914945, accuracy: 1e-6)
+        XCTAssertEqual(Double(camera.fieldOfView), 26.9914666, accuracy: 1e-6)
         // 90 degrees on a 24 mm sensor needs 24 / (2·tan(45°)) = 12 mm.
         camera.fieldOfView = 90
         XCTAssertEqual(Double(camera.focalLength), 12, accuracy: 1e-9)

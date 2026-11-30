@@ -371,17 +371,17 @@ struct SceneHitTest {
         var sequence = 0
         root._walk(worldTransform: root.simdWorldTransform, skippingHidden: options.ignoreHiddenNodes) {
             node, world, stop in
-            if options.ignoreChildNodes && node !== root { return }
             sequence += 1
             if node.categoryBitMask & options.categoryBitMask != 0, let geometry = node.geometry {
                 testNode(node, geometry, world: world, sequence: sequence)
             }
-            stop = stopped
+            // The root is visited first; leaving out its children ends the walk there.
+            stop = stopped || options.ignoreChildNodes
         }
     }
 
     private func finish() -> [SCNHitTestResult] {
-        var hits: [HitCandidate]
+        let hits: [HitCandidate]
         switch options.search {
         case .closest: hits = best.map { [$0] } ?? []
         case .first: hits = Array(found.prefix(1))
