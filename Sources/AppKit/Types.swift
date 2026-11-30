@@ -109,8 +109,8 @@ public enum NSCompositingOperation: UInt, Sendable {
     case overlay = 16
 }
 
-/// The rule that decides which regions a path encloses.
 extension NSBezierPath {
+    /// The rule that decides which regions a path encloses.
     public enum WindingRule: UInt, Sendable {
         case nonZero = 0
         case evenOdd = 1
@@ -167,8 +167,9 @@ open class NSAppearance: NSObject, @unchecked Sendable {
         super.init()
     }
 
-    /// The appearance of the system, as the user set it.
-    public class var currentDrawing: NSAppearance { unimplemented() }
+    /// The appearance that drawing resolves against now: the one set by
+    /// `performAsCurrentDrawingAppearance(_:)`, or the system's.
+    open class func currentDrawing() -> NSAppearance { unimplemented() }
 
     /// The first of `appearances` that this appearance most closely matches.
     open func bestMatch(from appearances: [Name]) -> Name? {
