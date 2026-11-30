@@ -70,6 +70,15 @@ final class ImageElementTests: XCTestCase {
         XCTAssertEqual(names.filter { _SymbolNames.codePoint(for: $0) == nil }, [])
     }
 
+    func testAHostWithAPlatformMeasuresImagesThroughIt() {
+        let shown = elementsShow(EmptyView())
+        let platform: any _Platform = shown.host.platform
+        // The glyph's own size, not the estimate from a line of text (20).
+        XCTAssertEqual(platform.symbolSize("xmark", font: .system(size: 10), scale: .medium), CGSize(width: 10, height: 10))
+        XCTAssertEqual(platform.symbolSize("xmark", font: .system(size: 16), scale: .small), CGSize(width: 12, height: 12))
+        XCTAssertNil(platform.imageSize(named: "nowhere-at-all", bundle: nil))
+    }
+
     func testAnOriginalSymbolIsNotTinted() throws {
         let shown = elementsShow(Image(systemName: "xmark").renderingMode(.original))
         let (element, image) = try self.image(in: shown)
