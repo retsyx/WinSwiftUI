@@ -154,6 +154,8 @@ App &app();
 
 /// Runs `function` on the UI thread soon. Any thread.
 void post_to_ui(std::function<void()> function);
+/// Something reached the shim's world: will_wait is due once the loop is idle.
+void loop_activity();
 /// Seconds on a monotonic clock.
 double monotonic_seconds() noexcept;
 uint32_t modifiers_now() noexcept;

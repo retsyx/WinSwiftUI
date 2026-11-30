@@ -156,7 +156,9 @@ Task scenario_pointer()
     check(take_log() == "C:down,C:up", "a handled press stops at the child");
 
     // Click counting: a second press at once is a double press; its release
-    // carries the count, a move carries 0.
+    // carries the count, a move carries 0. A press far away starts afresh.
+    press(290, 190);
+    release(290, 190);
     press(40, 40);
     release(40, 40);
     const int first = child->last.click_count;

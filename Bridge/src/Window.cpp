@@ -95,28 +95,42 @@ WSUSize content_size(Window *window)
 
 /// The invisible resize border Windows puts around a framed window, in
 /// pixels on each side. Desktop Window Manager reports it once the window has
-/// been shown; before that it is what the window's style implies.
+/// been shown, and the bridge remembers it for that style and DPI; before
+/// that it is what the window's style implies.
 RECT invisible_border(Window const *window)
 {
-    RECT outer{}, visible{};
-    GetWindowRect(window->hwnd, &outer);
-    if (IsWindowVisible(window->hwnd) &&
-        SUCCEEDED(DwmGetWindowAttribute(window->hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof visible)) &&
-        visible.right > visible.left && visible.left >= outer.left && visible.right <= outer.right)
-        return {visible.left - outer.left, visible.top - outer.top, outer.right - visible.right, outer.bottom - visible.bottom};
-    if (window->style & WSUWindowStyleBorderless) return {0, 0, 0, 0};
-    // The frame the window's style implies, less the one pixel of it that
-    // is drawn: the rest of the left, right and bottom edges is invisible.
+    static std::map<std::tuple<DWORD, DWORD, UINT>, RECT> learned;
     const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(window->hwnd, GWL_STYLE));
     const DWORD ex_style = static_cast<DWORD>(GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE));
+    const UINT dpi = GetDpiForWindow(window->hwnd);
+    const auto key = std::make_tuple(style & ~WS_VISIBLE, ex_style, dpi);
+    RECT outer{}, visible{};
+    GetWindowRect(window->hwnd, &outer);
+    if (IsWindowVisible(window->hwnd) && !IsIconic(window->hwnd) &&
+        SUCCEEDED(DwmGetWindowAttribute(window->hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof visible)) &&
+        visible.right > visible.left && visible.left >= outer.left && visible.right <= outer.right)
+    {
+        const RECT insets{visible.left - outer.left, visible.top - outer.top, outer.right - visible.right,
+                          outer.bottom - visible.bottom};
+        learned[key] = insets;
+        return insets;
+    }
+    if (auto found = learned.find(key); found != learned.end()) return found->second;
+    if (window->style & WSUWindowStyleBorderless) return {0, 0, 0, 0};
+    // The frame the window's style implies, less the part of it that is
+    // drawn (a pixel at 100%, scaled): the rest of the left, right and
+    // bottom edges is invisible.
     RECT frame{0, 0, 0, 0};
-    AdjustWindowRectExForDpi(&frame, style, FALSE, ex_style, GetDpiForWindow(window->hwnd));
-    return {std::max(0L, -frame.left - 1), 0, std::max(0L, frame.right - 1), std::max(0L, frame.bottom - 1)};
+    AdjustWindowRectExForDpi(&frame, style, FALSE, ex_style, dpi);
+    const LONG drawn = std::max(1L, std::lround(dpi / 96.0));
+    return {std::max(0L, -frame.left - drawn), 0, std::max(0L, frame.right - drawn), std::max(0L, frame.bottom - drawn)};
 }
 
 LRESULT CALLBACK window_subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR data)
 {
     auto window = reinterpret_cast<Window *>(data);
+    // Sent messages (size, activation, closing) bypass the message hook.
+    loop_activity();
     switch (message)
     {
     case WM_NCCALCSIZE:

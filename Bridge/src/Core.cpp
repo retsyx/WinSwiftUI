@@ -149,6 +149,7 @@ void CALLBACK event_signalled(PVOID parameter, BOOLEAN)
         // again, and work queued earlier is picked up by this drain.
         ResetEvent(watch->event);
         watch->drain(watch->context);
+        loop_activity();
         arm(watch);
     });
 }
@@ -306,11 +307,13 @@ std::vector<std::string> launch_urls()
 
 // MARK: Before waiting
 
-/// `will_wait`: WinUI owns the loop, so the bridge watches it. Every message
-/// the loop takes off the queue arms one low-priority task, which the
-/// dispatcher runs only once nothing more urgent is pending: that is the
-/// moment the loop is about to wait. Running it takes nothing off the
-/// message queue, so an idle loop stays idle.
+/// `will_wait`: WinUI owns the loop, so the bridge watches it. Activity that
+/// reaches the shim's world (a message for one of the bridge's windows, work
+/// posted with wsu_post, a watched event drained) arms one low-priority
+/// task, which the dispatcher runs only once nothing more urgent is pending:
+/// that is the moment the loop is about to wait. The dispatcher's own
+/// messages do not arm it, so running the task does not re-arm it and an
+/// idle loop stays idle.
 bool g_will_wait_armed = false;
 
 void arm_will_wait()
@@ -323,9 +326,17 @@ void arm_will_wait()
     });
 }
 
+bool is_bridge_window(HWND hwnd)
+{
+    if (!hwnd) return false;
+    for (auto window : app().windows)
+        if (window->hwnd == hwnd || IsChild(window->hwnd, hwnd)) return true;
+    return false;
+}
+
 LRESULT CALLBACK message_taken(int code, WPARAM removal, LPARAM message)
 {
-    if (code >= 0 && removal == PM_REMOVE) arm_will_wait();
+    if (code >= 0 && removal == PM_REMOVE && is_bridge_window(reinterpret_cast<MSG *>(message)->hwnd)) arm_will_wait();
     return CallNextHookEx(nullptr, code, removal, message);
 }
 
@@ -380,7 +391,11 @@ struct BridgeApp : mux::ApplicationT<BridgeApp, mux::Markup::IXamlMetadataProvid
 
         deliver_open_urls(launch_urls());
         // Posts made before launch run after the launch callback, in order.
-        for (auto &post : posts) app().queue.TryEnqueue([post] { post.function(post.context); });
+        for (auto &post : posts)
+            app().queue.TryEnqueue([post] {
+                post.function(post.context);
+                loop_activity();
+            });
         install_will_wait();
     }
 
@@ -403,12 +418,20 @@ void send_will_terminate()
 
 } // namespace
 
+void loop_activity()
+{
+    arm_will_wait();
+}
+
 void post_to_ui(std::function<void()> function)
 {
     std::lock_guard lock(g_post_mutex);
     if (app().queue)
     {
-        app().queue.TryEnqueue([function = std::move(function)] { function(); });
+        app().queue.TryEnqueue([function = std::move(function)] {
+            function();
+            loop_activity();
+        });
     }
     else
     {
@@ -636,7 +659,10 @@ extern "C" WSU_API void wsu_post(void (*function)(void *context), void *context)
         std::lock_guard lock(g_post_mutex);
         if (app().queue)
         {
-            if (!app().queue.TryEnqueue([function, context] { function(context); }))
+            if (!app().queue.TryEnqueue([function, context] {
+                    function(context);
+                    loop_activity();
+                }))
                 set_error(E_FAIL, "wsu_post: the UI thread's queue is shut down");
         }
         else

@@ -11,10 +11,13 @@ Task scenario_application()
     check(g_launch_order == "launched,early post", "at launch: %s", g_launch_order.c_str());
 
     // will_wait: once the loop has run what was pending, and not while idle.
+    // Posted work runs first; will_wait follows once nothing is pending.
     const int before = g_will_wait_calls;
-    co_await NextTurn{};
-    co_await NextTurn{};
-    check(g_will_wait_calls > before, "will_wait is called after posted work runs (%d times)", g_will_wait_calls - before);
+    static int at_post = -1;
+    wsu_post([](void *) { at_post = g_will_wait_calls; }, nullptr);
+    co_await Delay{100};
+    check(at_post == before && g_will_wait_calls > before,
+          "will_wait is called after posted work runs, not before it (%d times)", g_will_wait_calls - before);
     co_await Delay{100};
     const int idle_start = g_will_wait_calls;
     co_await Delay{600};
