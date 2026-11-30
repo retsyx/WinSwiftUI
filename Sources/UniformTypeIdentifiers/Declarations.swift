@@ -35,7 +35,7 @@ let systemDeclarations: [TypeRecord] = [
     declare("com.apple.application", ["public.executable"], "application"),
     declare("com.apple.application-bundle", ["com.apple.application", "com.apple.bundle", "com.apple.package"], ext: ["app"], "application"),
     declare("com.apple.application-and-system-extension", ["com.apple.plugin"], ext: ["appex"]),
-    declare("com.apple.systempreference.prefpane", ["com.apple.plugin"], ext: ["prefPane"]),
+    declare("com.apple.systempreference.prefpane", ["com.apple.plugin"], ext: ["prefpane"]),
     declare("public.unix-executable", ["public.data", "public.executable"], "Unix executable"),
     declare("com.microsoft.windows-executable", ["public.data", "public.executable"], ext: ["exe"],
             mime: ["application/x-msdownload"], "Windows executable"),
@@ -164,7 +164,6 @@ let systemDeclarations: [TypeRecord] = [
     declare("public.to-do-item", []),
     declare("public.calendar-event", []),
     declare("public.email-message", ["public.message"], ext: ["eml"], mime: ["message/rfc822"]),
-    declare("com.apple.internet-shortcut? ", []),
     declare("com.rsa.pkcs-12", ["public.data"], ext: ["p12", "pfx"], mime: ["application/x-pkcs12"]),
     declare("public.x509-certificate", ["public.data"], ext: ["cer", "crt"], mime: ["application/x-x509-ca-cert"]),
 ]
