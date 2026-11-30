@@ -71,7 +71,7 @@ let support: [Target] = [
     .target(name: "ShimSupport"),
     // Foundation API that Windows Foundation lacks. Re-exports Foundation.
     .target(name: "FoundationCompat", dependencies: [
-        shim("ObjectiveC"), shim("CoreFoundation"), shim("Darwin"), "ShimSupport",
+        shim("ObjectiveC"), shim("CoreFoundation"), shim("Darwin"), shim("UniformTypeIdentifiers"), "ShimSupport",
     ]),
     // The seam to the native bridge (WinUI 3, Direct3D 11, system services).
     .target(name: "WSUPlatform", dependencies: ["ShimSupport"]),

@@ -1,0 +1,262 @@
+// File coordination.
+//
+// On macOS a system service serialises access to a file among every process
+// that coordinates, and tells file presenters about changes. Windows has no
+// such service, so nothing outside this process takes part. Inside the
+// process the semantics are kept: a writer excludes other readers and writers
+// of the same item or of an item above or below it, and the presenters
+// registered here are told when a coordinator moves an item.
+
+/// Where a method that predates Swift errors reports its failure. Apple's is
+/// an autoreleasing pointer; passing `&error` or nil works the same way.
+public typealias NSErrorPointer = UnsafeMutablePointer<NSError?>?
+
+/// An object that shows a file or directory to the user and wants to hear
+/// when another party changes it.
+///
+/// Every requirement after `presentedItemOperationQueue` is optional in
+/// Apple's protocol. Here each has a default implementation that does what
+/// an absent method does.
+public protocol NSFilePresenter: NSObjectProtocol {
+    /// The item being presented, or nil while there is none.
+    var presentedItemURL: URL? { get }
+    /// The queue on which the presenter's methods are called.
+    var presentedItemOperationQueue: OperationQueue { get }
+
+    func relinquishPresentedItem(toReader reader: @escaping @Sendable ((@Sendable () -> Void)?) -> Void)
+    func relinquishPresentedItem(toWriter writer: @escaping @Sendable ((@Sendable () -> Void)?) -> Void)
+    func savePresentedItemChanges(completionHandler: @escaping @Sendable ((any Error)?) -> Void)
+    func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void)
+    func presentedItemDidMove(to newURL: URL)
+    func presentedItemDidChange()
+}
+
+extension NSFilePresenter {
+    public func relinquishPresentedItem(toReader reader: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        reader(nil)
+    }
+
+    public func relinquishPresentedItem(toWriter writer: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        writer(nil)
+    }
+
+    public func savePresentedItemChanges(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
+        completionHandler(nil)
+    }
+
+    public func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
+        completionHandler(nil)
+    }
+
+    public func presentedItemDidMove(to newURL: URL) {}
+
+    public func presentedItemDidChange() {}
+}
+
+/// Coordinates reading and writing of files and directories among the
+/// parties that use them.
+open class NSFileCoordinator: NSObject {
+    /// How a coordinated read is to be done.
+    public struct ReadingOptions: OptionSet, Sendable {
+        public let rawValue: UInt
+
+        public init(rawValue: UInt) {
+            self.rawValue = rawValue
+        }
+
+        /// Do not ask presenters to save their changes first.
+        public static let withoutChanges = ReadingOptions(rawValue: 1 << 0)
+        /// Give the accessor the target of a symbolic link.
+        public static let resolvesSymbolicLink = ReadingOptions(rawValue: 1 << 1)
+        public static let immediatelyAvailableMetadataOnly = ReadingOptions(rawValue: 1 << 2)
+        public static let forUploading = ReadingOptions(rawValue: 1 << 3)
+    }
+
+    /// What a coordinated write will do to the item.
+    public struct WritingOptions: OptionSet, Sendable {
+        public let rawValue: UInt
+
+        public init(rawValue: UInt) {
+            self.rawValue = rawValue
+        }
+
+        public static let forDeleting = WritingOptions(rawValue: 1 << 0)
+        public static let forMoving = WritingOptions(rawValue: 1 << 1)
+        public static let forMerging = WritingOptions(rawValue: 1 << 2)
+        public static let forReplacing = WritingOptions(rawValue: 1 << 3)
+        public static let contentIndependentMetadataOnly = WritingOptions(rawValue: 1 << 4)
+    }
+
+    private weak var filePresenter: (any NSFilePresenter)?
+
+    /// Identifies the coordinator's purpose. Coordinators with one purpose
+    /// do not wait for each other.
+    open var purposeIdentifier: String = UUID().uuidString
+
+    /// Creates a coordinator. A presenter passed here is not told about this
+    /// coordinator's own changes.
+    public init(filePresenter filePresenterOrNil: (any NSFilePresenter)?) {
+        filePresenter = filePresenterOrNil
+        super.init()
+    }
+
+    // MARK: Presenters
+
+    /// Registers a presenter. It is not retained by the registry's caller; remove it before it goes away.
+    open class func addFilePresenter(_ filePresenter: any NSFilePresenter) {
+        FileCoordination.shared.add(filePresenter)
+    }
+
+    open class func removeFilePresenter(_ filePresenter: any NSFilePresenter) {
+        FileCoordination.shared.remove(filePresenter)
+    }
+
+    /// The presenters registered in this process.
+    open class var filePresenters: [any NSFilePresenter] {
+        FileCoordination.shared.presenters
+    }
+
+    // MARK: Coordinated access
+
+    /// Reads the item at `url`. `reader` is called once the read may proceed,
+    /// with the URL to read from, and the method returns when it has finished.
+    open func coordinate(
+        readingItemAt url: URL, options: ReadingOptions = [], error outError: NSErrorPointer,
+        byAccessor reader: (URL) -> Void
+    ) {
+        let target = options.contains(.resolvesSymbolicLink) ? url.resolvingSymlinksInPath() : url
+        FileCoordination.shared.access([(target, false)], purpose: purposeIdentifier) { reader(target) }
+    }
+
+    /// Writes the item at `url`. `writer` is called once the write may
+    /// proceed, with the URL to write to.
+    open func coordinate(
+        writingItemAt url: URL, options: WritingOptions = [], error outError: NSErrorPointer,
+        byAccessor writer: (URL) -> Void
+    ) {
+        FileCoordination.shared.access([(url, true)], purpose: purposeIdentifier) { writer(url) }
+    }
+
+    /// Reads one item and writes another as a single coordinated operation.
+    open func coordinate(
+        readingItemAt readingURL: URL, options readingOptions: ReadingOptions = [], writingItemAt writingURL: URL,
+        options writingOptions: WritingOptions = [], error outError: NSErrorPointer,
+        byAccessor readerWriter: (URL, URL) -> Void
+    ) {
+        let source = readingOptions.contains(.resolvesSymbolicLink) ? readingURL.resolvingSymlinksInPath() : readingURL
+        FileCoordination.shared.access([(source, false), (writingURL, true)], purpose: purposeIdentifier) {
+            readerWriter(source, writingURL)
+        }
+    }
+
+    /// Writes two items as a single coordinated operation, such as a move.
+    open func coordinate(
+        writingItemAt url1: URL, options options1: WritingOptions = [], writingItemAt url2: URL,
+        options options2: WritingOptions = [], error outError: NSErrorPointer,
+        byAccessor writer: (URL, URL) -> Void
+    ) {
+        FileCoordination.shared.access([(url1, true), (url2, true)], purpose: purposeIdentifier) {
+            writer(url1, url2)
+        }
+    }
+
+    /// Announces, inside a coordinated write, that an item is about to move.
+    /// Only sandboxed apps on macOS need this; there is nothing to do here.
+    open func item(at oldURL: URL, willMoveTo newURL: URL) {}
+
+    /// Announces, inside a coordinated write, that an item has moved, so that
+    /// its presenters learn the new location.
+    open func item(at oldURL: URL, didMoveTo newURL: URL) {
+        FileCoordination.shared.itemMoved(from: oldURL, to: newURL, except: filePresenter)
+    }
+
+    /// Cancels coordinated access that is still waiting. Access is granted
+    /// synchronously here, so by the time this can be called none is waiting.
+    open func cancel() {}
+}
+
+// MARK: The process-wide state
+
+private final class FileCoordination: @unchecked Sendable {
+    static let shared = FileCoordination()
+
+    private struct WeakPresenter {
+        weak var presenter: (any NSFilePresenter)?
+    }
+
+    private struct Claim {
+        var path: String
+        var writing: Bool
+        var purpose: String
+    }
+
+    private let condition = NSCondition()
+    private var registered: [WeakPresenter] = []
+    private var claims: [Int: Claim] = [:]
+    private var nextClaim = 0
+
+    // Presenters
+
+    var presenters: [any NSFilePresenter] {
+        condition.withLock { registered.compactMap(\.presenter) }
+    }
+
+    func add(_ presenter: any NSFilePresenter) {
+        condition.withLock {
+            registered.removeAll { $0.presenter == nil || $0.presenter === presenter }
+            registered.append(WeakPresenter(presenter: presenter))
+        }
+    }
+
+    func remove(_ presenter: any NSFilePresenter) {
+        condition.withLock { registered.removeAll { $0.presenter == nil || $0.presenter === presenter } }
+    }
+
+    func itemMoved(from oldURL: URL, to newURL: URL, except own: (any NSFilePresenter)?) {
+        let old = Self.key(oldURL)
+        for presenter in presenters where presenter !== own {
+            guard let presented = presenter.presentedItemURL, Self.key(presented) == old else { continue }
+            presenter.presentedItemOperationQueue.addOperation { presenter.presentedItemDidMove(to: newURL) }
+        }
+    }
+
+    // Access
+
+    /// A path in a form that compares equal for one item.
+    private static func key(_ url: URL) -> String {
+        var path = url.standardizedFileURL.path.replacingOccurrences(of: "\\", with: "/").lowercased()
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        return path
+    }
+
+    /// Whether two paths name one item or an item and something inside it.
+    private static func overlap(_ a: String, _ b: String) -> Bool {
+        a == b || a.hasPrefix(b + "/") || b.hasPrefix(a + "/")
+    }
+
+    /// Runs `body` while holding the given claims. A claim waits for
+    /// conflicting claims of other purposes; claims of one purpose, which
+    /// includes nested calls on one coordinator, never wait for each other.
+    func access(_ requests: [(url: URL, writing: Bool)], purpose: String, _ body: () -> Void) {
+        let wanted = requests.map { Claim(path: Self.key($0.url), writing: $0.writing, purpose: purpose) }
+        let identifiers: [Int] = condition.withLock {
+            while claims.values.contains(where: { held in
+                held.purpose != purpose && wanted.contains { ($0.writing || held.writing) && Self.overlap($0.path, held.path) }
+            }) {
+                condition.wait()
+            }
+            return wanted.map { claim in
+                nextClaim += 1
+                claims[nextClaim] = claim
+                return nextClaim
+            }
+        }
+        defer {
+            condition.withLock {
+                identifiers.forEach { claims[$0] = nil }
+                condition.broadcast()
+            }
+        }
+        body()
+    }
+}
