@@ -22,6 +22,7 @@
 
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <winrt/Windows.Storage.h>
+#include <shcore.h>
 
 using namespace winrt;
 
@@ -638,6 +639,19 @@ void run_system_drag(Ref<DragSession> session, Ref<Image> preview)
     drag_finish(session.get(), performed & session->allowed);
 }
 
+/// A stream over a copy of the bytes, made at once: the UI thread must not
+/// wait on an asynchronous write.
+wss::IRandomAccessStream memory_stream(const uint8_t *bytes, size_t length)
+{
+    com_ptr<IStream> stream;
+    stream.attach(SHCreateMemStream(bytes, static_cast<UINT>(length)));
+    if (!stream) throw std::bad_alloc();
+    wss::IRandomAccessStream result{nullptr};
+    check_hresult(CreateRandomAccessStreamOverStream(stream.get(), BSOS_DEFAULT, guid_of<wss::IRandomAccessStream>(),
+                                                     put_abi(result)));
+    return result;
+}
+
 DragSession *checked_session(WSUDragSession handle, const char *function)
 {
     return from_handle<DragSession>(handle, function);
@@ -815,13 +829,7 @@ extern "C" __declspec(dllexport) int32_t wsu_testing_drag(WSUWindow window_handl
                 }
                 else if (type == png_type)
                 {
-                    wss::InMemoryRandomAccessStream stream;
-                    wss::DataWriter writer(stream);
-                    writer.WriteBytes(array_view<const uint8_t>(bytes, bytes + length));
-                    writer.StoreAsync().get();
-                    writer.DetachStream();
-                    stream.Seek(0);
-                    package.SetBitmap(wss::RandomAccessStreamReference::CreateFromStream(stream));
+                    package.SetBitmap(wss::RandomAccessStreamReference::CreateFromStream(memory_stream(bytes, length)));
                 }
                 else
                 {
@@ -830,13 +838,7 @@ extern "C" __declspec(dllexport) int32_t wsu_testing_drag(WSUWindow window_handl
                     const uint64_t size = length;
                     std::memcpy(block.data(), &size, sizeof size);
                     if (length) std::memcpy(block.data() + sizeof size, bytes, length);
-                    wss::InMemoryRandomAccessStream stream;
-                    wss::DataWriter writer(stream);
-                    writer.WriteBytes(block);
-                    writer.StoreAsync().get();
-                    writer.DetachStream();
-                    stream.Seek(0);
-                    package.SetData(L"WSUBridge:" + widen(type.c_str()), stream);
+                    package.SetData(L"WSUBridge:" + widen(type.c_str()), memory_stream(block.data(), block.size()));
                 }
             }
             package.RequestedOperation(to_package_operation(allowed));

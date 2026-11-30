@@ -591,6 +591,40 @@ Task scenario_file_dialogs()
     co_return;
 }
 
+Task scenario_file_icons()
+{
+    // The icon of a folder, of this program and of a file URL.
+    WSUImage folder = wsu_image_create_file_icon("C:\\Windows", 32);
+    check(folder != nullptr, "a folder has an icon");
+    const WSUSize size = folder ? wsu_image_size(folder) : WSUSize{};
+    check(std::abs(size.width - 32) < 0.01 && std::abs(size.height - 32) < 0.01, "it is the size asked for (%.1f x %.1f)",
+          size.width, size.height);
+    static int opaque = 0;
+    opaque = 0;
+    if (folder)
+        wsu_image_read_pixels(folder,
+                              [](void *, const uint8_t *p, int32_t w, int32_t h, int32_t stride) {
+                                  for (int32_t y = 0; y < h; ++y)
+                                      for (int32_t x = 0; x < w; ++x)
+                                          if (p[y * stride + x * 4 + 3] > 200) ++opaque;
+                              },
+                              nullptr);
+    check(opaque > 50, "it has opaque pixels (%d)", opaque);
+    char exe[MAX_PATH];
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    WSUImage program = wsu_image_create_file_icon(exe, 16);
+    check(program != nullptr, "a program has an icon");
+    WSUImage url = wsu_image_create_file_icon("file:///C:/Windows", 16);
+    check(url != nullptr, "a file URL is accepted");
+    WSUImage missing = wsu_image_create_file_icon("C:\\no such folder\\no such file.xyz", 16);
+    check(missing == nullptr && std::strstr(wsu_last_error_message(), "not found") != nullptr,
+          "a missing file has no icon: %s", wsu_last_error_message());
+    wsu_release(folder);
+    wsu_release(program);
+    wsu_release(url);
+    co_return;
+}
+
 Task scenario_color_panel()
 {
     if (!check(testing_color_panel() != nullptr, "the bridge exports its test-only colour panel entry")) co_return;

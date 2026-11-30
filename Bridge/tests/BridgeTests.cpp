@@ -1877,6 +1877,7 @@ Task scenario_presentations();
 Task scenario_alerts();
 Task scenario_file_dialogs();
 Task scenario_color_panel();
+Task scenario_file_icons();
 Task scenario_drag_and_drop();
 Task scenario_controls();
 Task scenario_fields();
@@ -1913,6 +1914,7 @@ const Scenario scenarios[] = {
     {"alerts", scenario_alerts},
     {"file-dialogs", scenario_file_dialogs},
     {"color-panel", scenario_color_panel},
+    {"file-icons", scenario_file_icons},
     {"drag-and-drop", scenario_drag_and_drop},
     {"controls", scenario_controls},
     {"fields", scenario_fields},

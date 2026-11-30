@@ -20,12 +20,23 @@
 // check that the panel hears nothing of what a control takes, that only the
 // primary button operates a control, and that what is printed matches.
 //
+// A third window has a menu bar, a context menu, a popover, a sheet, an
+// alert, a drop target and a drag source: use the menus with the mouse, the
+// keyboard and their shortcuts, right-click, dismiss the popover by clicking
+// outside it and by Escape, drop files, text and images from File Explorer
+// or a browser, drag the orange box out to another app and onto the blue
+// box, and check that will_open comes before each menu opens and that what
+// is printed matches.
+//
 // The program waits for the automated tests' lock (Global\WSUBridgeTests),
 // since it activates its windows.
 #include <windows.h>
 
+#include <cstdarg>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "WSUBridge.h"
 
@@ -198,6 +209,231 @@ void show_controls()
     wsu_window_show(window, false);
 }
 
+// MARK: Menus, presentations and drags (work package 3.14B)
+
+void say(const char *format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    std::vprintf(format, arguments);
+    va_end(arguments);
+    std::printf("\n");
+    std::fflush(stdout);
+}
+
+WSUMenu logged_menu(const char *name)
+{
+    WSUMenuCallbacks callbacks{};
+    callbacks.context = const_cast<char *>(name);
+    callbacks.will_open = [](void *c) { say("menu     %s will_open", name_of(c)); };
+    callbacks.chosen = [](void *c, uint64_t tag) { say("menu     %s chosen %llu", name_of(c), static_cast<unsigned long long>(tag)); };
+    callbacks.closed = [](void *c) { say("menu     %s closed", name_of(c)); };
+    return wsu_menu_create(name, &callbacks);
+}
+
+WSUMenuItem menu_item(const char *title, uint64_t tag, uint32_t key = 0, uint32_t modifiers = WSUModifierControl)
+{
+    WSUMenuItem item{};
+    item.title = title;
+    item.tag = tag;
+    item.enabled = true;
+    item.shortcut_key = key;
+    item.shortcut_modifiers = key ? modifiers : 0;
+    return item;
+}
+
+WSUElement g_menus_root = nullptr, g_popover_content = nullptr, g_sheet_content = nullptr;
+WSUWindow g_menus_window = nullptr;
+WSUPoint g_drag_start{};
+bool g_drag_armed = false;
+
+/// A coloured box whose press runs `action`.
+WSUElement action_box(WSUElement parent, WSURect frame, WSUColor color, void (*action)(void *), const char *name)
+{
+    WSUElement element = wsu_element_create(WSUElementContainer);
+    wsu_element_set_frame(element, frame);
+    wsu_element_set_background(element, color);
+    wsu_element_set_tooltip(element, name);
+    WSUInputCallbacks callbacks{};
+    callbacks.context = reinterpret_cast<void *>(action);
+    callbacks.pointer_down = [](void *c, const WSUPointerEvent *e) {
+        if (e->button != WSUPointerButtonPrimary) return false;
+        reinterpret_cast<void (*)(void *)>(c)(nullptr);
+        return true;
+    };
+    wsu_element_set_input_callbacks(element, &callbacks);
+    wsu_element_insert_child(parent, element, -1);
+    return element;
+}
+
+void show_menus_and_drags()
+{
+    g_menus_window = wsu_window_create(WSUWindowStyleTitled | WSUWindowStyleMinimizable | WSUWindowStyleResizable, nullptr);
+    wsu_window_set_title(g_menus_window, "WSU bridge manual menus and drags");
+    wsu_window_set_content_size(g_menus_window, {480, 360});
+    g_menus_root = wsu_window_root(g_menus_window);
+    wsu_element_set_background(g_menus_root, {1, 1, 1, 1});
+
+    // The menu bar: File (shortcuts, a toggle, a submenu) and Edit.
+    WSUMenu recent = logged_menu("Recent");
+    WSUMenuItem recent_items[] = {menu_item("design.lad", 31), menu_item("old.lad", 32)};
+    wsu_menu_set_items(recent, recent_items, 2);
+    WSUMenu file = logged_menu("File");
+    WSUMenuItem grid = menu_item("Show grid", 13, 'G');
+    grid.is_toggle = true;
+    WSUMenuItem open_recent = menu_item("Open Recent", 14);
+    open_recent.submenu = recent;
+    WSUMenuItem separator{};
+    separator.is_separator = true;
+    WSUMenuItem file_items[] = {menu_item("New", 11, 'N'), menu_item("Open...", 12, 'O'), open_recent, separator, grid,
+                                menu_item("Save As...", 15, 'S', WSUModifierControl | WSUModifierShift)};
+    wsu_menu_set_items(file, file_items, 6);
+    WSUMenu edit = logged_menu("Edit");
+    WSUMenuItem copy = menu_item("Copy", 21, 'C');
+    copy.enabled = false;
+    copy.tooltip = "Disabled: the test never enables it";
+    WSUMenuItem edit_items[] = {copy, menu_item("Select All", 22, 'A')};
+    wsu_menu_set_items(edit, edit_items, 2);
+    WSUMenu bar = logged_menu("Bar");
+    WSUMenuItem file_entry = menu_item("File", 1), edit_entry = menu_item("Edit", 2);
+    file_entry.submenu = file;
+    edit_entry.submenu = edit;
+    WSUMenuItem bar_items[] = {file_entry, edit_entry};
+    wsu_menu_set_items(bar, bar_items, 2);
+    wsu_window_set_menu_bar(g_menus_window, bar);
+
+    // A right-click on the yellow box shows its context menu.
+    WSUElement context_box = wsu_element_create(WSUElementContainer);
+    wsu_element_set_frame(context_box, {20, 20, 140, 80});
+    wsu_element_set_background(context_box, {1, 0.9f, 0.3f, 1});
+    wsu_element_set_tooltip(context_box, "Right-click for a context menu");
+    WSUMenu context = logged_menu("Context");
+    WSUMenuItem context_items[] = {menu_item("Cut", 41, 'X'), menu_item("Paste", 42, 'V'), open_recent};
+    wsu_menu_set_items(context, context_items, 3);
+    wsu_element_set_context_menu(context_box, context);
+    wsu_element_insert_child(g_menus_root, context_box, -1);
+
+    // Presses on these show a popover, a sheet and an alert.
+    g_popover_content = wsu_element_create(WSUElementContainer);
+    wsu_element_set_frame(g_popover_content, {0, 0, 160, 90});
+    wsu_element_set_background(g_popover_content, {0.7f, 0.85f, 1, 1});
+    action_box(g_menus_root, {180, 20, 80, 80}, {0.4f, 0.6f, 1, 1},
+               [](void *) {
+                   WSUElement anchor = nullptr;
+                   (void)anchor;
+                   const WSUStatus status = wsu_popover_show(
+                       g_popover_content, {160, 90}, g_menus_root, {180, 20, 80, 80}, WSUEdgeBottom,
+                       [](void *) { say("popover  dismissed"); }, nullptr);
+                   say("popover  shown (0x%08X): click outside it or press Escape", static_cast<unsigned>(status));
+               },
+               "Show a popover");
+    g_sheet_content = wsu_element_create(WSUElementContainer);
+    wsu_element_set_frame(g_sheet_content, {0, 0, 240, 120});
+    wsu_element_set_background(g_sheet_content, {0.95f, 0.95f, 0.8f, 1});
+    action_box(g_sheet_content, {80, 40, 80, 40}, {0.3f, 0.7f, 0.3f, 1},
+               [](void *) {
+                   wsu_sheet_dismiss(g_sheet_content);
+                   say("sheet    dismissed");
+               },
+               "Dismiss the sheet");
+    action_box(g_menus_root, {280, 20, 80, 80}, {0.6f, 0.9f, 0.6f, 1},
+               [](void *) {
+                   wsu_sheet_show(g_menus_window, g_sheet_content, {240, 120});
+                   say("sheet    shown: the window behind it takes no input; press its green box");
+               },
+               "Show a sheet");
+    action_box(g_menus_root, {380, 20, 80, 80}, {1, 0.6f, 0.6f, 1},
+               [](void *) {
+                   static const WSUAlertButton buttons[] = {{"Save", WSUAlertButtonDefault}, {"Cancel", WSUAlertButtonCancel},
+                                                            {"Discard", WSUAlertButtonDestructive}};
+                   WSUAlert alert{};
+                   alert.style = WSUAlertStyleWarning;
+                   alert.title = "Save changes?";
+                   alert.message = "Choose any button; Escape cancels.";
+                   alert.buttons = buttons;
+                   alert.button_count = 3;
+                   alert.suppression_title = "Don't ask again";
+                   wsu_alert_show(g_menus_window, &alert,
+                                  [](void *, int32_t index, bool suppressed) {
+                                      say("alert    button %d suppressed %d", index, suppressed);
+                                  },
+                                  nullptr);
+               },
+               "Show an alert");
+
+    // Drop files, text or an image from another app on the blue box; drag
+    // the orange box out to another app (it offers text), or onto the blue box.
+    WSUElement target = wsu_element_create(WSUElementContainer);
+    wsu_element_set_frame(target, {20, 140, 200, 160});
+    wsu_element_set_background(target, {0.6f, 0.75f, 1, 1});
+    wsu_element_set_tooltip(target, "Drop here");
+    WSUDropCallbacks drop{};
+    drop.entered = [](void *, WSUDragSession s, WSUPoint p, uint32_t allowed) -> uint32_t {
+        std::string types;
+        for (int32_t i = 0; i < wsu_drag_type_count(s); ++i) types += std::string(i ? ", " : "") + wsu_drag_type(s, i);
+        say("drop     entered at (%.0f, %.0f), allowed %u, types: %s", p.x, p.y, allowed, types.c_str());
+        return allowed & WSUDragOperationCopy ? WSUDragOperationCopy : allowed & (0u - allowed);
+    };
+    drop.updated = [](void *, WSUDragSession, WSUPoint, uint32_t allowed) -> uint32_t {
+        return allowed & WSUDragOperationCopy ? WSUDragOperationCopy : allowed & (0u - allowed);
+    };
+    drop.exited = [](void *, WSUDragSession) { say("drop     exited"); };
+    drop.dropped = [](void *, WSUDragSession s, WSUPoint p, uint32_t operation) {
+        say("drop     dropped at (%.0f, %.0f), operation %u", p.x, p.y, operation);
+        for (const char *type : {"public.utf8-plain-text", "public.file-url", "public.png"})
+            wsu_drag_read(s, type,
+                          [](void *t, const uint8_t *b, size_t n) {
+                              if (!b) return;
+                              const bool text = std::strcmp(static_cast<const char *>(t), "public.png") != 0;
+                              if (text) say("         %s: %.*s", static_cast<const char *>(t), static_cast<int>(n), b);
+                              else say("         %s: %zu bytes", static_cast<const char *>(t), n);
+                          },
+                          const_cast<char *>(type));
+        return true;
+    };
+    drop.ended = [](void *) { say("drop     ended"); };
+    wsu_element_set_drop_callbacks(target, &drop);
+    wsu_element_insert_child(g_menus_root, target, -1);
+
+    WSUElement source = wsu_element_create(WSUElementContainer);
+    wsu_element_set_frame(source, {260, 140, 200, 160});
+    wsu_element_set_background(source, {1, 0.7f, 0.4f, 1});
+    wsu_element_set_tooltip(source, "Drag me out");
+    WSUInputCallbacks source_callbacks{};
+    source_callbacks.context = source;
+    source_callbacks.pointer_down = [](void *, const WSUPointerEvent *e) {
+        g_drag_start = e->location;
+        g_drag_armed = e->button == WSUPointerButtonPrimary;
+        return true;
+    };
+    source_callbacks.pointer_moved = [](void *c, const WSUPointerEvent *e) {
+        if (!g_drag_armed || std::abs(e->location.x - g_drag_start.x) + std::abs(e->location.y - g_drag_start.y) < 6) return true;
+        g_drag_armed = false;
+        static const char text[] = "Hello from the WSU bridge";
+        WSUDataItem item{"public.utf8-plain-text", reinterpret_cast<const uint8_t *>(text), sizeof text - 1};
+        WSUImage preview = wsu_image_create_symbol("Document", 32, 400);
+        const WSUStatus status = wsu_drag_begin(static_cast<WSUElement>(c), &item, 1, preview,
+                                                WSUDragOperationCopy | WSUDragOperationMove,
+                                                [](void *, uint32_t operation) { say("drag     completed, operation %u", operation); },
+                                                nullptr);
+        wsu_release(preview);
+        say("drag     begun (0x%08X)", static_cast<unsigned>(status));
+        return true;
+    };
+    source_callbacks.pointer_up = [](void *, const WSUPointerEvent *) {
+        say("drag     source pointer_up (expected only when no drag started)");
+        return true;
+    };
+    source_callbacks.pointer_canceled = [](void *) { say("drag     source pointer_canceled"); };
+    wsu_element_set_input_callbacks(source, &source_callbacks);
+    wsu_element_insert_child(g_menus_root, source, -1);
+
+    say("Menus and drags: use the menu bar with the mouse and its shortcuts (Ctrl+N, Ctrl+O, Ctrl+G, Ctrl+Shift+S;");
+    say("Ctrl+C is disabled), right-click the yellow box, press the blue, green and red boxes, drop things on the");
+    say("blue box and drag the orange one out.");
+    wsu_window_show(g_menus_window, false);
+}
+
 void launched(void *)
 {
     WSUWindowCallbacks window_callbacks{};
@@ -250,6 +486,7 @@ void launched(void *)
     wsu_window_show(window, true);
     wsu_element_focus(focusable);
     show_controls();
+    show_menus_and_drags();
 }
 
 } // namespace
