@@ -505,10 +505,12 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(field.text, "New Folder")
         XCTAssertEqual(field.frame, controlRect(0, 0, 220, 32))
 
-        // The user edits the text: the binding follows, and the button reads it.
+        // The user edits the text (the accessory is in no window, so the
+        // field's change is played directly): the binding follows, and the
+        // button reads it.
+        field.text = "Parts"
         field.handlers.textChanged?("Parts")
         stage.update()
-        XCTAssertEqual(field.text, "Parts")
         shown.respond(buttonTitled: "Create")
         XCTAssertEqual(log.take(), ["create Parts"])
         XCTAssertTrue(accessory.children.isEmpty, "the accessory's content ends with the alert")
