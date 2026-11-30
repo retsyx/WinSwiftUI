@@ -84,6 +84,37 @@ extension FileManager {
     }
 }
 
+extension FileManager {
+    // Launching. A Mac app asks whether a path is executable before it
+    // launches it, and finds its tools by looking for their names in the
+    // directories of `PATH`. Both are answered by the rules `Process`
+    // launches by, and both take a path in the POSIX form `PATH` is shown
+    // in. See Docs/process-and-sandbox.md.
+
+    /// Whether launching the path would find something to run.
+    func isExecutableFile(atPath path: String) -> Bool {
+        _wsuIsExecutableFile(atPath: path)
+    }
+
+    /// Whether an item exists; a program named without its `.exe` does.
+    func fileExists(atPath path: String) -> Bool {
+        _wsuFileExists(atPath: path)
+    }
+
+    /// Whether an item exists, and whether it is a directory.
+    func fileExists(atPath path: String, isDirectory: UnsafeMutablePointer<ObjCBool>?) -> Bool {
+        _wsuFileExists(atPath: path, isDirectory: isDirectory)
+    }
+}
+
+extension ProcessInfo {
+    /// The environment, with `PATH` in POSIX form: entries separated by
+    /// `:`, each written `/c/Users/...`. A Mac app splits it on colons.
+    var environment: [String: String] {
+        _wsuEnvironment
+    }
+}
+
 extension NotificationCenter {
     /// Removes every registration of the observer, the selector-based ones
     /// FoundationCompat keeps as well as Foundation's.

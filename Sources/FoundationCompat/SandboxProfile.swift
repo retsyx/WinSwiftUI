@@ -102,7 +102,8 @@ internal enum SandboxProfile {
 
     /// The policy a profile states, or the reason it is refused.
     static func policy(profile: String, parameters: [String: String]) throws -> SandboxPolicy {
-        let forms = try Reader(profile).forms()
+        var reader = Reader(profile)
+        let forms = try reader.forms()
         var policy = SandboxPolicy()
         var hasVersion = false
         var deniesByDefault = false

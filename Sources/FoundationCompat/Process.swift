@@ -175,7 +175,7 @@ open class Process: NSObject, @unchecked Sendable {
                     descriptors.append(_wsuFileDescriptor(of: file))
                 }
             } else if value == nil {
-                sources.append(GetStdHandle(DWORD(bitPattern: standard)))
+                sources.append(GetStdHandle(standard))
             } else {
                 session?.end()
                 throw LaunchFailure(code: WSUDarwin.EINVAL, message: "A standard stream must be a Pipe or a FileHandle")
@@ -206,8 +206,9 @@ open class Process: NSObject, @unchecked Sendable {
         self.session = session
         state.unlock()
 
-        let handle = created.hProcess!
+        let address = UInt(bitPattern: created.hProcess)
         let watcher = Thread { [self] in
+            let handle = HANDLE(bitPattern: address)
             WaitForSingleObject(handle, INFINITE)
             var code: DWORD = 0
             GetExitCodeProcess(handle, &code)
