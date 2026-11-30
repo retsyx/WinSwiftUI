@@ -210,26 +210,41 @@ final class RenameTests: DarwinTestCase {
         try make("file", containing: "f")
 
         // A directory that has something in it is never replaced.
-        XCTAssertEqual(rename(path("moving"), path("full")), -1)
-        XCTAssertTrue([ENOTEMPTY, EEXIST, EACCES].contains(errno), "errno \(errno)")
+        assertFails(rename(path("moving"), path("full")), ENOTEMPTY)
         XCTAssertEqual(listing("full"), ["kept"])
         XCTAssertEqual(listing("moving"), ["cargo"])
-        // Neither is a directory by a file.
-        XCTAssertEqual(rename(path("file"), path("full")), -1)
-        XCTAssertTrue([EISDIR, EACCES, EEXIST].contains(errno), "errno \(errno)")
+        // A file does not replace a directory, nor a directory a file.
+        assertFails(rename(path("file"), path("full")), EISDIR)
+        assertFails(rename(path("file"), path("empty")), EISDIR)
+        assertFails(rename(path("moving"), path("file")), ENOTDIR)
         XCTAssertEqual(contents("file"), "f")
+        XCTAssertEqual(listing("moving"), ["cargo"])
 
-        // POSIX lets a directory replace an empty one. Windows may refuse;
-        // whichever happens, nothing is lost.
-        let replaced = rename(path("moving"), path("empty"))
-        if replaced == 0 {
-            XCTAssertEqual(listing("empty"), ["cargo"])
-            XCTAssertFalse(exists("moving"))
+        // A directory replaces an empty one, as on POSIX.
+        XCTAssertEqual(rename(path("moving"), path("empty")), 0, "errno \(errno)")
+        XCTAssertEqual(listing("empty"), ["cargo"])
+        XCTAssertFalse(exists("moving"))
+    }
+
+    /// Where Windows differs from POSIX: a directory cannot be renamed while
+    /// a file somewhere inside it is open, whoever has it open and however.
+    /// The directory itself being open does not matter (see the test of
+    /// lookups relative to a renamed directory).
+    func testADirectoryWithAnOpenFileInsideCannotBeRenamed() throws {
+        try makeDirectory("busy", with: "open.txt")
+        let inside = open(path("busy/open.txt"), O_RDONLY)
+        XCTAssertGreaterThanOrEqual(inside, 0)
+        if rename(path("busy"), path("moved")) != 0 {
+            XCTAssertEqual(errno, EACCES)
+            assertFails(renamex_np(path("busy"), path("moved"), UInt32(RENAME_EXCL)), EACCES)
+            XCTAssertEqual(listing("busy"), ["open.txt"])
+            XCTAssertEqual(close(inside), 0)
+            XCTAssertEqual(rename(path("busy"), path("moved")), 0, "errno \(errno)")
         } else {
-            print("note: renaming a directory over an empty directory failed with errno \(errno)")
-            XCTAssertEqual(listing("moving"), ["cargo"])
-            XCTAssertEqual(listing("empty"), [])
+            // A later Windows may allow it; then this is no longer a difference.
+            XCTAssertEqual(close(inside), 0)
         }
+        XCTAssertEqual(listing("moved"), ["open.txt"])
     }
 
     func testExclusiveRenameNeverReplaces() throws {
