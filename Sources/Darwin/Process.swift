@@ -1,5 +1,6 @@
 import CRT
 import ShimSupport
+import Synchronization
 import WinSDK
 
 // Processes, signals and the calling user.
@@ -60,7 +61,23 @@ public func sleep(_ seconds: UInt32) -> UInt32 {
     return 0
 }
 
-/// The message for an error number.
+/// The message for an error number. The string belongs to the library and
+/// stays valid for the life of the process.
 public func strerror(_ errnum: Int32) -> UnsafeMutablePointer<CChar>! {
-    CRT.strerror(errnum)
+    errorMessages.withLock { messages in
+        if let known = messages[errnum] { return known }
+        var buffer = [CChar](repeating: 0, count: 256)
+        if errnum == ENOATTR {
+            // The C runtime does not know this one.
+            buffer = Array("Attribute not found".utf8CString)
+        } else if strerror_s(&buffer, buffer.count, errnum) != 0 {
+            buffer = Array("Unknown error: \(errnum)".utf8CString)
+        }
+        let message = _strdup(buffer)
+        messages[errnum] = message
+        return message
+    }
 }
+
+/// Messages handed out by `strerror`, one allocation per error number.
+private let errorMessages = Mutex<[Int32: UnsafeMutablePointer<CChar>]>([:])
