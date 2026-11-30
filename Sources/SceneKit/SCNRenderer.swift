@@ -1,0 +1,286 @@
+// Rendering a scene, and finding what a point or a segment hits in it.
+//
+// The renderer's settings are stored. Drawing, resource preparation and hit
+// testing trap with their names until the renderer exists.
+
+import ShimSupport
+
+// MARK: Hit testing
+
+/// How many of the things a hit test finds it reports.
+public enum SCNHitTestSearchMode: Int, Sendable {
+    /// Only the result nearest the start of the search.
+    case closest = 0
+    /// Every result, nearest first.
+    case all = 1
+    /// The first result found, which need not be the nearest.
+    case any = 2
+}
+
+/// A key of the options of a hit test.
+public struct SCNHitTestOption: RawRepresentable, Hashable, Sendable {
+    public let rawValue: String
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    /// Whether to stop at the first result found. The value is a Boolean.
+    public static let firstFoundOnly = SCNHitTestOption("kHitTestFirstFoundOnly")
+    /// Whether results are ordered nearest first. The value is a Boolean.
+    public static let sortResults = SCNHitTestOption("kHitTestSortResults")
+    /// Whether to search only between the camera's clipping planes. The value is a Boolean.
+    public static let clipToZRange = SCNHitTestOption("kHitTestClipToZRange")
+    /// Whether faces turned away from the search are ignored. The value is a Boolean.
+    public static let backFaceCulling = SCNHitTestOption("kHitTestBackFaceCulling")
+    /// Whether to test bounding boxes in place of geometry. The value is a Boolean.
+    public static let boundingBoxOnly = SCNHitTestOption("kHitTestBoundingBoxOnly")
+    /// Whether to leave out the children of the root of the search. The value is a Boolean.
+    public static let ignoreChildNodes = SCNHitTestOption("kHitTestIgnoreChildNodes")
+    /// The node at which the search starts. The value is an SCNNode.
+    public static let rootNode = SCNHitTestOption("kHitTestRootNode")
+    /// Whether hidden nodes are left out. The value is a Boolean; the default is true.
+    public static let ignoreHiddenNodes = SCNHitTestOption("kHitTestSkipHiddenNode")
+    /// Only nodes whose category shares a bit with this mask are searched. The value is a number.
+    public static let categoryBitMask = SCNHitTestOption("kHitTestCategoryBitMask")
+    /// The raw value of an SCNHitTestSearchMode. The value is a number.
+    public static let searchMode = SCNHitTestOption("kHitTestSearchMode")
+    /// Whether the area of area lights is ignored. The value is a Boolean.
+    public static let ignoreLightArea = SCNHitTestOption("kHitTestIgnoreLightArea")
+}
+
+/// One place where a hit test met a node's geometry.
+open class SCNHitTestResult: NSObject {
+    private let hitNode: SCNNode
+    private let local: SIMD3<Float>
+    private let localNormalVector: SIMD3<Float>
+    private let model: simd_float4x4
+
+    /// A result on `node`: the indices of the geometry element and of the
+    /// primitive in it, the point and the surface normal in the node's
+    /// coordinates, and the node's world transform at the time of the test.
+    init(node: SCNNode, geometryIndex: Int, faceIndex: Int, localCoordinates: SIMD3<Float>,
+         localNormal: SIMD3<Float>, modelTransform: simd_float4x4) {
+        hitNode = node
+        self.geometryIndex = geometryIndex
+        self.faceIndex = faceIndex
+        local = localCoordinates
+        localNormalVector = localNormal
+        model = modelTransform
+        super.init()
+    }
+
+    /// The node whose geometry was hit.
+    open var node: SCNNode { hitNode }
+
+    /// The index of the geometry element that was hit.
+    public let geometryIndex: Int
+
+    /// The index of the primitive that was hit in its geometry element.
+    public let faceIndex: Int
+
+    /// The point that was hit, in the node's coordinates.
+    open var simdLocalCoordinates: SIMD3<Float> { local }
+
+    /// The point that was hit, in the scene's coordinates.
+    open var simdWorldCoordinates: SIMD3<Float> {
+        let world = model * SIMD4(local, 1)
+        return SIMD3(world.x, world.y, world.z)
+    }
+
+    /// The surface normal at the point, in the node's coordinates.
+    open var simdLocalNormal: SIMD3<Float> { localNormalVector }
+
+    /// The surface normal at the point, in the scene's coordinates.
+    open var simdWorldNormal: SIMD3<Float> {
+        // Normals transform by the inverse transpose of the upper 3×3 part.
+        let c = model.columns
+        let linear = simd_float3x3(columns: (SIMD3(c.0.x, c.0.y, c.0.z), SIMD3(c.1.x, c.1.y, c.1.z),
+                                             SIMD3(c.2.x, c.2.y, c.2.z)))
+        return simd_normalize(linear.inverse.transpose * localNormalVector)
+    }
+
+    /// The node's world transform when the test ran.
+    open var simdModelTransform: simd_float4x4 { model }
+
+    open var localCoordinates: SCNVector3 { SCNVector3(simdLocalCoordinates) }
+    open var worldCoordinates: SCNVector3 { SCNVector3(simdWorldCoordinates) }
+    open var localNormal: SCNVector3 { SCNVector3(simdLocalNormal) }
+    open var worldNormal: SCNVector3 { SCNVector3(simdWorldNormal) }
+    open var modelTransform: SCNMatrix4 { SCNMatrix4(model) }
+}
+
+// MARK: Node renderer delegate
+
+/// An object that draws a node with its own Metal commands.
+///
+/// `renderNode(_:renderer:arguments:)` is an optional requirement in Apple's
+/// protocol. Here it is an ordinary requirement with a default implementation
+/// that draws nothing.
+public protocol SCNNodeRendererDelegate: NSObjectProtocol {
+    /// Draws the node. `arguments` holds the transforms in effect, as NSValue
+    /// objects of SCNMatrix4, under the keys `SCNModelTransform`,
+    /// `SCNViewTransform`, `SCNProjectionTransform` and their combinations.
+    func renderNode(_ node: SCNNode, renderer: SCNRenderer, arguments: [String: Any])
+}
+
+extension SCNNodeRendererDelegate {
+    public func renderNode(_ node: SCNNode, renderer: SCNRenderer, arguments: [String: Any]) {}
+}
+
+// MARK: Scene renderer
+
+/// How many samples a renderer takes for each pixel to smooth edges.
+public enum SCNAntialiasingMode: UInt, Sendable {
+    case none = 0
+    case multisampling2X = 1
+    case multisampling4X = 2
+    case multisampling8X = 3
+    case multisampling16X = 4
+}
+
+/// What every object that renders a scene offers.
+///
+/// Where Apple's requirement has a default argument, the protocol declares
+/// the full form, because a protocol requirement cannot carry a default value.
+public protocol SCNSceneRenderer: NSObjectProtocol {
+    /// The scene to render.
+    var scene: SCNScene? { get set }
+
+    /// The node whose camera, or light, the scene is seen from.
+    var pointOfView: SCNNode? { get set }
+
+    /// Whether a scene without lights is lit by a light at the point of view.
+    var autoenablesDefaultLighting: Bool { get set }
+
+    /// Whether depth is stored reversed, with the far plane at 0, which
+    /// spreads precision more evenly over distance.
+    var usesReverseZ: Bool { get set }
+
+    /// The time, in seconds, at which the scene is shown.
+    var sceneTime: TimeInterval { get set }
+
+    /// The Metal device the renderer draws with.
+    var device: (any MTLDevice)? { get }
+
+    /// What a point of the rendered image shows, as results nearest first.
+    func hitTest(_ point: CGPoint, options: [SCNHitTestOption: Any]?) -> [SCNHitTestResult]
+
+    /// Whether any part of a node would be visible from a point of view.
+    func isNode(_ node: SCNNode, insideFrustumOf pointOfView: SCNNode) -> Bool
+
+    /// The nodes that would be visible from a point of view.
+    func nodesInsideFrustum(of pointOfView: SCNNode) -> [SCNNode]
+
+    /// A scene point in the coordinates of the rendered image; `z` is depth.
+    func projectPoint(_ point: SCNVector3) -> SCNVector3
+
+    /// The scene point for a point of the rendered image and a depth in `z`.
+    func unprojectPoint(_ point: SCNVector3) -> SCNVector3
+
+    /// Readies a scene, a node, a geometry or a material for rendering, on
+    /// the calling thread. `block`, when given, is polled and stops the work
+    /// by returning true. Returns whether the work completed.
+    func prepare(_ object: Any, shouldAbortBlock block: (() -> Bool)?) -> Bool
+
+    /// Readies objects for rendering in the background, then calls the
+    /// handler with whether the work completed.
+    func prepare(_ objects: [Any], completionHandler: (@Sendable (Bool) -> Void)?)
+}
+
+/// A renderer that draws a scene into render passes the caller sets up.
+open class SCNRenderer: NSObject, SCNSceneRenderer {
+    /// The device given at creation, or the system's default device once
+    /// something has asked for it.
+    private var renderDevice: (any MTLDevice)?
+
+    public override init() {
+        super.init()
+    }
+
+    /// A renderer that draws with a Metal device, or with the system's
+    /// default device when `device` is nil.
+    public convenience init(device: (any MTLDevice)?, options: [AnyHashable: Any]? = nil) {
+        self.init()
+        renderDevice = device
+    }
+
+    open var scene: SCNScene?
+    open var pointOfView: SCNNode?
+    open var autoenablesDefaultLighting: Bool = false
+    open var usesReverseZ: Bool = true
+    open var sceneTime: TimeInterval = 0
+    open var device: (any MTLDevice)? {
+        if renderDevice == nil { renderDevice = MTLCreateSystemDefaultDevice() }
+        return renderDevice
+    }
+
+    // MARK: Rendering
+
+    /// Renders the scene at its current time into a render pass.
+    open func render(withViewport viewport: CGRect, commandBuffer: any MTLCommandBuffer,
+                     passDescriptor renderPassDescriptor: MTLRenderPassDescriptor) {
+        unimplemented()
+    }
+
+    /// Renders the scene as it is at `time` into a render pass.
+    open func render(atTime time: TimeInterval, viewport: CGRect, commandBuffer: any MTLCommandBuffer,
+                     passDescriptor renderPassDescriptor: MTLRenderPassDescriptor) {
+        unimplemented()
+    }
+
+    /// Advances actions, animations and physics to `time` without drawing.
+    open func update(atTime time: TimeInterval) {
+        unimplemented()
+    }
+
+    /// The time at which the scene next needs a frame, or infinity when
+    /// nothing in it is changing.
+    open var nextFrameTime: TimeInterval {
+        unimplemented()
+    }
+
+    /// An image of the scene as it is at `time`, `size` points in extent.
+    open func snapshot(atTime time: TimeInterval, with size: CGSize,
+                       antialiasingMode: SCNAntialiasingMode) -> NSImage {
+        unimplemented()
+    }
+
+    // MARK: Preparing resources
+
+    open func prepare(_ object: Any, shouldAbortBlock block: (() -> Bool)? = nil) -> Bool {
+        unimplemented()
+    }
+
+    open func prepare(_ objects: [Any], completionHandler: (@Sendable (Bool) -> Void)? = nil) {
+        unimplemented()
+    }
+
+    /// Readies objects for rendering in the background. Returns whether the
+    /// work completed.
+    open func prepare(_ objects: [Any]) async -> Bool {
+        await withCheckedContinuation { continuation in
+            prepare(objects, completionHandler: { continuation.resume(returning: $0) })
+        }
+    }
+
+    // MARK: Queries
+
+    open func hitTest(_ point: CGPoint, options: [SCNHitTestOption: Any]? = nil) -> [SCNHitTestResult] {
+        unimplemented()
+    }
+
+    open func isNode(_ node: SCNNode, insideFrustumOf pointOfView: SCNNode) -> Bool {
+        unimplemented()
+    }
+
+    open func nodesInsideFrustum(of pointOfView: SCNNode) -> [SCNNode] {
+        unimplemented()
+    }
+
+    open func projectPoint(_ point: SCNVector3) -> SCNVector3 {
+        unimplemented()
+    }
+
+    open func unprojectPoint(_ point: SCNVector3) -> SCNVector3 {
+        unimplemented()
+    }
+}
