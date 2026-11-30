@@ -8,6 +8,7 @@
 // geometry's box centre; then the order of the tree, parent before children,
 // and the elements of a geometry in order.
 
+import ShimSupport
 import WSUShaderTranslator
 
 /// Buffers for a frame's uniforms. A buffer is in use until the command
@@ -133,7 +134,7 @@ enum ModifierArguments {
 
     private static func components(_ value: Any, name: String) -> [Double] {
         if let number = RenderValues.number(value) { return [number] }
-        if let color = RenderValues.linearColor(value) { return color.map(Double.init) }
+        if let color = RenderValues.linearColor(value) { return [Double(color.x), Double(color.y), Double(color.z), Double(color.w)] }
         switch value {
         case let value as SCNVector3: return [Double(value.x), Double(value.y), Double(value.z)]
         case let value as SCNVector4: return [Double(value.x), Double(value.y), Double(value.z), Double(value.w)]
@@ -158,7 +159,7 @@ enum ModifierArguments {
             }
         default: break
         }
-        unimplemented("a shader modifier argument ('\(name)') of type \(type(of: value))")
+        unimplemented(case: "a shader modifier argument ('\(name)') of type \(type(of: value))")
     }
 
     private static func write(_ value: Any, as type: ShaderValueType, name: String, to writer: ShaderValueWriter, at offset: Int) {

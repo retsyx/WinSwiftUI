@@ -3,6 +3,7 @@
 // asks for. Taken while the scene is locked, so that the frame does not
 // depend on the material changing while it is encoded.
 
+import ShimSupport
 import WSUShaderTranslator
 
 // MARK: Colours and numbers
@@ -23,14 +24,14 @@ enum RenderValues {
             color = value
         } else if let value = value as? CGColor {
             guard let converted = NSColor(cgColor: value) else {
-                unimplemented("a CGColor in the colour space \(value.colorSpace?.name.map { String(describing: $0) } ?? "nil"), for rendering")
+                unimplemented(case: "a CGColor in the colour space \(value.colorSpace?.name.map { String(describing: $0) } ?? "nil"), for rendering")
             }
             color = converted
         } else {
             return nil
         }
         guard let rgb = color.usingColorSpace(.extendedSRGB) else {
-            unimplemented("an NSColor that has no sRGB value (a pattern), for rendering")
+            unimplemented(case: "an NSColor that has no sRGB value (a pattern), for rendering")
         }
         return SIMD4(linear(Double(rgb.redComponent)), linear(Double(rgb.greenComponent)), linear(Double(rgb.blueComponent)),
                      Float(rgb.alphaComponent))
@@ -62,7 +63,7 @@ enum RenderValues {
             } else if let number = number(contents) {
                 value = SIMD4(Float(number), Float(number), Float(number), 1)
             } else {
-                unimplemented("SCNMaterial.\(name) with contents of type \(type(of: contents)), for rendering (textures are not drawn)")
+                unimplemented(case: "SCNMaterial.\(name) with contents of type \(type(of: contents)), for rendering (textures are not drawn)")
             }
         } else {
             value = fallback
@@ -78,7 +79,7 @@ enum RenderValues {
         if let color = linearColor(contents) {
             return (0.2126 * color.x + 0.7152 * color.y + 0.0722 * color.z) * Float(property.intensity)
         }
-        unimplemented("SCNMaterial.\(name) with contents of type \(type(of: contents)), for rendering (textures are not drawn)")
+        unimplemented(case: "SCNMaterial.\(name) with contents of type \(type(of: contents)), for rendering (textures are not drawn)")
     }
 }
 
@@ -127,8 +128,8 @@ struct MaterialSnapshot {
         let lighting = SurfaceLighting(material.lightingModel)
         switch material.transparencyMode {
         case .aOne, .singleLayer: break
-        case .rgbZero: unimplemented("SCNMaterial.transparencyMode .rgbZero, for rendering")
-        case .dualLayer: unimplemented("SCNMaterial.transparencyMode .dualLayer, for rendering")
+        case .rgbZero: unimplemented(case: "SCNMaterial.transparencyMode .rgbZero, for rendering")
+        case .dualLayer: unimplemented(case: "SCNMaterial.transparencyMode .dualLayer, for rendering")
         }
         let cull: MTLCullMode = material.isDoubleSided ? .none : (material.cullMode == .back ? .back : .front)
         state = MaterialRenderState(lighting: lighting, blendMode: material.blendMode,
@@ -142,7 +143,7 @@ struct MaterialSnapshot {
                                  (material.ambientOcclusion, "ambientOcclusion"),
                                  (material.selfIllumination, "selfIllumination"), (material.reflective, "reflective")]
         where property.contents != nil {
-            unimplemented("SCNMaterial.\(name) with contents, for rendering")
+            unimplemented(case: "SCNMaterial.\(name) with contents, for rendering")
         }
         diffuse = RenderValues.color(of: material.diffuse, default: SIMD4(1, 1, 1, 1), "diffuse")
         ambient = RenderValues.color(of: material.ambient, default: SIMD4(0, 0, 0, 1), "ambient")

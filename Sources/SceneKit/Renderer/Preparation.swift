@@ -17,6 +17,8 @@
 // in the background for `prepare(_:completionHandler:)`, which calls its
 // handler once, on that background thread.
 
+import ShimSupport
+
 /// One geometry element and its material, or a material alone.
 struct PreparationItem {
     var sources: [SCNGeometrySource]
@@ -69,7 +71,7 @@ extension SCNRenderer {
                 items.append(PreparationItem(sources: [], element: nil, material: snapshot(material), geometryModifiers: [:],
                                              geometryValues: [:]))
             default:
-                unimplemented("SCNRenderer.prepare of a \(type(of: object))")
+                unimplemented(case: "SCNRenderer.prepare of a \(type(of: object))")
             }
         }
         return items

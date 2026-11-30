@@ -2,6 +2,12 @@
 // Metal's rules: the same rules the shader translator lays constant buffers
 // out by, so that bytes written here are the bytes the shader reads.
 
+/// Stops the process, naming what the renderer does not draw, in the words
+/// `unimplemented()` uses, for a case whose name is built at run time.
+func unimplemented(case name: String, file: StaticString = #fileID, line: UInt = #line) -> Never {
+    fatalError("WinSwiftUI: \(name) is not implemented yet (\(file):\(line))")
+}
+
 /// A scalar, vector or matrix type of Metal Shading Language, with Metal's
 /// size and alignment.
 struct ShaderValueType: Hashable, CustomStringConvertible {

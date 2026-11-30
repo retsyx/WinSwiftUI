@@ -9,6 +9,7 @@
 // renderer delegate, which have no bounds to cull. A node with a delegate is
 // not drawn by SceneKit; its delegate is called in its place.
 
+import ShimSupport
 import WSUShaderTranslator
 
 /// A light of the frame, other than an ambient one, in view space.
@@ -146,13 +147,13 @@ struct FrameSnapshot {
     private static func take(_ light: SCNLight, world: simd_double4x4, view: simd_double4x4,
                              lights: inout [FrameLight], ambientLights: inout [FrameAmbientLight]) {
         guard let rgba = RenderValues.linearColor(light.color) else {
-            unimplemented("SCNLight.color of type \(type(of: light.color)), for rendering")
+            unimplemented(case: "SCNLight.color of type \(type(of: light.color)), for rendering")
         }
         if light.temperature != 6500 {
-            unimplemented("SCNLight.temperature other than 6500, for rendering")
+            unimplemented(case: "SCNLight.temperature other than 6500, for rendering")
         }
         if light.castsShadow {
-            unimplemented("SCNLight.castsShadow, for rendering (shadows)")
+            unimplemented(case: "SCNLight.castsShadow, for rendering (shadows)")
         }
         let scale = Float(light.intensity / 1000)
         let color = SIMD3(rgba.x, rgba.y, rgba.z) * scale
@@ -173,10 +174,10 @@ struct FrameSnapshot {
                                                         Float(light.attenuationFalloffExponent), fades ? 1 : 0),
                                      categoryBitMask: light.categoryBitMask))
         default:
-            unimplemented("SCNLight.LightType.\(light.type.rawValue), for rendering")
+            unimplemented(case: "SCNLight.LightType.\(light.type.rawValue), for rendering")
         }
         if lights.count > SurfaceShader.maximumLights {
-            unimplemented("more than \(SurfaceShader.maximumLights) directional and omni lights in one frame")
+            unimplemented(case: "more than \(SurfaceShader.maximumLights) directional and omni lights in one frame")
         }
     }
 

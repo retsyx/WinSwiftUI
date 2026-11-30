@@ -5,6 +5,7 @@
 // `prepare` builds on another. Each entry is built once, by the first thread
 // that needs it; a second thread that needs the same entry waits for it.
 
+import ShimSupport
 import WSUShaderTranslator
 
 /// A value made once, by the first caller; later callers get it, waiting
@@ -106,11 +107,11 @@ final class SourceBuffer: @unchecked Sendable {
     static func make(_ source: SCNGeometrySource, device: any MTLDevice) -> SourceBuffer {
         let components = source.componentsPerVector
         guard (1...4).contains(components) else {
-            unimplemented("SCNGeometrySource with \(components) components per vector, for rendering")
+            unimplemented(case: "SCNGeometrySource with \(components) components per vector, for rendering")
         }
         let format: MTLVertexFormat = [.float, .float2, .float3, .float4][components - 1]
         guard source.usesFloatComponents, source.bytesPerComponent == 4 || source.bytesPerComponent == 8 else {
-            unimplemented("SCNGeometrySource with \(source.usesFloatComponents ? "" : "integer ")components of \(source.bytesPerComponent) bytes, for rendering")
+            unimplemented(case: "SCNGeometrySource with \(source.usesFloatComponents ? "" : "integer ")components of \(source.bytesPerComponent) bytes, for rendering")
         }
         if source.bytesPerComponent == 4, source.dataOffset % 4 == 0, source.dataStride % 4 == 0 {
             let stride = source.dataStride > 0 ? source.dataStride : components * 4

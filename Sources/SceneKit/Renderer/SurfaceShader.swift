@@ -22,6 +22,7 @@
 // Colours are linear; the pass's sRGB format encodes them. The fragment's
 // colour is premultiplied by its opacity, which the blend modes expect.
 
+import ShimSupport
 import WSUShaderTranslator
 
 /// The lighting formulas the surface shader has.
@@ -35,7 +36,7 @@ enum SurfaceLighting: String, Hashable {
         case .blinn: self = .blinn
         case .phong: self = .phong
         case .lambert: self = .lambert
-        default: unimplemented("SCNMaterial.lightingModel \(model.rawValue), for rendering")
+        default: unimplemented(case: "SCNMaterial.lightingModel \(model.rawValue), for rendering")
         }
     }
 }
@@ -239,8 +240,8 @@ enum SurfaceShader {
         case .geometry: return .geometry
         case .surface: return .surface
         case .fragment: return .fragment
-        case .lightingModel: unimplemented("the lightingModel shader modifier entry point")
-        default: unimplemented("the shader modifier entry point '\(rawValue)'")
+        case .lightingModel: unimplemented(case: "the lightingModel shader modifier entry point")
+        default: unimplemented(case: "the shader modifier entry point '\(rawValue)'")
         }
     }
 
