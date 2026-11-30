@@ -11,6 +11,7 @@
 //   Image.swift         CGDataProvider, CGImage, CGBitmapInfo, CGImageAlphaInfo
 //   Path.swift          CGPath, CGMutablePath
 //   Context.swift       CGContext
+//   Event.swift         CGEvent, CGEventSource and the event enumerations
 //
 // Apple's CoreGraphics re-exports CoreFoundation. This module cannot import
 // WSUCoreFoundation (the manifest gives it no such dependency), so where

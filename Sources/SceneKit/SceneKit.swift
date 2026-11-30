@@ -17,6 +17,7 @@
 //   SCNScene.swift        SCNScene
 //   SCNRenderer.swift     SCNSceneRenderer, SCNRenderer, SCNNodeRendererDelegate, hit testing
 //   SCNTransaction.swift  SCNTransaction
+//   SCNParametricGeometry.swift  SCNBoundingVolume, SCNPlane, SCNBox, SCNSphere
 //
 // On macOS `import SceneKit` also makes AppKit, QuartzCore, Metal and simd
 // visible, and so does this module.
