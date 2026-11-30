@@ -65,6 +65,12 @@ vertex QuadOut copy_vertex(uint vid [[vertex_id]]) {
 fragment float4 copy_fragment(QuadOut in [[stage_in]], texture2d<float, access::read> source [[texture(0)]]) {
     return source.read(uint2(in.position.xy));
 }
+
+// Samples texture 2 through sampler 3 at the coordinates from buffer 0.
+fragment float4 sample_fragment(QuadOut in [[stage_in]], texture2d<float> source [[texture(2)]],
+                                sampler filter [[sampler(3)]], constant float2 &coordinate [[buffer(0)]]) {
+    return source.sample(filter, coordinate);
+}
 """
 
 /// Load and store actions, resolves, and each piece of state Metal keeps on
@@ -524,6 +530,41 @@ final class EncoderStateTests: MetalTestCase {
         XCTAssertEqual(draw(size: 1), [[10, 4]])
         XCTAssertEqual(Set(draw(size: 5)), Set((2..<7).flatMap { y in (8..<13).map { [$0, y] } }))
         XCTAssertEqual(draw(size: 4).count, 16)
+    }
+
+    /// A 2 x 1 texture, black and white, sampled through sampler states.
+    func testSamplers() {
+        let state = pipeline(shaders, "copy_vertex", "sample_fragment", formats: [.rgba32Float])
+        let source = makeTexture(.rgba8Unorm, 2, 1, usage: .shaderRead)
+        let texels: [UInt8] = [0, 0, 0, 255, 255, 255, 255, 255]
+        texels.withUnsafeBytes { source.replace(region: MTLRegionMake2D(0, 0, 2, 1), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 8) }
+        let target = makeTexture(.rgba32Float, 1, 1)
+        func sample(at x: Float, _ configure: (MTLSamplerDescriptor) -> Void) -> Float {
+            let descriptor = MTLSamplerDescriptor()
+            configure(descriptor)
+            let sampler = device.makeSamplerState(descriptor: descriptor)!
+            var coordinate = SIMD2<Float>(x, 0.5)
+            render(pass(target)) { encoder in
+                encoder.setRenderPipelineState(state)
+                encoder.setFragmentTexture(source, index: 2)
+                encoder.setFragmentSamplerState(sampler, index: 3)
+                encoder.setFragmentBytes(&coordinate, length: 8, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
+            return pixels(target, as: Float.self)[0]
+        }
+        // Halfway between the texel centres: nearest picks one, linear averages them.
+        XCTAssertEqual(sample(at: 0.5) { _ in }, 1)
+        XCTAssertEqual(sample(at: 0.5) { $0.minFilter = .linear; $0.magFilter = .linear }, 0.5, accuracy: 0.01)
+        // Outside the texture: clamped to the edge, repeated, or the border.
+        XCTAssertEqual(sample(at: 1.25) { _ in }, 1)
+        XCTAssertEqual(sample(at: 1.25) { $0.sAddressMode = .repeat }, 0)
+        XCTAssertEqual(sample(at: 1.25) { $0.sAddressMode = .clampToBorderColor; $0.borderColor = .opaqueBlack }, 0)
+        XCTAssertEqual(sample(at: -0.25) { $0.sAddressMode = .clampToBorderColor; $0.borderColor = .opaqueWhite }, 1)
+        // Equal descriptors share one Direct3D state.
+        let a = device.makeSamplerState(descriptor: MTLSamplerDescriptor()) as! SamplerState
+        let b = device.makeSamplerState(descriptor: MTLSamplerDescriptor()) as! SamplerState
+        XCTAssertTrue(a.state === b.state)
     }
 
     func testLinesAndLineStrips() {
