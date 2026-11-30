@@ -33,7 +33,7 @@ let shims: [Shim] = [
     Shim(apple: "CoreGraphics", dependencies: ["ShimSupport"]),
     Shim(apple: "UniformTypeIdentifiers", dependencies: ["ShimSupport"]),
     Shim(apple: "Network", dependencies: ["ShimSupport"]),
-    Shim(apple: "zlib", dependencies: ["ShimSupport"]),
+    Shim(apple: "zlib", dependencies: ["CWSUZlib"]),
     Shim(apple: "Combine", dependencies: [
         .product(name: "OpenCombine", package: "OpenCombine"),
         .product(name: "OpenCombineDispatch", package: "OpenCombine"),
@@ -69,12 +69,56 @@ let shims: [Shim] = [
 let support: [Target] = [
     // `unimplemented()` and other helpers shared by the shims.
     .target(name: "ShimSupport"),
-    // Foundation API that Windows Foundation lacks. Re-exports Foundation.
+    // Foundation API that Windows Foundation lacks. Re-exports Foundation and,
+    // as Apple's Foundation does, Combine.
     .target(name: "FoundationCompat", dependencies: [
-        shim("ObjectiveC"), shim("CoreFoundation"), shim("Darwin"), "ShimSupport",
+        shim("ObjectiveC"), shim("CoreFoundation"), shim("Darwin"), shim("Combine"),
+        shim("UniformTypeIdentifiers"), "ShimSupport",
     ]),
     // The seam to the native bridge (WinUI 3, Direct3D 11, system services).
     .target(name: "WSUPlatform", dependencies: ["ShimSupport"]),
+    // zlib 1.3.1, vendored unmodified. `WSUzlib` re-exports it, so that an
+    // app's `import zlib` sees the C API.
+    .target(
+        name: "CWSUZlib",
+        exclude: ["LICENSE"],
+        cSettings: [
+            // zlib uses the POSIX names of the C runtime's I/O functions.
+            .define("_CRT_SECURE_NO_WARNINGS"),
+            .define("_CRT_NONSTDC_NO_WARNINGS"),
+        ]
+    ),
+]
+
+/// The Apple modules the app-shaped test below imports under Apple's names.
+let overlayTestModules = [
+    "ObjectiveC", "Darwin", "CoreFoundation", "UniformTypeIdentifiers", "Network", "Combine", "CryptoKit", "zlib",
+]
+
+/// Tests for the system modules (work package 1.5A).
+let systemTests: [Target] = [
+    // A module built the way an app is: it imports the shims by Apple's names
+    // through module aliases, and has the standard overlay compiled into it.
+    // It checks that source written for macOS compiles and that the pins take
+    // effect. The tests sit beside the overlay because a target's sources
+    // must share a folder; apps get `Overlay/Standard` only.
+    .testTarget(
+        name: "StandardOverlayTests",
+        dependencies: overlayTestModules.map { shim($0) } + ["FoundationCompat"],
+        path: "Overlay",
+        exclude: ["Standard/README.md"],
+        sources: ["Standard", "StandardTests"],
+        swiftSettings: [
+            .unsafeFlags(overlayTestModules.flatMap { ["-module-alias", "\($0)=WSU\($0)"] }),
+        ]
+    ),
+    .testTarget(name: "DarwinTests", dependencies: [shim("Darwin")]),
+    .testTarget(name: "CoreFoundationTests", dependencies: [shim("CoreFoundation")]),
+    .testTarget(name: "FoundationCompatTests", dependencies: ["FoundationCompat"]),
+    .testTarget(name: "UniformTypeIdentifiersTests", dependencies: [shim("UniformTypeIdentifiers")]),
+    .testTarget(name: "NetworkTests", dependencies: [shim("Network")]),
+    .testTarget(name: "ZlibTests", dependencies: [shim("zlib")]),
+    .testTarget(name: "CombineCryptoTests", dependencies: [shim("Combine"), shim("CryptoKit")]),
 ]
 
 let package = Package(
@@ -102,6 +146,6 @@ let package = Package(
 
         .testTarget(name: "ObjectiveCTests", dependencies: [shim("ObjectiveC")]),
         .testTarget(name: "ObjCLoweringTests", dependencies: ["ObjCLowering", shim("ObjectiveC")]),
-    ],
+    ] + systemTests,
     swiftLanguageModes: [.v5]
 )
