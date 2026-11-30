@@ -15,8 +15,8 @@ final class ListenerTests: XCTestCase {
 
         let client = try Raw.connected(to: port)
         defer { closesocket(client) }
-        XCTAssertTrue(server.connections.wait(count: 1))
-        let accepted = LoggedConnection(server.connections.all[0], callbacks: server.callbacks)
+        XCTAssertTrue(server.accepted.wait(count: 1))
+        let accepted = server.accepted.all[0]
         XCTAssertEqual(accepted.connection.endpoint,
                        .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: Winsock.localAddress(client)!.port)!))
 
@@ -95,8 +95,8 @@ final class ListenerTests: XCTestCase {
 
         // The first listener is untouched.
         let client = try Raw.connected(to: port)
-        XCTAssertTrue(server.connections.wait(count: 1))
-        server.connections.all[0].cancel()
+        XCTAssertTrue(server.accepted.wait(count: 1))
+        server.connections[0].cancel()
         closesocket(client)
     }
 
@@ -157,21 +157,21 @@ final class ListenerTests: XCTestCase {
 
         let first = try Raw.connected(to: port)
         defer { closesocket(first) }
-        XCTAssertTrue(server.connections.wait(count: 1))
-        let accepted = LoggedConnection(server.connections.all[0], callbacks: server.callbacks)
+        XCTAssertTrue(server.accepted.wait(count: 1))
+        let accepted = server.accepted.all[0]
         XCTAssertTrue(accepted.waitReady())
 
         // The limit is spent: the second client waits in the system's queue.
         let second = try Raw.connected(to: port)
         defer { closesocket(second) }
-        XCTAssertFalse(server.connections.wait(count: 2, timeout: 0.3))
+        XCTAssertFalse(server.accepted.wait(count: 2, timeout: 0.3))
         XCTAssertEqual(server.listener.newConnectionLimit, 0)
 
         server.cancelAndWait()
         // Closing the listening socket resets the connection nobody accepted.
         XCTAssertNil(Raw.receive(second))
         XCTAssertEqual(WSAGetLastError(), WSAECONNRESET)
-        XCTAssertEqual(server.connections.all.count, 1)
+        XCTAssertEqual(server.accepted.all.count, 1)
 
         // The accepted connection carries on.
         Raw.send(first, Data("still here".utf8))
@@ -188,11 +188,11 @@ final class ListenerTests: XCTestCase {
         defer { server.cancelAndWait() }
         let clients = try (0..<3).map { _ in try Raw.connected(to: server.port) }
         defer { clients.forEach { closesocket($0) } }
-        XCTAssertTrue(server.connections.wait(count: 1))
-        XCTAssertFalse(server.connections.wait(count: 2, timeout: 0.3))
+        XCTAssertTrue(server.accepted.wait(count: 1))
+        XCTAssertFalse(server.accepted.wait(count: 2, timeout: 0.3))
         server.listener.newConnectionLimit = NWListener.InfiniteConnectionLimit
-        XCTAssertTrue(server.connections.wait(count: 3))
-        server.connections.all.forEach { $0.cancel() }
+        XCTAssertTrue(server.accepted.wait(count: 3))
+        server.connections.forEach { $0.cancel() }
     }
 
     func testCancelInsideCallbacksAndTwice() throws {
@@ -228,8 +228,8 @@ final class ListenerTests: XCTestCase {
         defer { server.cancelAndWait() }
         let client = try Raw.connected(to: server.port)
         defer { closesocket(client) }
-        XCTAssertTrue(server.connections.wait(count: 1))
-        server.connections.removeAllForTesting()
+        XCTAssertTrue(server.accepted.wait(count: 1))
+        server.accepted.removeAllForTesting()
         XCTAssertEqual(Raw.receive(client), Data(), "Dropping an unstarted connection closes its socket.")
     }
 
@@ -240,8 +240,8 @@ final class ListenerTests: XCTestCase {
         XCTAssertFalse(Raw.isInheritable(try XCTUnwrap(server.listener.core.currentSocket)))
         let client = try Raw.connected(to: server.port)
         defer { closesocket(client) }
-        XCTAssertTrue(server.connections.wait(count: 1))
-        let accepted = server.connections.all[0]
+        XCTAssertTrue(server.accepted.wait(count: 1))
+        let accepted = server.connections[0]
         XCTAssertFalse(Raw.isInheritable(try XCTUnwrap(accepted.core.currentSocket)))
         accepted.cancel()
     }

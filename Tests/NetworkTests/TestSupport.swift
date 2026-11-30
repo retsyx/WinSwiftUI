@@ -202,7 +202,8 @@ extension NWParameters {
 final class LoggedListener: @unchecked Sendable {
     let listener: NWListener
     let states = Log<NWListener.State>()
-    let connections = Log<NWConnection>()
+    /// Each new connection, with its states logged from before it starts.
+    let accepted = Log<LoggedConnection>()
     let callbacks: CallbackQueue
 
     /// `accept` runs for each new connection on the callback queue; by
@@ -215,12 +216,16 @@ final class LoggedListener: @unchecked Sendable {
             callbacks.check("listener state \(state)")
             states.append(state)
         }
-        listener.newConnectionHandler = { [connections, callbacks] connection in
+        listener.newConnectionHandler = { [accepted, callbacks] connection in
             callbacks.check("new connection")
+            let logged = LoggedConnection(connection, callbacks: callbacks)
             if let accept { accept(connection, callbacks.queue) } else { connection.start(queue: callbacks.queue) }
-            connections.append(connection)
+            accepted.append(logged)
         }
     }
+
+    /// The accepted connections.
+    var connections: [NWConnection] { accepted.all.map(\.connection) }
 
     func start() {
         listener.start(queue: callbacks.queue)

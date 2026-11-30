@@ -134,7 +134,11 @@ final class HTTPExchangeTests: XCTestCase {
         request.httpMethod = "POST"
         request.httpBody = binary
         request.timeoutInterval = 10
+        let clock = ContinuousClock()
+        var mark = clock.now
+        func lap(_ what: String) { print("TIMING \(what): \(clock.now - mark)"); mark = clock.now }
         let (data, response) = try await session.data(for: request)
+        lap("first request")
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertEqual(data, binary)
         XCTAssertEqual(requestLines, ["POST /mcp HTTP/1.1"])
@@ -154,6 +158,7 @@ final class HTTPExchangeTests: XCTestCase {
             for try await answer in group { answers.append(String(decoding: answer, as: UTF8.self)) }
             XCTAssertEqual(answers.sorted(), (0..<8).map { "request \($0)" }.sorted())
         }
+        lap("eight requests")
 
         server.stop()
         XCTAssertNil(server.port)
@@ -161,7 +166,8 @@ final class HTTPExchangeTests: XCTestCase {
         do {
             _ = try await session.data(for: request)
             XCTFail("Stopping the server must close its listener.")
-        } catch {}
+        } catch { print("TIMING error \(error)") }
+        lap("refused request")
     }
 
     @MainActor

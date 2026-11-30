@@ -44,8 +44,8 @@ final class ConnectionTests: XCTestCase {
         defer { server.cancelAndWait() }
         let client = try Raw.connected(to: server.port)
         defer { closesocket(client) }
-        XCTAssertTrue(server.connections.wait(count: 1))
-        let connection = server.connections.all[0]
+        XCTAssertTrue(server.accepted.wait(count: 1))
+        let connection = server.connections[0]
 
         // Five bytes do not satisfy a minimum of ten.
         let pending = Log<Received>()
@@ -61,7 +61,7 @@ final class ConnectionTests: XCTestCase {
 
         // Fifty bytes come out at most twenty at a time.
         Raw.send(client, pattern(50))
-        let logged = LoggedConnection(connection, callbacks: server.callbacks)
+        let logged = server.accepted.all[0]
         var collected = Data()
         while collected.count < 50 {
             let chunk = try XCTUnwrap(logged.receive(minimum: 1, maximum: 20)?.data)
@@ -90,9 +90,9 @@ final class ConnectionTests: XCTestCase {
         defer { server.cancelAndWait() }
         let client = try Raw.connected(to: server.port)
         defer { closesocket(client) }
-        XCTAssertTrue(server.connections.wait(count: 1))
+        XCTAssertTrue(server.accepted.wait(count: 1))
         let message = Log<Received>()
-        server.connections.all[0].receiveMessage { data, _, complete, error in
+        server.connections[0].receiveMessage { data, _, complete, error in
             message.append(Received(data: data, isComplete: complete, error: error))
         }
         Raw.send(client, pattern(100_000))
@@ -101,7 +101,7 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(message.wait(count: 1))
         XCTAssertEqual(message.all[0].data, pattern(100_000))
         XCTAssertTrue(message.all[0].isComplete)
-        server.connections.all[0].cancel()
+        server.connections[0].cancel()
     }
 
     func testSendsCompleteInOrderAndALargeSendReachesASlowReaderIntact() throws {
@@ -166,19 +166,23 @@ final class ConnectionTests: XCTestCase {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 10) { data, _, complete, error in
             events.append("receive \(data?.count ?? -1) \(complete) \(error.map { "\($0)" } ?? "nil")")
         }
-        // The peer never reads, so this cannot all be handed to the system.
-        connection.send(content: Data(count: 64 * 1024 * 1024), completion: .contentProcessed { error in
-            events.append("send \(error.map { "\($0)" } ?? "nil")")
+        // Winsock takes the whole of a large send while its buffer has room,
+        // however large; the send after it waits, as the peer never reads.
+        connection.send(content: Data(count: 32 * 1024 * 1024), completion: .contentProcessed { error in
+            events.append("first send \(error.map { "\($0)" } ?? "nil")")
+        })
+        connection.send(content: Data(count: 1024), completion: .contentProcessed { error in
+            events.append("second send \(error.map { "\($0)" } ?? "nil")")
         })
         Thread.sleep(forTimeInterval: 0.2)
-        XCTAssertEqual(events.all, ["state preparing", "state ready"])
+        XCTAssertEqual(events.all, ["state preparing", "state ready", "first send nil"])
         connection.cancel()
         connection.cancel()
         XCTAssertTrue(events.wait { $0.last == "state cancelled" })
         Thread.sleep(forTimeInterval: 0.1)
         let cancelled = "\(NWError.cancelled)"
-        XCTAssertEqual(events.all, ["state preparing", "state ready", "receive -1 false \(cancelled)",
-                                    "send \(cancelled)", "state cancelled"])
+        XCTAssertEqual(events.all, ["state preparing", "state ready", "first send nil", "receive -1 false \(cancelled)",
+                                    "second send \(cancelled)", "state cancelled"])
 
         // Calls after the cancel complete at once with the same error.
         let late = Log<NWError?>()
@@ -208,17 +212,17 @@ final class ConnectionTests: XCTestCase {
         let second = LoggedConnection(port: server.port)
         second.start()
         XCTAssertTrue(second.waitReady())
-        XCTAssertTrue(server.connections.wait(count: 2))
+        XCTAssertTrue(server.accepted.wait(count: 2))
         let done = Log<NWError?>()
         second.connection.receive(minimumIncompleteLength: 1, maximumLength: 10) { _, _, _, error in
             second.connection.cancel()
             done.append(error)
         }
-        server.connections.all[1].send(content: Data("x".utf8), completion: .idempotent)
+        server.connections[1].send(content: Data("x".utf8), completion: .idempotent)
         XCTAssertTrue(second.states.wait { $0.last == .cancelled })
         XCTAssertEqual(done.all, [nil])
         XCTAssertEqual(second.states.all, [.preparing, .ready, .cancelled])
-        server.connections.all.forEach { $0.cancel() }
+        server.connections.forEach { $0.cancel() }
     }
 
     func testForceCancelResetsThePeer() throws {
@@ -351,8 +355,8 @@ final class ConnectionTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
         let before = Raw.handleCount
         for _ in 0..<1000 { round() }
-        XCTAssertTrue(server.connections.wait(count: 1020))
-        server.connections.removeAllForTesting()
+        XCTAssertTrue(server.accepted.wait(count: 1020))
+        server.accepted.removeAllForTesting()
         Thread.sleep(forTimeInterval: 0.5)
         let after = Raw.handleCount
         XCTAssertLessThan(after - before, 20, "Handles before: \(before), after: \(after).")
