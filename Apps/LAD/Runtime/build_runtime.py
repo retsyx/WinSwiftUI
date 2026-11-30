@@ -77,7 +77,7 @@ import urllib.request
 RUNTIME = Path(__file__).resolve().parent
 # Run with -I, which leaves this directory off the module path.
 sys.path.insert(0, str(RUNTIME))
-from audit_runtime import audit_runtime  # noqa: E402
+from audit_runtime import audit_runtime, version_resource  # noqa: E402
 
 TRIPLE = "x86_64-pc-windows-msvc"
 SHIMS = ["sitecustomize.py", "resource.py", "lad_agent_posix.py"]
@@ -91,6 +91,36 @@ REMOVABLE_PLUGINS = [
     "Lib/site-packages/numba/np/ufunc/omppool*.pyd",
     "Lib/site-packages/numba/np/ufunc/tbbpool*.pyd",
 ]
+
+
+# The C++ standard library of Visual C++ is not part of Windows; a machine has
+# it only if some installer put it there. nlopt and numba import it by its own
+# name and do not bring it. Four other locked wheels do bring it, each under a
+# name of its own that only that wheel's modules ask for. The copy named here,
+# the newest of the four (the build checks that), is copied beside the
+# interpreter under its real name, where Windows looks for every module's
+# imports. It is Microsoft's file as the locked cadquery-ocp wheel carries it;
+# nothing is taken from the build machine.
+SUPPLIED_LIBRARIES = {"msvcp140.dll": "Lib/site-packages/cadquery_ocp.libs/msvcp140-*.dll"}
+
+
+def supply_libraries(home):
+    supplied = {}
+    for name, pattern in SUPPLIED_LIBRARIES.items():
+        sources = sorted(home.glob(pattern))
+        if len(sources) != 1:
+            raise RuntimeError(f"Expected one file matching {pattern}, found {len(sources)}.")
+        version = version_resource(sources[0])[0]
+        stem, suffix = name.rsplit(".", 1)
+        newer = [path for path in home.rglob(f"{stem}-*.{suffix}") if version_resource(path)[0] > version]
+        if newer or not version:
+            raise RuntimeError(f"{sources[0].name} is not the newest {name} in the payload: {newer}")
+        if (home / name).exists():
+            raise RuntimeError(f"The standalone Python already has {name}; remove it from SUPPLIED_LIBRARIES.")
+        shutil.copyfile(sources[0], home / name)
+        supplied[name] = {"copiedFrom": sources[0].relative_to(home).as_posix(),
+                          "version": ".".join(map(str, version)), "sha256": digest(sources[0])}
+    return supplied
 
 
 def digest(path):
@@ -248,7 +278,11 @@ def prepare(lad, build, archive, keep_expanded=False):
         shutil.copyfile(RUNTIME / "shims" / name, site / name)
     shutil.copyfile(python, home / "python3.exe")
 
+    supplied = supply_libraries(home)
     native_audit = audit_runtime(home, removable=REMOVABLE_PLUGINS)
+    unused = sorted(set(supplied) - set(native_audit["homeLibraries"]))
+    if unused:
+        raise RuntimeError(f"Nothing imports {unused} any more; remove it from SUPPLIED_LIBRARIES.")
     # LAD's own check of a prepared runtime, run from a copy so that nothing is
     # written beside LAD's sources.
     check = staging / "check_runtime.py"
@@ -285,6 +319,7 @@ def prepare(lad, build, archive, keep_expanded=False):
         "wheelLockSHA256": digest(RUNTIME / "runtime-wheels-win_amd64.json"),
         "pythonSourceURL": source[TRIPLE]["url"], "pythonSourceSHA256": source[TRIPLE]["sha256"],
         "nativeAudit": native_audit, "excludedExternalToolPlugins": sorted(native_audit["removed"]),
+        "suppliedLibraries": supplied,
         "shims": SHIMS, "longestPath": longest,
     }
     text = json.dumps(manifest, indent=2) + "\n"

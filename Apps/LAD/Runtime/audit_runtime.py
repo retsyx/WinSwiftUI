@@ -89,27 +89,32 @@ def read_image(path):
         return machine, table(1, 20, 12), table(13, 32, 4)
 
 
-def windows_product(path):
-    """The ProductName of a file's version resource, or '' if it has none."""
+def version_resource(path):
+    """(file version as four numbers, ProductName) from a file's version resource; ((), '') if it has none."""
     version = ctypes.WinDLL("version", use_last_error=True)
     version.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, wintypes.LPDWORD]
     version.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID]
     version.VerQueryValueW.argtypes = [wintypes.LPCVOID, wintypes.LPCWSTR, ctypes.POINTER(wintypes.LPVOID),
                                        ctypes.POINTER(wintypes.UINT)]
     size = version.GetFileVersionInfoSizeW(str(path), None)
-    if not size:
-        return ""
-    block = ctypes.create_string_buffer(size)
-    if not version.GetFileVersionInfoW(str(path), 0, size, block):
-        return ""
+    block = ctypes.create_string_buffer(size or 1)
+    if not size or not version.GetFileVersionInfoW(str(path), 0, size, block):
+        return (), ""
     value, length = wintypes.LPVOID(), wintypes.UINT()
-    if not version.VerQueryValueW(block, "\\VarFileInfo\\Translation", ctypes.byref(value), ctypes.byref(length)):
-        return ""
-    language, code_page = struct.unpack_from("<HH", ctypes.string_at(value, 4))
-    key = f"\\StringFileInfo\\{language:04x}{code_page:04x}\\ProductName"
-    if not version.VerQueryValueW(block, key, ctypes.byref(value), ctypes.byref(length)) or not length.value:
-        return ""
-    return ctypes.wstring_at(value, length.value).rstrip("\0")
+
+    def query(key):
+        return bool(version.VerQueryValueW(block, key, ctypes.byref(value), ctypes.byref(length))) and length.value
+
+    number = ()
+    if query("\\"):
+        high, low = struct.unpack_from("<II", ctypes.string_at(value, 16), 8)   # VS_FIXEDFILEINFO.dwFileVersionMS, LS
+        number = (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)
+    product = ""
+    if query("\\VarFileInfo\\Translation"):
+        language, code_page = struct.unpack_from("<HH", ctypes.string_at(value, 4))
+        if query(f"\\StringFileInfo\\{language:04x}{code_page:04x}\\ProductName"):
+            product = ctypes.wstring_at(value, length.value).rstrip("\0")
+    return number, product
 
 
 def audit_runtime(home, removable=()):
@@ -138,6 +143,7 @@ def audit_runtime(home, removable=()):
     for path in images:
         packaged.setdefault(path.name.lower(), []).append(path.parent)
     windows, serving, counts = {}, set(), dict.fromkeys(("api set", "beside", "home", "packaged", "windows"), 0)
+    from_home = set()
 
     def resolve(owner, name):
         lower = name.lower()
@@ -146,13 +152,14 @@ def audit_runtime(home, removable=()):
         if (owner.parent / name).is_file():
             return "beside"
         if (home / name).is_file():
+            from_home.add(lower)
             return "home"
         if lower in packaged:
             serving.update(directory.relative_to(home).as_posix() for directory in packaged[lower])
             return "packaged"
         if lower not in windows:
             candidate = system / name
-            windows[lower] = candidate.is_file() and "Windows" in windows_product(candidate)
+            windows[lower] = candidate.is_file() and "Windows" in version_resource(candidate)[1]
         return "windows" if windows[lower] else None
 
     missing = {}
@@ -182,7 +189,7 @@ def audit_runtime(home, removable=()):
         for relative in removed:
             (home / relative).unlink()
     return {"nativeImages": len(images) - len(removed), "architecture": "x86_64", "imports": counts,
-            "packagedLibraryDirectories": sorted(serving),
+            "packagedLibraryDirectories": sorted(serving), "homeLibraries": sorted(from_home),
             "windowsLibraries": sorted(name for name, found in windows.items() if found),
             "foreignLauncherTemplates": foreign, "removed": removed}
 
