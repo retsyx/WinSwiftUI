@@ -25,6 +25,8 @@ Updated as work lands. Newest state wins over anything written further down.
 | 3.1 Spike: WinUI bridge | done | `Spikes/WinUIBridge/run-autotest.ps1`: 10 of 10 checks pass. Findings in `Docs/winui-bridge-spike.md` |
 | 3.2 Spike: renderer, part one (shader translator) | done | Merged 2026-11-30. All 9 of LAD's shader entry points and all 10 SceneKit modifier snippets translate and compile with `fxc`; 48 of 48 run-time checks pass on Direct3D 11. Re-run on `main` by the lead: `swift test --package-path Spikes\ShaderTranslator` (106 pass) and `Spikes\ShaderTranslator\Harness\run.ps1`. Findings in `Docs/shader-translator-spike.md` |
 | 3.3 Native bridge, first slice | in progress | Brief `Docs/briefs/3.3-bridge-core.md`; Opus 5.5 at Extra High in `.worktrees/3.3-bridge-core` on `wp/3.3-bridge-core`, started 2026-11-30 00:55. Implements windows, elements, input, text, shapes, images and render checks from `Bridge/include/WSUBridge.h`; must not edit the header |
+| 3.5 SwiftUI runtime: remaining layout views | in progress | Brief `Docs/briefs/3.5-swiftui-layout-views.md`; Opus 5.5 at Extra High in `.worktrees/3.5-swiftui-layout` on `wp/3.5-swiftui-layout`, started 2026-11-30 01:35 |
+| 3.6 SwiftUI runtime: lifecycle and data flow | in progress | Brief `Docs/briefs/3.6-swiftui-lifecycle.md`; Opus 5.5 at Extra High in `.worktrees/3.6-swiftui-lifecycle` on `wp/3.6-swiftui-lifecycle`, started 2026-11-30 01:35 |
 | 2.7 Windows Python runtime | availability confirmed | All 21 platform-specific pinned wheels and Python 3.14.10 exist for Windows x64. Provisioning itself not started |
 
 ## Ground rules
