@@ -182,10 +182,10 @@ final class LaunchPipelineTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let path = folder.appendingPathComponent("start").path
-        XCTAssertEqual(mkfifo(path, 0o600), 0)
+        XCTAssertEqual(WSUDarwin.mkfifo(path, 0o600), 0)
         let name = try XCTUnwrap(_wsuPipeName(forFIFO: path))
         XCTAssertEqual(ProcessLaunch.replacingFIFOs(in: ["a", path, _wsuPOSIXPath(path)]).arguments, ["a", name, name])
-        XCTAssertEqual(unlink(path), 0)
+        XCTAssertEqual(unlinkat(AT_FDCWD, path, 0), 0)
     }
 
     // MARK: Step 4, the environment
