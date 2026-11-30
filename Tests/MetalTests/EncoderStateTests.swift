@@ -96,18 +96,23 @@ final class EncoderStateTests: MetalTestCase {
     // MARK: Load and store actions
 
     func testClearsEachFormat() {
+        // Values that are not halfway between two 8-bit levels, which Direct3D
+        // may round either way.
         let rgba = makeTexture(.rgba8Unorm, 2, 2)
-        render(pass(rgba, clear: MTLClearColor(red: 1, green: 0.5, blue: 0.25, alpha: 0))) { _ in }
-        XCTAssertEqual(pixels(rgba, as: UInt8.self), [UInt8](repeating: 0, count: 4).enumerated().flatMap { _ in [255, 128, 64, 0] as [UInt8] })
+        render(pass(rgba, clear: MTLClearColor(red: 1, green: 0.75, blue: 0.25, alpha: 0))) { _ in }
+        XCTAssertEqual(pixels(rgba, as: UInt8.self), [UInt8](repeating: 0, count: 4).enumerated().flatMap { _ in [255, 191, 64, 0] as [UInt8] })
 
         let bgra = makeTexture(.bgra8Unorm, 1, 1)
-        render(pass(bgra, clear: MTLClearColor(red: 1, green: 0.5, blue: 0, alpha: 1))) { _ in }
-        XCTAssertEqual(pixels(bgra, as: UInt8.self), [0, 128, 255, 255], "bgra stores blue first")
+        render(pass(bgra, clear: MTLClearColor(red: 1, green: 0.75, blue: 0, alpha: 1))) { _ in }
+        XCTAssertEqual(pixels(bgra, as: UInt8.self), [0, 191, 255, 255], "bgra stores blue first")
 
-        // An sRGB target stores the linear clear colour encoded: linear 0.5 is sRGB 188.
+        // An sRGB target stores the linear clear colour encoded: linear 0.5 is
+        // sRGB 187.5, so 187 or 188 within Direct3D's tolerance.
         let srgb = makeTexture(.bgra8Unorm_srgb, 1, 1)
         render(pass(srgb, clear: MTLClearColor(red: 0.5, green: 0, blue: 1, alpha: 1))) { _ in }
-        XCTAssertEqual(pixels(srgb, as: UInt8.self), [255, 0, 188, 255])
+        let encoded = pixels(srgb, as: UInt8.self)
+        XCTAssertEqual([encoded[0], encoded[1], encoded[3]], [255, 0, 255])
+        XCTAssertTrue([187, 188].contains(encoded[2]), "\(encoded)")
 
         let float = makeTexture(.rgba32Float, 1, 1)
         render(pass(float, clear: MTLClearColor(red: -2, green: 0.125, blue: 1e6, alpha: 3))) { _ in }
@@ -158,7 +163,8 @@ final class EncoderStateTests: MetalTestCase {
         // Edge pixels hold a fraction of four samples.
         let partial = red.filter { $0 != 0 && $0 != 255 }
         XCTAssertFalse(partial.isEmpty, "a multisample edge has partially covered pixels")
-        XCTAssertTrue(partial.allSatisfy { [64, 128, 191].contains($0) }, "fractions of four samples: \(Set(partial))")
+        // Half is 127.5 of 255, which Direct3D may round either way.
+        XCTAssertTrue(partial.allSatisfy { [64, 127, 128, 191].contains($0) }, "fractions of four samples: \(Set(partial))")
     }
 
     /// LAD resolves the top-left corner of a frame-sized multisample texture

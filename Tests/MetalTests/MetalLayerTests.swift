@@ -186,8 +186,10 @@ final class MetalLayerTests: MetalTestCase {
                                                                 store: .multisampleResolve, resolve: drawable.texture))!.endEncoding()
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
-        // Linear 0.5 is sRGB 188; BGRA order.
-        XCTAssertEqual(pixel(pixels(drawable.texture, as: UInt8.self), 2, 2, width: 8), [255, 0, 188, 255])
+        // Linear 0.5 is sRGB 187.5 (187 or 188 within Direct3D's tolerance); BGRA order.
+        let resolved = pixel(pixels(drawable.texture, as: UInt8.self), 2, 2, width: 8)
+        XCTAssertEqual([resolved[0], resolved[1], resolved[3]], [255, 0, 255])
+        XCTAssertTrue([187, 188].contains(resolved[2]), "\(resolved)")
         layer._attach(to: nil)
     }
 }

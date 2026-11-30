@@ -22,7 +22,9 @@ final class DrawingTests: MetalTestCase {
         // A right triangle over the left half of the bottom-left quadrant's
         // diagonal: in pixels, x < 4, y >= 4, below the diagonal.
         let positions: [SIMD4<Float>] = [[-1, -1, 0, 1], [0, -1, 0, 1], [-1, 0, 0, 1]]
-        var color = SIMD4<Float>(1, 0.5, 0, 1)
+        // 0.25 is 63.75 of 255: 64 on every device. (0.5, exactly between two
+        // levels, may be 127 or 128 within Direct3D's conversion tolerance.)
+        var color = SIMD4<Float>(1, 0.25, 0, 1)
         render(pass(target, clear: MTLClearColor(red: 0, green: 0, blue: 1, alpha: 1))) { encoder in
             encoder.setRenderPipelineState(state)
             encoder.setVertexBuffer(buffer(positions), offset: 0, index: 0)
@@ -39,7 +41,7 @@ final class DrawingTests: MetalTestCase {
                 let value = pixel(result, x, y, width: 8)
                 if inside {
                     drawn += 1
-                    XCTAssertEqual(value, [255, 128, 0, 255], "inside pixel (\(x), \(y))")
+                    XCTAssertEqual(value, [255, 64, 0, 255], "inside pixel (\(x), \(y))")
                 } else {
                     XCTAssertEqual(value, [0, 0, 255, 255], "outside pixel (\(x), \(y))")
                 }
