@@ -353,6 +353,32 @@ final class RuntimeLifecycleTests: XCTestCase {
         let host = dataFlowShow(Parent())
         XCTAssertEqual(host.dataFlowTexts, ["after"])
     }
+
+    /// Fails against the core as it is: `_linkProperties` links only the
+    /// wrappers stored directly in a view, so a `@State` inside an app's own
+    /// `DynamicProperty` keeps no storage in the node and refreshes nothing,
+    /// and `DynamicProperty.update()` is never called. LAD has no such
+    /// property; other apps will. Skipped unless WSU_SHOW_CORE_ISSUES is set.
+    func testCoreLinksStateInsideACustomDynamicProperty() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["WSU_SHOW_CORE_ISSUES"] != nil,
+                          "documents a core issue reported by package 3.6")
+        struct Tally: DynamicProperty {
+            @State var count = 0
+        }
+        struct Holder: View {
+            var tally = Tally()
+            let capture: DataFlowCapture<Int>
+            var body: some View {
+                capture.binding = tally.$count
+                return Text("n\(tally.count)")
+            }
+        }
+        let capture = DataFlowCapture<Int>()
+        let host = dataFlowShow(Holder(capture: capture))
+        capture.binding?.wrappedValue = 2
+        host.update()
+        XCTAssertEqual(host.dataFlowTexts, ["n2"])
+    }
 }
 
 /// A primitive view whose node runs a closure from `didMount`.

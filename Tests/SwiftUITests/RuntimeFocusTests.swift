@@ -71,6 +71,8 @@ final class RuntimeFocusTests: XCTestCase {
     func testSettingTheStateMovesFocus() {
         let capture = DataFlowCapture<Field?>(), evaluations = DataFlowLog()
         let host = dataFlowShow(SignUp(capture: capture, evaluations: evaluations))
+        var moves: [_ViewNode?] = []
+        host.dataFlow.focusDidChange = { moves.append($0) }
         XCTAssertNil(host.focusedNode)
         XCTAssertEqual(host.dataFlowTexts.last, "focus none")
         XCTAssertEqual(evaluations.take(), ["body"])
@@ -79,6 +81,8 @@ final class RuntimeFocusTests: XCTestCase {
         XCTAssertNil(host.focusedNode, "focus moves in the next pass")
         host.update()
         XCTAssertTrue(host.focusedNode === focusNode(above: "name", in: host))
+        XCTAssertEqual(moves.count, 1, "the platform is told once")
+        XCTAssertTrue(moves.first! === host.focusedNode)
         XCTAssertEqual(host.dataFlowTexts.last, "focus name")
         XCTAssertEqual(evaluations.take(), ["body"], "one evaluation for the change; taking focus adds none")
         host.update()

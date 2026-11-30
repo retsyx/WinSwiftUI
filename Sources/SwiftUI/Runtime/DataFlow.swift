@@ -9,7 +9,8 @@ import Foundation
 // taken away with `resignFocus()`. The `focused(_:)` nodes keep `@FocusState`
 // in line with it in both directions, and the focused values follow it. The
 // platform layer only has to call the same two methods when the user moves
-// focus, and move its own focus when `focusedNode` changes.
+// focus, and move its own focus when `_HostDataFlow.focusDidChange` reports
+// that the app moved it.
 
 /// A weak reference to a node, for lists of nodes that must not keep them alive.
 @MainActor
@@ -84,6 +85,10 @@ internal final class _HostDataFlow {
         return node
     }
 
+    /// Called after focus moves, with the node that now has it, so that the
+    /// platform layer can move the native focus to that node's element.
+    var focusDidChange: ((_ViewNode?) -> Void)?
+
     func register(focusBinding node: any _FocusBinding) {
         focusBindings._insert(node)
     }
@@ -98,6 +103,7 @@ internal final class _HostDataFlow {
             binding.focusDidMove()
         }
         updateFocusedValues()
+        focusDidChange?(node)
     }
 
     /// Clears focus left on a node that has since been unmounted, so that the
