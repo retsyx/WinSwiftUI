@@ -351,6 +351,8 @@ open class MTLRenderPipelineDescriptor: NSObject, NSCopying {
     open var label: String?
     open var vertexFunction: (any MTLFunction)?
     open var fragmentFunction: (any MTLFunction)?
+    /// How the vertex function's `[[stage_in]]` attributes are fetched.
+    open var vertexDescriptor: MTLVertexDescriptor?
     /// The number of samples in each pixel of the render targets.
     open var rasterSampleCount: Int = 1
     open var isAlphaToCoverageEnabled: Bool = false
@@ -366,6 +368,7 @@ open class MTLRenderPipelineDescriptor: NSObject, NSCopying {
         label = nil
         vertexFunction = nil
         fragmentFunction = nil
+        vertexDescriptor = nil
         rasterSampleCount = 1
         isAlphaToCoverageEnabled = false
         isAlphaToOneEnabled = false
@@ -381,6 +384,7 @@ open class MTLRenderPipelineDescriptor: NSObject, NSCopying {
         copy.label = label
         copy.vertexFunction = vertexFunction
         copy.fragmentFunction = fragmentFunction
+        copy.vertexDescriptor = vertexDescriptor.map { $0.copy() as! MTLVertexDescriptor }
         copy.rasterSampleCount = rasterSampleCount
         copy.isAlphaToCoverageEnabled = isAlphaToCoverageEnabled
         copy.isAlphaToOneEnabled = isAlphaToOneEnabled
@@ -391,6 +395,238 @@ open class MTLRenderPipelineDescriptor: NSObject, NSCopying {
         copy.depthAttachmentPixelFormat = depthAttachmentPixelFormat
         copy.stencilAttachmentPixelFormat = stencilAttachmentPixelFormat
         copy.inputPrimitiveTopology = inputPrimitiveTopology
+        return copy
+    }
+}
+
+// MARK: Vertex input
+
+/// Where one attribute of a vertex function's `[[stage_in]]` input comes from.
+open class MTLVertexAttributeDescriptor: NSObject, NSCopying {
+    open var format: MTLVertexFormat = .invalid
+    /// The attribute's offset in bytes from the start of its vertex's data.
+    open var offset: Int = 0
+    /// The index of the vertex buffer the attribute is read from.
+    open var bufferIndex: Int = 0
+
+    public override init() {
+        super.init()
+    }
+
+    open func copy(with zone: NSZone? = nil) -> Any {
+        let copy = MTLVertexAttributeDescriptor()
+        copy.format = format
+        copy.offset = offset
+        copy.bufferIndex = bufferIndex
+        return copy
+    }
+}
+
+/// The attributes of a vertex descriptor, by attribute index. Reading an
+/// index that has not been set gives a new default descriptor.
+open class MTLVertexAttributeDescriptorArray: NSObject {
+    /// The number of attributes a vertex function can have.
+    static let capacity = 31
+
+    var storage: [Int: MTLVertexAttributeDescriptor] = [:]
+
+    public override init() {
+        super.init()
+    }
+
+    open subscript(attributeIndex: Int) -> MTLVertexAttributeDescriptor! {
+        get {
+            precondition((0..<Self.capacity).contains(attributeIndex), "vertex attribute index out of range")
+            if let existing = storage[attributeIndex] { return existing }
+            let created = MTLVertexAttributeDescriptor()
+            storage[attributeIndex] = created
+            return created
+        }
+        set {
+            precondition((0..<Self.capacity).contains(attributeIndex), "vertex attribute index out of range")
+            storage[attributeIndex] = newValue
+        }
+    }
+}
+
+/// How the vertices of one vertex buffer are laid out and stepped through.
+open class MTLVertexBufferLayoutDescriptor: NSObject, NSCopying {
+    /// The distance in bytes between the data of consecutive vertices.
+    open var stride: Int = 0
+    open var stepFunction: MTLVertexStepFunction = .perVertex
+    /// With `perInstance`, the number of instances that share one element.
+    open var stepRate: Int = 1
+
+    public override init() {
+        super.init()
+    }
+
+    open func copy(with zone: NSZone? = nil) -> Any {
+        let copy = MTLVertexBufferLayoutDescriptor()
+        copy.stride = stride
+        copy.stepFunction = stepFunction
+        copy.stepRate = stepRate
+        return copy
+    }
+}
+
+/// The layouts of a vertex descriptor, by buffer index. Reading an index that
+/// has not been set gives a new default descriptor.
+open class MTLVertexBufferLayoutDescriptorArray: NSObject {
+    /// The number of buffer indices a function has.
+    static let capacity = 31
+
+    var storage: [Int: MTLVertexBufferLayoutDescriptor] = [:]
+
+    public override init() {
+        super.init()
+    }
+
+    open subscript(index: Int) -> MTLVertexBufferLayoutDescriptor! {
+        get {
+            precondition((0..<Self.capacity).contains(index), "vertex buffer layout index out of range")
+            if let existing = storage[index] { return existing }
+            let created = MTLVertexBufferLayoutDescriptor()
+            storage[index] = created
+            return created
+        }
+        set {
+            precondition((0..<Self.capacity).contains(index), "vertex buffer layout index out of range")
+            storage[index] = newValue
+        }
+    }
+}
+
+/// How a render pipeline fetches the attributes of its vertex function's
+/// `[[stage_in]]` input from vertex buffers.
+open class MTLVertexDescriptor: NSObject, NSCopying {
+    private var attributeArray = MTLVertexAttributeDescriptorArray()
+    private var layoutArray = MTLVertexBufferLayoutDescriptorArray()
+
+    public override init() {
+        super.init()
+    }
+
+    open var attributes: MTLVertexAttributeDescriptorArray { attributeArray }
+    open var layouts: MTLVertexBufferLayoutDescriptorArray { layoutArray }
+
+    /// Restores every attribute and layout to its default.
+    open func reset() {
+        attributeArray = MTLVertexAttributeDescriptorArray()
+        layoutArray = MTLVertexBufferLayoutDescriptorArray()
+    }
+
+    open func copy(with zone: NSZone? = nil) -> Any {
+        let copy = MTLVertexDescriptor()
+        for (index, attribute) in attributeArray.storage {
+            copy.attributeArray.storage[index] = (attribute.copy() as! MTLVertexAttributeDescriptor)
+        }
+        for (index, layout) in layoutArray.storage {
+            copy.layoutArray.storage[index] = (layout.copy() as! MTLVertexBufferLayoutDescriptor)
+        }
+        return copy
+    }
+}
+
+// MARK: Depth and stencil
+
+/// The stencil test and its effects for one face of a primitive.
+open class MTLStencilDescriptor: NSObject, NSCopying {
+    open var stencilCompareFunction: MTLCompareFunction = .always
+    /// What happens to the stored value when the stencil test fails.
+    open var stencilFailureOperation: MTLStencilOperation = .keep
+    /// What happens when the stencil test passes and the depth test fails.
+    open var depthFailureOperation: MTLStencilOperation = .keep
+    /// What happens when both tests pass.
+    open var depthStencilPassOperation: MTLStencilOperation = .keep
+    open var readMask: UInt32 = 0xFFFF_FFFF
+    open var writeMask: UInt32 = 0xFFFF_FFFF
+
+    public override init() {
+        super.init()
+    }
+
+    open func copy(with zone: NSZone? = nil) -> Any {
+        let copy = MTLStencilDescriptor()
+        copy.stencilCompareFunction = stencilCompareFunction
+        copy.stencilFailureOperation = stencilFailureOperation
+        copy.depthFailureOperation = depthFailureOperation
+        copy.depthStencilPassOperation = depthStencilPassOperation
+        copy.readMask = readMask
+        copy.writeMask = writeMask
+        return copy
+    }
+}
+
+/// The depth and stencil tests of a depth-stencil state to create.
+open class MTLDepthStencilDescriptor: NSObject, NSCopying {
+    /// Defaults to `always`: every fragment passes.
+    open var depthCompareFunction: MTLCompareFunction = .always
+    open var isDepthWriteEnabled: Bool = false
+    /// The stencil test for front-facing primitives. Nil turns it off.
+    open var frontFaceStencil: MTLStencilDescriptor! = MTLStencilDescriptor()
+    /// The stencil test for back-facing primitives. Nil turns it off.
+    open var backFaceStencil: MTLStencilDescriptor! = MTLStencilDescriptor()
+    open var label: String?
+
+    public override init() {
+        super.init()
+    }
+
+    open func copy(with zone: NSZone? = nil) -> Any {
+        let copy = MTLDepthStencilDescriptor()
+        copy.depthCompareFunction = depthCompareFunction
+        copy.isDepthWriteEnabled = isDepthWriteEnabled
+        copy.frontFaceStencil = frontFaceStencil.map { $0.copy() as! MTLStencilDescriptor }
+        copy.backFaceStencil = backFaceStencil.map { $0.copy() as! MTLStencilDescriptor }
+        copy.label = label
+        return copy
+    }
+}
+
+// MARK: Samplers
+
+/// How a sampler state reads a texture.
+open class MTLSamplerDescriptor: NSObject, NSCopying {
+    open var minFilter: MTLSamplerMinMagFilter = .nearest
+    open var magFilter: MTLSamplerMinMagFilter = .nearest
+    open var mipFilter: MTLSamplerMipFilter = .notMipmapped
+    open var maxAnisotropy: Int = 1
+    open var sAddressMode: MTLSamplerAddressMode = .clampToEdge
+    open var tAddressMode: MTLSamplerAddressMode = .clampToEdge
+    open var rAddressMode: MTLSamplerAddressMode = .clampToEdge
+    open var borderColor: MTLSamplerBorderColor = .transparentBlack
+    /// Whether coordinates run from 0 to 1 instead of over the texels.
+    open var normalizedCoordinates: Bool = true
+    open var lodMinClamp: Float = 0
+    open var lodMaxClamp: Float = .greatestFiniteMagnitude
+    open var lodAverage: Bool = false
+    /// The comparison a depth sampler makes; `never` makes an ordinary sampler.
+    open var compareFunction: MTLCompareFunction = .never
+    open var supportArgumentBuffers: Bool = false
+    open var label: String?
+
+    public override init() {
+        super.init()
+    }
+
+    open func copy(with zone: NSZone? = nil) -> Any {
+        let copy = MTLSamplerDescriptor()
+        copy.minFilter = minFilter
+        copy.magFilter = magFilter
+        copy.mipFilter = mipFilter
+        copy.maxAnisotropy = maxAnisotropy
+        copy.sAddressMode = sAddressMode
+        copy.tAddressMode = tAddressMode
+        copy.rAddressMode = rAddressMode
+        copy.borderColor = borderColor
+        copy.normalizedCoordinates = normalizedCoordinates
+        copy.lodMinClamp = lodMinClamp
+        copy.lodMaxClamp = lodMaxClamp
+        copy.lodAverage = lodAverage
+        copy.compareFunction = compareFunction
+        copy.supportArgumentBuffers = supportArgumentBuffers
+        copy.label = label
         return copy
     }
 }
