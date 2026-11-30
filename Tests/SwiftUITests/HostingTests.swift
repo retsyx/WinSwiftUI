@@ -216,6 +216,44 @@ final class HostingTests: XCTestCase {
         XCTAssertEqual(presses.greet, 0)
     }
 
+    private struct SheetWithProbe: View {
+        let log: ProbeLog
+        let capture: Capture<Bool>
+        @State private var isShown = false
+        var body: some View {
+            capture.binding = $isShown
+            return Text("under").sheet(isPresented: $isShown) {
+                Probe(label: "in the sheet", log: log).frame(width: 80, height: 40)
+            }
+        }
+    }
+
+    func testAnAppKitViewInsideASheetIsShownInTheSheet() throws {
+        let platform = install()
+        let log = ProbeLog(), capture = Capture<Bool>()
+        let shown = host(SheetWithProbe(log: log, capture: capture))
+        let window = shown.window._platformWindow as! HeadlessWindow
+
+        try XCTUnwrap(capture.binding).wrappedValue = true
+        shown.hosting.layoutSubtreeIfNeeded()
+        platform.simulateLoopTurn()
+        // The view has its element now, and the next pass places it.
+        shown.hosting.layoutSubtreeIfNeeded()
+        let sheet = try XCTUnwrap(window.currentSheet)
+        XCTAssertEqual(sheet.size, CGSize(width: 80, height: 40))
+        let view = try XCTUnwrap(log.view)
+        XCTAssertEqual(view.label, "in the sheet")
+        let element = try XCTUnwrap(view._platformElement as? HeadlessElement)
+        XCTAssertTrue(sheet.content.subtree.contains { $0 === element }, "the view's element is in the sheet")
+        XCTAssertEqual(element.frame.size, CGSize(width: 80, height: 40))
+
+        capture.binding?.wrappedValue = false
+        shown.hosting.layoutSubtreeIfNeeded()
+        platform.simulateLoopTurn()
+        XCTAssertNil(window.currentSheet)
+        XCTAssertEqual(view.label, "dismantled")
+    }
+
     // MARK: AppKit views inside SwiftUI
 
     func testARepresentablesViewIsASubviewPlacedAmongSwiftUIsElements() throws {

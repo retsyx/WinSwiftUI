@@ -14,6 +14,7 @@ extension NSApplication {
         _NSDraggingSessions.active = nil
         _NSWindowMenuBars.entries = [:]
         _NSFrameAutosave.entries = [:]
+        _NSAboutPanel.isShown = false
         mainMenu = nil
     }
 }

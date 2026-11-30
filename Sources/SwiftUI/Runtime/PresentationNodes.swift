@@ -1,4 +1,5 @@
 import Foundation
+import WSUAppKit
 import WSUPlatform
 
 // Sheets, popovers and alerts.
@@ -308,28 +309,78 @@ internal final class _SheetNode<Item, SheetContent: View>: _PresentingNode<_Shee
 
     private var window: (any PlatformWindow)? { host?.rootElement?.window }
 
+    /// The AppKit sheet the content is shown in, when the presenter is in
+    /// an AppKit window.
+    private var appKitSheet: (sheet: NSWindow, parent: NSWindow, holder: NSView)?
+
     override var canShow: Bool { window != nil }
 
+    /// In an AppKit window, which is where an app's views are, the sheet is
+    /// an AppKit sheet: a window whose content view holds the content's
+    /// root element, begun as a sheet of the presenter's window. AppKit
+    /// shows it the platform's way, and the content has a view of its own
+    /// for the views of representables to be subviews of. A sheet begun
+    /// while the window has another waits for that one to end, as AppKit's
+    /// do. A sheet presented from inside a sheet is not shown: AppKit puts
+    /// it on the first sheet's window, which is not itself on screen.
+    ///
+    /// A host that is in no view (a test's) hands the root element to the
+    /// platform's window directly.
     override func show(_ presentation: _Presentation, root: any PlatformElement, size: CGSize) -> Bool {
-        guard let window, window.showSheet(root, size: size) else { return false }
-        presentation.window = window
+        guard let parent = host?.ownerView?.window else {
+            guard let window, window.showSheet(root, size: size) else { return false }
+            presentation.window = window
+            return true
+        }
+        let frame = NSRect(origin: .zero, size: size)
+        let holder = _PresentedContentView(frame: frame)
+        let sheet = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
+        sheet.isReleasedWhenClosed = false
+        sheet.contentView = holder
+        holder._hostedElement = root
+        presentation.content.viewHost?.ownerView = holder
+        appKitSheet = (sheet, parent, holder)
+        parent.beginSheet(sheet)
         return true
     }
 
     override func hide(_ presentation: _Presentation, root: any PlatformElement) {
-        presentation.window?.dismissSheet(root)
+        guard let shown = appKitSheet else {
+            presentation.window?.dismissSheet(root)
+            return
+        }
+        appKitSheet = nil
+        shown.parent.endSheet(shown.sheet)
+        presentation.content.viewHost?.ownerView = nil
+        shown.holder._hostedElement = nil
     }
 
-    /// The content is laid out at its new size. The platform's window has
-    /// no way to resize a shown sheet, so the sheet keeps the size it was
-    /// shown at; see the report of work package 3.12.
-    override func resize(_ presentation: _Presentation, root: any PlatformElement, to size: CGSize) {}
+    /// The content is laid out at its new size, and an AppKit sheet's
+    /// window takes it. The platform's window has no way to resize a shown
+    /// sheet yet, so what is on screen keeps the size it was shown at; see
+    /// the report of work package 3.12.
+    override func resize(_ presentation: _Presentation, root: any PlatformElement, to size: CGSize) {
+        appKitSheet?.sheet.setContentSize(size)
+    }
 
     override var debugName: String { "Sheet" }
 }
 
 extension _SheetModifier {
     @MainActor func _makeNode() -> _ViewNode { _SheetNode<Item, SheetContent>() }
+}
+
+/// The content view of a sheet's window: it holds the presented content's
+/// root element, and the views of the representables in the content are its
+/// subviews. SwiftUI's coordinates start at the top left.
+internal final class _PresentedContentView: NSView {
+    override var isFlipped: Bool { true }
+
+    /// The content's layout is SwiftUI's: the view arranges no subviews
+    /// itself, as a hosting view does not.
+    override func layout() {
+        needsLayout = false
+    }
 }
 
 // MARK: - Popover
