@@ -1,0 +1,51 @@
+import XCTest
+import WSUCoreGraphics
+
+final class CGEventTests: XCTestCase {
+    func testPixelScrollEventCarriesPixelsAndLines() throws {
+        let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                          wheel1: 60, wheel2: -25, wheel3: 7))
+        XCTAssertEqual(event.type, .scrollWheel)
+        XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventIsContinuous), 1)
+        XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1), 60)
+        XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2), -25)
+        // Ten pixels to the line.
+        XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventDeltaAxis1), 6)
+        XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventDeltaAxis2), -2)
+        XCTAssertEqual(event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2), -2.5)
+        // Only the first two wheels were asked for.
+        XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis3), 0)
+    }
+
+    func testLineScrollEventIsNotContinuous() throws {
+        let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                                          wheel1: -3, wheel2: 0, wheel3: 0))
+        XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventIsContinuous), 0)
+        XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventDeltaAxis1), -3)
+        XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1), -30)
+    }
+
+    func testWheelCountOutsideOneToThreeGivesNoEvent() {
+        XCTAssertNil(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 0, wheel1: 1, wheel2: 0, wheel3: 0))
+        XCTAssertNil(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 4, wheel1: 1, wheel2: 0, wheel3: 0))
+    }
+
+    func testLocationFieldsAndFlagsAreKeptAndCopied() throws {
+        let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .hidSystemState),
+                                          units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+        event.location = CGPoint(x: 350, y: 290)
+        event.flags = [.maskCommand, .maskShift]
+        event.setIntegerValueField(.scrollWheelEventScrollPhase, value: 4)
+        event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: 0.25)
+
+        let copy = try XCTUnwrap(event.copy())
+        event.location = .zero
+        XCTAssertEqual(copy.location, CGPoint(x: 350, y: 290))
+        XCTAssertEqual(copy.flags, [.maskCommand, .maskShift])
+        XCTAssertEqual(copy.getIntegerValueField(.scrollWheelEventScrollPhase), 4)
+        XCTAssertEqual(copy.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1), 0.25)
+        // Raw values that AppKit's event types and modifier flags share.
+        XCTAssertEqual(CGEventType.scrollWheel.rawValue, 22)
+        XCTAssertEqual(CGEventFlags.maskCommand.rawValue, 1 << 20)
+    }
+}
