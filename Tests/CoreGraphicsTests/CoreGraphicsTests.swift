@@ -440,6 +440,22 @@ final class CGColorAndImageTests: XCTestCase {
                              decode: nil, shouldInterpolate: false, intent: .defaultIntent))
     }
 
+    func testLineCapAndJoin() {
+        XCTAssertEqual(CGLineCap.butt.rawValue, 0)
+        XCTAssertEqual(CGLineCap.round.rawValue, 1)
+        XCTAssertEqual(CGLineCap.square.rawValue, 2)
+        XCTAssertEqual(CGLineJoin.miter.rawValue, 0)
+        XCTAssertEqual(CGLineJoin.round.rawValue, 1)
+        XCTAssertEqual(CGLineJoin.bevel.rawValue, 2)
+        XCTAssertEqual(CGLineCap(rawValue: 1), .round)
+        // Usable as stored properties of a Hashable, Sendable style value.
+        struct Style: Hashable, Sendable {
+            var lineCap: CGLineCap = .butt
+            var lineJoin: CGLineJoin = .miter
+        }
+        XCTAssertEqual(Set([Style(), Style(lineCap: .round), Style()]).count, 2)
+    }
+
     func testProviderCopiesItsData() {
         let mutable = NSMutableData(data: Data([1, 2, 3]))
         let provider = CGDataProvider(data: mutable)

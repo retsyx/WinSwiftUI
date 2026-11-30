@@ -30,14 +30,14 @@ public enum CGColorRenderingIntent: Int32, Sendable {
 }
 
 /// The shape drawn at the ends of an open stroked path.
-public enum CGLineCap: Int32, Sendable {
+public enum CGLineCap: Int32, Hashable, Sendable {
     case butt = 0
     case round = 1
     case square = 2
 }
 
 /// The shape drawn where two segments of a stroked path meet.
-public enum CGLineJoin: Int32, Sendable {
+public enum CGLineJoin: Int32, Hashable, Sendable {
     case miter = 0
     case round = 1
     case bevel = 2
