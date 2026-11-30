@@ -16,12 +16,11 @@ $root = Resolve-Path (Join-Path $package '..\..')
 . (Join-Path $root 'Scripts\env.ps1')
 
 if (-not $SkipSwiftBuild) {
-    $ErrorActionPreference = 'Continue'
-    swift build --package-path $package --product msl2hlsl 2>&1 | Where-Object { $_ -match 'error|Build complete' }
+    # Through cmd, so that swift's notes on stderr are text and not PowerShell errors.
+    cmd /c "swift build --package-path `"$package`" --product msl2hlsl 2>&1" | Where-Object { $_ -match 'error|Build complete' }
     if ($LASTEXITCODE -ne 0) { throw 'swift build failed' }
-    $ErrorActionPreference = 'Stop'
 }
-$binPath = (swift build --package-path $package --show-bin-path 2>$null | Select-Object -Last 1)
+$binPath = (cmd /c "swift build --package-path `"$package`" --show-bin-path 2>nul" | Select-Object -Last 1)
 $translator = Join-Path $binPath 'msl2hlsl.exe'
 if (-not (Test-Path $translator)) { throw "msl2hlsl.exe not found at $translator" }
 

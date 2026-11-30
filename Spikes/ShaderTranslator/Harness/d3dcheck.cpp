@@ -632,13 +632,15 @@ static void checkContourPass() {
     Pipeline pipeline = makePipeline("corpus\\cad_quad.hlsl", "corpus\\cad_contour.hlsl");
     const UINT size = 16;
 
-    // A coverage mask: a filled block in red, an L shape in green.
+    // A coverage mask: a filled block in red, an L shape in green. Both reach
+    // the edges of the 12 x 13 region below and stop there. The shader clamps
+    // its neighbour reads to the region, so no outline may appear on those edges.
     std::vector<uint8_t> mask(size * size * 4, 0);
     auto covered = [&](int x, int y, int channel) { return mask[(y * size + x) * 4 + channel] >= 128; };
     for (int y = 0; y < static_cast<int>(size); ++y)
         for (int x = 0; x < static_cast<int>(size); ++x) {
-            if (x >= 3 && x <= 8 && y >= 2 && y <= 7) mask[(y * size + x) * 4 + 0] = 255;
-            if ((x >= 1 && x <= 10 && y >= 9 && y <= 11) || (x >= 1 && x <= 3 && y >= 4 && y <= 11)) mask[(y * size + x) * 4 + 1] = 255;
+            if (x >= 3 && x <= 11 && y >= 0 && y <= 7) mask[(y * size + x) * 4 + 0] = 255;
+            if ((x >= 0 && x <= 10 && y >= 9 && y <= 12) || (x >= 0 && x <= 3 && y >= 4 && y <= 12)) mask[(y * size + x) * 4 + 1] = 255;
         }
     ComPtr<ID3D11ShaderResourceView> maskTexture = makeTexture(size, size, DXGI_FORMAT_R8G8B8A8_UNORM, mask.data(), size * 4);
 
