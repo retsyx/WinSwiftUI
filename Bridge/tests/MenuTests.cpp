@@ -362,9 +362,11 @@ Task scenario_menus()
     };
     wsu_element_set_input_callbacks(root, &root_callbacks);
     co_await press_with_control(input, 'S');
-    check(take_log() == "File.open,File.chosen(5),File.closed", "a shortcut chooses its item");
+    std::string keys = take_log();
+    check(keys == "File.open,File.chosen(5),File.closed", "a shortcut chooses its item: %s", keys.c_str());
     co_await press_with_control(input, 'P');
-    check(take_log() == "root.key(80)", "a disabled item's shortcut does nothing; the key goes on");
+    keys = take_log();
+    check(keys == "root.key(80)", "a disabled item's shortcut does nothing; the key goes on: %s", keys.c_str());
     file->on_open = [menu = file->menu] {
         WSUMenuItem disabled = item("Save", 5, false);
         disabled.shortcut_key = 'S';

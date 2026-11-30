@@ -10,38 +10,53 @@ namespace wsu {
 
 namespace {
 
-/// The nested loops running now, innermost last.
-std::vector<ModalLoop *> g_modal_loops;
+using PreTranslate = BOOL(__stdcall *)(const MSG *);
+
+/// WinUI's keyboard handling for content (focus navigation, accelerators),
+/// which a message loop of one's own must call: ContentPreTranslateMessage,
+/// from the Windows App Runtime's Microsoft.UI.Windowing.Core.dll.
+PreTranslate content_pre_translate()
+{
+    static PreTranslate function = [] {
+        HMODULE module = GetModuleHandleW(L"Microsoft.UI.Windowing.Core.dll");
+        return module ? reinterpret_cast<PreTranslate>(GetProcAddress(module, "ContentPreTranslateMessage")) : nullptr;
+    }();
+    return function;
+}
 
 } // namespace
 
-/// Runs WinUI's own event loop, nested, until `modal_loop_end`. Each nested
-/// loop ends with DispatcherQueue.EnqueueEventLoopExit, which ends the
-/// innermost one: a loop that ends while another runs inside it is ended
-/// once that one has returned.
+/// Runs a message loop of its own until `modal_loop_end`, as WinUI's loop
+/// would: posted work, watched events, input and every window go on. A loop
+/// ended while another runs inside it returns once that one has. (WinUI's
+/// DispatcherQueue.RunEventLoop cannot nest this way: after one exit request
+/// it returns at once every time it is entered.)
 void modal_loop_run(ModalLoop &loop)
 {
-    if (loop.done) return;
-    g_modal_loops.push_back(&loop);
-    while (!loop.done && !app().terminating)
+    const PreTranslate pre_translate = content_pre_translate();
+    MSG message{};
+    while (!loop.done)
     {
-        app().queue.RunEventLoop();
+        const BOOL result = GetMessageW(&message, nullptr, 0, 0);
+        if (result == -1) break;
+        if (result == 0)
+        {
+            // The app is quitting: the loops outside this one must see it too.
+            PostQuitMessage(static_cast<int>(message.wParam));
+            break;
+        }
+        if (pre_translate && pre_translate(&message)) continue;
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
     }
-    g_modal_loops.pop_back();
-    if (app().terminating && g_modal_loops.empty())
-    {
-        // The quit message ended this loop; the application's own loop must
-        // see one too.
-        PostQuitMessage(0);
-    }
-    if (!g_modal_loops.empty() && g_modal_loops.back()->done) app().queue.EnqueueEventLoopExit();
 }
 
 void modal_loop_end(ModalLoop &loop)
 {
     if (loop.done) return;
     loop.done = true;
-    if (!g_modal_loops.empty() && g_modal_loops.back() == &loop) app().queue.EnqueueEventLoopExit();
+    // Wakes the loop if it is waiting; it sees `done` after its next message.
+    PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0);
 }
 
 } // namespace wsu

@@ -129,21 +129,6 @@ extern "C" WSU_API void wsu_button_set_menu(WSUElement, WSUMenu) { WSU_NOT_IMPLE
 
 // MARK: Popovers, sheets and alerts
 
-extern "C" WSU_API WSUStatus wsu_popover_show(WSUElement, WSUSize, WSUElement, WSURect, WSUEdge, void (*)(void *), void *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return E_NOTIMPL;
-}
-extern "C" WSU_API void wsu_popover_dismiss(WSUElement) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_popover_set_content_size(WSUElement, WSUSize) { WSU_NOT_IMPLEMENTED(); }
-
-extern "C" WSU_API WSUStatus wsu_sheet_show(WSUWindow, WSUElement, WSUSize)
-{
-    WSU_NOT_IMPLEMENTED();
-    return E_NOTIMPL;
-}
-extern "C" WSU_API void wsu_sheet_dismiss(WSUElement) { WSU_NOT_IMPLEMENTED(); }
-
 extern "C" WSU_API WSUStatus wsu_alert_show(WSUWindow, const WSUAlert *, void (*)(void *, int32_t, bool), void *)
 {
     WSU_NOT_IMPLEMENTED();

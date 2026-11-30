@@ -1851,11 +1851,6 @@ Task scenario_errors()
     wsu_field_content_height(nullptr, 10); expect("wsu_field_content_height", true);
     wsu_field_scroll_selection_to_visible(nullptr); expect("wsu_field_scroll_selection_to_visible", true);
     wsu_button_set_menu(nullptr, nullptr); expect("wsu_button_set_menu", true);
-    expect("wsu_popover_show", wsu_popover_show(nullptr, {}, nullptr, {}, WSUEdgeTop, nullptr, nullptr) != 0);
-    wsu_popover_dismiss(nullptr); expect("wsu_popover_dismiss", true);
-    wsu_popover_set_content_size(nullptr, {}); expect("wsu_popover_set_content_size", true);
-    expect("wsu_sheet_show", wsu_sheet_show(nullptr, nullptr, {}) != 0);
-    wsu_sheet_dismiss(nullptr); expect("wsu_sheet_dismiss", true);
     WSUAlert alert{};
     expect("wsu_alert_show", wsu_alert_show(nullptr, &alert, nullptr, nullptr) != 0);
     bool suppressed = true;

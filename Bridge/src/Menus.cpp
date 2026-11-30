@@ -424,6 +424,7 @@ std::shared_ptr<MenuHost> popup(Menu *menu, Element *anchor, WSUPoint location)
         if (auto h = weak.lock(); h && h->root) guarded_void("menu will_open", [&] { view_open(h->root.get()); });
     });
     host->flyout.Closed([weak](auto &&, auto &&) {
+        std::fprintf(stderr, "TRACE flyout closed\n");
         // After the turn in which it closed: a Click raised in that turn is
         // reported before the menus close.
         post_to_ui([weak] {
@@ -929,6 +930,7 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_menu(WSUMenu handle, int3
     return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
         if (action == 2)
         {
+            std::fprintf(stderr, "TRACE dismiss %zu popups\n", g_popups.size());
             for (auto const &host : std::vector<std::shared_ptr<MenuHost>>(g_popups))
                 if (host->flyout) host->flyout.Hide();
             for (auto window : app().windows)
