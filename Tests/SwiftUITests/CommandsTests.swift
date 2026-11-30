@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 import WSUPlatform
 import XCTest
 
@@ -351,7 +351,7 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(runtime.windows.count, 1)
         XCTAssertTrue(runtime.windows.first === first)
 
-        // Settingsâ€¦ opens the settings window, whose bar has the defaults.
+        // Settings… opens the settings window, whose bar has the defaults.
         file.userChooses(tag: try tag("Settings\u{2026}", in: file))
         XCTAssertEqual(runtime.windows.count, 2)
         XCTAssertEqual(runtime.windows[1].window.title, "Settings")
