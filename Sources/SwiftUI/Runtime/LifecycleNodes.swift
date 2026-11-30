@@ -1,0 +1,134 @@
+import Foundation
+
+// Nodes for the modifiers that react to the life of a view: `onAppear`,
+// `onDisappear`, `task` and `onChange`. None of them changes layout. Their
+// callbacks run from `didMount`, `willUnmount` and `treeDidUpdate`, never
+// from `update`, as Docs/runtime-architecture.md requires.
+
+// MARK: - onAppear and onDisappear
+
+/// The node of `onAppear` and `onDisappear`: the appear action runs when the
+/// node is mounted, the disappear action when it is unmounted.
+///
+/// Assumptions, where Apple's documentation is silent:
+/// - Order. A node is mounted after the nodes under it and unmounted after
+///   them, so a child's actions run before its parent's, both on appearing
+///   and on disappearing. SwiftUI allows either order between a parent and
+///   its children; this runtime always runs children first.
+/// - Timing. The appear action runs during the update in which the view is
+///   added, before layout. State it changes is brought up to date in the same
+///   pass, so the first layout already shows it, which is what SwiftUI does
+///   for a change made in `onAppear`.
+/// - Count. The actions run once for the node, even when the content is a
+///   group of several views, where SwiftUI would run them once per view.
+@MainActor
+internal final class _AppearanceActionNode: _ModifierNode<_AppearanceActionModifier> {
+    override func didMount() {
+        modifier.appear?()
+    }
+
+    override func willUnmount() {
+        // The latest value of the modifier, so the closure sees current state.
+        modifier.disappear?()
+    }
+}
+
+extension _AppearanceActionModifier {
+    @MainActor func _makeNode() -> _ViewNode { _AppearanceActionNode() }
+}
+
+// MARK: - task
+
+/// The node of `task(priority:_:)` and `task(id:priority:_:)`.
+///
+/// The task starts when the node is mounted and is cancelled when it is
+/// unmounted. When the identifier changes, the running task is cancelled and
+/// a new one started after the update, with the action of the new view value.
+/// The task is created on the main actor, so an action written in a view's
+/// body runs there, as Apple documents. The runtime does not wait for a
+/// cancelled task to finish before starting the next one; nor does SwiftUI.
+@MainActor
+internal final class _TaskNode<ID: Equatable>: _ModifierNode<_TaskModifier<ID>> {
+    /// The task started last, until the node is unmounted.
+    private(set) var task: Task<Void, Never>?
+    private var restartPending = false
+
+    override func modifierDidChange(from previous: _TaskModifier<ID>?) {
+        // Only noted here: starting a task is a side effect, made after the update.
+        if let previous, previous.id != modifier.id { restartPending = true }
+    }
+
+    override func didMount() {
+        host?.observeUpdates(self)
+        start()
+    }
+
+    override func willUnmount() {
+        task?.cancel()
+        task = nil
+        restartPending = false
+    }
+
+    override func treeDidUpdate() {
+        guard restartPending else { return }
+        restartPending = false
+        task?.cancel()
+        start()
+    }
+
+    private func start() {
+        let action = modifier.action
+        task = Task(priority: modifier.priority) { await action() }
+    }
+}
+
+extension _TaskModifier {
+    @MainActor func _makeNode() -> _ViewNode { _TaskNode<ID>() }
+}
+
+// MARK: - onChange
+
+/// The node of `onChange(of:initial:_:)` in all its forms.
+///
+/// After each update of the tree the node compares the value it was last
+/// given with the value it last reported, and if they differ calls the
+/// action with the old and the new value. With `initial`, the action also
+/// runs after the update in which the node appears, with the initial value
+/// as both old and new, as Apple documents.
+///
+/// Several changes within one pass are reported as one, from the value
+/// before the pass to the value after it, and a value that changes and
+/// changes back within a pass is not reported. The action called is the one
+/// from the latest view value. Several `onChange` nodes run in the order in
+/// which they appeared, which puts children before parents; Apple does not
+/// document an order.
+@MainActor
+internal final class _ValueActionNode<Value: Equatable>: _ModifierNode<_ValueActionModifier<Value>> {
+    private enum Reported {
+        case nothing
+        case value(Value)
+    }
+
+    private var reported = Reported.nothing
+
+    override func didMount() {
+        host?.observeUpdates(self)
+    }
+
+    override func treeDidUpdate() {
+        let current = modifier.value
+        switch reported {
+        case .nothing:
+            reported = .value(current)
+            if modifier.initial { modifier.action(current, current) }
+        case .value(let old):
+            guard old != current else { return }
+            reported = .value(current)
+            modifier.action(old, current)
+        }
+    }
+}
+
+extension _ValueActionModifier {
+    @MainActor func _makeNode() -> _ViewNode { _ValueActionNode<Value>() }
+}

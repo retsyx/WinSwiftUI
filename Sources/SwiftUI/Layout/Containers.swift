@@ -325,6 +325,13 @@ public struct GeometryProxy {
     /// The container's frame in a coordinate space.
     public func frame(in coordinateSpace: CoordinateSpace) -> CGRect {
         if coordinateSpace == .local { return CGRect(origin: .zero, size: _size) }
+        // The minimum `onGeometryChange` needs (package 3.6): a node's frame is
+        // in its host's space, which is the global space until windows give
+        // hosts an origin. Named spaces belong to `GeometryReader` (3.5).
+        if coordinateSpace == .global, let node = _node {
+            let origin = MainActor.assumeIsolated { node.frame.origin }
+            return CGRect(origin: origin, size: _size)
+        }
         unimplemented()
     }
 

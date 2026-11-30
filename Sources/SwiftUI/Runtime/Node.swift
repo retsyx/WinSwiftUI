@@ -266,6 +266,9 @@ internal final class _RootNode: _ViewNode {
 @MainActor
 internal final class _ViewHost {
     let platform: any _Platform
+    /// Keyboard focus, focused values and scene storage for this tree. See
+    /// `Runtime/DataFlow.swift`.
+    let dataFlow = _HostDataFlow()
     /// The environment the root view is given.
     var environment = EnvironmentValues() {
         didSet { if let rootView { setRoot(rootView) } }

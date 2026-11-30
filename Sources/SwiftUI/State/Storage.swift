@@ -11,6 +11,9 @@ public struct AppStorage<Value>: DynamicProperty {
     internal let _store: UserDefaults?
     internal let _readValue: (UserDefaults) -> Value
     internal let _writeValue: (UserDefaults, Value) -> Void
+    /// The store set with `defaultAppStorage(_:)` above the view, which the
+    /// runtime fills in before the view's body runs.
+    internal let _environmentStore = _AppStorageStoreBox()
 
     internal init(
         key: String, store: UserDefaults?,
@@ -22,7 +25,7 @@ public struct AppStorage<Value>: DynamicProperty {
         _writeValue = write
     }
 
-    internal var _defaults: UserDefaults { _store ?? .standard }
+    internal var _defaults: UserDefaults { _store ?? _environmentStore.store ?? .standard }
 
     public var wrappedValue: Value {
         get { _readValue(_defaults) }
@@ -150,6 +153,11 @@ nonisolated extension View {
 
 internal struct _DefaultAppStorageModifier: _PrimitiveModifier {
     var store: UserDefaults
+}
+
+/// Where an `AppStorage` finds the default store of the view that owns it.
+internal final class _AppStorageStoreBox {
+    var store: UserDefaults?
 }
 
 // MARK: - SceneStorage
