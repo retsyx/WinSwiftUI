@@ -87,6 +87,11 @@ extension Optional where Wrapped: Commands {
 nonisolated internal struct _TupleCommands<T>: Commands, _PrimitiveCommands {
     typealias Body = Never
     var value: T
+
+    /// The commands of the tuple, in order.
+    var _children: [any Commands] {
+        Mirror(reflecting: value).children.compactMap { $0.value as? any Commands }
+    }
 }
 
 /// Commands that add nothing.

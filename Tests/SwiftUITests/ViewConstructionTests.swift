@@ -598,11 +598,44 @@ final class ViewConstructionTests: XCTestCase {
         XCTAssertEqual(context.transform._apply(CGPoint(x: 1, y: 1)), CGPoint(x: 10, y: 20))
     }
 
+    func testCustomLayoutMeasuresAndPlacesItsSubviews() {
+        /// A subview of a fixed size that records where it is placed.
+        final class FixedSubview: _LayoutSubviewProxy {
+            let size: CGSize
+            var placement: (position: CGPoint, anchor: UnitPoint, proposal: ProposedViewSize)?
+            init(_ size: CGSize) { self.size = size }
+            override func sizeThatFits(_ proposal: ProposedViewSize) -> CGSize { size }
+            override func place(at position: CGPoint, anchor: UnitPoint, proposal: ProposedViewSize) {
+                placement = (position, anchor, proposal)
+            }
+        }
+        let name = FixedSubview(CGSize(width: 120, height: 18)), actions = FixedSubview(CGSize(width: 200, height: 30))
+        let subviews = LayoutSubviews([LayoutSubview(_proxy: name), LayoutSubview(_proxy: actions)], layoutDirection: .leftToRight)
+        XCTAssertEqual(subviews.count, 2)
+        XCTAssertEqual(subviews[1..<2].first, subviews[1])
+        XCTAssertEqual(Array(subviews[[1, 0]]), [subviews[1], subviews[0]])
+
+        let layout = CenteredLayout(spacing: 14)
+        var cache: Void = layout.makeCache(subviews: subviews)
+        let size = layout.sizeThatFits(proposal: ProposedViewSize(width: 900, height: nil), subviews: subviews, cache: &cache)
+        XCTAssertEqual(size, CGSize(width: 900, height: 30))
+
+        let bounds = CGRect(x: 0, y: 0, width: 900, height: 52)
+        layout.placeSubviews(in: bounds, proposal: ProposedViewSize(bounds.size), subviews: subviews, cache: &cache)
+        XCTAssertEqual(actions.placement?.position, CGPoint(x: 900, y: 26))
+        XCTAssertEqual(actions.placement?.anchor, .trailing)
+        XCTAssertEqual(name.placement?.position, CGPoint(x: 450, y: 26))
+        XCTAssertEqual(name.placement?.proposal, ProposedViewSize(width: 686, height: nil))
+        XCTAssertNil(layout.explicitAlignment(of: HorizontalAlignment.center, in: bounds, proposal: .unspecified,
+                                              subviews: subviews, cache: &cache))
+    }
+
     func testScenesAndCommandsBuild() {
         // The app's own body reads the application delegate, which only the
         // running app makes; declaring it is what is checked here.
         _ = TestApp()
-        _ = AppCommands(session: Session()).body
+        let commands = AppCommands(session: Session()).body
+        XCTAssertEqual((commands as? any _PrimitiveCommands).map { Mirror(reflecting: $0).children.count }, 1)
         _ = Settings { SettingsPane() }.defaultSize(width: 650, height: 620).windowResizability(.contentSize)
         XCTAssertNil(FocusedValue(\.document).wrappedValue)
 

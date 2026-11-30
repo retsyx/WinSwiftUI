@@ -474,6 +474,7 @@ final class PureDataTests: XCTestCase {
 
         let plain: LocalizedStringKey = "100% done"
         XCTAssertEqual(plain._key, "100% done")
+        XCTAssertEqual(plain._unlocalizedString, "100% done")
         let escaped: LocalizedStringKey = "\(50)% done"
         XCTAssertEqual(escaped._key, "%lld%% done")
         XCTAssertEqual(escaped._unlocalizedString, "50% done")

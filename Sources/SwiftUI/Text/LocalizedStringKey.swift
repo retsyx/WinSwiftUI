@@ -106,6 +106,8 @@ public struct LocalizedStringKey: Equatable, ExpressibleByStringInterpolation, S
     /// Text, image and date arguments are drawn by the text renderer; here
     /// they contribute their plain content, or nothing.
     internal var _unlocalizedString: String {
+        // A key with no interpolation is plain text, not a format string.
+        guard !_arguments.isEmpty else { return _key }
         var result = ""
         var arguments = _arguments[...]
         var index = _key.startIndex

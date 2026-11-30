@@ -87,6 +87,11 @@ public struct SceneBuilder {
 nonisolated internal struct _TupleScene<T>: Scene, _PrimitiveScene {
     typealias Body = Never
     var value: T
+
+    /// The scenes of the tuple, in order.
+    var _children: [any Scene] {
+        Mirror(reflecting: value).children.compactMap { $0.value as? any Scene }
+    }
 }
 
 nonisolated internal struct _OptionalScene<Content: Scene>: Scene, _PrimitiveScene {
