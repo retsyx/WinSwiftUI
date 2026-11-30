@@ -16,6 +16,8 @@ public protocol MTLDevice: NSObjectProtocol, Sendable {
     var isRemovable: Bool { get }
     var hasUnifiedMemory: Bool { get }
     var maxBufferLength: Int { get }
+    /// The memory, in bytes, that the process has allocated through this device.
+    var currentAllocatedSize: Int { get }
 
     func supportsTextureSampleCount(_ sampleCount: Int) -> Bool
 

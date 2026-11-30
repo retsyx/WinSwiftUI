@@ -27,6 +27,7 @@ let shims: [Shim] = [
     Shim(apple: "ObjectiveC", dependencies: ["ShimSupport"]),
     Shim(apple: "Darwin", dependencies: ["ShimSupport"]),
     Shim(apple: "CoreFoundation", dependencies: ["ShimSupport"]),
+    Shim(apple: "os"),
 
     // Leaf frameworks.
     Shim(apple: "simd"),
@@ -156,6 +157,7 @@ let package = Package(
         .testTarget(name: "SceneKitTests", dependencies: [shim("SceneKit")]),
         .testTarget(name: "QuartzTests", dependencies: [shim("Quartz")]),
         .testTarget(name: "WSUPlatformTests", dependencies: ["WSUPlatform"]),
+        .testTarget(name: "osTests", dependencies: [shim("os")]),
     ] + systemTests,
     swiftLanguageModes: [.v5]
 )

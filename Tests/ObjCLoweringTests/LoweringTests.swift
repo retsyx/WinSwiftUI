@@ -199,6 +199,206 @@ final class LoweringTests: XCTestCase {
         XCTAssertTrue(text.contains("#if (!(os(macOS)))\n        WSUObjectiveC._objcRegisterMethod(C.self, \"other\")"), text)
     }
 
+    // MARK: Overrides of NSObject category methods
+
+    func testOverrideOfAnObjectCategoryMethodLosesOverrideAndIsRegistered() {
+        let source = """
+            @MainActor
+            private final class Info: NSObject, NSDraggingInfo {
+                func slideDraggedImage(to screenPoint: NSPoint) {}
+                nonisolated override func namesOfPromisedFilesDropped(atDestination dropDestination: URL) -> [String]? { nil }
+                override func isEqual(_ object: Any?) -> Bool { false }
+            }
+            """
+        let (text, module) = lowerOne(source)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        // `override` is blanked in place, so the columns after it do not move.
+        XCTAssertTrue(text.contains("    nonisolated          func namesOfPromisedFilesDropped(atDestination dropDestination: URL) -> [String]? { nil }"), text)
+        // An override of a real member of NSObject is left alone.
+        XCTAssertTrue(text.contains("    override func isEqual(_ object: Any?) -> Bool { false }"), text)
+        XCTAssertTrue(text.contains(#"_objcRegisterMethod(Info.self, "namesOfPromisedFilesDroppedAtDestination:") { o, a in o.namesOfPromisedFilesDropped(atDestination: a[0] as URL) }"#), text)
+        XCTAssertTrue(text.contains("private final class Info: NSObject, NSDraggingInfo { private let __objcToken:"), text)
+        XCTAssertFalse(text.contains("\"isEqual:\""), text)
+    }
+
+    func testCategoryOverrideIsFoundThroughTheModulesOwnSuperclasses() {
+        let module = lower([
+            "A.swift": """
+                final class Leaf: Middle {
+                    override func draggingSourceOperationMask(forLocal flag: Bool) -> NSDragOperation { .copy }
+                }
+                """,
+            "B.swift": "class Middle: Base {}\nclass Base: Foundation.NSObject {}\n",
+        ])
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        let leaf = module.sources[0].text
+        XCTAssertTrue(leaf.contains("             func draggingSourceOperationMask(forLocal flag: Bool)"), leaf)
+        XCTAssertTrue(leaf.contains(#""draggingSourceOperationMaskForLocal:") { o, a in o.draggingSourceOperationMask(forLocal: a[0] as Bool) }"#), leaf)
+    }
+
+    func testCategoryOverrideUnderAnotherFrameworkClassIsLeftToTheCompiler() {
+        // The shim's own class may declare the member, in which case
+        // `override` is right; if it does not, the compiler says so.
+        for source in [
+            "final class V: NSView { override func namesOfPromisedFilesDropped(atDestination d: URL) -> [String]? { nil } }",
+            "class Mid: NSView {}\nfinal class V: Mid { override func ignoreModifierKeysWhileDragging() -> Bool { true } }",
+            "extension NSObject { func helper() {} }\nfinal class V: NSView { override func ignoreModifierKeysWhileDragging() -> Bool { true } }",
+        ] {
+            let (text, module) = lowerOne(source)
+            XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+            XCTAssertTrue(text.contains("{ override func "), text)
+            XCTAssertNil(module.sources[0].registrationFunction, text)
+        }
+    }
+
+    func testMethodWithACategoryNameButNoOverrideIsLeftAlone() {
+        let source = "final class Info: NSObject {\n    func namesOfPromisedFilesDropped(atDestination d: URL) -> [String]? { nil }\n}\n"
+        let (text, module) = lowerOne(source)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertTrue(text.hasSuffix(source), text)
+        XCTAssertNil(module.sources[0].registrationFunction)
+    }
+
+    // MARK: XCTest discovery
+
+    private func lowerTests(_ files: [String: String]) -> LoweredModule {
+        var options = LoweringOptions()
+        options.listsTests = true
+        let inputs = files.keys.sorted().map {
+            SourceInput(relativePath: $0, displayPath: "/src/\($0)", text: files[$0]!)
+        }
+        return lowerModule(inputs, options: options)
+    }
+
+    func testTestsAreListedWithOneClosureTypeWhateverTheirIsolation() {
+        let module = lowerTests(["ATests.swift": """
+            import XCTest
+            final class ATests: XCTestCase {
+                func testPlain() {}
+                func testThrowing() throws {}
+                @MainActor func testOnMain() {}
+                @MainActor func testOnMainThrowing() throws {}
+                func testAsync() async throws {}
+                @MainActor func testAsyncOnMain() async {}
+                private func testPython() throws -> String { "" }
+                func testWithArgument(_ value: Int) {}
+                static func testStatic() {}
+                func helper() {}
+                func testReturning() -> Int { 1 }
+            }
+            """])
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        let text = module.sources[0].text
+        XCTAssertTrue(text.contains("fileprivate nonisolated static func __xctestMethods() -> [(String, (ATests) -> () throws -> Void)] {"), text)
+        XCTAssertTrue(text.contains(#"tests.append(("testPlain", { (test: ATests) in { test.testPlain() } }))"#), text)
+        XCTAssertTrue(text.contains(#"tests.append(("testThrowing", { (test: ATests) in { try test.testThrowing() } }))"#), text)
+        XCTAssertTrue(text.contains(#"tests.append(("testOnMain", { (test: ATests) in { MainActor.assumeIsolated { test.testOnMain() } } }))"#), text)
+        XCTAssertTrue(text.contains(#"("testOnMainThrowing", { (test: ATests) in { try MainActor.assumeIsolated { try test.testOnMainThrowing() } } })"#), text)
+        XCTAssertTrue(text.contains(#"tests.append(("testAsync", asyncTest({ (test: ATests) in { try await test.testAsync() } })))"#), text)
+        XCTAssertTrue(text.contains(#"tests.append(("testAsyncOnMain", asyncTest({ (test: ATests) in { await test.testAsyncOnMain() } })))"#), text)
+        for name in ["testPython", "testWithArgument", "testStatic", "helper", "testReturning"] {
+            XCTAssertFalse(text.contains("(\"\(name)\""), "\(name) is not a test")
+        }
+        XCTAssertTrue(text.contains("cases.append(testCase(ATests.__xctestMethods()))"), text)
+        XCTAssertEqual(module.testCount, 6)
+        XCTAssertEqual(module.testCaseCount, 1)
+        // The original text is untouched and comes first.
+        XCTAssertTrue(text.hasPrefix("import WSUObjectiveC\n#sourceLocation(file: \"/src/ATests.swift\", line: 1)\nimport XCTest\nfinal class ATests: XCTestCase {\n"), text)
+        // The module's file calls every file's function.
+        let registry = module.testRegistrySource ?? ""
+        XCTAssertTrue(registry.contains("public func __xctestAllCases() -> [XCTestCaseEntry] {"), registry)
+        XCTAssertTrue(registry.contains("cases += __xctestCases_ATests_"), registry)
+        XCTAssertTrue(LoweredModule.testEntryPointSource(module: "AppTests").contains("import AppTests\n\nXCTMain(__xctestAllCases())"))
+    }
+
+    func testClassLevelIsolationInheritanceAndExtensionsAreFollowed() {
+        let module = lowerTests([
+            "Base.swift": """
+                @MainActor class Base: XCTestCase {
+                    func testShared() {}
+                    nonisolated func testFree() {}
+                }
+                class Unrelated { func testNothing() {} }
+                struct Value { func testNothing() {} }
+                """,
+            "Leaf.swift": """
+                final class Leaf: Base {
+                    func testOwn() throws {}
+                    override func testShared() {}
+                }
+                """,
+            "More.swift": "extension Leaf { func testInExtension() {} }\nprivate extension Leaf { func testHidden() {} }\n",
+        ])
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        let base = module.sources[0].text, leaf = module.sources[1].text
+        XCTAssertTrue(base.contains(#"("testShared", { (test: Base) in { MainActor.assumeIsolated { test.testShared() } } })"#), base)
+        XCTAssertTrue(base.contains(#"("testFree", { (test: Base) in { test.testFree() } })"#), base)
+        XCTAssertFalse(base.contains("testNothing\""), base)
+        // The subclass runs what it inherits, on its own instances, and is
+        // on the main actor because its superclass is.
+        XCTAssertTrue(leaf.contains(#"("testFree", { (test: Leaf) in { test.testFree() } })"#), leaf)
+        XCTAssertTrue(leaf.contains(#"("testOwn", { (test: Leaf) in { try MainActor.assumeIsolated { try test.testOwn() } } })"#), leaf)
+        XCTAssertTrue(leaf.contains(#"("testShared", { (test: Leaf) in { MainActor.assumeIsolated { test.testShared() } } })"#), leaf)
+        XCTAssertTrue(leaf.contains(#"("testInExtension", { (test: Leaf) in { MainActor.assumeIsolated { test.testInExtension() } } })"#), leaf)
+        XCTAssertFalse(leaf.contains("testHidden"), leaf)
+        // The file with only an extension declares no test case.
+        XCTAssertFalse(module.sources[2].text.contains("__xctest"))
+        XCTAssertEqual(module.testCaseCount, 2)
+        XCTAssertEqual(module.testCount, 2 + 4)
+    }
+
+    func testConditionalTestsKeepTheirConditions() {
+        let module = lowerTests(["C.swift": """
+            #if os(macOS)
+            final class MacOnly: XCTestCase { func testMac() {} }
+            #endif
+            final class Both: XCTestCase {
+                func testAlways() {}
+                #if DEBUG
+                func testDebug() {}
+                #else
+                func testRelease() {}
+                #endif
+            }
+            """])
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        let text = module.sources[0].text
+        XCTAssertTrue(text.contains("#if (os(macOS))\nextension MacOnly {"), text)
+        XCTAssertTrue(text.contains("    #if (os(macOS))\n    cases.append(testCase(MacOnly.__xctestMethods()))\n    #endif\n"), text)
+        XCTAssertTrue(text.contains("        #if (DEBUG)\n        tests.append((\"testDebug\""), text)
+        XCTAssertTrue(text.contains("        #if (!(DEBUG))\n        tests.append((\"testRelease\""), text)
+        XCTAssertTrue(text.contains("        tests.append((\"testAlways\", { (test: Both) in { test.testAlways() } }))\n        #if"), text)
+    }
+
+    func testFileWithBothKindsOfRegistrationLeavesTheOriginalLineNumberingOnce() {
+        let both = lowerTests(["B.swift": """
+            final class BTests: XCTestCase { func testA() {} }
+            private final class Info: NSObject {
+                override func namesOfPromisedFilesDropped(atDestination d: URL) -> [String]? { nil }
+            }
+            """]).sources[0].text
+        XCTAssertEqual(both.components(separatedBy: "#sourceLocation()").count - 1, 1, both)
+        XCTAssertTrue(both.contains("__objcLowered()"), both)
+        XCTAssertTrue(both.contains("__xctestMethods()"), both)
+        let testsOnly = lowerTests(["T.swift": "final class TTests: XCTestCase { func testA() {} }"]).sources[0].text
+        XCTAssertEqual(testsOnly.components(separatedBy: "#sourceLocation()").count - 1, 1, testsOnly)
+        XCTAssertTrue(testsOnly.contains("func testA() {} }\n#sourceLocation()\n// Generated by objc-lower"), testsOnly)
+    }
+
+    func testModuleWithoutListingIsUnchangedAndLocalTestCasesAreErrors() {
+        let source = "final class ATests: XCTestCase { func testA() {} }\n"
+        XCTAssertNil(lower(["A.swift": source]).testRegistrySource)
+        XCTAssertFalse(lower(["A.swift": source]).sources[0].text.contains("__xctest"))
+
+        let local = lowerTests(["L.swift": "func make() { final class Hidden: XCTestCase { func testA() {} } }\n"])
+        XCTAssertEqual(local.diagnostics.count, 1)
+        XCTAssertEqual(local.diagnostics.first?.line, 1)
+        // A generic class cannot be a test case on macOS either.
+        let generic = lowerTests(["G.swift": "class Generic<T>: XCTestCase { func testA() {} }\n"])
+        XCTAssertTrue(generic.diagnostics.isEmpty)
+        XCTAssertEqual(generic.testCount, 0)
+    }
+
     func testKeyPath() {
         let (text, module) = lowerOne("let a = #keyPath(Person.address.city); let b = #keyPath(name)")
         XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")

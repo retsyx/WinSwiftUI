@@ -47,6 +47,18 @@ open class SCNCamera: NSObject, NSCopying {
     /// The nodes the camera shows: those whose category shares a bit with it.
     open var categoryBitMask: Int = -1
 
+    /// The matrix that projects the camera's view onto a square viewport.
+    /// Assigning one replaces the projection that the other properties give.
+    open var projectionTransform: SCNMatrix4 {
+        get { unimplemented() }
+        set { unimplemented() }
+    }
+
+    /// The matrix that projects the camera's view onto a viewport of a size.
+    open func projectionTransform(withViewportSize viewportSize: CGSize) -> SCNMatrix4 {
+        unimplemented()
+    }
+
     /// A camera with the same settings. A subclass must override this to
     /// create its own type.
     open func copy(with zone: NSZone? = nil) -> Any {

@@ -8,7 +8,7 @@ import ShimSupport
 /// A node keeps one local transform as a matrix of Float. `position`,
 /// `orientation`, `rotation`, `eulerAngles` and `scale` are views of it:
 /// setting one rebuilds the matrix from translation, rotation and scale.
-open class SCNNode: NSObject, NSCopying {
+open class SCNNode: NSObject, NSCopying, SCNBoundingVolume {
     public override init() {
         super.init()
     }
@@ -353,6 +353,7 @@ open class SCNNode: NSObject, NSCopying {
         copy.matrix = matrix
         copy.assignedEulerAngles = assignedEulerAngles
         copy.assignedRotation = assignedRotation
+        copy.assignedBoundingBox = assignedBoundingBox
         for child in childNodes { copy.addChildNode(child.clone()) }
     }
 
@@ -364,6 +365,166 @@ open class SCNNode: NSObject, NSCopying {
     open func hitTestWithSegment(from pointA: SCNVector3, to pointB: SCNVector3,
                                  options: [String: Any]? = nil) -> [SCNHitTestResult] {
         unimplemented()
+    }
+
+    // MARK: Presentation
+
+    /// The node as it is being displayed, with the values that running
+    /// animations and transactions give its animatable properties.
+    ///
+    /// Changes take effect at once in this layer (see SCNTransaction), so the
+    /// displayed values are the node's own and the node stands for itself.
+    open var presentation: SCNNode { self }
+
+    // MARK: Moving and turning in place
+
+    /// Moves the node by `translation`, measured along its own axes.
+    open func simdLocalTranslate(by translation: SIMD3<Float>) {
+        let scale = Self.decompose(matrix).scale
+        guard simd_distance(scale, SIMD3(repeating: 1)) < 1e-6 else {
+            unimplemented("SCNNode.localTranslate(by:) for a scaled node")
+        }
+        simdPosition += simdOrientation.act(translation)
+    }
+
+    /// Moves the node by `translation`, measured along its own axes.
+    open func localTranslate(by translation: SCNVector3) {
+        simdLocalTranslate(by: SIMD3<Float>(translation))
+    }
+
+    /// Turns the node so that its front, the negative Z axis, points at a
+    /// position in the scene's coordinates, keeping the scene's Y axis up.
+    open func simdLook(at worldTarget: SIMD3<Float>) {
+        simdLook(at: worldTarget, up: SIMD3(0, 1, 0), localFront: SCNNode.simdLocalFront)
+    }
+
+    /// Turns the node so that `localFront`, a direction in its own
+    /// coordinates, points at a position in the scene's coordinates, with
+    /// `worldUp` as the upward direction. A target at the node's own position
+    /// leaves the node as it is.
+    open func simdLook(at worldTarget: SIMD3<Float>, up worldUp: SIMD3<Float>, localFront: SIMD3<Float>) {
+        let toTarget = worldTarget - simdWorldPosition
+        guard simd_length(toTarget) > Float.ulpOfOne, simd_length(localFront) > Float.ulpOfOne else { return }
+        let forward = simd_normalize(toTarget)
+        var right = simd_cross(forward, worldUp)
+        if simd_length(right) <= 1e-6 {
+            // Looking straight along the upward direction leaves the roll
+            // open; take it from whichever axis is further from the view.
+            right = simd_cross(forward, abs(forward.x) < 0.9 ? SIMD3(1, 0, 0) : SIMD3(0, 0, 1))
+        }
+        right = simd_normalize(right)
+        let up = simd_cross(right, forward)
+        // The frame whose negative Z axis is the view direction, after a turn
+        // that brings `localFront` onto negative Z.
+        let frame = simd_quatf(simd_float3x3(columns: (right, up, -forward)))
+        let front = simd_normalize(localFront)
+        let toNegativeZ = simd_dot(front, SCNNode.simdLocalFront) < -0.999_999
+            ? simd_quatf(angle: .pi, axis: SIMD3(0, 1, 0))
+            : simd_quatf(from: front, to: SCNNode.simdLocalFront)
+        simdWorldOrientation = simd_normalize(frame * toNegativeZ)
+    }
+
+    open func look(at worldTarget: SCNVector3) {
+        simdLook(at: SIMD3<Float>(worldTarget))
+    }
+
+    open func look(at worldTarget: SCNVector3, up worldUp: SCNVector3, localFront: SCNVector3) {
+        simdLook(at: SIMD3<Float>(worldTarget), up: SIMD3<Float>(worldUp), localFront: SIMD3<Float>(localFront))
+    }
+
+    // MARK: Converting between nodes' coordinates
+
+    /// The transform from this node's coordinates to `node`'s, or to the
+    /// scene's when `node` is nil.
+    private func transform(to node: SCNNode?) -> simd_float4x4 {
+        node.map { $0.simdWorldTransform.inverse * simdWorldTransform } ?? simdWorldTransform
+    }
+
+    /// A position in this node's coordinates, in `node`'s, or in the scene's
+    /// when `node` is nil.
+    open func simdConvertPosition(_ position: SIMD3<Float>, to node: SCNNode?) -> SIMD3<Float> {
+        let converted = transform(to: node) * SIMD4(position, 1)
+        return SIMD3(converted.x, converted.y, converted.z)
+    }
+
+    /// A position in `node`'s coordinates, or in the scene's when `node` is
+    /// nil, in this node's.
+    open func simdConvertPosition(_ position: SIMD3<Float>, from node: SCNNode?) -> SIMD3<Float> {
+        let converted = transform(to: node).inverse * SIMD4(position, 1)
+        return SIMD3(converted.x, converted.y, converted.z)
+    }
+
+    /// A direction and length in this node's coordinates, in `node`'s, or in
+    /// the scene's when `node` is nil.
+    open func simdConvertVector(_ vector: SIMD3<Float>, to node: SCNNode?) -> SIMD3<Float> {
+        let converted = transform(to: node) * SIMD4(vector, 0)
+        return SIMD3(converted.x, converted.y, converted.z)
+    }
+
+    /// A direction and length in `node`'s coordinates, or in the scene's when
+    /// `node` is nil, in this node's.
+    open func simdConvertVector(_ vector: SIMD3<Float>, from node: SCNNode?) -> SIMD3<Float> {
+        let converted = transform(to: node).inverse * SIMD4(vector, 0)
+        return SIMD3(converted.x, converted.y, converted.z)
+    }
+
+    open func convertPosition(_ position: SCNVector3, to node: SCNNode?) -> SCNVector3 {
+        SCNVector3(simdConvertPosition(SIMD3<Float>(position), to: node))
+    }
+
+    open func convertPosition(_ position: SCNVector3, from node: SCNNode?) -> SCNVector3 {
+        SCNVector3(simdConvertPosition(SIMD3<Float>(position), from: node))
+    }
+
+    open func convertVector(_ vector: SCNVector3, to node: SCNNode?) -> SCNVector3 {
+        SCNVector3(simdConvertVector(SIMD3<Float>(vector), to: node))
+    }
+
+    open func convertVector(_ vector: SCNVector3, from node: SCNNode?) -> SCNVector3 {
+        SCNVector3(simdConvertVector(SIMD3<Float>(vector), from: node))
+    }
+
+    // MARK: Bounding volume
+
+    /// A box set through `boundingBox`, which replaces the measured one.
+    private var assignedBoundingBox: (min: SCNVector3, max: SCNVector3)?
+
+    /// The smallest box, with sides along the node's axes, that holds the
+    /// node's geometry and everything below the node. Without any geometry
+    /// both corners are zero. Assigning a box replaces the measured one.
+    open var boundingBox: (min: SCNVector3, max: SCNVector3) {
+        get {
+            if let assignedBoundingBox { return assignedBoundingBox }
+            guard let box = measuredBounds() else { return (SCNVector3Zero, SCNVector3Zero) }
+            return (SCNVector3(box.min), SCNVector3(box.max))
+        }
+        set { assignedBoundingBox = newValue }
+    }
+
+    /// The smallest sphere that SceneKit finds to hold the node's geometry
+    /// and everything below the node.
+    open var boundingSphere: (center: SCNVector3, radius: Float) { unimplemented() }
+
+    /// The node's box in its own coordinates, or nil when there is no
+    /// geometry at or below the node.
+    private func measuredBounds() -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
+        if let assignedBoundingBox {
+            return (SIMD3<Float>(assignedBoundingBox.min), SIMD3<Float>(assignedBoundingBox.max))
+        }
+        var result = geometry?._measuredBounds()
+        for child in childNodes {
+            guard let box = child.measuredBounds() else { continue }
+            // The child's box, turned by the child's transform, no longer has
+            // sides along this node's axes; take the box around its corners.
+            for corner in 0..<8 {
+                let point = SIMD3(corner & 1 == 0 ? box.min.x : box.max.x, corner & 2 == 0 ? box.min.y : box.max.y,
+                                  corner & 4 == 0 ? box.min.z : box.max.z)
+                let moved = child.matrix * SIMD4(point, 1)
+                let position = SIMD3(moved.x, moved.y, moved.z)
+                result = result.map { (simd_min($0.min, position), simd_max($0.max, position)) } ?? (position, position)
+            }
+        }
+        return result
     }
 
     // MARK: Transform arithmetic

@@ -89,4 +89,27 @@ enum ObjCNaming {
         "terminate", "toggleFullScreen", "toggleSidebar", "undo", "hide",
         "hideOtherApplications", "unhideAllApplications", "arrangeInFront",
     ]
+
+    /// Selectors of methods that Apple's frameworks declare in a category on
+    /// `NSObject` itself (an "informal protocol"), so that a Swift subclass of
+    /// `NSObject` writes `override` to implement one.
+    ///
+    /// Foundation's `NSObject` on Windows has no such members, and the shim
+    /// cannot add them: a member that a Swift extension declares cannot be
+    /// overridden. The tool therefore lowers an override of one of these the
+    /// way it lowers an `@objc` method, which is what it implicitly is on
+    /// macOS. Entries are added when a target app needs them.
+    static let objectCategorySelectors: Set<String> = [
+        // AppKit, NSDragging.h: the informal dragging-source protocol.
+        "namesOfPromisedFilesDroppedAtDestination:",
+        "draggingSourceOperationMaskForLocal:",
+        "draggedImage:beganAt:",
+        "draggedImage:endedAt:operation:",
+        "draggedImage:movedTo:",
+        "ignoreModifierKeysWhileDragging",
+        "draggedImage:endedAt:deposited:",
+    ]
+
+    /// Spellings of the root class that the informal protocols extend.
+    static let rootObjectNames: Set<String> = ["NSObject", "Foundation.NSObject", "ObjectiveC.NSObject"]
 }

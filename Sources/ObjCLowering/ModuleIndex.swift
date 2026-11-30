@@ -18,10 +18,15 @@ struct TypeInfo {
     var methods: [MethodInfo] = []
     /// Whether any body or extension of the type exposes a member to Objective-C.
     var hasExposedMembers = false
+    /// Whether the module declares this class, as opposed to only extending it.
+    var isClassDeclaredHere = false
 }
 
 struct ModuleIndex {
     var types: [String: TypeInfo] = [:]
+    /// Types with an `override` of a method that Apple declares in a category
+    /// on `NSObject`. See `ObjCNaming.objectCategorySelectors`.
+    var typesOverridingCategoryMethods: Set<String> = []
 
     mutating func add(_ method: MethodInfo, to type: String) {
         types[type, default: TypeInfo(name: type)].methods.append(method)
@@ -34,7 +39,17 @@ struct ModuleIndex {
     mutating func noteType(_ type: String, superclass: String?) {
         var info = types[type, default: TypeInfo(name: type)]
         if info.superclassName == nil { info.superclassName = superclass }
+        info.isClassDeclaredHere = true
         types[type] = info
+    }
+
+    /// Marks as exposing members every class that overrides a method of an
+    /// `NSObject` category. Called once every file has been indexed, because
+    /// the superclass may be declared in a later file than the override.
+    mutating func resolveCategoryOverrides() {
+        for type in typesOverridingCategoryMethods where inheritsDirectlyFromRootObject(type) {
+            noteExposedMember(in: type)
+        }
     }
 
     /// Label lists of the methods named `base` that `type` or a superclass in
@@ -49,6 +64,35 @@ struct ModuleIndex {
             current = info.superclassName
         }
         return []
+    }
+
+    /// The first class above `type` that this module does not declare: the
+    /// framework class its hierarchy hangs from. Nil when `type` is not a
+    /// class of this module or has no superclass. The first inherited type of
+    /// a class with no superclass is a protocol, and that is what comes back.
+    func frameworkSuperclass(of type: String) -> String? {
+        guard var info = declaredClass(type) else { return nil }
+        var seen: Set<String> = [info.name]
+        while let superclass = info.superclassName {
+            guard let next = declaredClass(superclass) else { return superclass }
+            guard seen.insert(next.name).inserted else { return nil }
+            info = next
+        }
+        return nil
+    }
+
+    /// The entry for a class that this module declares, as opposed to a type
+    /// it only extends.
+    private func declaredClass(_ name: String) -> TypeInfo? {
+        if let info = types[name], info.isClassDeclaredHere { return info }
+        if let info = types[lastComponent(name)], info.isClassDeclaredHere { return info }
+        return nil
+    }
+
+    /// Whether `type` is a class of this module whose hierarchy hangs
+    /// directly from `NSObject`, with only this module's classes in between.
+    func inheritsDirectlyFromRootObject(_ type: String) -> Bool {
+        frameworkSuperclass(of: type).map(ObjCNaming.rootObjectNames.contains) ?? false
     }
 
     /// Label lists of every method named `base` anywhere in the module.
@@ -92,6 +136,19 @@ enum Exposure {
 
     static func has(_ attributeName: String, in list: AttributeListSyntax) -> Bool {
         attributes(list).contains { name(of: $0) == attributeName }
+    }
+
+    /// Whether `node` is written as an override of a method that Apple
+    /// declares in a category on `NSObject`. Whether it really is one depends
+    /// on the class's superclass; see `ModuleIndex.inheritsDirectlyFromRootObject`.
+    static func overridesObjectCategoryMethod(_ node: FunctionDeclSyntax) -> Bool {
+        guard node.modifiers.contains(where: { $0.name.text == "override" }) else { return false }
+        let labels = node.signature.parameterClause.parameters.map { parameter -> String? in
+            let label = ObjCNaming.plain(parameter.firstName.text)
+            return label == "_" ? nil : label
+        }
+        let selector = ObjCNaming.methodSelector(base: ObjCNaming.plain(node.name.text), labels: labels)
+        return ObjCNaming.objectCategorySelectors.contains(selector)
     }
 
     /// The explicit name in `@objc(name:)`, if one is given.
@@ -205,6 +262,7 @@ final class IndexVisitor: SyntaxVisitor {
             index.add(MethodInfo(base: ObjCNaming.plain(node.name.text), labels: labels, isStatic: isStatic), to: type)
             let exposed = Exposure.isExposed(node.attributes) || context.frames.last?.exposesAllMembers == true
             if exposed, context.innermostType?.isProtocol != true { index.noteExposedMember(in: type) }
+            if Exposure.overridesObjectCategoryMethod(node) { index.typesOverridingCategoryMethods.insert(type) }
         }
         context.push(.init(isLocalScope: true))
         return .visitChildren
