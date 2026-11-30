@@ -71,6 +71,10 @@ extension _ViewHost {
     }
 
     private func commit(_ node: _ViewNode, into cursor: inout _CommitCursor) {
+        if let hosted = node as? any _HostedViewNode {
+            commit(hosted, into: &cursor)
+            return
+        }
         guard let owner = node as? any _ElementNode, let frame = owner.elementFrame else {
             for child in node.drawingChildren { commit(child, into: &cursor) }
             return
@@ -99,6 +103,30 @@ extension _ViewHost {
             // A leaf has nothing under it; were there anything, it would be
             // drawn after the leaf, beside it.
             for child in node.drawingChildren { commit(child, into: &cursor) }
+        }
+    }
+}
+
+extension _ViewHost {
+    /// Places the element of a representable's AppKit view. The element is
+    /// AppKit's: it exists while the view is in a window, and AppKit keeps
+    /// what is inside it. The commit step only puts it in its place among
+    /// SwiftUI's elements and gives it its frame.
+    fileprivate func commit(_ node: any _HostedViewNode, into cursor: inout _CommitCursor) {
+        guard let element = node.hostedView?._platformElement else {
+            node.element = nil
+            return
+        }
+        if node.element !== element {
+            // A view that left its window and came back has a new element.
+            node.element = element
+            node.committed = _CommittedState()
+        }
+        cursor.children.append(element)
+        let local = node.frame.offsetBy(dx: -cursor.origin.x, dy: -cursor.origin.y)
+        if node.committed.frame != local {
+            element.frame = local
+            node.committed.frame = local
         }
     }
 }

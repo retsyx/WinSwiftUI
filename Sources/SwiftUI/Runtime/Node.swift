@@ -1,4 +1,5 @@
 import Foundation
+import WSUAppKit
 import WSUPlatform
 
 // The retained view tree. See Docs/runtime-architecture.md.
@@ -341,6 +342,10 @@ internal func _makeNode(for view: any View) -> _ViewNode {
     if let primitive = view as? any _PrimitiveView {
         return primitive._makeNode()
     }
+    // A representable has no body: its node shows its AppKit view.
+    if let representable = view as? any NSViewRepresentable {
+        return _makeRepresentableNode(representable)
+    }
     return _makeCompositeNode(view)
 }
 
@@ -442,6 +447,17 @@ internal final class _ViewHost {
 
     /// The root element's children as the last commit arranged them.
     var committedRootChildren: [any PlatformElement] = []
+
+    /// The AppKit view the host's content is shown in: a hosting view. The
+    /// views of representables become its subviews. Nil for a host that is
+    /// not in a view, where a representable's view is made and sized but
+    /// shown nowhere.
+    weak var ownerView: NSView? {
+        didSet {
+            guard ownerView !== oldValue else { return }
+            root.walk { ($0 as? any _HostedViewNode)?.attachHostedView() }
+        }
+    }
 
     /// The node of the root view.
     var root: _ViewNode { rootNode }
