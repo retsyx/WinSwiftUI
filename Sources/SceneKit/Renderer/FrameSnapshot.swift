@@ -78,6 +78,12 @@ struct FrameSnapshot {
     /// Reads the scene. The caller holds SCNTransaction's lock.
     static func take(scene: SCNScene, viewpoint: SceneViewpoint, autoenablesDefaultLighting: Bool,
                      sceneTime: Double) -> FrameSnapshot {
+        if scene.lightingEnvironment.contents != nil {
+            unimplemented(case: "SCNScene.lightingEnvironment with contents, for rendering (image-based lighting)")
+        }
+        if viewpoint.camera.wantsHDR {
+            unimplemented(case: "SCNCamera.wantsHDR, for rendering (tone mapping)")
+        }
         var lights: [FrameLight] = []
         var ambientLights: [FrameAmbientLight] = []
         var items: [FrameItem] = []
