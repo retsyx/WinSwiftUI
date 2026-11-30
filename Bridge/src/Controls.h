@@ -18,6 +18,8 @@ namespace wsu {
 struct ControlState
 {
     WSUElementKind kind = WSUElementButton;
+    /// The element this belongs to. The state lives exactly as long as it.
+    Element *element = nullptr;
     /// The XAML control, the element's content.
     mux::FrameworkElement view{nullptr};
     WSUControlCallbacks callbacks{};
@@ -39,11 +41,13 @@ struct ControlState
     /// A slider drag in progress (between `editing_changed(true)` and false).
     bool dragging = false;
     // The parts of composite controls.
-    std::vector<muxc::Primitives::ToggleButton> segments;
+    muxc::Primitives::RepeatButton up{nullptr}, down{nullptr};
     muxc::ColorPicker picker{nullptr};
-    mux::FrameworkElement swatch{nullptr};
+    muxc::Border swatch{nullptr};
 
     // Fields.
+    muxc::TextBox text_box{nullptr};
+    muxc::PasswordBox password_box{nullptr};
     bool editing = false;
     /// The text and selection the shim last knows of, in UTF-16 units: set by
     /// the interface or reported to the shim.
@@ -63,11 +67,12 @@ struct ControlState
     WSUScrollCallbacks scroll_callbacks{};
     bool scrolls_horizontally = false, scrolls_vertically = true;
     bool indicators_visible = true;
-    WSUPoint offset{};
+    /// The offset as the bridge knows it, and as last reported.
+    WSUPoint offset{}, reported{};
     /// A user's scroll is in progress (`interaction_changed(true)` sent).
     bool user_scrolling = false;
-    /// Offsets the interface asked for and WinUI has not finished reaching.
-    int programmatic_scrolls = 0;
+    /// An offset the interface asked for is being reached.
+    bool programmatic_scroll = false;
 };
 
 /// Marks changes made through the interface, whose XAML events are not the user's.
@@ -78,23 +83,38 @@ struct Programmatic
     ~Programmatic() { --state.programmatic; }
 };
 
+/// An event handler that runs `body(state, args...)` only while the element
+/// is alive and the event is the user's.
+template <typename F> auto user_handler(std::shared_ptr<ControlState> const &state, F body)
+{
+    return [weak = std::weak_ptr<ControlState>(state), body](auto &&...args) {
+        auto s = weak.lock();
+        if (!s || !s->element || s->programmatic > 0) return;
+        Ref<Element> keep(s->element);
+        body(*s, args...);
+    };
+}
+
 /// The element's control state, or nullptr with an error recorded when the
 /// element is not one of `kinds`.
 ControlState *control_of(WSUElement handle, const char *function, std::initializer_list<WSUElementKind> kinds);
 bool is_field_kind(WSUElementKind kind) noexcept;
-
-/// The element a control's XAML object belongs to, if it is still alive.
-inline Element *element_of_host(HostPanel *host) noexcept
-{
-    return host ? host->element : nullptr;
-}
+/// The size metrics of the headless platform's table, used for fonts.
+double control_font_size(WSUControlSize size) noexcept;
+/// Applies the font of the control size to a control.
+void control_apply_size(ControlState &state);
+/// A key event for `command`, as Input.cpp builds them.
+void make_key_event(WSUKeyEvent &event, uint32_t virtual_key, uint32_t scan_code, std::string &characters,
+                    std::string &unmodified);
 
 // Fields.cpp
-mux::FrameworkElement field_create(Element *element, ControlState &state);
-void field_apply_font(ControlState &state);
+mux::FrameworkElement field_create(Element *element, std::shared_ptr<ControlState> const &state);
+/// Shows the text of `wsu_control_set_value`-less fields: nothing; fields
+/// report their own text.
+void field_focus_lost(ControlState &state);
 
 // Scroll.cpp
-mux::FrameworkElement scroll_create(Element *element, ControlState &state);
+mux::FrameworkElement scroll_create(Element *element, std::shared_ptr<ControlState> const &state);
 void scroll_frame_changed(Element *element);
 
 } // namespace wsu

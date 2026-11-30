@@ -1,0 +1,928 @@
+// Controls.cpp: the stock controls (work package 3.14A).
+//
+// Each control is the WinUI control nearest to its AppKit counterpart, used
+// as WinUI provides it:
+//
+//   button       Button
+//   toggle       ToggleSwitch, the title as its content
+//   check box    CheckBox
+//   slider       Slider
+//   picker       ComboBox
+//   segmented    SelectorBar
+//   progress     ProgressBar, or ProgressRing when circular
+//   colour well  DropDownButton showing the colour, a ColorPicker in its flyout
+//   stepper      two RepeatButtons, up above down
+//
+// Fields are in Fields.cpp and scroll elements in Scroll.cpp; the press,
+// focus and key rules the controls share with other elements are Input.cpp's.
+#include "pch.h"
+#include "Controls.h"
+
+using namespace winrt;
+
+namespace wsu {
+
+#define WSU_ALL_CONTROLS                                                                                          \
+    WSUElementButton, WSUElementToggle, WSUElementCheckBox, WSUElementSlider, WSUElementTextField,               \
+        WSUElementTextEditor, WSUElementSecureField, WSUElementPicker, WSUElementSegmented, WSUElementProgress,  \
+        WSUElementColorWell, WSUElementStepper
+
+namespace {
+
+/// Clamped to the range, then snapped to the nearest step from the minimum.
+double snapped(ControlState const &s, double candidate)
+{
+    double result = std::min(std::max(candidate, s.minimum), s.maximum);
+    if (s.step > 0)
+    {
+        result = s.minimum + std::round((result - s.minimum) / s.step) * s.step;
+        result = std::min(result, s.maximum);
+    }
+    return result;
+}
+
+/// The user changed the value: `value_changed` when it differs.
+void report_value(ControlState &s, double value)
+{
+    if (value == s.value) return;
+    s.value = value;
+    if (s.callbacks.value_changed) s.callbacks.value_changed(s.callbacks.context, value);
+}
+
+void report_editing(ControlState &s, bool editing)
+{
+    if (s.callbacks.editing_changed) s.callbacks.editing_changed(s.callbacks.context, editing);
+}
+
+wf::IInspectable app_resource(const wchar_t *key)
+{
+    try
+    {
+        return mux::Application::Current().Resources().Lookup(box_value(key));
+    }
+    catch (...)
+    {
+        return nullptr;
+    }
+}
+
+WSUColor from_color(winrt::Windows::UI::Color c) noexcept
+{
+    return {c.R / 255.f, c.G / 255.f, c.B / 255.f, c.A / 255.f};
+}
+
+bool same_color(WSUColor a, WSUColor b) noexcept
+{
+    return a.red == b.red && a.green == b.green && a.blue == b.blue && a.alpha == b.alpha;
+}
+
+void release_captures(mux::UIElement const &element)
+{
+    element.ReleasePointerCaptures();
+    const int32_t count = muxm::VisualTreeHelper::GetChildrenCount(element);
+    for (int32_t i = 0; i < count; ++i)
+        if (auto child = muxm::VisualTreeHelper::GetChild(element, i).try_as<mux::UIElement>()) release_captures(child);
+}
+
+/// Resources are read when a template is applied: apply it again.
+void retemplate(muxc::Control const &control)
+{
+    control.Template(nullptr);
+    control.ClearValue(muxc::Control::TemplateProperty());
+}
+
+// MARK: Content
+
+/// The image as a control shows it: a template in the control's text colour.
+muxc::Image control_image(ControlState &s)
+{
+    auto &image = *s.image.get();
+    WSUColor tint{0, 0, 0, 0};
+    if (image.is_template)
+    {
+        tint = system_is_dark() ? WSUColor{1, 1, 1, 1} : WSUColor{0, 0, 0, 1};
+        if (auto control = s.view.try_as<muxc::Control>())
+            if (auto brush = control.Foreground().try_as<muxm::SolidColorBrush>()) tint = from_color(brush.Color());
+    }
+    muxc::Image view;
+    view.Source(image_source(image, tint, false, 0, 0));
+    view.Width(image.width / image.scale);
+    view.Height(image.height / image.scale);
+    view.Stretch(muxm::Stretch::Fill);
+    view.VerticalAlignment(mux::VerticalAlignment::Center);
+    return view;
+}
+
+void update_content(ControlState &s)
+{
+    switch (s.kind)
+    {
+    case WSUElementButton: {
+        auto button = s.view.as<muxc::Button>();
+        if (!s.image)
+        {
+            button.Content(s.title.empty() ? nullptr : box_value(hstring(s.title)));
+            break;
+        }
+        auto image = control_image(s);
+        if (s.title.empty())
+        {
+            button.Content(image);
+            break;
+        }
+        muxc::StackPanel panel;
+        panel.Orientation(muxc::Orientation::Horizontal);
+        panel.Spacing(4);
+        panel.Children().Append(image);
+        muxc::TextBlock text;
+        text.Text(s.title);
+        text.VerticalAlignment(mux::VerticalAlignment::Center);
+        panel.Children().Append(text);
+        button.Content(panel);
+        break;
+    }
+    case WSUElementToggle: {
+        // The title replaces WinUI's "On" and "Off".
+        auto toggle = s.view.as<muxc::ToggleSwitch>();
+        toggle.OnContent(box_value(hstring(s.title)));
+        toggle.OffContent(box_value(hstring(s.title)));
+        break;
+    }
+    case WSUElementCheckBox:
+        s.view.as<muxc::CheckBox>().Content(s.title.empty() ? nullptr : box_value(hstring(s.title)));
+        break;
+    default:
+        break;
+    }
+    // A control that does not show its title still gives it to assistive technology.
+    if (!s.title.empty()) muxa::AutomationProperties::SetName(s.view, s.title);
+    else s.view.ClearValue(muxa::AutomationProperties::NameProperty());
+}
+
+/// Shows the value as nearly as the control can.
+void apply_value(ControlState &s)
+{
+    Programmatic scope(s);
+    const double v = s.value;
+    auto index_for = [&](size_t count) -> int32_t {
+        if (count == 0 || !std::isfinite(v)) return -1;
+        return static_cast<int32_t>(std::clamp<double>(std::round(v), 0, static_cast<double>(count - 1)));
+    };
+    switch (s.kind)
+    {
+    case WSUElementToggle: s.view.as<muxc::ToggleSwitch>().IsOn(v >= 0.5); break;
+    case WSUElementCheckBox: s.view.as<muxc::CheckBox>().IsChecked(wf::IReference<bool>(v >= 0.5)); break;
+    case WSUElementSlider: s.view.as<muxc::Slider>().Value(v); break;
+    case WSUElementProgress:
+        if (auto ring = s.view.try_as<muxc::ProgressRing>()) ring.Value(v);
+        else s.view.as<muxc::ProgressBar>().Value(v);
+        break;
+    case WSUElementPicker: s.view.as<muxc::ComboBox>().SelectedIndex(index_for(s.items.size())); break;
+    case WSUElementSegmented: {
+        auto bar = s.view.as<muxc::SelectorBar>();
+        const int32_t index = index_for(s.items.size());
+        bar.SelectedItem(index >= 0 ? bar.Items().GetAt(static_cast<uint32_t>(index)) : nullptr);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void apply_range(ControlState &s)
+{
+    Programmatic scope(s);
+    const double span = s.maximum - s.minimum;
+    auto set_range = [&](auto const &range) {
+        // In this order, so that neither end is pushed by the other's old value.
+        range.Minimum(std::min(s.minimum, range.Minimum()));
+        range.Maximum(s.maximum);
+        range.Minimum(s.minimum);
+    };
+    if (auto slider = s.view.try_as<muxc::Slider>())
+    {
+        set_range(slider);
+        // A continuous slider still steps by something: a ten-thousandth.
+        slider.StepFrequency(s.step > 0 ? s.step : (span > 0 ? span / 10000 : 1));
+        slider.SmallChange(s.step > 0 ? s.step : (span > 0 ? span / 100 : 1));
+        slider.LargeChange(span > 0 ? span / 10 : 1);
+    }
+    else if (auto bar = s.view.try_as<muxc::ProgressBar>())
+    {
+        set_range(bar);
+    }
+    else if (auto ring = s.view.try_as<muxc::ProgressRing>())
+    {
+        set_range(ring);
+    }
+    apply_value(s);
+}
+
+void apply_prominence(ControlState &s)
+{
+    auto button = s.view.try_as<muxc::Button>();
+    if (!button || s.kind != WSUElementButton) return;
+    auto resources = button.Resources();
+    resources.Clear();
+    button.ClearValue(mux::FrameworkElement::StyleProperty());
+    auto put = [&](const wchar_t *key, wf::IInspectable const &value) {
+        if (value) resources.Insert(box_value(key), value);
+    };
+    const muxm::SolidColorBrush clear(winrt::Windows::UI::Color{0, 0, 0, 0});
+    switch (s.prominence)
+    {
+    case WSUControlProminenceProminent:
+        if (auto style = app_resource(L"AccentButtonStyle")) button.Style(style.as<mux::Style>());
+        break;
+    case WSUControlProminenceBorderless:
+        // WinUI's lightweight styling: no background or border until hovered.
+        for (auto key : {L"ButtonBackground", L"ButtonBackgroundDisabled", L"ButtonBorderBrush",
+                         L"ButtonBorderBrushPointerOver", L"ButtonBorderBrushPressed", L"ButtonBorderBrushDisabled"})
+            put(key, clear);
+        put(L"ButtonBackgroundPointerOver", app_resource(L"SubtleFillColorSecondaryBrush"));
+        put(L"ButtonBackgroundPressed", app_resource(L"SubtleFillColorTertiaryBrush"));
+        break;
+    case WSUControlProminenceDestructive:
+        for (auto key : {L"ButtonForeground", L"ButtonForegroundPointerOver", L"ButtonForegroundPressed"})
+            put(key, app_resource(L"SystemFillColorCriticalBrush"));
+        break;
+    default:
+        break;
+    }
+    retemplate(button);
+}
+
+// MARK: Making controls
+
+void slider_press_began(ControlState &s)
+{
+    if (s.dragging) return;
+    s.dragging = true;
+    report_editing(s, true);
+}
+
+void slider_press_ended(ControlState &s)
+{
+    if (!s.dragging) return;
+    s.dragging = false;
+    report_editing(s, false);
+}
+
+mux::FrameworkElement make_slider(std::shared_ptr<ControlState> const &state)
+{
+    muxc::Slider slider;
+    slider.ValueChanged(user_handler(state, [](ControlState &s, auto &&, auto const &args) {
+        report_value(s, snapped(s, args.NewValue()));
+    }));
+    // A drag is a press on the slider until its release. The press is seen
+    // where it enters the slider's template, before the slider moves its
+    // value, so that `editing_changed(true)` comes first.
+    auto hooked = std::make_shared<bool>(false);
+    slider.Loaded(user_handler(state, [hooked, weak = std::weak_ptr<ControlState>(state)](ControlState &s, auto &&...) {
+        if (*hooked || muxm::VisualTreeHelper::GetChildrenCount(s.view) == 0) return;
+        auto root = muxm::VisualTreeHelper::GetChild(s.view, 0).try_as<mux::UIElement>();
+        if (!root) return;
+        *hooked = true;
+        root.AddHandler(mux::UIElement::PointerPressedEvent(),
+                        box_value(muxi::PointerEventHandler([weak](auto &&, muxi::PointerRoutedEventArgs const &args) {
+                            auto s = weak.lock();
+                            if (!s || !s->element || !s->view.as<muxc::Control>().IsEnabled()) return;
+                            if (!args.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed()) return;
+                            Ref<Element> keep(s->element);
+                            slider_press_began(*s);
+                        })),
+                        true);
+    }));
+    auto ended = [weak = std::weak_ptr<ControlState>(state)](auto &&, muxi::PointerRoutedEventArgs const &) {
+        auto s = weak.lock();
+        if (!s || !s->element) return;
+        Ref<Element> keep(s->element);
+        slider_press_ended(*s);
+    };
+    slider.AddHandler(mux::UIElement::PointerReleasedEvent(), box_value(muxi::PointerEventHandler(ended)), true);
+    slider.AddHandler(mux::UIElement::PointerCaptureLostEvent(), box_value(muxi::PointerEventHandler(ended)), true);
+    return slider;
+}
+
+mux::FrameworkElement make_progress(ControlState &s)
+{
+    if (s.circular)
+    {
+        muxc::ProgressRing ring;
+        ring.IsActive(true);
+        ring.IsIndeterminate(s.indeterminate);
+        return ring;
+    }
+    muxc::ProgressBar bar;
+    bar.IsIndeterminate(s.indeterminate);
+    return bar;
+}
+
+mux::FrameworkElement make_color_well(std::shared_ptr<ControlState> const &state)
+{
+    auto &s = *state;
+    muxc::DropDownButton button;
+    s.swatch = muxc::Border();
+    s.swatch.Width(24);
+    s.swatch.Height(14);
+    s.swatch.CornerRadius({2, 2, 2, 2});
+    s.swatch.BorderThickness({1, 1, 1, 1});
+    s.swatch.BorderBrush(muxm::SolidColorBrush(winrt::Windows::UI::Color{0x40, 0x80, 0x80, 0x80}));
+    s.swatch.Background(muxm::SolidColorBrush(to_color(s.color)));
+    button.Content(s.swatch);
+    s.picker = muxc::ColorPicker();
+    s.picker.IsAlphaEnabled(s.supports_alpha);
+    s.picker.Color(to_color(s.color));
+    s.picker.ColorChanged(user_handler(state, [](ControlState &s, auto &&, muxc::ColorChangedEventArgs const &args) {
+        const WSUColor color = from_color(args.NewColor());
+        s.swatch.Background(muxm::SolidColorBrush(args.NewColor()));
+        if (same_color(color, s.color)) return;
+        s.color = color;
+        if (s.callbacks.color_changed) s.callbacks.color_changed(s.callbacks.context, color);
+    }));
+    muxc::Flyout flyout;
+    flyout.Content(s.picker);
+    button.Flyout(flyout);
+    return button;
+}
+
+void step_by(ControlState &s, double direction)
+{
+    report_value(s, snapped(s, s.value + direction * s.step));
+}
+
+mux::FrameworkElement make_stepper(std::shared_ptr<ControlState> const &state)
+{
+    auto &s = *state;
+    muxc::Grid grid;
+    for (int i = 0; i < 2; ++i)
+    {
+        muxc::RowDefinition row;
+        row.Height(mux::GridLengthHelper::FromValueAndType(1, mux::GridUnitType::Star));
+        grid.RowDefinitions().Append(row);
+    }
+    auto make = [&](bool up) {
+        muxc::Primitives::RepeatButton button;
+        muxc::FontIcon icon;
+        icon.Glyph(up ? L"" : L""); // ChevronUp, ChevronDown
+        icon.FontSize(8);
+        button.Content(icon);
+        button.Padding({0, 0, 0, 0});
+        button.MinWidth(0);
+        button.MinHeight(0);
+        button.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
+        button.VerticalAlignment(mux::VerticalAlignment::Stretch);
+        button.AllowFocusOnInteraction(false);
+        muxc::Grid::SetRow(button, up ? 0 : 1);
+        button.Click(user_handler(state, [up](ControlState &s, auto &&...) { step_by(s, up ? 1 : -1); }));
+        grid.Children().Append(button);
+        return button;
+    };
+    s.up = make(true);
+    s.down = make(false);
+    // The stepper is one tab stop: the up button, which takes the arrows too.
+    s.down.IsTabStop(false);
+    grid.KeyDown(user_handler(state, [](ControlState &s, auto &&, muxi::KeyRoutedEventArgs const &args) {
+        const auto key = args.Key();
+        if (key != winrt::Windows::System::VirtualKey::Up && key != winrt::Windows::System::VirtualKey::Down) return;
+        step_by(s, key == winrt::Windows::System::VirtualKey::Up ? 1 : -1);
+        args.Handled(true);
+    }));
+    return grid;
+}
+
+void restyle_progress(ControlState &s)
+{
+    const bool circular = static_cast<bool>(s.view.try_as<muxc::ProgressRing>());
+    if (circular == s.circular)
+    {
+        if (auto ring = s.view.try_as<muxc::ProgressRing>()) ring.IsIndeterminate(s.indeterminate);
+        else s.view.as<muxc::ProgressBar>().IsIndeterminate(s.indeterminate);
+        return;
+    }
+    Element *element = s.element;
+    auto view = make_progress(s);
+    auto children = element->host.Children();
+    uint32_t index = 0;
+    if (children.IndexOf(s.view, index)) children.SetAt(index, view);
+    element->content = view;
+    s.view = view;
+    view.AllowFocusOnInteraction(false);
+    control_frame_changed(element);
+    control_enabled_changed(element);
+    control_apply_size(s);
+    update_content(s);
+    apply_range(s);
+}
+
+bool reachable(Element *element)
+{
+    return element_window(element) && element_effectively_visible(element) && element_effectively_enabled(element);
+}
+
+} // namespace
+
+// MARK: Shared with the other sources
+
+bool is_field_kind(WSUElementKind kind) noexcept
+{
+    return kind == WSUElementTextField || kind == WSUElementTextEditor || kind == WSUElementSecureField;
+}
+
+double control_font_size(WSUControlSize size) noexcept
+{
+    // The headless platform's table (HeadlessControl.sizeMetrics); regular
+    // is WinUI's own 14.
+    switch (size)
+    {
+    case WSUControlSizeSmall: return 12;
+    case WSUControlSizeMini: return 10;
+    case WSUControlSizeLarge: return 16;
+    default: return 14;
+    }
+}
+
+void control_apply_size(ControlState &s)
+{
+    auto control = s.kind == WSUElementStepper ? nullptr : s.view.try_as<muxc::Control>();
+    if (!control) return;
+    // A field with a font of its own keeps it.
+    if (!(is_field_kind(s.kind) && s.font)) control.FontSize(control_font_size(s.size));
+    if (s.kind != WSUElementButton && s.kind != WSUElementColorWell) return;
+    switch (s.size)
+    {
+    case WSUControlSizeSmall: control.Padding({8, 3, 8, 4}); break;
+    case WSUControlSizeMini: control.Padding({6, 1, 6, 2}); break;
+    case WSUControlSizeLarge: control.Padding({16, 8, 16, 9}); break;
+    default: control.ClearValue(muxc::Control::PaddingProperty()); break;
+    }
+}
+
+ControlState *control_of(WSUElement handle, const char *function, std::initializer_list<WSUElementKind> kinds)
+{
+    auto element = from_handle<Element>(handle, function);
+    if (!element) return nullptr;
+    if (!element->control || std::find(kinds.begin(), kinds.end(), element->kind) == kinds.end())
+    {
+        set_error(E_INVALIDARG, "%s: not available for an element of kind %d", function, static_cast<int>(element->kind));
+        return nullptr;
+    }
+    return element->control.get();
+}
+
+bool control_create(Element *element)
+{
+    auto state = std::make_shared<ControlState>();
+    state->kind = element->kind;
+    state->element = element;
+    element->control = state;
+    mux::FrameworkElement view{nullptr};
+    switch (element->kind)
+    {
+    case WSUElementScroll:
+        view = scroll_create(element, state);
+        break;
+    case WSUElementTextField:
+    case WSUElementTextEditor:
+    case WSUElementSecureField:
+        view = field_create(element, state);
+        break;
+    case WSUElementButton: {
+        muxc::Button button;
+        button.Click(user_handler(state, [](ControlState &s, auto &&...) {
+            if (s.callbacks.activated) s.callbacks.activated(s.callbacks.context);
+        }));
+        view = button;
+        break;
+    }
+    case WSUElementToggle: {
+        muxc::ToggleSwitch toggle;
+        toggle.Toggled(user_handler(state, [](ControlState &s, auto &&...) {
+            report_value(s, s.view.as<muxc::ToggleSwitch>().IsOn() ? 1 : 0);
+        }));
+        view = toggle;
+        break;
+    }
+    case WSUElementCheckBox: {
+        muxc::CheckBox box;
+        auto changed = user_handler(state, [](ControlState &s, auto &&...) {
+            auto checked = s.view.as<muxc::CheckBox>().IsChecked();
+            report_value(s, checked && checked.Value() ? 1 : 0);
+        });
+        box.Checked(changed);
+        box.Unchecked(changed);
+        view = box;
+        break;
+    }
+    case WSUElementSlider:
+        view = make_slider(state);
+        break;
+    case WSUElementPicker: {
+        muxc::ComboBox combo;
+        combo.SelectionChanged(user_handler(state, [](ControlState &s, auto &&...) {
+            const int32_t index = s.view.as<muxc::ComboBox>().SelectedIndex();
+            if (index >= 0) report_value(s, index);
+        }));
+        view = combo;
+        break;
+    }
+    case WSUElementSegmented: {
+        muxc::SelectorBar bar;
+        bar.SelectionChanged(user_handler(state, [](ControlState &s, auto &&...) {
+            auto bar = s.view.as<muxc::SelectorBar>();
+            uint32_t index = 0;
+            if (auto item = bar.SelectedItem(); item && bar.Items().IndexOf(item, index)) report_value(s, index);
+        }));
+        view = bar;
+        break;
+    }
+    case WSUElementProgress:
+        view = make_progress(*state);
+        break;
+    case WSUElementColorWell:
+        view = make_color_well(state);
+        break;
+    case WSUElementStepper:
+        view = make_stepper(state);
+        break;
+    default:
+        element->control.reset();
+        return false;
+    }
+    state->view = view;
+    element->content = view;
+    view.Width(0);
+    view.Height(0);
+    if (element->kind != WSUElementScroll)
+    {
+        // A click focuses a field, and not a button (as on macOS).
+        if (!is_field_kind(element->kind)) view.AllowFocusOnInteraction(false);
+        element->focusable = element->kind != WSUElementProgress;
+        control_apply_size(*state);
+        apply_range(*state);
+    }
+    control_focusable_changed(element);
+    return true;
+}
+
+void control_frame_changed(Element *element)
+{
+    auto &s = *element->control;
+    if (s.kind == WSUElementScroll)
+    {
+        scroll_frame_changed(element);
+        return;
+    }
+    s.view.Width(std::max(0.0, element->frame.width));
+    s.view.Height(std::max(0.0, element->frame.height));
+}
+
+void control_enabled_changed(Element *element)
+{
+    if (element->control)
+    {
+        // A disabled control is dimmed, also inside a disabled container.
+        element->control->view.IsEnabled(element_effectively_enabled(element));
+        control_focusable_changed(element);
+    }
+    for (auto child : element->children) control_enabled_changed(child);
+}
+
+void control_focusable_changed(Element *element)
+{
+    // The control is the tab stop, not its host.
+    element->host.IsTabStop(false);
+    if (auto target = control_focus_target(element)) target.IsTabStop(element->focusable && element->enabled);
+}
+
+muxc::Panel element_children_panel(Element const *element) noexcept
+{
+    if (element->control && element->control->document) return element->control->document;
+    return element->host;
+}
+
+WSUPoint element_child_shift(Element const *element) noexcept
+{
+    if (!element || !element->control || element->kind != WSUElementScroll) return {0, 0};
+    return element->control->offset;
+}
+
+muxc::Control control_focus_target(Element const *element) noexcept
+{
+    if (!element || !element->control) return nullptr;
+    auto const &s = *element->control;
+    switch (s.kind)
+    {
+    case WSUElementScroll:
+    case WSUElementProgress: return nullptr;
+    case WSUElementStepper: return s.up;
+    default: return s.view.try_as<muxc::Control>();
+    }
+}
+
+void control_press_canceled(Element *element)
+{
+    auto &s = *element->control;
+    try
+    {
+        release_captures(s.view);
+    }
+    catch (...)
+    {
+    }
+    // A cancelled drag ends.
+    slider_press_ended(s);
+}
+
+} // namespace wsu
+
+using namespace wsu;
+
+// MARK: The interface
+
+extern "C" WSU_API void wsu_control_set_callbacks(WSUElement handle, const WSUControlCallbacks *callbacks)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSU_ALL_CONTROLS});
+    if (!s) return;
+    s->callbacks = callbacks ? *callbacks : WSUControlCallbacks{};
+}
+
+extern "C" WSU_API void wsu_control_set_title(WSUElement handle, const char *title)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSU_ALL_CONTROLS});
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        s->title = title ? widen(title) : std::wstring();
+        update_content(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_control_set_image(WSUElement handle, WSUImage image)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSU_ALL_CONTROLS});
+    if (!s) return;
+    Image *value = nullptr;
+    if (image && !(value = from_handle<Image>(image, __func__))) return;
+    guarded_void(__func__, [&] {
+        s->image = Ref<Image>(value);
+        update_content(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_control_set_size(WSUElement handle, WSUControlSize size)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSU_ALL_CONTROLS});
+    if (!s) return;
+    if (size < WSUControlSizeRegular || size > WSUControlSizeLarge)
+    {
+        set_error(E_INVALIDARG, "wsu_control_set_size: unknown size %d", static_cast<int>(size));
+        return;
+    }
+    guarded_void(__func__, [&] {
+        s->size = size;
+        control_apply_size(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_control_set_prominence(WSUElement handle, WSUControlProminence prominence)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSU_ALL_CONTROLS});
+    if (!s) return;
+    if (prominence < WSUControlProminenceStandard || prominence > WSUControlProminenceDestructive)
+    {
+        set_error(E_INVALIDARG, "wsu_control_set_prominence: unknown prominence %d", static_cast<int>(prominence));
+        return;
+    }
+    guarded_void(__func__, [&] {
+        s->prominence = prominence;
+        apply_prominence(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_control_set_value(WSUElement handle, double value)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSU_ALL_CONTROLS});
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        s->value = value;
+        apply_value(*s);
+    });
+}
+
+extern "C" WSU_API double wsu_control_value(WSUElement handle)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSU_ALL_CONTROLS});
+    return s ? s->value : 0;
+}
+
+extern "C" WSU_API void wsu_control_set_range(WSUElement handle, double minimum, double maximum, double step)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSU_ALL_CONTROLS});
+    if (!s) return;
+    if (!std::isfinite(minimum) || !std::isfinite(maximum) || !std::isfinite(step) || minimum > maximum || step < 0)
+    {
+        set_error(E_INVALIDARG, "wsu_control_set_range: the range must be finite, ordered, with a step of 0 or more");
+        return;
+    }
+    guarded_void(__func__, [&] {
+        s->minimum = minimum;
+        s->maximum = maximum;
+        s->step = step;
+        apply_range(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_control_set_items(WSUElement handle, const char *const *titles, int32_t count)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSUElementPicker, WSUElementSegmented});
+    if (!s) return;
+    if (count < 0 || (count > 0 && !titles))
+    {
+        set_error(E_INVALIDARG, "wsu_control_set_items: %d titles", static_cast<int>(count));
+        return;
+    }
+    guarded_void(__func__, [&] {
+        Programmatic scope(*s);
+        s->items.clear();
+        for (int32_t i = 0; i < count; ++i) s->items.push_back(titles[i] ? widen(titles[i]) : std::wstring());
+        if (auto combo = s->view.try_as<muxc::ComboBox>())
+        {
+            combo.Items().Clear();
+            for (auto const &item : s->items) combo.Items().Append(box_value(hstring(item)));
+        }
+        else
+        {
+            auto bar = s->view.as<muxc::SelectorBar>();
+            bar.Items().Clear();
+            for (auto const &item : s->items)
+            {
+                muxc::SelectorBarItem entry;
+                entry.Text(item);
+                bar.Items().Append(entry);
+            }
+        }
+        apply_value(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_progress_set_style(WSUElement handle, bool indeterminate, bool circular)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSUElementProgress});
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        s->indeterminate = indeterminate;
+        s->circular = circular;
+        restyle_progress(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_color_well_set(WSUElement handle, WSUColor color, bool supports_alpha)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSUElementColorWell});
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        Programmatic scope(*s);
+        s->color = color;
+        s->supports_alpha = supports_alpha;
+        s->picker.IsAlphaEnabled(supports_alpha);
+        s->picker.Color(to_color(color));
+        s->swatch.Background(muxm::SolidColorBrush(to_color(color)));
+    });
+}
+
+extern "C" WSU_API WSUSize wsu_control_measure(WSUElement handle, WSUSize proposed)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSU_ALL_CONTROLS});
+    if (!s) return {0, 0};
+    return guarded(__func__, WSUSize{0, 0}, [&]() -> WSUSize {
+        auto view = s->view;
+        const double width = view.Width(), height = view.Height();
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        const bool finite_w = std::isfinite(proposed.width), finite_h = std::isfinite(proposed.height);
+        view.Width(nan);
+        view.Height(nan);
+        view.Measure({finite_w ? static_cast<float>(std::max(0.0, proposed.width)) : inf,
+                      finite_h ? static_cast<float>(std::max(0.0, proposed.height)) : inf});
+        auto desired = view.DesiredSize();
+        view.Width(width);
+        view.Height(height);
+        view.InvalidateMeasure();
+        WSUSize result{desired.Width, desired.Height};
+        // Controls that fill their width take the width proposed, as their
+        // templates stretch to it; an editor takes the height too.
+        switch (s->kind)
+        {
+        case WSUElementTextEditor:
+            if (finite_h) result.height = std::max(result.height, proposed.height);
+            [[fallthrough]];
+        case WSUElementSlider:
+        case WSUElementTextField:
+        case WSUElementSecureField:
+            if (finite_w) result.width = std::max(result.width, proposed.width);
+            break;
+        case WSUElementProgress:
+            if (!s->circular && finite_w) result.width = std::max(result.width, proposed.width);
+            break;
+        default:
+            break;
+        }
+        return result;
+    });
+}
+
+// MARK: Testing
+
+/// Not part of the interface. Operates a control as a user would: through
+/// its UI Automation patterns, as assistive technology does, or where those
+/// do not cover the gesture, as the control's own input would. `action`:
+/// 0 presses a button, toggle or check box, or steps a stepper (up when
+/// `value` > 0); 1 sets the value a user can set (a slider through its
+/// RangeValue pattern, a picker's or segmented control's selected index);
+/// 2 drags a slider to `value` (press, move, release); 3 chooses a colour in
+/// a colour well's picker, `value` being 0xAARRGGBB.
+extern "C" __declspec(dllexport) WSUStatus wsu_testing_control(WSUElement handle, int32_t action, double value)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSU_ALL_CONTROLS});
+    if (!s) return E_INVALIDARG;
+    if (!reachable(s->element))
+    {
+        set_error(E_NOT_VALID_STATE, "wsu_testing_control: a user cannot reach the control");
+        return E_NOT_VALID_STATE;
+    }
+    return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        Ref<Element> keep(s->element);
+        auto pattern = [](mux::UIElement const &element, muxap::PatternInterface which) {
+            return muxap::FrameworkElementAutomationPeer::CreatePeerForElement(element).GetPattern(which);
+        };
+        switch (action)
+        {
+        case 0:
+            switch (s->kind)
+            {
+            case WSUElementButton:
+                pattern(s->view, muxap::PatternInterface::Invoke).as<muxapr::IInvokeProvider>().Invoke();
+                return 0;
+            case WSUElementToggle:
+            case WSUElementCheckBox:
+                pattern(s->view, muxap::PatternInterface::Toggle).as<muxapr::IToggleProvider>().Toggle();
+                return 0;
+            case WSUElementStepper:
+                pattern(value > 0 ? s->up : s->down, muxap::PatternInterface::Invoke).as<muxapr::IInvokeProvider>().Invoke();
+                return 0;
+            default:
+                break;
+            }
+            break;
+        case 1:
+            switch (s->kind)
+            {
+            case WSUElementSlider:
+                pattern(s->view, muxap::PatternInterface::RangeValue).as<muxapr::IRangeValueProvider>().SetValue(value);
+                return 0;
+            case WSUElementPicker:
+                s->view.as<muxc::ComboBox>().SelectedIndex(static_cast<int32_t>(value));
+                return 0;
+            case WSUElementSegmented: {
+                auto bar = s->view.as<muxc::SelectorBar>();
+                bar.SelectedItem(bar.Items().GetAt(static_cast<uint32_t>(value)));
+                return 0;
+            }
+            default:
+                break;
+            }
+            break;
+        case 2:
+            if (s->kind != WSUElementSlider) break;
+            slider_press_began(*s);
+            s->view.as<muxc::Slider>().Value(value);
+            slider_press_ended(*s);
+            return 0;
+        case 3: {
+            if (s->kind != WSUElementColorWell) break;
+            const auto argb = static_cast<uint32_t>(value);
+            s->picker.Color(winrt::Windows::UI::Color{static_cast<uint8_t>(argb >> 24), static_cast<uint8_t>(argb >> 16),
+                                                      static_cast<uint8_t>(argb >> 8), static_cast<uint8_t>(argb)});
+            return 0;
+        }
+        default:
+            break;
+        }
+        set_error(E_INVALIDARG, "wsu_testing_control: action %d does not apply to element kind %d", static_cast<int>(action),
+                  static_cast<int>(s->kind));
+        return E_INVALIDARG;
+    });
+}

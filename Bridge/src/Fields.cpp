@@ -1,0 +1,507 @@
+// Fields.cpp: text fields, secure fields and editors (work package 3.14A).
+//
+// A text field and an editor are WinUI TextBoxes (an editor accepts returns
+// and wraps); a secure field is a PasswordBox. Offsets are UTF-16 units, as
+// TextBox counts them. A TextBox keeps line breaks as "\r"; the shim sees
+// "\n", one unit either way, so offsets agree.
+//
+// User edits are reported in the header's order: `editing_changed(true)`
+// when no edit is open, `text_changed`, `selection_changed`. TextBox raises
+// SelectionChanged, TextChanging and TextChanged in an order of its own, so
+// every one of them compares the box with what the shim last knows and
+// reports the difference in that order.
+#include "pch.h"
+#include "Controls.h"
+
+using namespace winrt;
+
+namespace wsu {
+
+namespace {
+
+using VK = winrt::Windows::System::VirtualKey;
+
+/// "\r\n" becomes "\n", as a TextBox would make it one break.
+std::wstring normalized(const char *utf8)
+{
+    std::wstring text = utf8 ? widen(utf8) : std::wstring();
+    std::wstring result;
+    result.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+        if (text[i] == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n') continue;
+        result.push_back(text[i]);
+    }
+    return result;
+}
+
+std::wstring current_text(ControlState const &s)
+{
+    if (s.password_box) return std::wstring(s.password_box.Password());
+    std::wstring text(s.text_box.Text());
+    std::replace(text.begin(), text.end(), L'\r', L'\n');
+    return text;
+}
+
+void current_selection(ControlState const &s, int32_t &location, int32_t &length)
+{
+    if (s.text_box)
+    {
+        location = s.text_box.SelectionStart();
+        length = s.text_box.SelectionLength();
+        return;
+    }
+    // A PasswordBox does not tell: the shim's last selection, kept in the text.
+    const auto count = static_cast<int32_t>(current_text(s).size());
+    location = std::clamp(s.known_location, 0, count);
+    length = std::clamp(s.known_length, 0, count - location);
+}
+
+/// Reports what the user changed since the shim last knew, in the header's order.
+void report_user_changes(ControlState &s)
+{
+    std::wstring text = current_text(s);
+    if (text != s.known_text)
+    {
+        if (!s.editable && s.password_box)
+        {
+            // A PasswordBox cannot be read-only: a change is undone instead.
+            Programmatic scope(s);
+            s.password_box.Password(s.known_text);
+            return;
+        }
+        if (s.password_box)
+        {
+            // Typing leaves the insertion point after what it typed; the
+            // bridge cannot see where, and takes the end.
+            s.known_location = static_cast<int32_t>(text.size());
+            s.known_length = 0;
+        }
+        if (!s.editing)
+        {
+            s.editing = true;
+            if (s.callbacks.editing_changed) s.callbacks.editing_changed(s.callbacks.context, true);
+        }
+        s.known_text = text;
+        if (s.callbacks.text_changed) s.callbacks.text_changed(s.callbacks.context, narrow(text).c_str());
+        if (s.password_box && s.callbacks.selection_changed)
+            s.callbacks.selection_changed(s.callbacks.context, s.known_location, s.known_length);
+        if (s.password_box) return;
+    }
+    if (!s.text_box || !s.element) return;
+    int32_t location = 0, length = 0;
+    current_selection(s, location, length);
+    if (location == s.known_location && length == s.known_length) return;
+    s.known_location = location;
+    s.known_length = length;
+    if (s.callbacks.selection_changed) s.callbacks.selection_changed(s.callbacks.context, location, length);
+}
+
+void end_editing(ControlState &s)
+{
+    if (!s.editing) return;
+    s.editing = false;
+    if (s.callbacks.editing_changed) s.callbacks.editing_changed(s.callbacks.context, false);
+}
+
+bool is_command_key(VK key)
+{
+    switch (key)
+    {
+    case VK::Enter:
+    case VK::Escape:
+    case VK::Tab:
+    case VK::Left:
+    case VK::Up:
+    case VK::Right:
+    case VK::Down: return true;
+    default: return false;
+    }
+}
+
+/// The key event a key routed to the field makes, as Input.cpp makes them.
+void fill_key_event(WSUKeyEvent &event, muxi::KeyRoutedEventArgs const &args, std::string &characters,
+                    std::string &unmodified)
+{
+    const auto key = static_cast<uint32_t>(args.Key());
+    const auto status = args.KeyStatus();
+    event.virtual_key = key;
+    event.scan_code = status.ScanCode;
+    event.modifiers = modifiers_now();
+    event.is_repeat = status.WasKeyDown;
+    event.timestamp = monotonic_seconds();
+    BYTE state[256] = {};
+    GetKeyboardState(state);
+    HKL layout = GetKeyboardLayout(0);
+    wchar_t buffer[8] = {};
+    int count = ToUnicodeEx(key, status.ScanCode, state, buffer, 8, 4, layout);
+    characters = count > 0 ? narrow(std::wstring_view(buffer, static_cast<size_t>(count))) : std::string();
+    BYTE shift_only[256] = {};
+    shift_only[VK_SHIFT] = state[VK_SHIFT];
+    shift_only[VK_LSHIFT] = state[VK_LSHIFT];
+    shift_only[VK_RSHIFT] = state[VK_RSHIFT];
+    count = ToUnicodeEx(key, status.ScanCode, shift_only, buffer, 8, 4, layout);
+    unmodified = count > 0 ? narrow(std::wstring_view(buffer, static_cast<size_t>(count))) : std::string();
+    event.characters = characters.c_str();
+    event.characters_ignoring_modifiers = unmodified.c_str();
+}
+
+/// Lightweight styling (resources the template reads) for plain fields and
+/// the text colour; the template is applied again to read them.
+void apply_resources(ControlState &s)
+{
+    auto control = s.view.as<muxc::Control>();
+    auto resources = control.Resources();
+    resources.Clear();
+    auto put = [&](const wchar_t *key, wf::IInspectable const &value) { resources.Insert(box_value(key), value); };
+    if (s.plain)
+    {
+        const muxm::SolidColorBrush clear(winrt::Windows::UI::Color{0, 0, 0, 0});
+        for (auto key : {L"TextControlBackground", L"TextControlBackgroundPointerOver", L"TextControlBackgroundFocused",
+                         L"TextControlBackgroundDisabled", L"TextControlBorderBrush", L"TextControlBorderBrushPointerOver",
+                         L"TextControlBorderBrushFocused", L"TextControlBorderBrushDisabled"})
+            put(key, clear);
+        control.BorderThickness({0, 0, 0, 0});
+    }
+    else
+    {
+        control.ClearValue(muxc::Control::BorderThicknessProperty());
+    }
+    if (s.has_text_color)
+    {
+        const muxm::SolidColorBrush brush(to_color(s.text_color));
+        for (auto key : {L"TextControlForeground", L"TextControlForegroundPointerOver", L"TextControlForegroundFocused"})
+            put(key, brush);
+        control.Foreground(brush);
+    }
+    else
+    {
+        control.ClearValue(muxc::Control::ForegroundProperty());
+    }
+    control.Template(nullptr);
+    control.ClearValue(muxc::Control::TemplateProperty());
+}
+
+void apply_font(ControlState &s)
+{
+    auto control = s.view.as<muxc::Control>();
+    if (Font *font = s.font.get())
+    {
+        if (font->xaml_family) control.FontFamily(font->xaml_family);
+        else control.ClearValue(muxc::Control::FontFamilyProperty());
+        control.FontSize(font->description.size);
+        control.FontWeight(winrt::Windows::UI::Text::FontWeight{
+            static_cast<uint16_t>(std::clamp(font->description.weight, 100, 900))});
+        control.FontStyle(font->description.italic ? winrt::Windows::UI::Text::FontStyle::Italic
+                                                   : winrt::Windows::UI::Text::FontStyle::Normal);
+    }
+    else
+    {
+        control.ClearValue(muxc::Control::FontFamilyProperty());
+        control.ClearValue(muxc::Control::FontWeightProperty());
+        control.ClearValue(muxc::Control::FontStyleProperty());
+        control_apply_size(s);
+    }
+}
+
+/// The selection, clamped to the text, shown and known.
+void select(ControlState &s, int32_t location, int32_t length)
+{
+    const auto count = static_cast<int32_t>(current_text(s).size());
+    location = std::clamp(location, 0, count);
+    length = std::clamp(length, 0, count - location);
+    s.known_location = location;
+    s.known_length = length;
+    if (s.text_box) s.text_box.Select(location, length);
+}
+
+mux::DependencyObject find_named(mux::DependencyObject const &root, std::wstring_view name)
+{
+    const int32_t count = muxm::VisualTreeHelper::GetChildrenCount(root);
+    for (int32_t i = 0; i < count; ++i)
+    {
+        auto child = muxm::VisualTreeHelper::GetChild(root, i);
+        if (auto element = child.try_as<mux::FrameworkElement>(); element && element.Name() == name) return child;
+        if (auto found = find_named(child, name)) return found;
+    }
+    return nullptr;
+}
+
+ControlState *field_of(WSUElement handle, const char *function)
+{
+    return control_of(handle, function, {WSUElementTextField, WSUElementTextEditor, WSUElementSecureField});
+}
+
+template <typename Box> void wire_common(Box const &box, std::shared_ptr<ControlState> const &state)
+{
+    box.LostFocus(user_handler(state, [](ControlState &s, auto &&...) { end_editing(s); }));
+    // The keys the shim may want first, before the field's own editing.
+    box.PreviewKeyDown(user_handler(state, [](ControlState &s, auto &&, muxi::KeyRoutedEventArgs const &args) {
+        if (!is_command_key(args.Key()) || !s.callbacks.command) return;
+        WSUKeyEvent event{};
+        std::string characters, unmodified;
+        fill_key_event(event, args, characters, unmodified);
+        if (s.callbacks.command(s.callbacks.context, &event)) args.Handled(true);
+    }));
+    box.KeyDown(user_handler(state, [](ControlState &s, auto &&, muxi::KeyRoutedEventArgs const &args) {
+        const auto key = args.Key();
+        if (key == VK::Enter && s.kind != WSUElementTextEditor)
+        {
+            // Enter commits a single-line field: the edit ends, then `activated`.
+            report_user_changes(s);
+            end_editing(s);
+            if (s.callbacks.activated) s.callbacks.activated(s.callbacks.context);
+            args.Handled(true);
+            return;
+        }
+        // A key that types into an editable field is the field's, not the
+        // element's `key_down`.
+        const uint32_t modifiers = modifiers_now();
+        const bool shortcut = (modifiers & (WSUModifierControl | WSUModifierAlt | WSUModifierWindows)) != 0 &&
+                              (modifiers & (WSUModifierControl | WSUModifierAlt)) != (WSUModifierControl | WSUModifierAlt);
+        if (!s.editable || shortcut || key == VK::Escape || key == VK::Tab) return;
+        WSUKeyEvent event{};
+        std::string characters, unmodified;
+        fill_key_event(event, args, characters, unmodified);
+        bool printable = !characters.empty();
+        for (unsigned char c : characters)
+            if (c < 0x20 || c == 0x7F) printable = false;
+        if (printable) args.Handled(true);
+    }));
+}
+
+} // namespace
+
+mux::FrameworkElement field_create(Element *element, std::shared_ptr<ControlState> const &state)
+{
+    auto &s = *state;
+    if (element->kind == WSUElementSecureField)
+    {
+        muxc::PasswordBox box;
+        s.password_box = box;
+        auto changed = user_handler(state, [](ControlState &s, auto &&...) { report_user_changes(s); });
+        box.PasswordChanged(changed);
+        wire_common(box, state);
+        return box;
+    }
+    muxc::TextBox box;
+    s.text_box = box;
+    if (element->kind == WSUElementTextEditor)
+    {
+        box.AcceptsReturn(true);
+        box.TextWrapping(mux::TextWrapping::Wrap);
+        muxc::ScrollViewer::SetVerticalScrollBarVisibility(box, muxc::ScrollBarVisibility::Auto);
+    }
+    auto changed = user_handler(state, [](ControlState &s, auto &&...) { report_user_changes(s); });
+    box.TextChanging(changed);
+    box.TextChanged(changed);
+    box.SelectionChanged(changed);
+    wire_common(box, state);
+    return box;
+}
+
+} // namespace wsu
+
+using namespace wsu;
+
+extern "C" WSU_API void wsu_field_set_text(WSUElement handle, const char *text)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        Programmatic scope(*s);
+        s->known_text = normalized(text);
+        if (s->password_box) s->password_box.Password(s->known_text);
+        else s->text_box.Text(s->known_text);
+        // As in the headless platform, the selection is kept, clamped to the text.
+        select(*s, s->known_location, s->known_length);
+    });
+}
+
+extern "C" WSU_API void wsu_field_read_text(WSUElement handle, void (*receive)(void *context, const char *text),
+                                            void *context)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    if (!receive)
+    {
+        set_error(E_INVALIDARG, "wsu_field_read_text: receive is NULL");
+        return;
+    }
+    std::string text;
+    if (!guarded(__func__, false, [&] {
+            text = narrow(current_text(*s));
+            return true;
+        }))
+        return;
+    receive(context, text.c_str());
+}
+
+extern "C" WSU_API void wsu_field_set_placeholder(WSUElement handle, const char *text)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        const std::wstring placeholder = text ? widen(text) : std::wstring();
+        if (s->password_box) s->password_box.PlaceholderText(placeholder);
+        else s->text_box.PlaceholderText(placeholder);
+    });
+}
+
+extern "C" WSU_API void wsu_field_set_font(WSUElement handle, WSUFont font, WSUColor color)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    Font *value = nullptr;
+    if (font && !(value = from_handle<Font>(font, __func__))) return;
+    guarded_void(__func__, [&] {
+        s->font = Ref<Font>(value);
+        s->text_color = color;
+        s->has_text_color = true;
+        apply_font(*s);
+        apply_resources(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_field_set_editable(WSUElement handle, bool editable)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        s->editable = editable;
+        if (s->text_box) s->text_box.IsReadOnly(!editable);
+    });
+}
+
+extern "C" WSU_API void wsu_field_set_plain(WSUElement handle, bool plain)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        s->plain = plain;
+        apply_resources(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_field_set_alignment(WSUElement handle, WSUTextAlignment alignment)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    if (alignment < WSUTextAlignmentLeading || alignment > WSUTextAlignmentTrailing)
+    {
+        set_error(E_INVALIDARG, "wsu_field_set_alignment: unknown alignment %d", static_cast<int>(alignment));
+        return;
+    }
+    guarded_void(__func__, [&] {
+        s->alignment = alignment;
+        const auto value = alignment == WSUTextAlignmentCenter     ? mux::TextAlignment::Center
+                           : alignment == WSUTextAlignmentTrailing ? mux::TextAlignment::Right
+                                                                   : mux::TextAlignment::Left;
+        if (s->text_box) s->text_box.TextAlignment(value);
+        // A PasswordBox has no alignment of its own; its text host does.
+        else if (auto host = find_named(s->password_box, L"ContentElement").try_as<mux::FrameworkElement>())
+            host.HorizontalAlignment(alignment == WSUTextAlignmentCenter     ? mux::HorizontalAlignment::Center
+                                     : alignment == WSUTextAlignmentTrailing ? mux::HorizontalAlignment::Right
+                                                                             : mux::HorizontalAlignment::Stretch);
+    });
+}
+
+extern "C" WSU_API void wsu_field_set_selection(WSUElement handle, int32_t location, int32_t length)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        Programmatic scope(*s);
+        select(*s, location, length);
+    });
+}
+
+extern "C" WSU_API void wsu_field_selection(WSUElement handle, int32_t *location, int32_t *length)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    int32_t l = 0, n = 0;
+    if (s)
+        guarded_void(__func__, [&] { current_selection(*s, l, n); });
+    if (location) *location = l;
+    if (length) *length = n;
+}
+
+extern "C" WSU_API void wsu_field_insert(WSUElement handle, const char *text)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        Programmatic scope(*s);
+        const std::wstring inserted = normalized(text);
+        int32_t location = 0, length = 0;
+        current_selection(*s, location, length);
+        if (s->text_box)
+        {
+            // Replacing the selected text is an edit the TextBox's undo records.
+            s->text_box.SelectedText(inserted);
+        }
+        else
+        {
+            std::wstring password = current_text(*s);
+            password.replace(static_cast<size_t>(location), static_cast<size_t>(length), inserted);
+            s->password_box.Password(password);
+        }
+        s->known_text = current_text(*s);
+        select(*s, location + static_cast<int32_t>(inserted.size()), 0);
+    });
+}
+
+extern "C" WSU_API double wsu_field_content_height(WSUElement handle, double width)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return 0;
+    return guarded(__func__, 0.0, [&]() -> double {
+        // The text in the field's font, wrapped at `width`; one line when empty.
+        auto block = make_text_block();
+        auto control = s->view.as<muxc::Control>();
+        block.FontFamily(control.FontFamily());
+        block.FontSize(control.FontSize());
+        block.FontWeight(control.FontWeight());
+        block.FontStyle(control.FontStyle());
+        block.TextWrapping(mux::TextWrapping::Wrap);
+        std::wstring text = current_text(*s);
+        if (text.empty() || text.back() == L'\n') text.push_back(L'​');
+        block.Text(text);
+        block.Measure({std::isfinite(width) ? static_cast<float>(std::max(0.0, width)) : INFINITY, INFINITY});
+        return block.DesiredSize().Height;
+    });
+}
+
+extern "C" WSU_API void wsu_field_scroll_selection_to_visible(WSUElement handle)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        // A PasswordBox keeps its one line's insertion point in view itself.
+        if (!s->text_box) return;
+        auto viewer = find_named(s->text_box, L"ContentElement").try_as<muxc::ScrollViewer>();
+        if (!viewer) return;
+        const int32_t end = s->text_box.SelectionStart() + s->text_box.SelectionLength();
+        const int32_t count = static_cast<int32_t>(s->text_box.Text().size());
+        if (count == 0) return;
+        const auto rect = s->text_box.GetRectFromCharacterIndex(std::min(end, count - 1), end >= count);
+        double x = viewer.HorizontalOffset(), y = viewer.VerticalOffset();
+        if (rect.Y < y) y = rect.Y;
+        else if (rect.Y + rect.Height > y + viewer.ViewportHeight()) y = rect.Y + rect.Height - viewer.ViewportHeight();
+        if (rect.X < x) x = rect.X;
+        else if (rect.X + 1 > x + viewer.ViewportWidth()) x = rect.X + 1 - viewer.ViewportWidth();
+        viewer.ChangeView(wf::IReference<double>(x), wf::IReference<double>(y), nullptr, true);
+    });
+}
