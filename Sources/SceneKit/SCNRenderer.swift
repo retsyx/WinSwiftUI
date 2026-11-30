@@ -49,23 +49,48 @@ public struct SCNHitTestOption: RawRepresentable, Hashable, Sendable {
 
 /// One place where a hit test met a node's geometry.
 open class SCNHitTestResult: NSObject {
+    /// Where a result's texture coordinates come from: the vertices of the
+    /// primitive that was hit and the weight of each at the point.
+    struct TextureSource {
+        let mesh: GeometryMesh
+        let vertices: [UInt32]
+        let weights: [Double]
+    }
+
     private let hitNode: SCNNode
     private let local: SIMD3<Float>
     private let localNormalVector: SIMD3<Float>
     private let model: simd_float4x4
+    private let texture: TextureSource?
 
     /// A result on `node`: the indices of the geometry element and of the
     /// primitive in it, the point and the surface normal in the node's
-    /// coordinates, and the node's world transform at the time of the test.
+    /// coordinates, the node's world transform at the time of the test, and
+    /// what the texture coordinates are interpolated from.
     init(node: SCNNode, geometryIndex: Int, faceIndex: Int, localCoordinates: SIMD3<Float>,
-         localNormal: SIMD3<Float>, modelTransform: simd_float4x4) {
+         localNormal: SIMD3<Float>, modelTransform: simd_float4x4, texture: TextureSource? = nil) {
         hitNode = node
         self.geometryIndex = geometryIndex
         self.faceIndex = faceIndex
         local = localCoordinates
         localNormalVector = localNormal
         model = modelTransform
+        self.texture = texture
         super.init()
+    }
+
+    /// The texture coordinates at the point, interpolated from the vertices
+    /// of the primitive that was hit, in a mapping channel: the index of a
+    /// texture coordinate source among the geometry's. (0, 0) when the
+    /// geometry has no such channel, and for a hit on a bounding box.
+    open func textureCoordinates(withMappingChannel channel: Int) -> CGPoint {
+        guard let texture else { return .zero }
+        var sum = SIMD2<Double>.zero
+        for (vertex, weight) in zip(texture.vertices, texture.weights) {
+            guard let coordinate = texture.mesh.textureCoordinate(vertex, channel: channel) else { return .zero }
+            sum += weight * coordinate
+        }
+        return CGPoint(x: CGFloat(sum.x), y: CGFloat(sum.y))
     }
 
     /// The node whose geometry was hit.
