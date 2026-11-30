@@ -1,13 +1,15 @@
 // WSUNetwork: stands in for Apple's Network framework.
 //
-// This phase declares the listener and connection API. Endpoints, ports,
-// addresses, errors and parameters are plain values and work. Opening
-// sockets is phase 2.4 (Winsock): `start`, `send` and `receive` call
-// `unimplemented()` until then.
-// Owner: work package 1.5A.
+// Endpoints, ports, addresses, errors and parameters are plain values. TCP
+// listeners and connections run over Winsock: `ListenerCore` and
+// `ConnectionCore` do the work, on the module's I/O thread (`SocketLoop`).
+// UDP, TLS, Bonjour, interface restrictions and path monitoring are not
+// implemented and trap.
+// Owners: work package 1.5A (declarations), 2.4 (Winsock).
 
 import Foundation
 import ShimSupport
+import WinSDK
 
 /// A network interface, such as an Ethernet adapter or the loopback device.
 public struct NWInterface: Hashable, CustomDebugStringConvertible, Sendable {
@@ -241,15 +243,7 @@ public final class NWListener: CustomDebugStringConvertible, @unchecked Sendable
     /// Pass as `newConnectionLimit` to accept any number of connections.
     public static let InfiniteConnectionLimit: Int = .max
 
-    private let lock = NSLock()
-    private var _state: State = .setup
-    private var _queue: DispatchQueue?
-    private var _stateUpdateHandler: (@Sendable (NWListener.State) -> Void)?
-    private var _newConnectionHandler: (@Sendable (NWConnection) -> Void)?
-    private var _newConnectionLimit = NWListener.InfiniteConnectionLimit
-    /// Set when the socket is bound (phase 2.4).
-    private var _port: NWEndpoint.Port?
-    private let requestedPort: NWEndpoint.Port
+    internal let core: ListenerCore
 
     /// The parameters the listener was created with.
     public let parameters: NWParameters
@@ -258,49 +252,53 @@ public final class NWListener: CustomDebugStringConvertible, @unchecked Sendable
     /// the parameters' `requiredLocalEndpoint` names it.
     public init(using: NWParameters, on port: NWEndpoint.Port = .any) throws {
         parameters = using
-        requestedPort = port
+        core = ListenerCore(parameters: using, port: port)
     }
 
-    public final var state: State { lock.withLock { _state } }
+    /// A listener nobody holds stops listening; its handlers are not told.
+    deinit {
+        core.abandon()
+    }
+
+    public final var state: State { core.state }
 
     /// The port the listener is bound to, once it is ready.
-    public final var port: NWEndpoint.Port? { lock.withLock { _port } }
+    public final var port: NWEndpoint.Port? { core.port }
 
     /// The queue given to `start(queue:)`.
-    public final var queue: DispatchQueue? { lock.withLock { _queue } }
+    public final var queue: DispatchQueue? { core.queue }
 
     /// Called on the listener's queue when its state changes.
     public final var stateUpdateHandler: (@Sendable (NWListener.State) -> Void)? {
-        get { lock.withLock { _stateUpdateHandler } }
-        set { lock.withLock { _stateUpdateHandler = newValue } }
+        get { core.stateUpdateHandler }
+        set { core.stateUpdateHandler = newValue }
     }
 
     /// Called on the listener's queue with each accepted connection, which
     /// the handler must start or cancel.
     public final var newConnectionHandler: (@Sendable (NWConnection) -> Void)? {
-        get { lock.withLock { _newConnectionHandler } }
-        set { lock.withLock { _newConnectionHandler = newValue } }
+        get { core.newConnectionHandler }
+        set { core.newConnectionHandler = newValue }
     }
 
     /// How many more connections the listener delivers before it stops accepting.
     public final var newConnectionLimit: Int {
-        get { lock.withLock { _newConnectionLimit } }
-        set { lock.withLock { _newConnectionLimit = newValue } }
+        get { core.newConnectionLimit }
+        set { core.newConnectionLimit = newValue }
     }
 
-    /// Starts listening and delivers events on `queue`.
+    /// Starts listening and delivers events on `queue`: `.ready` once bound,
+    /// with `port` set, or `.failed` if the address cannot be bound, such as
+    /// a port in use. Starting again does nothing.
     public final func start(queue: DispatchQueue) {
-        unimplemented()
+        core.start(queue: queue)
     }
 
-    /// Stops listening. A listener that was never started has no queue, so no
-    /// handler hears about it.
+    /// Stops listening and reports `.cancelled` once the socket is closed.
+    /// Connections already delivered carry on. A listener that was never
+    /// started has no queue, so no handler hears about it.
     public final func cancel() {
-        let started = lock.withLock { () -> Bool in
-            if _queue == nil { _state = .cancelled }
-            return _queue != nil
-        }
-        if started { unimplemented() }
+        core.cancel()
     }
 
     public var debugDescription: String { "NWListener(\(parameters.debugDescription))" }
@@ -360,12 +358,7 @@ public final class NWConnection: CustomDebugStringConvertible, @unchecked Sendab
         case idempotent
     }
 
-    private let lock = NSLock()
-    private var _state: State = .setup
-    private var _queue: DispatchQueue?
-    private var _stateUpdateHandler: (@Sendable (NWConnection.State) -> Void)?
-    private var _viabilityUpdateHandler: (@Sendable (Bool) -> Void)?
-    private var _betterPathUpdateHandler: (@Sendable (Bool) -> Void)?
+    internal let core: ConnectionCore
 
     /// The remote endpoint.
     public let endpoint: NWEndpoint
@@ -376,6 +369,7 @@ public final class NWConnection: CustomDebugStringConvertible, @unchecked Sendab
     public init(to: NWEndpoint, using: NWParameters) {
         endpoint = to
         parameters = using
+        core = ConnectionCore(endpoint: to, parameters: using)
     }
 
     /// Creates a connection to a host and port.
@@ -383,78 +377,102 @@ public final class NWConnection: CustomDebugStringConvertible, @unchecked Sendab
         self.init(to: .hostPort(host: host, port: port), using: using)
     }
 
-    public final var state: State { lock.withLock { _state } }
+    /// A connection a listener accepted; `endpoint` is the peer.
+    internal init(accepted socket: SOCKET, endpoint: NWEndpoint, parameters: NWParameters) {
+        self.endpoint = endpoint
+        self.parameters = parameters
+        core = ConnectionCore(accepted: socket, endpoint: endpoint, parameters: parameters)
+    }
+
+    /// A connection nobody holds is closed. Pending receives and sends
+    /// complete with the cancellation error; the state handler is not told.
+    deinit {
+        core.abandon()
+    }
+
+    public final var state: State { core.state }
 
     /// The queue given to `start(queue:)`.
-    public final var queue: DispatchQueue? { lock.withLock { _queue } }
+    public final var queue: DispatchQueue? { core.queue }
 
     /// Called on the connection's queue when its state changes.
     public final var stateUpdateHandler: (@Sendable (NWConnection.State) -> Void)? {
-        get { lock.withLock { _stateUpdateHandler } }
-        set { lock.withLock { _stateUpdateHandler = newValue } }
+        get { core.stateUpdateHandler }
+        set { core.stateUpdateHandler = newValue }
     }
 
     /// Called when the connection becomes able or unable to carry data.
+    /// Viability follows the network path, which is not monitored, so it
+    /// never changes and the handler is not called.
     public final var viabilityUpdateHandler: (@Sendable (Bool) -> Void)? {
-        get { lock.withLock { _viabilityUpdateHandler } }
-        set { lock.withLock { _viabilityUpdateHandler = newValue } }
+        get { core.viabilityUpdateHandler }
+        set { core.viabilityUpdateHandler = newValue }
     }
 
     /// Called when a better network path becomes available or goes away.
+    /// Paths are not monitored, so the handler is not called.
     public final var betterPathUpdateHandler: (@Sendable (Bool) -> Void)? {
-        get { lock.withLock { _betterPathUpdateHandler } }
-        set { lock.withLock { _betterPathUpdateHandler = newValue } }
+        get { core.betterPathUpdateHandler }
+        set { core.betterPathUpdateHandler = newValue }
     }
 
-    /// Starts establishing the connection and delivers events on `queue`.
+    /// Starts establishing the connection and delivers events on `queue`:
+    /// `.preparing`, then `.ready`, or `.waiting` if no address of the
+    /// endpoint can be reached. Starting again does nothing.
     public final func start(queue: DispatchQueue) {
-        unimplemented()
+        core.start(queue: queue)
     }
 
-    /// Closes the connection after pending sends complete. A connection that
-    /// was never started has no queue, so no handler hears about it.
+    /// Closes the connection. Data already handed to the system is still
+    /// delivered and the peer sees an orderly end; sends and receives still
+    /// pending complete with the cancellation error, then the state handler
+    /// hears `.cancelled`. A connection that was never started has no queue,
+    /// so no handler hears about it.
     public final func cancel() {
-        let started = lock.withLock { () -> Bool in
-            if _queue == nil { _state = .cancelled }
-            return _queue != nil
-        }
-        if started { unimplemented() }
+        core.cancel(force: false)
     }
 
-    /// Closes the connection at once, dropping pending sends.
+    /// Closes the connection at once: the peer sees a reset and data not yet
+    /// delivered is dropped.
     public final func forceCancel() {
-        cancel()
+        core.cancel(force: true)
     }
 
     /// Receives between `minimumIncompleteLength` and `maximumLength` bytes.
     ///
     /// The completion gets the bytes, their context, whether the message or
-    /// stream is complete, and an error if receiving failed.
+    /// stream is complete, and an error if receiving failed. At the end of
+    /// the stream it gets what is left, with `isComplete` and no error.
     public final func receive(
         minimumIncompleteLength: Int, maximumLength: Int,
         completion: @escaping @Sendable (
             _ content: Data?, _ contentContext: NWConnection.ContentContext?, _ isComplete: Bool, _ error: NWError?
         ) -> Void
     ) {
-        unimplemented()
+        core.receive(minimum: minimumIncompleteLength, maximum: maximumLength, completion: completion)
     }
 
-    /// Receives one complete message.
+    /// Receives one complete message. A TCP stream is one message, so this
+    /// completes when the peer ends the stream, with everything it sent.
     public final func receiveMessage(
         completion: @escaping @Sendable (
             _ completeContent: Data?, _ contentContext: NWConnection.ContentContext?, _ isComplete: Bool,
             _ error: NWError?
         ) -> Void
     ) {
-        unimplemented()
+        core.receive(minimum: .max, maximum: .max, completion: completion)
     }
 
-    /// Sends content. `isComplete` marks the end of the message named by `contentContext`.
+    /// Sends content. `isComplete` marks the end of the message named by
+    /// `contentContext`; on a TCP stream only the end of the final message
+    /// means anything, and closes the sending side. Sends complete in order,
+    /// once their bytes are handed to the system.
     public final func send<Content: DataProtocol>(
         content: Content?, contentContext: NWConnection.ContentContext = .defaultMessage, isComplete: Bool = true,
         completion: NWConnection.SendCompletion
     ) {
-        unimplemented()
+        let bytes = content.map { Data($0) } ?? Data()
+        core.send(bytes, closesWrite: isComplete && contentContext.isFinal, completion: completion)
     }
 
     /// Runs several sends as one batch.
