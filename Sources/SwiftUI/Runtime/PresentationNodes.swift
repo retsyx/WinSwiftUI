@@ -16,8 +16,16 @@ import WSUPlatform
 // dismissal, the content's `dismiss` action, an alert's button), the node
 // writes the binding. A presentation ended by the binding is not written
 // back, and one ended by the node is not ended again when the binding
-// follows. A presenter that leaves the tree ends what it shows. `onDismiss`
-// runs once per presentation, however it ends.
+// follows. A presenter that leaves the tree ends what it shows and writes
+// its binding as a dismissal would. `onDismiss` runs once per presentation,
+// however it ends, after the content's own disappear actions.
+//
+// Where Apple says nothing, this runtime chose: a binding is written only
+// while it still holds the item that was shown, so a dismissal never clears
+// an item the app has meanwhile replaced; a presentation the platform
+// refuses (no window yet, a sheet already up) is not recorded and is tried
+// again after the next pass that finds the binding still set; and the same
+// item with new values gives the shown content new values, keeping its state.
 //
 // A sheet's and a popover's content is a second host (`_PresentedHost`),
 // shown in a root element of its own that is handed to the platform. Its
