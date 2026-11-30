@@ -29,6 +29,7 @@ extension NSView {
         _syncElementIdentifier()
         element.tooltip = toolTip
         _syncDropTarget()
+        _syncContextMenu()
         if layer != nil { _attachLayer() }
         _syncHostedElement()
         parent._insertElement(ofSubview: self)
@@ -321,14 +322,15 @@ extension NSView {
     /// what it recorded.
     private func _drawIntoCanvas() {
         let recorder = _NSDrawingRecorder()
-        if _bounds.width > 0, _bounds.height > 0 {
+        // System colours resolve against the view's appearance while it draws.
+        if _bounds.width > 0, _bounds.height > 0 { effectiveAppearance.performAsCurrentDrawingAppearance {
             if wantsUpdateLayer, layer != nil {
                 updateLayer()
             } else {
                 let context = NSGraphicsContext(_recorder: recorder, flipped: isFlipped)
                 NSGraphicsContext._withCurrent(context) { draw(_bounds) }
             }
-        }
+        } }
         _recordedDrawing = recorder.finish()
         _syncLayerToElement()
         _commitCanvas()

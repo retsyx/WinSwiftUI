@@ -1,9 +1,11 @@
 import ShimSupport
+import WSUPlatform
 import WSUUniformTypeIdentifiers
 
 /// A modal message with buttons, shown as a window or as a sheet.
 ///
-/// The alert's text and buttons are stored here; showing it is the platform's.
+/// The alert's text and buttons are stored here; the platform shows them in
+/// its own dialog (Panels/Alerts.swift).
 @preconcurrency @MainActor open class NSAlert: NSObject {
     public enum Style: UInt, Sendable {
         case warning = 0
@@ -53,21 +55,28 @@ import WSUUniformTypeIdentifiers
     public private(set) lazy var suppressionButton: NSButton? = NSButton(
         checkboxWithTitle: "Do not show this message again", target: nil, action: nil)
 
-    /// The panel that shows the alert.
-    public private(set) lazy var window: NSWindow = NSPanel(
-        contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+    /// The panel that shows the alert. The platform's dialog shows it in
+    /// fact; the panel stands for it, and showing the panel shows the alert
+    /// as a window of its own.
+    public private(set) lazy var window: NSWindow = {
+        let panel = _NSAlertPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        panel._alert = self
+        return panel
+    }()
 
-    open func layout() { unimplemented() }
+    /// Lays out the alert's panel. The platform lays out its dialog itself,
+    /// so there is no layout here to do.
+    open func layout() {}
 
     /// Runs the alert as an application-modal dialog and returns the button
     /// the user chose.
     @discardableResult
-    open func runModal() -> NSApplication.ModalResponse { unimplemented() }
+    open func runModal() -> NSApplication.ModalResponse { _runModal() }
 
     /// Shows the alert as a sheet on `sheetWindow` and calls `handler` with
     /// the button the user chose.
     open func beginSheetModal(for sheetWindow: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil) {
-        unimplemented()
+        sheetWindow.beginSheet(window) { handler?($0) }
     }
 
     /// Shows the alert as a sheet and returns the button the user chose.
@@ -90,7 +99,8 @@ extension NSAlertDelegate {
 
 /// The system's dialog for choosing where to save a file.
 ///
-/// The panel's settings are stored here; the dialog itself is the platform's.
+/// The panel's settings are stored here; the dialog itself is the platform's
+/// (Panels/FileDialogs.swift).
 @preconcurrency @MainActor open class NSSavePanel: NSPanel {
     /// The panel's delegate. It shares one slot with `NSWindow.delegate`, as
     /// on macOS, where the same property is redeclared with this type.
@@ -116,25 +126,53 @@ extension NSAlertDelegate {
     open var showsHiddenFiles: Bool = false
     open var showsTagField: Bool = true
     open var tagNames: [String]?
-    open var prompt: String! = "Save"
+
+    /// The confirm button's title: "Save" for a save panel and "Open" for an
+    /// open panel until it is set.
+    open var prompt: String! {
+        get { _prompt ?? (self is NSOpenPanel ? "Open" : "Save") }
+        set { _prompt = newValue }
+    }
+
+    private var _prompt: String?
     open var message: String! = ""
     open var nameFieldLabel: String! = "Save As:"
     open var nameFieldStringValue: String = ""
 
     /// Whether the panel shows its file browser, not only the name field.
+    /// Windows' file dialogs always show it.
     open var isExpanded: Bool { _isExpanded }
 
-    open func validateVisibleColumns() { unimplemented() }
-    open func ok(_ sender: Any?) { unimplemented() }
-    open func cancel(_ sender: Any?) { unimplemented() }
+    /// Has the panel's browser show changed visibility settings. The
+    /// platform's dialog has no columns to validate, so there is nothing to do.
+    open func validateVisibleColumns() {}
+
+    /// Confirms the panel as its OK button does. A dialog that has not been
+    /// shown yet cannot be confirmed: the platform's dialog has a chosen
+    /// location only once the user chose one.
+    open func ok(_ sender: Any?) {
+        guard _dialogIsPending || _dialogIsRunning else { return }
+        unimplemented("confirming a file dialog from code: the platform's dialog has no call for it")
+    }
+
+    /// Cancels the panel as its Cancel button does. A dialog about to be
+    /// shown is not shown, and its completion handler gets `.cancel`. One on
+    /// screen cannot be closed: the platform's dialog has no call for it.
+    /// With no dialog there is nothing to cancel (AppKit orders the panel
+    /// out, and it is never on screen itself here).
+    open func cancel(_ sender: Any?) { _cancelDialog() }
 
     /// Runs the panel as an application-modal dialog. Returns `.OK` or `.cancel`.
     @discardableResult
-    open func runModal() -> NSApplication.ModalResponse { unimplemented() }
+    open func runModal() -> NSApplication.ModalResponse { _runDialog(parent: nil) }
 
     /// Shows the panel as a window of its own and calls `handler` when the
-    /// user confirms or cancels.
-    open func begin(completionHandler handler: @escaping (NSApplication.ModalResponse) -> Void) { unimplemented() }
+    /// user confirms or cancels. The platform's dialog is modal, so it is
+    /// shown on the next turn of the loop and this returns at once, as
+    /// AppKit's does.
+    open func begin(completionHandler handler: @escaping (NSApplication.ModalResponse) -> Void) {
+        _beginDialog(handler)
+    }
 
     @discardableResult
     open func begin() async -> NSApplication.ModalResponse {
@@ -145,7 +183,7 @@ extension NSAlertDelegate {
 
     /// Shows the panel as a sheet on `window`.
     open func beginSheetModal(for window: NSWindow, completionHandler handler: @escaping (NSApplication.ModalResponse) -> Void) {
-        unimplemented()
+        window.beginSheet(self) { handler($0) }
     }
 
     @discardableResult
@@ -154,6 +192,21 @@ extension NSAlertDelegate {
             beginSheetModal(for: window) { continuation.resume(returning: $0) }
         }
     }
+
+    // MARK: The platform's dialog (Panels/FileDialogs.swift)
+
+    /// The completion handler of a dialog that `begin` scheduled and that
+    /// has not been shown yet.
+    var _pendingCompletion: ((NSApplication.ModalResponse) -> Void)?
+    var _dialogIsPending: Bool { _pendingCompletion != nil }
+    /// While the platform's dialog is on screen.
+    var _dialogIsRunning = false
+    /// Whether this panel has said which of its accessory view it cannot show.
+    var _reportedUnshownAccessory = false
+
+    /// The panel's own window is never shown: the platform's dialog stands
+    /// in for it.
+    open override var isVisible: Bool { _dialogIsRunning }
 }
 
 /// The system's dialog for choosing files or folders to open.
@@ -198,6 +251,9 @@ extension NSOpenSavePanelDelegate {
 }
 
 /// The shared panel for choosing a colour.
+///
+/// The platform's colour picker stands in for the panel's window, which is
+/// never shown itself (Panels/ColorPanel.swift).
 @preconcurrency @MainActor open class NSColorPanel: NSPanel {
     public enum Mode: Int, Sendable {
         case none = -1
@@ -226,16 +282,24 @@ extension NSOpenSavePanelDelegate {
 
     open class var sharedColorPanelExists: Bool { _shared != nil }
 
-    /// The colour the panel shows. Setting it tells the target.
+    /// Forgets the shared panel. For tests that replace the platform.
+    static func _resetShared() { _shared = nil }
+
+    /// The colour the panel shows. Setting it posts the colour-changed
+    /// notification, as AppKit documents, and sends no action: only the
+    /// user's choice does.
     open var color: NSColor = .white {
         didSet {
             guard !color.isEqual(oldValue) else { return }
-            if let action = _action { NSApplication.shared.sendAction(action, to: _target, from: self) }
+            if !_isApplyingUserColor { _showPlatformPanelIfVisible() }
             NotificationCenter.default.post(name: NSColorPanel.colorDidChangeNotification, object: self)
         }
     }
 
-    open var showsAlpha: Bool = false
+    open var showsAlpha: Bool = false {
+        didSet { if showsAlpha != oldValue { _showPlatformPanelIfVisible() } }
+    }
+
     open var isContinuous: Bool = true
     open var mode: Mode = .wheel
     open var accessoryView: NSView?
@@ -243,9 +307,23 @@ extension NSOpenSavePanelDelegate {
     /// The opacity the panel shows; 1 when it does not show alpha.
     open var alpha: CGFloat { showsAlpha ? color.alphaComponent : 1 }
 
-    private weak var _target: AnyObject?
-    private var _action: Selector?
+    weak var _target: AnyObject?
+    var _action: Selector?
+    /// While the platform's picker is shown.
+    var _isPickerShown = false
+    var _isApplyingUserColor = false
 
     open func setTarget(_ target: Any?) { _target = target as AnyObject? }
     open func setAction(_ selector: Selector?) { _action = selector }
+
+    open override var isVisible: Bool { _isPickerShown }
+    open override func makeKeyAndOrderFront(_ sender: Any?) { _showPlatformPanel() }
+    open override func orderFront(_ sender: Any?) { _showPlatformPanel() }
+    open override func orderFrontRegardless() { _showPlatformPanel() }
+    open override func orderOut(_ sender: Any?) { _hidePlatformPanel() }
+
+    open override func close() {
+        _announce(NSWindow.willCloseNotification) { $0.windowWillClose($1) }
+        _hidePlatformPanel()
+    }
 }
