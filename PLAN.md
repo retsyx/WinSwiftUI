@@ -18,7 +18,7 @@ Updated as work lands. Newest state wins over anything written further down.
 | 1.5 Module API declarations (A system, B graphics, C AppKit, D SwiftUI) | in progress | Briefs in `Docs/briefs/`. One Fable agent per package, each in `.worktrees/<package>` on branch `wp/<package>` (`wp/1.5A-system`, `wp/1.5B-graphics`, `wp/1.5C-appkit`, `wp/1.5D-swiftui`), started 2026-11-29 23:40. Baseline census: 4,076 errors in 85 files. If interrupted: the branches hold the work so far; relaunch an agent on the same brief and worktree to continue, then merge the branches into `main` |
 | 1.6 Integration: LAD type-checks and links | not started | Measure: `Scripts/build-lad.ps1` error count |
 | 2.x Headless core implementations | not started | |
-| 3.1 Spike: WinUI bridge | done | `Spikes\WinUIBridgeun-autotest.ps1`: 10 of 10 checks pass. Findings in `Docs/winui-bridge-spike.md` |
+| 3.1 Spike: WinUI bridge | done | `Spikes/WinUIBridge/run-autotest.ps1`: 10 of 10 checks pass. Findings in `Docs/winui-bridge-spike.md` |
 | 3.2 Spike: renderer | not started | |
 
 ## Ground rules
