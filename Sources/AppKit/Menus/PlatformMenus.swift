@@ -38,6 +38,8 @@ enum _NSMenuTracking {
     static weak var root: NSMenu?
     /// The item chosen during the session, performed when it ends.
     static var pendingChoice: (menu: NSMenu, item: NSMenuItem)?
+    /// Whether the diagnostic about items with custom views was printed.
+    static var reportedCustomView = false
 }
 
 extension NSMenu {
@@ -89,6 +91,10 @@ extension NSMenu {
             if item.isSeparatorItem {
                 if let last = result.last, !last.isSeparator { result.append(.separator) }
                 continue
+            }
+            if item.view != nil, !_NSMenuTracking.reportedCustomView {
+                _NSMenuTracking.reportedCustomView = true
+                print("WinSwiftUI: a menu item's custom view cannot be shown in the platform's menus; its title is shown")
             }
             var title = item.attributedTitle?.string ?? item.title
             if isMainMenu {
