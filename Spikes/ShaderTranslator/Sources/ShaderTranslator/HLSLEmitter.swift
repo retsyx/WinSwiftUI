@@ -385,9 +385,44 @@ final class HLSLEmitter {
         indent += 1
         defer { indent -= 1 }
         if let block = statement as? BlockStmt {
-            for inner in block.statements { try emit(inner) }
+            try emit(block.statements[...])
         } else {
             try emit(statement)
+        }
+    }
+
+    /// True when control never runs past the statement because every path returns.
+    private func alwaysReturns(_ statement: Stmt) -> Bool {
+        switch statement {
+        case is ReturnStmt:
+            return true
+        case let block as BlockStmt:
+            return block.statements.contains(where: alwaysReturns)
+        case let branch as IfStmt:
+            guard let elseBranch = branch.elseBranch else { return false }
+            return alwaysReturns(branch.thenBranch) && alwaysReturns(elseBranch)
+        default:
+            return false
+        }
+    }
+
+    /// A run of statements. An `if` that returns, with more statements after
+    /// it, is written as `if … else { the rest }`. It means the same, and it
+    /// spares fxc a false "potentially uninitialized variable" warning
+    /// (X4000) that it raises when an early return follows a call with `out`
+    /// parameters, such as the texture-size query.
+    private func emit(_ statements: ArraySlice<Stmt>) throws {
+        var index = statements.startIndex
+        while index < statements.endIndex {
+            let statement = statements[index]
+            let rest = statements[(index + 1)...]
+            if let branch = statement as? IfStmt, branch.elseBranch == nil, alwaysReturns(branch.thenBranch),
+               rest.contains(where: { !($0 is EmptyStmt) }) {
+                try emitIf(branch, prefix: "", rest: rest)
+                return
+            }
+            try emit(statement)
+            index += 1
         }
     }
 
@@ -406,7 +441,7 @@ final class HLSLEmitter {
                 line(try emit(expr.expression, Precedence.comma) + ";")
             }
         case let branch as IfStmt:
-            try emitIf(branch, prefix: "")
+            try emitIf(branch, prefix: "", rest: [])
         case let loop as ForStmt:
             // fxc gives a `for` variable the scope of the enclosing block; the
             // extra braces restore C++ scoping.
@@ -464,14 +499,26 @@ final class HLSLEmitter {
         }
     }
 
-    private func emitIf(_ branch: IfStmt, prefix: String) throws {
+    /// `rest` is non-empty only for an `if` without `else` whose body returns:
+    /// the statements that follow it, which become its `else`.
+    private func emitIf(_ branch: IfStmt, prefix: String, rest: ArraySlice<Stmt>) throws {
         line("\(prefix)if (\(try emit(branch.condition, Precedence.comma))) {")
         try emitBody(branch.thenBranch)
         if let nested = branch.elseBranch as? IfStmt {
-            try emitIf(nested, prefix: "} else ")
+            try emitIf(nested, prefix: "} else ", rest: [])
         } else if let elseBranch = branch.elseBranch {
             line("} else {")
             try emitBody(elseBranch)
+            line("}")
+        } else if let next = rest.first as? IfStmt,
+                  rest.count == 1 || (next.elseBranch == nil && alwaysReturns(next.thenBranch)) {
+            // A run of early returns reads best as an `else if` chain.
+            try emitIf(next, prefix: "} else ", rest: rest.dropFirst())
+        } else if !rest.isEmpty {
+            line("} else {")
+            indent += 1
+            try emit(rest)
+            indent -= 1
             line("}")
         } else {
             line("}")

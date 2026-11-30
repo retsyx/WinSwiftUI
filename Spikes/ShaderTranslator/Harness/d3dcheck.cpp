@@ -439,6 +439,33 @@ static void checkBufferLayout() {
     }
 }
 
+// MARK: Textures: read() and the size queries
+
+static void checkTextureAccess() {
+    Pipeline pipeline = makePipeline("probes\\probe_quad.hlsl", "probes\\texture_probe.hlsl");
+    // A 7 x 3 texture whose texel (x, y) holds (x, y, 10 x + y, 1).
+    const UINT width = 7, height = 3;
+    std::vector<float> texels(width * height * 4);
+    for (UINT y = 0; y < height; ++y)
+        for (UINT x = 0; x < width; ++x) {
+            const float texel[4] = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(10 * x + y), 1.0f };
+            memcpy(&texels[(y * width + x) * 4], texel, 16);
+        }
+    Target target = makeTarget(4, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    beginPass(target, pipeline, -1.0f, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    setPixelResource(1, makeTexture(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT, texels.data(), width * 16));   // [[texture(1)]]: t1
+    g_context->Draw(4, 0);
+    std::vector<float> pixels = readBack<float>(target);
+    Vec4 size = { 7, 3, 0, 0 };
+    report(close(&pixels[0], size, 0.0f), "texture: get_width() and get_height()", describe(&pixels[0], size));
+    bool texelsMatch = true;
+    for (int probe = 1; probe < 4; ++probe) {
+        Vec4 expected = { static_cast<float>(probe), 2, static_cast<float>(10 * probe + 2), 1 };
+        texelsMatch = texelsMatch && close(&pixels[probe * 4], expected, 0.0f);
+    }
+    report(texelsMatch, "texture: read(uint2) returns texels (1,2) (2,2) (3,2)", describe(&pixels[4], { 1, 2, 12, 1 }));
+}
+
 // MARK: Check 3: a vertex transformed by a known matrix lands on the expected pixel
 
 // LAD's MaskUniforms, as Swift lays it out.
@@ -1059,6 +1086,7 @@ int main(int argc, char** argv) {
 
     checkMatrixConvention();
     checkBufferLayout();
+    checkTextureAccess();
     checkVertexPlacement();
     checkStagePlumbing();
     checkContourPass();

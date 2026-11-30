@@ -181,6 +181,42 @@ final class EmitterTests: XCTestCase {
         XCTAssertEqual(lines.filter { $0 == "for (int k = 0; k < 2; ++k) {" }.count, 1)
     }
 
+    func testEarlyReturnsBecomeIfElse() throws {
+        XCTAssertEqual(try body("if (u.i == 0) { return u.v; }\nif (u.i == 1) { return u.v * 2.0; }\nreturn float4(0.0);"), [
+            "if (u.i == 0) {", "return u.v;", "} else if (u.i == 1) {", "return u.v * 2.0;", "} else {", "return (float4)0.0;", "}",
+        ])
+        let lines = try body("""
+            if (u.i == 0) { return u.v; }
+            float scale = u.f * 2.0;
+            if (u.i == 1) { return u.v * scale; }
+            if (u.i == 2) { scale += 1.0; }
+            return float4(scale);
+            """)
+        XCTAssertEqual(lines, [
+            "if (u.i == 0) {", "return u.v;", "} else {", "float scale = u.f * 2.0;",
+            "if (u.i == 1) {", "return u.v * scale;", "} else {",
+            "if (u.i == 2) {", "scale += 1.0;", "}", "return (float4)scale;", "}", "}",
+        ])
+        // An `if` that does not return, or that already has an `else`, is left alone.
+        XCTAssertEqual(try body("float a = 0.0;\nif (u.i == 0) { a = 1.0; }\nif (u.i == 1) { return u.v; } else { a = 2.0; }\nreturn float4(a);"), [
+            "float a = 0.0;", "if (u.i == 0) {", "a = 1.0;", "}", "if (u.i == 1) {", "return u.v;", "} else {", "a = 2.0;", "}", "return (float4)a;",
+        ])
+    }
+
+    func testAnEarlyReturnAfterATextureSizeQueryDoesNotTripFxc() throws {
+        // Written with a bare early return, fxc reports X4000 (use of potentially
+        // uninitialized variable) here, wrongly. The if/else form avoids it.
+        let source = """
+            fragment float4 f(texture2d<float, access::read> t [[texture(0)]], constant int &mode [[buffer(0)]]) {
+                if (mode == 0) { return float4(float(t.get_width()), float(t.get_height()), 0.0, 0.0); }
+                return t.read(uint2(1u, 2u));
+            }
+            """
+        let entry = try XCTUnwrap(ShaderTranslator.translate(source).entryPoint(named: "f"))
+        XCTAssertTrue(entry.hlsl.contains("} else {"))
+        try FXC.assertCompiles(entry, label: "emitter-early-return")
+    }
+
     // MARK: The binding map
 
     func testBindingsOfTheCorpus() throws {

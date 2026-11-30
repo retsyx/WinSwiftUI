@@ -34,7 +34,7 @@ final class RuntimeCheckTests: XCTestCase {
     func testProbeShadersCompile() throws {
         let library = try ShaderTranslator.translate(Fixtures.text("runtime/probes.metal"))
         XCTAssertEqual(library.entryPoints.map(\.name),
-                       ["probe_quad", "matrix_probe", "layout_probe", "plumbing_vertex", "plumbing_fragment", "position_fragment"])
+                       ["probe_quad", "matrix_probe", "layout_probe", "texture_probe", "plumbing_vertex", "plumbing_fragment", "position_fragment"])
         for entry in library.entryPoints { try FXC.assertCompiles(entry, label: "probe-" + entry.name) }
         // `const device float3 *`: 16 bytes per element, read as four components.
         let plumbing = try XCTUnwrap(library.entryPoint(named: "plumbing_vertex"))
@@ -79,7 +79,7 @@ final class RuntimeCheckTests: XCTestCase {
         XCTAssertTrue(lines.contains { $0.hasPrefix("PASS  pass: cad_quad + cad_contour") })
         XCTAssertTrue(lines.contains { $0.hasPrefix("PASS  scenekit: recessed-depth geometry modifier") })
         let passed = lines.filter { $0.hasPrefix("PASS") }.count
-        XCTAssertEqual(passed, 44)
+        XCTAssertEqual(passed, 46)
         XCTAssertTrue(lines.contains("\(passed) of \(passed) checks passed"), "summary line missing or inconsistent")
     }
 }

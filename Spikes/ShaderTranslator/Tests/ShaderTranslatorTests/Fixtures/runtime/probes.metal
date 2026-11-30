@@ -110,6 +110,15 @@ fragment float4 layout_probe(ProbeOut in [[stage_in]], constant LayoutUniforms &
     return float4(0.0);
 }
 
+// MARK: Textures
+
+// Probe 0 reports the texture's size; probe n reports texel (n, 2).
+fragment float4 texture_probe(ProbeOut in [[stage_in]], texture2d<float, access::read> source [[texture(1)]]) {
+    int probe = int(in.position.x);
+    if (probe == 0) { return float4(float(source.get_width()), float(source.get_height()), 0.0, 0.0); }
+    return source.read(uint2(uint(probe), 2u));
+}
+
 // MARK: Stage plumbing
 
 struct PlumbingUniforms {
