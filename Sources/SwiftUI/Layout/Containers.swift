@@ -60,11 +60,11 @@ public struct HStackLayout: Layout, Sendable {
     }
 
     public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        unimplemented()
+        _StackEngine(axis: .horizontal, spacing: spacing).solve(proposal, subviews).size
     }
 
     public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        unimplemented()
+        _StackEngine(axis: .horizontal, spacing: spacing).place(in: bounds, subviews) { $0[alignment] }
     }
 }
 
@@ -85,11 +85,11 @@ public struct VStackLayout: Layout, Sendable {
     }
 
     public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        unimplemented()
+        _StackEngine(axis: .vertical, spacing: spacing).solve(proposal, subviews).size
     }
 
     public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        unimplemented()
+        _StackEngine(axis: .vertical, spacing: spacing).place(in: bounds, subviews) { $0[alignment] }
     }
 }
 
@@ -102,11 +102,11 @@ public struct ZStackLayout: Layout, Sendable {
     }
 
     public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        unimplemented()
+        _OverlayEngine(alignment: alignment).size(proposal, subviews)
     }
 
     public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        unimplemented()
+        _OverlayEngine(alignment: alignment).place(in: bounds, subviews)
     }
 }
 

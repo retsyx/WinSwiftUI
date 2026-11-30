@@ -79,7 +79,7 @@ public struct ViewSpacing: Sendable {
 
     /// The distance to leave between this view and the next one along an axis.
     public func distance(to next: ViewSpacing, along axis: Axis) -> CGFloat {
-        unimplemented()
+        _distance(to: next, along: axis)
     }
 }
 

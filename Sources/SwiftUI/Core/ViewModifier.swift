@@ -47,12 +47,14 @@ extension EmptyModifier: ViewModifier {}
 /// method of this module wraps the view in `ModifiedContent` with one of
 /// these, which only stores the method's arguments.
 nonisolated internal protocol _PrimitiveModifier: ViewModifier where Body == Never {
-    /// Applies the modifier to the node of the view it wraps.
-    @MainActor func _apply(to node: _ViewNode)
+    /// Makes the node for content wrapped in this kind of modifier. The node
+    /// receives the whole `ModifiedContent` value on each update and takes
+    /// the modifier and the content from it.
+    @MainActor func _makeNode() -> _ViewNode
 }
 
 extension _PrimitiveModifier {
-    @MainActor func _apply(to node: _ViewNode) {
+    @MainActor func _makeNode() -> _ViewNode {
         _unimplementedPrimitive(Self.self)
     }
 }

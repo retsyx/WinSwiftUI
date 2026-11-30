@@ -1,0 +1,342 @@
+import Foundation
+
+// The retained view tree. See Docs/runtime-architecture.md.
+//
+// A node exists for every view value on screen. Updating gives a node a new
+// value of its view and reconciles its children; layout sizes and places the
+// tree; committing to platform elements comes later and is not in this file.
+// Nothing here touches the platform except through `_Platform`, so the whole
+// of it runs under test without a window.
+
+/// What the runtime needs from the platform. Tests supply a fake.
+@MainActor
+internal protocol _Platform: AnyObject {
+    /// The size `string` takes when drawn in `font`, wrapped to `width` (nil
+    /// for no wrapping) and limited to `lineLimit` lines (nil for no limit).
+    func measureText(_ string: String, font: Font?, lineLimit: Int?, width: CGFloat?) -> CGSize
+}
+
+/// Something a container lays out: a unary node, or a wrapper's view of one.
+@MainActor
+internal protocol _LayoutItem: AnyObject {
+    /// The size the item takes for a proposal. Cached for the layout pass.
+    func sizeThatFits(_ proposal: ProposedViewSize) -> CGSize
+    /// Gives the item its frame, in the host's coordinates, and lays out
+    /// whatever is inside it.
+    func place(at origin: CGPoint, size: CGSize)
+    var layoutPriority: Double { get }
+    var spacing: ViewSpacing { get }
+    /// A value set with `layoutValue(key:value:)`, by the key's type.
+    func layoutValue(for key: ObjectIdentifier) -> Any?
+    /// Explicit alignment guide values, by the alignment's identifier.
+    func explicitGuides(for size: CGSize) -> [ObjectIdentifier: CGFloat]
+    /// The axis of the stack that holds the item, which spacers and dividers
+    /// follow. Set by the container before it measures.
+    var stackOrientation: Axis? { get set }
+}
+
+extension _LayoutItem {
+    /// The item's size and alignment guides for a proposal.
+    func dimensions(in proposal: ProposedViewSize) -> ViewDimensions {
+        let size = sizeThatFits(proposal)
+        return ViewDimensions(size: size, explicit: explicitGuides(for: size))
+    }
+}
+
+/// Sizes already computed in the current layout pass. Containers ask a child
+/// for its size several times per pass; without this a deep tree is measured
+/// an exponential number of times.
+internal struct _SizeCache {
+    private var pass = -1
+    private var entries: [(proposal: ProposedViewSize, size: CGSize)] = []
+
+    mutating func reset() {
+        entries.removeAll(keepingCapacity: true)
+    }
+
+    mutating func value(for proposal: ProposedViewSize, pass current: Int, compute: () -> CGSize) -> CGSize {
+        if pass != current {
+            pass = current
+            entries.removeAll(keepingCapacity: true)
+        }
+        for entry in entries where entry.proposal == proposal { return entry.size }
+        let size = compute()
+        entries.append((proposal, size))
+        return size
+    }
+}
+
+/// One node of the retained view tree.
+@MainActor
+internal class _ViewNode: _LayoutItem {
+    weak var parent: _ViewNode?
+    weak var host: _ViewHost?
+    /// The environment this node was last updated with.
+    var environment = EnvironmentValues()
+    /// The type of the view this node realises. A value of another type at
+    /// the same place replaces the node.
+    private(set) var viewType: Any.Type = Never.self
+    private(set) var isMounted = false
+    /// Distance from the root, so that dirty nodes are updated parents first.
+    private(set) var depth = 0
+    /// The host update round in which the node last took a value.
+    fileprivate var updatedInRound = -1
+    /// The node's frame in the host's coordinates, set by layout.
+    private(set) var frame: CGRect = .zero
+
+    private var sizeCache = _SizeCache()
+
+    var stackOrientation: Axis? {
+        didSet { if oldValue != stackOrientation { sizeCache.reset() } }
+    }
+
+    init() {}
+
+    // MARK: Update
+
+    /// Gives the node a value of its view and the environment to use.
+    final func apply(_ view: any View, environment: EnvironmentValues) {
+        viewType = type(of: view)
+        self.environment = environment
+        updatedInRound = host?.updateRound ?? -1
+        sizeCache.reset()
+        update(view)
+        host?.setNeedsLayout()
+    }
+
+    /// Takes a new value of the node's view: stores what it needs and
+    /// reconciles its children. `environment` is already set.
+    func update(_ view: any View) {}
+
+    /// Runs the update again with the value the node already has, because
+    /// something it depends on changed. Only nodes that evaluate a body
+    /// override this.
+    func refresh() {}
+
+    /// The nodes directly under this one.
+    var children: [_ViewNode] { [] }
+
+    /// Brings the child at one position in line with `view`: updates the
+    /// existing node when the type is unchanged, and replaces it otherwise.
+    final func reconcile(_ existing: _ViewNode?, with view: any View, environment: EnvironmentValues) -> _ViewNode {
+        if let existing, existing.viewType == type(of: view) {
+            existing.apply(view, environment: environment)
+            return existing
+        }
+        existing?.unmount()
+        let node = _makeNode(for: view)
+        node.parent = self
+        node.host = host
+        node.depth = depth + 1
+        node.apply(view, environment: environment)
+        node.isMounted = true
+        node.didMount()
+        return node
+    }
+
+    /// Removes the node and everything under it from the tree.
+    final func unmount() {
+        for child in children { child.unmount() }
+        willUnmount()
+        isMounted = false
+        host?.forget(self)
+    }
+
+    func didMount() {}
+    func willUnmount() {}
+
+    /// Marks the node as needing `refresh()` in the host's next pass. Safe to
+    /// call from any thread.
+    nonisolated func invalidate() {
+        _onMainActor { [weak self] in
+            guard let self, self.isMounted else { return }
+            self.host?.invalidate(self)
+        }
+    }
+
+    // MARK: Layout
+
+    /// Adds this node's layout items to `items`. A unary node adds itself. A
+    /// node with no layout of its own (a tuple, a group, a conditional) adds
+    /// its children's items instead, so that they join the parent's list.
+    func appendItems(to items: inout [any _LayoutItem]) {
+        items.append(self)
+    }
+
+    final func sizeThatFits(_ proposal: ProposedViewSize) -> CGSize {
+        sizeCache.value(for: proposal, pass: host?.layoutPass ?? 0) { measure(proposal) }
+    }
+
+    /// Computes the size for a proposal. `sizeThatFits` caches the result.
+    func measure(_ proposal: ProposedViewSize) -> CGSize { .zero }
+
+    func place(at origin: CGPoint, size: CGSize) {
+        frame = CGRect(origin: origin, size: size)
+    }
+
+    var layoutPriority: Double { 0 }
+    var spacing: ViewSpacing { ViewSpacing() }
+    func layoutValue(for key: ObjectIdentifier) -> Any? { nil }
+    func explicitGuides(for size: CGSize) -> [ObjectIdentifier: CGFloat] { [:] }
+
+    // MARK: Inspection
+
+    /// A short description for tests and debugging.
+    var debugName: String { String(describing: Swift.type(of: self)) }
+
+    /// Visits this node and every node under it, parents first.
+    final func walk(_ visit: (_ViewNode) -> Void) {
+        visit(self)
+        for child in children { child.walk(visit) }
+    }
+
+    fileprivate final func markMountedAsRoot(host: _ViewHost) {
+        self.host = host
+        isMounted = true
+    }
+}
+
+/// Makes the node for a view: the view's own kind if it is primitive, and a
+/// node that evaluates `body` otherwise.
+@MainActor
+internal func _makeNode(for view: any View) -> _ViewNode {
+    if let primitive = view as? any _PrimitiveView {
+        return primitive._makeNode()
+    }
+    return _makeCompositeNode(view)
+}
+
+/// Runs `work` on the main actor: at once when already on the main thread,
+/// and soon otherwise.
+internal func _onMainActor(_ work: @escaping @MainActor () -> Void) {
+    if Thread.isMainThread {
+        MainActor.assumeIsolated(work)
+    } else {
+        DispatchQueue.main.async { MainActor.assumeIsolated(work) }
+    }
+}
+
+/// The parent of a host's root view. It gives the root something to be
+/// reconciled against and overlays the root's items in the host's bounds.
+@MainActor
+internal final class _RootNode: _ViewNode {
+    var child: _ViewNode?
+
+    override var children: [_ViewNode] { child.map { [$0] } ?? [] }
+
+    override func update(_ view: any View) {
+        child = reconcile(child, with: view, environment: environment)
+    }
+
+    override func appendItems(to items: inout [any _LayoutItem]) {
+        child?.appendItems(to: &items)
+    }
+}
+
+/// Owns one tree of nodes: the content of a window or of a hosting view.
+@MainActor
+internal final class _ViewHost {
+    let platform: any _Platform
+    /// The environment the root view is given.
+    var environment = EnvironmentValues() {
+        didSet { if let rootView { setRoot(rootView) } }
+    }
+
+    private let rootNode = _RootNode()
+    private var rootView: (any View)?
+    private var dirty: [_ViewNode] = []
+    private var isScheduled = false
+    private(set) var needsLayout = true
+    private(set) var layoutPass = 0
+    private(set) var updateRound = 0
+
+    /// The space the content is laid out in.
+    var size: CGSize = .zero {
+        didSet {
+            if size != oldValue {
+                needsLayout = true
+                schedule()
+            }
+        }
+    }
+
+    /// Called when the host needs `update()` to run. The owner arranges for
+    /// that on the main queue. Tests leave it nil and call `update()` themselves.
+    var scheduleUpdate: (() -> Void)?
+
+    init(platform: any _Platform) {
+        self.platform = platform
+        rootNode.markMountedAsRoot(host: self)
+    }
+
+    /// The node of the root view.
+    var root: _ViewNode { rootNode }
+
+    /// Shows `view` as the host's content, replacing or updating what was there.
+    func setRoot(_ view: any View) {
+        rootView = view
+        updateRound += 1
+        rootNode.apply(view, environment: environment)
+        schedule()
+    }
+
+    func invalidate(_ node: _ViewNode) {
+        if !dirty.contains(where: { $0 === node }) { dirty.append(node) }
+        schedule()
+    }
+
+    func setNeedsLayout() {
+        needsLayout = true
+    }
+
+    func forget(_ node: _ViewNode) {
+        dirty.removeAll { $0 === node }
+    }
+
+    private func schedule() {
+        guard !isScheduled else { return }
+        isScheduled = true
+        scheduleUpdate?()
+    }
+
+    /// One pass: brings dirty nodes up to date, parents first, then lays out
+    /// if anything changed.
+    func update() {
+        isScheduled = false
+        var rounds = 0
+        while !dirty.isEmpty {
+            rounds += 1
+            if rounds > 100 {
+                // A body that changes its own state on every evaluation.
+                assertionFailure("WinSwiftUI: the view tree did not settle after 100 update rounds")
+                dirty.removeAll()
+                break
+            }
+            updateRound += 1
+            let batch = dirty.sorted { $0.depth < $1.depth }
+            dirty.removeAll()
+            // A node already updated this round, because an ancestor was
+            // refreshed, does not need its own refresh.
+            for node in batch where node.isMounted && node.updatedInRound != updateRound {
+                node.updatedInRound = updateRound
+                node.refresh()
+                setNeedsLayout()
+            }
+        }
+        if needsLayout { layout() }
+    }
+
+    /// Sizes and places the tree in `size`.
+    func layout() {
+        layoutPass += 1
+        needsLayout = false
+        var items: [any _LayoutItem] = []
+        rootNode.appendItems(to: &items)
+        // Several root items are overlaid and centred, each offered the whole space.
+        for item in items {
+            let itemSize = item.sizeThatFits(ProposedViewSize(size))
+            let origin = CGPoint(x: (size.width - itemSize.width) / 2, y: (size.height - itemSize.height) / 2)
+            item.place(at: origin, size: itemSize)
+        }
+    }
+}

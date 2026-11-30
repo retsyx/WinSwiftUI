@@ -18,25 +18,18 @@ extension Never: View {
 
 // MARK: - Internal skeleton
 
-/// One node of the retained view tree. The runtime keeps a node for each
-/// primitive view on screen and gives it children, layout state and, where one
-/// applies, a platform element. This phase declares only the type.
-@MainActor
-internal final class _ViewNode {
-    init() {}
-}
-
 /// A view that the runtime turns into a node directly, without evaluating
 /// `body`. The runtime tells primitives from composites by casting to this
-/// protocol.
+/// protocol. The node class is in `Runtime/Node.swift`.
 internal protocol _PrimitiveView {
-    /// Brings `node` in line with this view value. Called once to build the
-    /// node and again whenever a new value of the same view arrives.
-    @MainActor func _update(_ node: _ViewNode)
+    /// Makes the node that realises this kind of view. The runtime then
+    /// gives the node this value, and each later value of the same type,
+    /// through `_ViewNode.update(_:)`.
+    @MainActor func _makeNode() -> _ViewNode
 }
 
 extension _PrimitiveView {
-    @MainActor func _update(_ node: _ViewNode) {
+    @MainActor func _makeNode() -> _ViewNode {
         _unimplementedPrimitive(Self.self)
     }
 
