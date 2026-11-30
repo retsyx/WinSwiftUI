@@ -755,36 +755,76 @@ import WSUPlatform
     /// Whether `layout()` is to be called. Setting it lays out nothing: the
     /// window does that in its next display pass, before drawing.
     open var needsLayout: Bool = false {
-        didSet { if needsLayout { _window?._scheduleDisplayPass() } }
-    }
-
-    /// Positions subviews. A view with constraints needs the Auto Layout
-    /// solver, which does not exist yet.
-    open func layout() {
-        needsLayout = false
-        if _subviews.contains(where: { !$0.translatesAutoresizingMaskIntoConstraints }) {
-            unimplemented("Auto Layout")
+        didSet {
+            guard needsLayout else { return }
+            _NSLayoutEngine.noteChange()
+            _window?._scheduleDisplayPass()
         }
     }
 
-    open func layoutSubtreeIfNeeded() {
-        if needsLayout { layout() }
-        for view in _subviews { view.layoutSubtreeIfNeeded() }
+    /// Sets the frames of the subviews, and layout guides, that Auto Layout
+    /// places, from the solution of the constraints of the view's tree.
+    /// Subviews that translate their autoresizing masks are left to
+    /// autoresizing. See AutoLayout/NSViewAutoLayout.swift.
+    open func layout() {
+        needsLayout = false
+        _layoutSubviewsFromEngine()
     }
 
-    open var translatesAutoresizingMaskIntoConstraints: Bool = true
+    /// Updates the constraints of the view's tree, then lays out this view
+    /// and those of its descendants that need it, superviews first.
+    open func layoutSubtreeIfNeeded() { _layoutSubtreeIfNeeded() }
+
+    var _autoLayout = _NSViewLayoutState()
+
+    /// Whether `updateConstraints()` is to be called before the next layout.
+    open var needsUpdateConstraints: Bool {
+        get { _autoLayout.needsUpdateConstraints }
+        set {
+            _autoLayout.needsUpdateConstraints = newValue
+            guard newValue else { return }
+            _NSLayoutEngine.noteChange()
+            _window?._scheduleDisplayPass()
+        }
+    }
+
+    /// Called before layout, subviews before superviews, when
+    /// `needsUpdateConstraints` is set. An override changes constraints and
+    /// calls `super` last; this implementation takes the view's intrinsic
+    /// content size again.
+    open func updateConstraints() {
+        _autoLayout.intrinsicSize = nil
+        _NSLayoutEngine.noteChange()
+    }
+
+    open var translatesAutoresizingMaskIntoConstraints: Bool = true {
+        didSet { if translatesAutoresizingMaskIntoConstraints != oldValue { _superview?.needsLayout = true } }
+    }
+
     open var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
-    open func invalidateIntrinsicContentSize() { _superview?.needsLayout = true }
-    open var fittingSize: NSSize { unimplemented() }
+
+    open func invalidateIntrinsicContentSize() {
+        _autoLayout.intrinsicSize = nil
+        needsUpdateConstraints = true
+        _superview?.needsLayout = true
+    }
+
+    /// The smallest size that satisfies the constraints the view and its
+    /// descendants hold, with its intrinsic content size.
+    open var fittingSize: NSSize { _fittingSize() }
     open var userInterfaceLayoutDirection: NSUserInterfaceLayoutDirection = .leftToRight
 
     private var _constraints: [NSLayoutConstraint] = []
 
     open var constraints: [NSLayoutConstraint] { _constraints }
 
+    /// Holds `constraint`, which makes it active. A constraint is held by one
+    /// view at a time.
     open func addConstraint(_ constraint: NSLayoutConstraint) {
         guard !_constraints.contains(where: { $0 === constraint }) else { return }
+        constraint._host?.removeConstraint(constraint)
         _constraints.append(constraint)
+        constraint._host = self
         needsLayout = true
     }
 
@@ -794,12 +834,17 @@ import WSUPlatform
 
     open func removeConstraint(_ constraint: NSLayoutConstraint) {
         _constraints.removeAll { $0 === constraint }
+        if constraint._host === self { constraint._host = nil }
         needsLayout = true
     }
 
     open func removeConstraints(_ constraints: [NSLayoutConstraint]) {
         for constraint in constraints { removeConstraint(constraint) }
     }
+
+    open var layoutGuides: [NSLayoutGuide] { _autoLayout.guides }
+    open func addLayoutGuide(_ guide: NSLayoutGuide) { _addLayoutGuide(guide) }
+    open func removeLayoutGuide(_ guide: NSLayoutGuide) { _removeLayoutGuide(guide) }
 
     open var leadingAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(_item: self, attribute: .leading) }
     open var trailingAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(_item: self, attribute: .trailing) }
