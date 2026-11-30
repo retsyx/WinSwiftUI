@@ -9,14 +9,6 @@ using namespace wsu;
 
 #define WSU_NOT_IMPLEMENTED() set_not_implemented(__func__)
 
-// MARK: Images
-
-extern "C" WSU_API WSUImage wsu_image_create_file_icon(const char *, double)
-{
-    WSU_NOT_IMPLEMENTED();
-    return nullptr;
-}
-
 // MARK: Swap chain
 
 extern "C" WSU_API void *wsu_graphics_device(void)
@@ -35,87 +27,4 @@ extern "C" WSU_API void *wsu_swap_chain_native(WSUElement)
 {
     WSU_NOT_IMPLEMENTED();
     return nullptr;
-}
-
-// MARK: Menus
-
-extern "C" WSU_API WSUMenu wsu_menu_create(const char *, const WSUMenuCallbacks *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return nullptr;
-}
-extern "C" WSU_API void wsu_menu_set_items(WSUMenu, const WSUMenuItem *, int32_t) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_menu_update_item(WSUMenu, uint64_t, const WSUMenuItem *) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_menu_popup(WSUMenu, WSUElement, WSUPoint) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API bool wsu_menu_popup_modal(WSUMenu, WSUElement, WSUPoint)
-{
-    WSU_NOT_IMPLEMENTED();
-    return false;
-}
-extern "C" WSU_API void wsu_element_set_context_menu(WSUElement, WSUMenu) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_button_set_menu(WSUElement, WSUMenu) { WSU_NOT_IMPLEMENTED(); }
-
-// MARK: Popovers, sheets and alerts
-
-extern "C" WSU_API WSUStatus wsu_popover_show(WSUElement, WSUSize, WSUElement, WSURect, WSUEdge, void (*)(void *), void *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return E_NOTIMPL;
-}
-extern "C" WSU_API void wsu_popover_dismiss(WSUElement) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_popover_set_content_size(WSUElement, WSUSize) { WSU_NOT_IMPLEMENTED(); }
-
-extern "C" WSU_API WSUStatus wsu_sheet_show(WSUWindow, WSUElement, WSUSize)
-{
-    WSU_NOT_IMPLEMENTED();
-    return E_NOTIMPL;
-}
-extern "C" WSU_API void wsu_sheet_dismiss(WSUElement) { WSU_NOT_IMPLEMENTED(); }
-
-extern "C" WSU_API WSUStatus wsu_alert_show(WSUWindow, const WSUAlert *, void (*)(void *, int32_t, bool), void *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return E_NOTIMPL;
-}
-extern "C" WSU_API int32_t wsu_alert_run_modal(WSUWindow, const WSUAlert *, bool *suppressed)
-{
-    if (suppressed) *suppressed = false;
-    WSU_NOT_IMPLEMENTED();
-    return -1;
-}
-
-// MARK: File dialogs
-
-extern "C" WSU_API bool wsu_file_dialog_run(WSUWindow, WSUFileDialog *, void (*)(void *, const char *), void *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return false;
-}
-
-extern "C" WSU_API void wsu_color_panel_show(WSUColor, bool, void (*)(void *, WSUColor), void *) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API void wsu_color_panel_hide(void) { WSU_NOT_IMPLEMENTED(); }
-
-// MARK: Drag and drop
-
-extern "C" WSU_API int32_t wsu_drag_type_count(WSUDragSession)
-{
-    WSU_NOT_IMPLEMENTED();
-    return 0;
-}
-extern "C" WSU_API const char *wsu_drag_type(WSUDragSession, int32_t)
-{
-    WSU_NOT_IMPLEMENTED();
-    return nullptr;
-}
-extern "C" WSU_API WSUStatus wsu_drag_read(WSUDragSession, const char *, void (*)(void *, const uint8_t *, size_t), void *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return E_NOTIMPL;
-}
-extern "C" WSU_API void wsu_element_set_drop_callbacks(WSUElement, const WSUDropCallbacks *) { WSU_NOT_IMPLEMENTED(); }
-extern "C" WSU_API WSUStatus wsu_drag_begin(WSUElement, const WSUDataItem *, int32_t, WSUImage, uint32_t,
-                                            void (*)(void *, uint32_t), void *)
-{
-    WSU_NOT_IMPLEMENTED();
-    return E_NOTIMPL;
 }

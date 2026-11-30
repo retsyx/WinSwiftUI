@@ -1,0 +1,1019 @@
+// Menus.cpp: menus, a window's menu bar and its shortcuts, context menus and
+// pop-up menus.
+//
+// A menu is the bridge's own record of its items (Menu). WinUI shows it in
+// one of two places: a MenuFlyout, made afresh for each pop-up or context
+// menu; or a window's MenuBar, which sits above the root element in a grid
+// that becomes the window's content once the window has a menu bar. Each
+// place shows a menu through a MenuView, which keeps the XAML items in step
+// with the record: wsu_menu_set_items rebuilds every view of the menu, and
+// wsu_menu_update_item changes the one item in each.
+//
+// Opening and closing are reported as the headless platform reports them
+// (Sources/WSUPlatform/Headless/HeadlessMenu.swift):
+//   * A pop-up's menu opens when it is shown: wsu_menu_popup calls
+//     `will_open` before showing it. It closes when its flyout closes.
+//   * A submenu, and a menu of the menu bar, opens when WinUI loads its items
+//     into a menu on screen. Its first XAML item is a collapsed separator,
+//     the sentinel, whose Loaded and Unloaded say when.
+//   * When a flyout closes, its open submenus close first, innermost first.
+//   * Choosing an item flips a toggle's state and calls `chosen`, before
+//     the menus close.
+// Shortcuts are only shown (KeyboardAcceleratorTextOverride). The bridge
+// matches them itself, in the root's key preview (Input.cpp), after the
+// window's key preview and before the focused control.
+#include "pch.h"
+#include "Internal.h"
+
+using namespace winrt;
+
+namespace wsu {
+
+namespace {
+
+namespace wfc = winrt::Windows::Foundation::Collections;
+namespace muxcp = winrt::Microsoft::UI::Xaml::Controls::Primitives;
+
+struct MenuView;
+struct MenuHost;
+
+struct MenuItemSpec
+{
+    std::wstring title;
+    bool separator = false;
+    bool enabled = true;
+    WSUMenuItemState state = WSUMenuItemStateOff;
+    bool toggle = false;
+    uint32_t key = 0;
+    uint32_t modifiers = 0;
+    Ref<Image> image;
+    Ref<Object> submenu;
+    uint64_t tag = 0;
+    std::wstring tooltip;
+};
+
+} // namespace
+
+struct Menu : Object
+{
+    static constexpr ObjectType object_type = ObjectType::Menu;
+    Menu() : Object(ObjectType::Menu) {}
+
+    std::wstring title;
+    WSUMenuCallbacks callbacks{};
+    std::vector<MenuItemSpec> items;
+    /// Where the menu is shown now.
+    std::vector<MenuView *> views;
+};
+
+namespace {
+
+Menu *as_menu(Object *object) noexcept
+{
+    return object && object->type == ObjectType::Menu ? static_cast<Menu *>(object) : nullptr;
+}
+
+Menu *submenu_of(MenuItemSpec const &spec) noexcept
+{
+    return as_menu(spec.submenu.get());
+}
+
+// MARK: Shortcut text
+
+std::wstring key_name(uint32_t key)
+{
+    if ((key >= '0' && key <= '9') || (key >= 'A' && key <= 'Z')) return std::wstring(1, static_cast<wchar_t>(key));
+    if (key >= VK_F1 && key <= VK_F24) return L"F" + std::to_wstring(key - VK_F1 + 1);
+    switch (key)
+    {
+    case VK_DELETE: return L"Del";
+    case VK_BACK: return L"Backspace";
+    case VK_RETURN: return L"Enter";
+    case VK_ESCAPE: return L"Esc";
+    case VK_TAB: return L"Tab";
+    case VK_SPACE: return L"Space";
+    case VK_LEFT: return L"Left";
+    case VK_RIGHT: return L"Right";
+    case VK_UP: return L"Up";
+    case VK_DOWN: return L"Down";
+    case VK_HOME: return L"Home";
+    case VK_END: return L"End";
+    case VK_PRIOR: return L"PgUp";
+    case VK_NEXT: return L"PgDn";
+    case VK_INSERT: return L"Ins";
+    case VK_ADD:
+    case VK_OEM_PLUS: return L"+";
+    case VK_SUBTRACT:
+    case VK_OEM_MINUS: return L"-";
+    default: break;
+    }
+    // Punctuation: what the key types on this keyboard.
+    const UINT character = MapVirtualKeyW(key, MAPVK_VK_TO_CHAR) & 0x7FFFFFFF;
+    if (character) return std::wstring(1, static_cast<wchar_t>(towupper(static_cast<wint_t>(character))));
+    wchar_t name[64] = {};
+    const LONG scan = static_cast<LONG>(MapVirtualKeyW(key, MAPVK_VK_TO_VSC)) << 16;
+    if (GetKeyNameTextW(scan, name, static_cast<int>(std::size(name))) > 0) return name;
+    return {};
+}
+
+/// As Windows writes shortcuts: "Ctrl+Shift+S".
+std::wstring shortcut_text(uint32_t key, uint32_t modifiers)
+{
+    if (!key) return {};
+    std::wstring text;
+    if (modifiers & WSUModifierControl) text += L"Ctrl+";
+    if (modifiers & WSUModifierAlt) text += L"Alt+";
+    if (modifiers & WSUModifierShift) text += L"Shift+";
+    if (modifiers & WSUModifierWindows) text += L"Win+";
+    return text + key_name(key);
+}
+
+// MARK: Views
+
+enum class ItemKind { Separator, Plain, Toggle, Submenu, BarMenu, Skipped };
+
+ItemKind kind_of(MenuItemSpec const &spec, bool in_bar)
+{
+    if (in_bar) return spec.separator || !submenu_of(spec) ? ItemKind::Skipped : ItemKind::BarMenu;
+    if (spec.separator) return ItemKind::Separator;
+    if (submenu_of(spec)) return ItemKind::Submenu;
+    if (spec.toggle || spec.state != WSUMenuItemStateOff) return ItemKind::Toggle;
+    return ItemKind::Plain;
+}
+
+/// One showing of a menu tree: a flyout, or a window's menu bar.
+struct MenuHost : std::enable_shared_from_this<MenuHost>
+{
+    muxc::MenuFlyout flyout{nullptr};
+    muxc::MenuBar bar{nullptr};
+    std::shared_ptr<MenuView> root;
+    /// Template images in the menu are drawn in the theme's text colour.
+    bool dark = false;
+    /// A pop-up: an item was chosen; the flyout has closed.
+    bool chosen = false;
+    bool finished = false;
+    ModalLoop *modal = nullptr;
+};
+
+/// Pop-ups showing now. Each stays here until its flyout has closed.
+std::vector<std::shared_ptr<MenuHost>> &g_popups = *new std::vector<std::shared_ptr<MenuHost>>();
+
+/// A menu shown in one place: the items of a flyout, of a submenu, of one
+/// of the menu bar's menus, or the menu bar's own menus.
+struct MenuView : std::enable_shared_from_this<MenuView>
+{
+    MenuView(Menu *menu, MenuHost *host, MenuView *parent) : menu(menu), host(host), parent(parent)
+    {
+        menu->views.push_back(this);
+    }
+    ~MenuView()
+    {
+        auto &views = menu->views;
+        views.erase(std::remove(views.begin(), views.end(), this), views.end());
+    }
+
+    Ref<Menu> menu;
+    MenuHost *host;
+    MenuView *parent;
+    /// Where the items go; or, for the menu bar itself, `bar`.
+    wfc::IVector<muxc::MenuFlyoutItemBase> target{nullptr};
+    muxc::MenuBar bar{nullptr};
+    /// The first item of a submenu or a menu bar menu, which tells when the
+    /// menu opens and closes.
+    muxc::MenuFlyoutSeparator sentinel{nullptr};
+
+    struct Entry
+    {
+        ItemKind kind = ItemKind::Skipped;
+        muxc::MenuFlyoutItemBase item{nullptr};
+        muxc::MenuBarItem bar_item{nullptr};
+        std::shared_ptr<MenuView> sub;
+    };
+    /// Parallel to the menu's items.
+    std::vector<Entry> entries;
+    bool open = false;
+};
+
+void view_open(MenuView *view)
+{
+    if (view->open) return;
+    view->open = true;
+    Ref<Menu> keep(view->menu.get());
+    auto &callbacks = view->menu->callbacks;
+    if (callbacks.will_open) callbacks.will_open(callbacks.context);
+}
+
+/// Closes the view's open submenus, innermost first, then the view.
+void view_close(MenuView *view)
+{
+    if (!view->open) return;
+    auto self = view->shared_from_this();
+    for (auto const &entry : std::vector<MenuView::Entry>(view->entries))
+        if (entry.sub && entry.sub->open) view_close(entry.sub.get());
+    view->open = false;
+    Ref<Menu> keep(view->menu.get());
+    auto &callbacks = view->menu->callbacks;
+    if (callbacks.closed) callbacks.closed(callbacks.context);
+}
+
+void item_chosen(std::shared_ptr<MenuView> const &view, mux::DependencyObject const &sender);
+
+std::shared_ptr<MenuView> make_view(Menu *menu, MenuHost *host, MenuView *parent,
+                                    wfc::IVector<muxc::MenuFlyoutItemBase> const &target, bool with_sentinel);
+void rebuild(MenuView *view);
+
+muxc::IconElement make_icon(Image *image, bool dark)
+{
+    if (!image) return nullptr;
+    const WSUColor tint = dark ? WSUColor{1, 1, 1, 1} : WSUColor{0, 0, 0, 0.9f};
+    muxc::ImageIcon icon;
+    icon.Source(image_source(*image, tint, false, 0, 0));
+    icon.Width(16);
+    icon.Height(16);
+    return icon;
+}
+
+/// Sets what an item shows from its record.
+void apply_spec(MenuView::Entry &entry, MenuItemSpec const &spec, bool dark)
+{
+    if (entry.bar_item)
+    {
+        entry.bar_item.Title(spec.title);
+        entry.bar_item.IsEnabled(spec.enabled);
+        return;
+    }
+    if (!entry.item || entry.kind == ItemKind::Separator) return;
+    entry.item.IsEnabled(spec.enabled);
+    if (spec.tooltip.empty()) muxc::ToolTipService::SetToolTip(entry.item, nullptr);
+    else muxc::ToolTipService::SetToolTip(entry.item, box_value(hstring(spec.tooltip)));
+    if (auto sub = entry.item.try_as<muxc::MenuFlyoutSubItem>())
+    {
+        sub.Text(spec.title);
+        sub.Icon(make_icon(spec.image.get(), dark));
+        return;
+    }
+    auto item = entry.item.as<muxc::MenuFlyoutItem>();
+    item.Text(spec.title);
+    item.Icon(make_icon(spec.image.get(), dark));
+    item.KeyboardAcceleratorTextOverride(shortcut_text(spec.key, spec.modifiers));
+    if (auto toggle = item.try_as<muxc::ToggleMenuFlyoutItem>()) toggle.IsChecked(spec.state == WSUMenuItemStateOn);
+}
+
+MenuView::Entry make_entry(MenuView *view, size_t index)
+{
+    auto const &spec = view->menu->items[index];
+    MenuView::Entry entry;
+    entry.kind = kind_of(spec, static_cast<bool>(view->bar));
+    std::weak_ptr<MenuView> weak = view->shared_from_this();
+    switch (entry.kind)
+    {
+    case ItemKind::Skipped:
+        return entry;
+    case ItemKind::Separator:
+        entry.item = muxc::MenuFlyoutSeparator();
+        return entry;
+    case ItemKind::BarMenu: {
+        muxc::MenuBarItem bar_item;
+        entry.bar_item = bar_item;
+        entry.sub = make_view(submenu_of(spec), view->host, view, bar_item.Items(), true);
+        break;
+    }
+    case ItemKind::Submenu: {
+        muxc::MenuFlyoutSubItem sub;
+        entry.item = sub;
+        entry.sub = make_view(submenu_of(spec), view->host, view, sub.Items(), true);
+        break;
+    }
+    case ItemKind::Plain:
+    case ItemKind::Toggle: {
+        muxc::MenuFlyoutItem item = entry.kind == ItemKind::Toggle ? muxc::ToggleMenuFlyoutItem() : muxc::MenuFlyoutItem();
+        item.Click([weak](wf::IInspectable const &sender, mux::RoutedEventArgs const &) {
+            if (auto v = weak.lock())
+                guarded_void("menu item chosen", [&] { item_chosen(v, sender.as<mux::DependencyObject>()); });
+        });
+        entry.item = item;
+        break;
+    }
+    }
+    apply_spec(entry, spec, view->host->dark);
+    return entry;
+}
+
+/// Replaces the view's XAML items with ones made from its menu's record.
+void rebuild(MenuView *view)
+{
+    for (auto &entry : view->entries)
+        if (entry.sub) entry.sub->entries.clear();
+    view->entries.clear();
+    if (view->bar)
+    {
+        view->bar.Items().Clear();
+    }
+    else
+    {
+        // The sentinel stays, so that rebuilding an open menu does not close it.
+        const uint32_t keep = view->sentinel ? 1u : 0u;
+        while (view->target.Size() > keep) view->target.RemoveAtEnd();
+    }
+    for (size_t i = 0; i < view->menu->items.size(); ++i)
+    {
+        auto entry = make_entry(view, i);
+        if (entry.bar_item) view->bar.Items().Append(entry.bar_item);
+        else if (entry.item) view->target.Append(entry.item);
+        if (entry.sub) rebuild(entry.sub.get());
+        view->entries.push_back(std::move(entry));
+    }
+}
+
+std::shared_ptr<MenuView> make_view(Menu *menu, MenuHost *host, MenuView *parent,
+                                    wfc::IVector<muxc::MenuFlyoutItemBase> const &target, bool with_sentinel)
+{
+    auto view = std::make_shared<MenuView>(menu, host, parent);
+    view->target = target;
+    if (with_sentinel)
+    {
+        muxc::MenuFlyoutSeparator sentinel;
+        sentinel.Visibility(mux::Visibility::Collapsed);
+        sentinel.IsTabStop(false);
+        muxa::AutomationProperties::SetAccessibilityView(sentinel, muxap::AccessibilityView::Raw);
+        std::weak_ptr<MenuView> weak = view;
+        sentinel.Loaded([weak](auto &&, auto &&) {
+            if (auto v = weak.lock()) guarded_void("menu will_open", [&] { view_open(v.get()); });
+        });
+        sentinel.Unloaded([weak](auto &&, auto &&) {
+            auto v = weak.lock();
+            // WinUI may report an Unloaded late, after the menu loaded again.
+            if (v && v->sentinel && !v->sentinel.IsLoaded()) guarded_void("menu closed", [&] { view_close(v.get()); });
+        });
+        view->sentinel = sentinel;
+        target.Append(sentinel);
+    }
+    return view;
+}
+
+/// Finds the item of `view` that `sender` is.
+size_t entry_index(MenuView *view, mux::DependencyObject const &sender)
+{
+    for (size_t i = 0; i < view->entries.size(); ++i)
+        if (view->entries[i].item && view->entries[i].item == sender) return i;
+    return SIZE_MAX;
+}
+
+/// Shows the item's record again in every view of the menu.
+void refresh_item(Menu *menu, size_t index)
+{
+    for (auto view : std::vector<MenuView *>(menu->views))
+    {
+        if (index >= view->entries.size() || index >= menu->items.size()) continue;
+        apply_spec(view->entries[index], menu->items[index], view->host->dark);
+    }
+}
+
+void item_chosen(std::shared_ptr<MenuView> const &view, mux::DependencyObject const &sender)
+{
+    const size_t index = entry_index(view.get(), sender);
+    Menu *menu = view->menu.get();
+    if (index >= menu->items.size()) return;
+    auto &spec = menu->items[index];
+    if (!spec.enabled || spec.separator)
+    {
+        refresh_item(menu, index);
+        return;
+    }
+    // A toggle flips, mixed becoming on; WinUI flipped its check box by
+    // itself, and every view now shows the record's state.
+    if (spec.toggle) spec.state = spec.state == WSUMenuItemStateOn ? WSUMenuItemStateOff : WSUMenuItemStateOn;
+    refresh_item(menu, index);
+    view->host->chosen = true;
+    const uint64_t tag = spec.tag;
+    Ref<Menu> keep(menu);
+    if (menu->callbacks.chosen) menu->callbacks.chosen(menu->callbacks.context, tag);
+}
+
+// MARK: Pop-ups
+
+bool window_is_dark(Window const *window)
+{
+    const WSUTheme theme = window ? window->theme : app().theme;
+    if (theme == WSUThemeDark) return true;
+    if (theme == WSUThemeLight) return false;
+    return system_is_dark();
+}
+
+void popup_finished(std::shared_ptr<MenuHost> const &host)
+{
+    if (host->finished) return;
+    host->finished = true;
+    if (host->root) view_close(host->root.get());
+    g_popups.erase(std::remove(g_popups.begin(), g_popups.end(), host), g_popups.end());
+    if (host->modal) modal_loop_end(*host->modal);
+}
+
+std::shared_ptr<MenuHost> popup(Menu *menu, Element *anchor, WSUPoint location)
+{
+    if (!anchor->host.XamlRoot() || !element_window(anchor))
+        throw hresult_error(E_NOT_VALID_STATE, L"the anchor element is in no window");
+    auto host = std::make_shared<MenuHost>();
+    host->dark = window_is_dark(element_window(anchor));
+    host->flyout = muxc::MenuFlyout();
+    host->root = make_view(menu, host.get(), nullptr, host->flyout.Items(), false);
+    rebuild(host->root.get());
+    g_popups.push_back(host);
+    std::weak_ptr<MenuHost> weak = host;
+    host->flyout.Opening([weak](auto &&, auto &&) {
+        if (auto h = weak.lock(); h && h->root) guarded_void("menu will_open", [&] { view_open(h->root.get()); });
+    });
+    host->flyout.Closed([weak](auto &&, auto &&) {
+        // After the turn in which it closed: a Click raised in that turn is
+        // reported before the menus close.
+        post_to_ui([weak] {
+            if (auto h = weak.lock()) guarded_void("menu closed", [&] { popup_finished(h); });
+        });
+    });
+    // will_open first: it may still change the items.
+    view_open(host->root.get());
+    try
+    {
+        muxcp::FlyoutShowOptions options;
+        options.Position(wf::Point{static_cast<float>(location.x), static_cast<float>(location.y)});
+        options.ShowMode(muxcp::FlyoutShowMode::Standard);
+        host->flyout.ShowAt(anchor->host, options);
+    }
+    catch (...)
+    {
+        popup_finished(host);
+        throw;
+    }
+    return host;
+}
+
+// MARK: The menu bar
+
+/// Shortcut lookup: the first enabled item, depth first, with the shortcut,
+/// and the menus leading to it.
+bool find_shortcut(Menu *menu, uint32_t key, uint32_t modifiers, std::vector<Menu *> &path, uint64_t &tag, int depth)
+{
+    if (depth > 64) return false;
+    path.push_back(menu);
+    for (auto const &item : menu->items)
+    {
+        if (item.separator) continue;
+        if (item.enabled && item.key && item.key == key && (item.modifiers & ~uint32_t(WSUModifierCapsLock)) == modifiers)
+        {
+            tag = item.tag;
+            return true;
+        }
+        if (Menu *sub = submenu_of(item); sub && find_shortcut(sub, key, modifiers, path, tag, depth + 1)) return true;
+    }
+    path.pop_back();
+    return false;
+}
+
+} // namespace
+
+struct WindowMenuBar
+{
+    /// The window's content once it has had a menu bar: the bar above the root.
+    muxc::Grid frame{nullptr};
+    muxc::MenuBar bar{nullptr};
+    std::shared_ptr<MenuHost> host;
+    double height = 40;
+    bool shown = false;
+};
+
+namespace {
+
+void build_menu_bar(Window *window)
+{
+    auto &state = window->menu_bar_view;
+    Menu *menu = as_menu(window->menu_bar.get());
+    if (!state || !state->bar) return;
+    if (!menu)
+    {
+        state->host.reset();
+        state->bar.Items().Clear();
+        return;
+    }
+    auto host = std::make_shared<MenuHost>();
+    host->bar = state->bar;
+    host->dark = window_is_dark(window);
+    state->host = host;
+    host->root = std::make_shared<MenuView>(menu, host.get(), nullptr);
+    host->root->bar = state->bar;
+    rebuild(host->root.get());
+}
+
+void ensure_menu_bar_frame(Window *window)
+{
+    if (window->menu_bar_view) return;
+    auto state = std::make_shared<WindowMenuBar>();
+    // The bar's height is WinUI's own, fixed here so that the content size
+    // is known before WinUI lays anything out.
+    try
+    {
+        auto value = mux::Application::Current().Resources().Lookup(box_value(L"MenuBarHeight"));
+        state->height = unbox_value_or<double>(value, state->height);
+    }
+    catch (...)
+    {
+    }
+    muxc::Grid frame;
+    muxc::RowDefinition top, rest;
+    top.Height(mux::GridLengthHelper::Auto());
+    rest.Height(mux::GridLengthHelper::FromValueAndType(1, mux::GridUnitType::Star));
+    frame.RowDefinitions().Append(top);
+    frame.RowDefinitions().Append(rest);
+    muxc::MenuBar bar;
+    bar.Height(state->height);
+    bar.Visibility(mux::Visibility::Collapsed);
+    muxc::Grid::SetRow(bar, 0);
+    frame.RequestedTheme(element_theme(window->theme));
+    window->xaml.Content(nullptr);
+    frame.Children().Append(bar);
+    muxc::Grid::SetRow(window->root->host, 1);
+    frame.Children().Append(window->root->host);
+    window->xaml.Content(frame);
+    state->frame = frame;
+    state->bar = bar;
+    window->menu_bar_view = state;
+    // Moving the root lost WinUI's focus: once the root is loaded again,
+    // WinUI's focus follows the interface's (the root, with nothing focused).
+    auto root = window->root->host;
+    auto token = std::make_shared<event_token>();
+    *token = root.Loaded([window = Ref<Window>(window), token](wf::IInspectable const &sender, auto &&) {
+        sender.as<muxc::Canvas>().Loaded(*token);
+        if (!window->closed) input_window_shown(window.get());
+    });
+    input_window_shown(window);
+}
+
+/// Shows or hides the bar, keeping the content area's size: the window grows
+/// or shrinks by the bar's height.
+void set_menu_bar_shown(Window *window, bool shown)
+{
+    auto &state = window->menu_bar_view;
+    if (!state || state->shown == shown) return;
+    const double scale = window_scale(window);
+    auto client = window->app_window.ClientSize();
+    state->shown = shown;
+    state->bar.Visibility(shown ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+    auto presenter = window->app_window.Presenter().try_as<muw::OverlappedPresenter>();
+    const bool maximized = presenter && presenter.State() == muw::OverlappedPresenterState::Maximized;
+    if (!maximized)
+    {
+        const int32_t bar = static_cast<int32_t>(std::lround(state->height * scale));
+        window->app_window.ResizeClient({client.Width, std::max(0, client.Height + (shown ? bar : -bar))});
+    }
+    else if (window->callbacks.resized)
+    {
+        window->callbacks.resized(window->callbacks.context,
+                                  {client.Width / scale, client.Height / scale - window_menu_bar_height(window)});
+    }
+}
+
+/// Every view of a menu tree under `menu`, for checking for a cycle.
+bool contains_menu(Menu *menu, Menu *target, int depth)
+{
+    if (menu == target) return true;
+    if (depth > 64) return true;
+    for (auto const &item : menu->items)
+        if (Menu *sub = submenu_of(item); sub && contains_menu(sub, target, depth + 1)) return true;
+    return false;
+}
+
+/// Checks and copies one item.
+bool make_spec(const WSUMenuItem &item, Menu *owner, MenuItemSpec &spec, const char *function, int32_t index)
+{
+    if (!item.is_separator && (!item.title || !*item.title))
+    {
+        set_error(E_INVALIDARG, "%s: item %d has no title and is not a separator", function, index);
+        return false;
+    }
+    spec = {};
+    spec.separator = item.is_separator;
+    spec.title = widen(item.title);
+    spec.enabled = item.enabled;
+    spec.state = item.state;
+    if (spec.state < WSUMenuItemStateOff || spec.state > WSUMenuItemStateMixed) spec.state = WSUMenuItemStateOff;
+    spec.toggle = item.is_toggle;
+    spec.key = item.shortcut_key;
+    spec.modifiers = item.shortcut_modifiers & ~uint32_t(WSUModifierCapsLock);
+    spec.tag = item.tag;
+    spec.tooltip = widen(item.tooltip);
+    if (item.image)
+    {
+        auto image = from_handle<Image>(item.image, function);
+        if (!image) return false;
+        spec.image = Ref<Image>(image);
+    }
+    if (item.submenu)
+    {
+        auto sub = from_handle<Menu>(item.submenu, function);
+        if (!sub) return false;
+        if (contains_menu(sub, owner, 0))
+        {
+            set_error(E_INVALIDARG, "%s: item %d's submenu contains the menu itself", function, index);
+            return false;
+        }
+        spec.submenu = Ref<Object>(sub);
+    }
+    return true;
+}
+
+Menu *checked_menu(WSUMenu handle, const char *function)
+{
+    return from_handle<Menu>(handle, function);
+}
+
+/// The XAML item showing (menu, tag) in an open view, for the testing exports.
+mux::UIElement find_item(Menu *menu, uint64_t tag, bool for_submenu, Menu *submenu)
+{
+    for (auto view : menu->views)
+    {
+        for (size_t i = 0; i < view->entries.size() && i < menu->items.size(); ++i)
+        {
+            auto const &spec = menu->items[i];
+            auto const &entry = view->entries[i];
+            const bool match = for_submenu ? (entry.sub && entry.sub->menu.get() == submenu) : (!spec.separator && spec.tag == tag);
+            if (!match) continue;
+            mux::UIElement element = entry.bar_item ? mux::UIElement(entry.bar_item) : entry.item.as<mux::UIElement>();
+            if (element && element.XamlRoot()) return element;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+double window_menu_bar_height(Window const *window) noexcept
+{
+    return window && window->menu_bar_view && window->menu_bar_view->shown ? window->menu_bar_view->height : 0;
+}
+
+bool window_has_menu_shortcuts(Window const *window) noexcept
+{
+    return window && window->menu_bar;
+}
+
+bool menu_bar_perform_shortcut(Window *window, WSUKeyEvent const *event)
+{
+    Menu *bar = as_menu(window->menu_bar.get());
+    if (!bar || !event) return false;
+    std::vector<Menu *> path;
+    uint64_t tag = 0;
+    const uint32_t modifiers = event->modifiers & ~uint32_t(WSUModifierCapsLock);
+    if (!find_shortcut(bar, event->virtual_key, modifiers, path, tag, 0)) return false;
+    std::vector<Ref<Menu>> opened;
+    for (size_t i = 1; i < path.size(); ++i) opened.emplace_back(path[i]);
+    Ref<Menu> keep(bar);
+    // The menus on the way open, outermost first, so that will_open can
+    // bring the item's enabled state up to date.
+    for (auto &menu : opened)
+        if (menu->callbacks.will_open) menu->callbacks.will_open(menu->callbacks.context);
+    Menu *holder = path.back();
+    bool chosen = false;
+    for (size_t i = 0; i < holder->items.size(); ++i)
+    {
+        auto &spec = holder->items[i];
+        if (spec.separator || spec.tag != tag) continue;
+        if (spec.enabled)
+        {
+            if (spec.toggle) spec.state = spec.state == WSUMenuItemStateOn ? WSUMenuItemStateOff : WSUMenuItemStateOn;
+            refresh_item(holder, i);
+            chosen = true;
+            if (holder->callbacks.chosen) holder->callbacks.chosen(holder->callbacks.context, tag);
+        }
+        break;
+    }
+    for (auto it = opened.rbegin(); it != opened.rend(); ++it)
+        if ((*it)->callbacks.closed) (*it)->callbacks.closed((*it)->callbacks.context);
+    return chosen;
+}
+
+void context_menu_after_release(Window *window, Element *target, WSUPoint point)
+{
+    for (Element *element = target; element; element = element->parent)
+    {
+        Menu *menu = as_menu(element->context_menu.get());
+        if (!menu) continue;
+        if (element_window(element) != window) return;
+        Ref<Element> keep(element);
+        guarded_void("context menu", [&] { popup(menu, element, element_from_window(element, point)); });
+        return;
+    }
+}
+
+bool button_menu_pressed(Element *button)
+{
+    Menu *menu = button ? as_menu(button->button_menu.get()) : nullptr;
+    if (!menu) return false;
+    // Drops down from the button's bottom-left corner.
+    guarded_void("button menu", [&] { popup(menu, button, {0, button->frame.height}); });
+    return true;
+}
+
+void menus_theme_changed(Window *window)
+{
+    if (!window->menu_bar_view) return;
+    window->menu_bar_view->frame.RequestedTheme(element_theme(window->theme));
+    // Template images follow the theme's text colour.
+    if (window->menu_bar_view->host) build_menu_bar(window);
+}
+
+} // namespace wsu
+
+using namespace wsu;
+
+// MARK: Menus
+
+extern "C" WSU_API WSUMenu wsu_menu_create(const char *title, const WSUMenuCallbacks *callbacks)
+{
+    WSU_UI_THREAD();
+    return guarded(__func__, WSUMenu(nullptr), [&]() -> WSUMenu {
+        auto menu = new Menu();
+        menu->title = widen(title);
+        if (callbacks) menu->callbacks = *callbacks;
+        return to_handle<WSUMenu>(menu);
+    });
+}
+
+extern "C" WSU_API void wsu_menu_set_items(WSUMenu handle, const WSUMenuItem *items, int32_t count)
+{
+    WSU_UI_THREAD();
+    auto menu = checked_menu(handle, __func__);
+    if (!menu) return;
+    if (count < 0 || (count > 0 && !items))
+    {
+        set_error(E_INVALIDARG, "wsu_menu_set_items: invalid items");
+        return;
+    }
+    guarded_void(__func__, [&] {
+        std::vector<MenuItemSpec> specs(static_cast<size_t>(count));
+        for (int32_t i = 0; i < count; ++i)
+            if (!make_spec(items[i], menu, specs[static_cast<size_t>(i)], __func__, i)) return;
+        Ref<Menu> keep(menu);
+        menu->items = std::move(specs);
+        for (auto view : std::vector<MenuView *>(menu->views)) rebuild(view);
+    });
+}
+
+extern "C" WSU_API void wsu_menu_update_item(WSUMenu handle, uint64_t tag, const WSUMenuItem *item)
+{
+    WSU_UI_THREAD();
+    auto menu = checked_menu(handle, __func__);
+    if (!menu) return;
+    if (!item)
+    {
+        set_error(E_INVALIDARG, "wsu_menu_update_item: the item is NULL");
+        return;
+    }
+    guarded_void(__func__, [&] {
+        size_t index = SIZE_MAX;
+        for (size_t i = 0; i < menu->items.size(); ++i)
+        {
+            if (!menu->items[i].separator && menu->items[i].tag == tag)
+            {
+                index = i;
+                break;
+            }
+        }
+        if (index == SIZE_MAX)
+        {
+            set_error(E_BOUNDS, "wsu_menu_update_item: the menu has no item with tag %llu",
+                      static_cast<unsigned long long>(tag));
+            return;
+        }
+        MenuItemSpec spec;
+        if (!make_spec(*item, menu, spec, __func__, static_cast<int32_t>(index))) return;
+        Ref<Menu> keep(menu);
+        auto &old = menu->items[index];
+        const bool same_shape = spec.separator == old.separator && submenu_of(spec) == submenu_of(old) &&
+                                (spec.toggle || spec.state != WSUMenuItemStateOff) ==
+                                    (old.toggle || old.state != WSUMenuItemStateOff);
+        menu->items[index] = std::move(spec);
+        for (auto view : std::vector<MenuView *>(menu->views))
+        {
+            if (index >= view->entries.size()) continue;
+            if (same_shape)
+            {
+                apply_spec(view->entries[index], menu->items[index], view->host->dark);
+                continue;
+            }
+            // Another kind of item: replace it where it stands.
+            auto &entry = view->entries[index];
+            auto fresh = make_entry(view, index);
+            if (view->bar)
+            {
+                uint32_t at = 0;
+                if (entry.bar_item && view->bar.Items().IndexOf(entry.bar_item, at)) view->bar.Items().RemoveAt(at);
+                if (fresh.bar_item)
+                {
+                    // After the bar items of the entries before it.
+                    uint32_t position = 0;
+                    for (size_t i = 0; i < index; ++i)
+                        if (view->entries[i].bar_item) ++position;
+                    view->bar.Items().InsertAt(position, fresh.bar_item);
+                }
+            }
+            else
+            {
+                uint32_t at = 0;
+                const bool found = entry.item && view->target.IndexOf(entry.item, at);
+                if (found) view->target.RemoveAt(at);
+                if (fresh.item)
+                {
+                    uint32_t position = view->sentinel ? 1u : 0u;
+                    for (size_t i = 0; i < index; ++i)
+                        if (view->entries[i].item) ++position;
+                    view->target.InsertAt(position, fresh.item);
+                }
+            }
+            if (fresh.sub) rebuild(fresh.sub.get());
+            entry = std::move(fresh);
+        }
+    });
+}
+
+extern "C" WSU_API void wsu_menu_popup(WSUMenu handle, WSUElement anchor_handle, WSUPoint location)
+{
+    WSU_UI_THREAD();
+    auto menu = checked_menu(handle, __func__);
+    auto anchor = from_handle<Element>(anchor_handle, __func__);
+    if (!menu || !anchor) return;
+    guarded_void(__func__, [&] { popup(menu, anchor, location); });
+}
+
+extern "C" WSU_API bool wsu_menu_popup_modal(WSUMenu handle, WSUElement anchor_handle, WSUPoint location)
+{
+    WSU_UI_THREAD();
+    auto menu = checked_menu(handle, __func__);
+    auto anchor = from_handle<Element>(anchor_handle, __func__);
+    if (!menu || !anchor) return false;
+    return guarded(__func__, false, [&] {
+        auto host = popup(menu, anchor, location);
+        if (!host->finished)
+        {
+            ModalLoop loop;
+            host->modal = &loop;
+            modal_loop_run(loop);
+            host->modal = nullptr;
+        }
+        return host->chosen;
+    });
+}
+
+extern "C" WSU_API void wsu_element_set_context_menu(WSUElement handle, WSUMenu menu_handle)
+{
+    WSU_UI_THREAD();
+    auto element = from_handle<Element>(handle, __func__);
+    if (!element) return;
+    Menu *menu = nullptr;
+    if (menu_handle)
+    {
+        menu = checked_menu(menu_handle, __func__);
+        if (!menu) return;
+    }
+    guarded_void(__func__, [&] {
+        element->context_menu = Ref<Object>(menu);
+        // An element with a context menu takes pointer input.
+        element_update_hit_testing(element);
+    });
+}
+
+extern "C" WSU_API void wsu_button_set_menu(WSUElement handle, WSUMenu menu_handle)
+{
+    WSU_UI_THREAD();
+    auto element = from_handle<Element>(handle, __func__);
+    if (!element) return;
+    if (element->kind != WSUElementButton)
+    {
+        set_error(E_INVALIDARG, "wsu_button_set_menu: the element is not a button");
+        return;
+    }
+    Menu *menu = nullptr;
+    if (menu_handle)
+    {
+        menu = checked_menu(menu_handle, __func__);
+        if (!menu) return;
+    }
+    element->button_menu = Ref<Object>(menu);
+}
+
+extern "C" WSU_API void wsu_window_set_menu_bar(WSUWindow handle, WSUMenu menu_handle)
+{
+    WSU_UI_THREAD();
+    auto window = from_handle<Window>(handle, __func__);
+    if (!window) return;
+    if (window->closed)
+    {
+        set_error(E_ILLEGAL_STATE_CHANGE, "wsu_window_set_menu_bar: the window is closed");
+        return;
+    }
+    Menu *menu = nullptr;
+    if (menu_handle)
+    {
+        menu = checked_menu(menu_handle, __func__);
+        if (!menu) return;
+    }
+    guarded_void(__func__, [&] {
+        if (menu) ensure_menu_bar_frame(window);
+        window->menu_bar = Ref<Object>(menu);
+        build_menu_bar(window);
+        set_menu_bar_shown(window, menu != nullptr);
+    });
+}
+
+// MARK: Testing
+
+namespace {
+
+void invoke_as_user(mux::UIElement const &element, bool expand)
+{
+    auto peer = muxap::FrameworkElementAutomationPeer::CreatePeerForElement(element);
+    if (!peer) throw hresult_error(E_FAIL, L"the item has no automation peer");
+    if (expand)
+    {
+        auto pattern = peer.GetPattern(muxap::PatternInterface::ExpandCollapse);
+        if (!pattern) throw hresult_error(E_FAIL, L"the item does not expand");
+        pattern.as<muxapr::IExpandCollapseProvider>().Expand();
+        return;
+    }
+    if (auto pattern = peer.GetPattern(muxap::PatternInterface::Invoke))
+    {
+        pattern.as<muxapr::IInvokeProvider>().Invoke();
+        return;
+    }
+    if (auto pattern = peer.GetPattern(muxap::PatternInterface::Toggle))
+    {
+        pattern.as<muxapr::IToggleProvider>().Toggle();
+        return;
+    }
+    throw hresult_error(E_FAIL, L"the item cannot be invoked");
+}
+
+} // namespace
+
+/// Not part of the interface. Acts as assistive technology would on a menu
+/// on screen, through WinUI's automation peers: `action` 0 chooses the item
+/// with `tag` in an open view of `menu`; 1 opens `menu` where it is a
+/// submenu or a menu of the menu bar (expanding the item that holds it); 2
+/// closes every pop-up menu and the menu bars' open menus, as Escape would.
+extern "C" __declspec(dllexport) WSUStatus wsu_testing_menu(WSUMenu handle, int32_t action, uint64_t tag)
+{
+    WSU_UI_THREAD();
+    return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        if (action == 2)
+        {
+            for (auto const &host : std::vector<std::shared_ptr<MenuHost>>(g_popups))
+                if (host->flyout) host->flyout.Hide();
+            for (auto window : app().windows)
+            {
+                if (!window->menu_bar_view || !window->menu_bar_view->host || !window->menu_bar_view->host->root) continue;
+                for (auto const &entry : window->menu_bar_view->host->root->entries)
+                {
+                    if (!entry.bar_item || !entry.sub || !entry.sub->open) continue;
+                    auto peer = muxap::FrameworkElementAutomationPeer::CreatePeerForElement(entry.bar_item);
+                    if (auto pattern = peer ? peer.GetPattern(muxap::PatternInterface::ExpandCollapse) : nullptr)
+                        pattern.as<muxapr::IExpandCollapseProvider>().Collapse();
+                }
+            }
+            return 0;
+        }
+        auto menu = checked_menu(handle, __func__);
+        if (!menu) return E_INVALIDARG;
+        if (action == 0)
+        {
+            auto element = find_item(menu, tag, false, nullptr);
+            if (!element)
+            {
+                set_error(E_NOT_VALID_STATE, "wsu_testing_menu: no item with tag %llu is on screen",
+                          static_cast<unsigned long long>(tag));
+                return E_NOT_VALID_STATE;
+            }
+            invoke_as_user(element, false);
+            return 0;
+        }
+        if (action == 1)
+        {
+            // The item holding the menu, in any menu on screen.
+            std::vector<Menu *> holders;
+            for (auto const &host : g_popups)
+                if (host->root) holders.push_back(host->root->menu.get());
+            for (auto window : app().windows)
+                if (Menu *bar = as_menu(window->menu_bar.get())) holders.push_back(bar);
+            for (size_t i = 0; i < holders.size(); ++i)
+            {
+                if (auto element = find_item(holders[i], 0, true, menu))
+                {
+                    invoke_as_user(element, true);
+                    return 0;
+                }
+                for (auto const &item : holders[i]->items)
+                    if (Menu *sub = submenu_of(item); sub && holders.size() < 256) holders.push_back(sub);
+            }
+            set_error(E_NOT_VALID_STATE, "wsu_testing_menu: no item holding the menu is on screen");
+            return E_NOT_VALID_STATE;
+        }
+        return E_INVALIDARG;
+    });
+}

@@ -410,7 +410,8 @@ Element *element_for_xaml(mux::DependencyObject object) noexcept
 Window *element_window(Element const *element) noexcept
 {
     while (element && element->parent) element = element->parent;
-    return element ? element->window : nullptr;
+    // The content of a shown popover or sheet is in its window too.
+    return element ? (element->window ? element->window : element->layer_window) : nullptr;
 }
 
 namespace {
@@ -582,7 +583,8 @@ WSUPoint element_from_window(Element const *element, WSUPoint point) noexcept
 {
     std::vector<Element const *> chain;
     for (auto e = element; e && e->parent; e = e->parent) chain.push_back(e);
-    WSUPoint p = point;
+    Element const *top = chain.empty() ? element : chain.back()->parent;
+    WSUPoint p = {point.x - top->layer_origin.x, point.y - top->layer_origin.y};
     for (auto it = chain.rbegin(); it != chain.rend(); ++it)
     {
         Element const *e = *it;
@@ -907,7 +909,7 @@ extern "C" WSU_API void wsu_element_insert_child(WSUElement parent_handle, WSUEl
             return;
         }
     }
-    if (child->window)
+    if (child->window || child->layer_window)
     {
         set_error(E_INVALIDARG, "wsu_element_insert_child: a window's root element cannot be inserted elsewhere");
         return;
@@ -1160,13 +1162,15 @@ extern "C" WSU_API WSUPoint wsu_element_convert_to_window(WSUElement handle, WSU
     // Computed from the frames and transforms the shim set, so the answer
     // does not wait for WinUI's next layout pass.
     WSUPoint p = point;
+    Element const *top = element;
     for (auto e = element; e && e->parent; e = e->parent)
     {
         if (e->has_transform) p = apply_transform(e->transform, p);
         p.x += e->frame.x - element_child_shift(e->parent).x;
         p.y += e->frame.y - element_child_shift(e->parent).y;
+        top = e->parent;
     }
-    return p;
+    return {p.x + top->layer_origin.x, p.y + top->layer_origin.y};
 }
 
 extern "C" WSU_API WSUWindow wsu_element_window(WSUElement handle)
@@ -1332,7 +1336,7 @@ fire_and_forget render_element(Ref<Element> element,
     muxc::Canvas anchor{nullptr};
     try
     {
-        if (!top->window)
+        if (!top->window && !top->layer_window)
         {
             if (top->render_hosted++ == 0) render_host().Children().Append(top->host);
             lent = Ref<Element>(top);
@@ -1346,7 +1350,7 @@ fire_and_forget render_element(Ref<Element> element,
             if (element->window)
             {
                 auto client = window->app_window.ClientSize();
-                size = {client.Width / scale, client.Height / scale};
+                size = {client.Width / scale, client.Height / scale - window_menu_bar_height(window)};
             }
         }
         if (auto root = host.XamlRoot()) scale = root.RasterizationScale();

@@ -1804,35 +1804,9 @@ Task scenario_errors()
             log("  FAIL %s: failed=%d message=%s\n", name, failed, wsu_last_error_message());
         }
     };
-    expect("wsu_image_create_file_icon", wsu_image_create_file_icon("C:\\Windows", 16) == nullptr);
     expect("wsu_graphics_device", wsu_graphics_device() == nullptr);
     expect("wsu_swap_chain_configure", wsu_swap_chain_configure(nullptr, 1, 1, 87) != 0);
     expect("wsu_swap_chain_native", wsu_swap_chain_native(nullptr) == nullptr);
-    expect("wsu_menu_create", wsu_menu_create("File", nullptr) == nullptr);
-    wsu_menu_set_items(nullptr, nullptr, 0); expect("wsu_menu_set_items", true);
-    wsu_menu_update_item(nullptr, 0, nullptr); expect("wsu_menu_update_item", true);
-    wsu_menu_popup(nullptr, nullptr, {}); expect("wsu_menu_popup", true);
-    expect("wsu_menu_popup_modal", !wsu_menu_popup_modal(nullptr, nullptr, {}));
-    wsu_element_set_context_menu(nullptr, nullptr); expect("wsu_element_set_context_menu", true);
-    wsu_button_set_menu(nullptr, nullptr); expect("wsu_button_set_menu", true);
-    expect("wsu_popover_show", wsu_popover_show(nullptr, {}, nullptr, {}, WSUEdgeTop, nullptr, nullptr) != 0);
-    wsu_popover_dismiss(nullptr); expect("wsu_popover_dismiss", true);
-    wsu_popover_set_content_size(nullptr, {}); expect("wsu_popover_set_content_size", true);
-    expect("wsu_sheet_show", wsu_sheet_show(nullptr, nullptr, {}) != 0);
-    wsu_sheet_dismiss(nullptr); expect("wsu_sheet_dismiss", true);
-    WSUAlert alert{};
-    expect("wsu_alert_show", wsu_alert_show(nullptr, &alert, nullptr, nullptr) != 0);
-    bool suppressed = true;
-    expect("wsu_alert_run_modal", wsu_alert_run_modal(nullptr, &alert, &suppressed) < 0 && !suppressed);
-    WSUFileDialog dialog{};
-    expect("wsu_file_dialog_run", !wsu_file_dialog_run(nullptr, &dialog, nullptr, nullptr));
-    wsu_color_panel_show({}, false, nullptr, nullptr); expect("wsu_color_panel_show", true);
-    wsu_color_panel_hide(); expect("wsu_color_panel_hide", true);
-    expect("wsu_drag_type_count", wsu_drag_type_count(nullptr) == 0);
-    expect("wsu_drag_type", wsu_drag_type(nullptr, 0) == nullptr);
-    expect("wsu_drag_read", wsu_drag_read(nullptr, "public.png", nullptr, nullptr) != 0);
-    wsu_element_set_drop_callbacks(nullptr, nullptr); expect("wsu_element_set_drop_callbacks", true);
-    expect("wsu_drag_begin", wsu_drag_begin(nullptr, nullptr, 0, nullptr, 0, nullptr, nullptr) != 0);
     check(failures == 0, "every unimplemented function fails and says it is not implemented (%d wrong)", failures);
     co_return;
 }
@@ -1895,6 +1869,13 @@ Task scenario_clipboard();
 Task scenario_controls();
 Task scenario_fields();
 Task scenario_scroll();
+Task scenario_menus();
+Task scenario_presentations();
+Task scenario_alerts();
+Task scenario_file_dialogs();
+Task scenario_color_panel();
+Task scenario_file_icons();
+Task scenario_drag_and_drop();
 } // namespace bridge_tests
 
 namespace {
@@ -1931,6 +1912,13 @@ const Scenario scenarios[] = {
     {"fields", scenario_fields},
     {"scroll", scenario_scroll},
     {"surfaces-in-scroll", scenario_surfaces_in_scroll},
+    {"menus", scenario_menus},
+    {"presentations", scenario_presentations},
+    {"alerts", scenario_alerts},
+    {"file-dialogs", scenario_file_dialogs},
+    {"color-panel", scenario_color_panel},
+    {"file-icons", scenario_file_icons},
+    {"drag-and-drop", scenario_drag_and_drop},
     {"errors", scenario_errors},
 };
 

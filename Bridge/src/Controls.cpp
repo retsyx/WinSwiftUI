@@ -496,6 +496,8 @@ bool control_create(Element *element)
     case WSUElementButton: {
         muxc::Button button;
         button.Click(user_handler(state, [](ControlState &s, auto &&...) {
+            // A button with a menu shows it instead of activating (Menus.cpp).
+            if (button_menu_pressed(s.element)) return;
             if (s.callbacks.activated) s.callbacks.activated(s.callbacks.context);
         }));
         view = button;
