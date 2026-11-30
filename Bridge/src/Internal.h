@@ -573,6 +573,9 @@ bool scroll_element_scroll_by(Element *element, WSUScrollEvent const &event);
 /// The bridge's handling of a wheel event over `window` (Input.cpp), for
 /// scroll elements to run before their viewer would scroll by itself.
 bool input_wheel_event(Window *window, muxi::PointerRoutedEventArgs const &args);
+/// Makes the tree controls are measured in (Measure.cpp) and calls `then`
+/// on the UI thread once WinUI has made it live.
+void control_measuring_host_prepare(std::function<void()> then);
 
 /// A brush for `paint` over a frame of size `bounds`. XAML maps a shape's
 /// absolute brush coordinates from its geometry's top-left corner, `origin`.

@@ -26,9 +26,7 @@ using namespace winrt;
 
 namespace wsu {
 
-namespace {
-
-muxc::Canvas measuring_host()
+muxc::Panel control_measuring_host()
 {
     struct Holder
     {
@@ -39,12 +37,16 @@ muxc::Canvas measuring_host()
     static Holder *holder = [] {
         auto h = new Holder{mux::Window(), muxc::Canvas()};
         h->canvas.IsHitTestVisible(false);
+        // As the elements' hosts (Element.cpp), so that sizes come out as they do there.
+        h->canvas.UseLayoutRounding(false);
         muxa::AutomationProperties::SetAccessibilityView(h->canvas, muxap::AccessibilityView::Raw);
         h->window.Content(h->canvas);
         return h;
     }();
     return holder->canvas;
 }
+
+namespace {
 
 bool same_size(WSUSize a, WSUSize b) noexcept
 {
@@ -104,6 +106,39 @@ WSUSize measure_twin(ControlState &twin, WSUSize proposed)
 
 } // namespace
 
+void control_measuring_host_prepare(std::function<void()> then)
+{
+    // WinUI makes a window's content live, with styles and templates, a
+    // moment after the content is set, on its own next turn; until then a
+    // control in it measures as one in no tree.
+    auto canvas = control_measuring_host().as<muxc::Canvas>();
+    if (canvas.XamlRoot())
+    {
+        then();
+        return;
+    }
+    auto done = std::make_shared<bool>(false);
+    auto queue = mud::DispatcherQueue::GetForCurrentThread();
+    auto fire = [done, then, queue] {
+        if (*done) return;
+        *done = true;
+        // Outside the event that told, at the top of the loop.
+        queue.TryEnqueue(mud::DispatcherQueuePriority::High, [then] { then(); });
+    };
+    canvas.Loaded([fire](auto &&, auto &&) { fire(); });
+    // Should the content never be reported loaded, the app starts anyway.
+    // Kept for the life of the process: nothing is destroyed at exit.
+    struct Holder
+    {
+        mud::DispatcherQueueTimer timer;
+    };
+    static auto *timer = &(new Holder{queue.CreateTimer()})->timer;
+    timer->Interval(std::chrono::milliseconds(2000));
+    timer->IsRepeating(false);
+    timer->Tick([fire](auto &&, auto &&) { fire(); });
+    timer->Start();
+}
+
 ControlState::~ControlState()
 {
     if (twin) control_twin_discard(*twin);
@@ -113,7 +148,7 @@ void control_twin_discard(ControlState &twin) noexcept
 {
     try
     {
-        auto children = measuring_host().Children();
+        auto children = control_measuring_host().Children();
         uint32_t index = 0;
         if (twin.view && children.IndexOf(twin.view, index)) children.RemoveAt(index);
     }
@@ -138,13 +173,16 @@ ControlState &control_twin(ControlState &s)
         // applies the size and the range as a new control's are.
         twin->size = static_cast<WSUControlSize>(-1);
         twin->minimum = std::numeric_limits<double>::quiet_NaN();
-        measuring_host().Children().Append(twin->view);
+        control_measuring_host().Children().Append(twin->view);
         s.twin = twin;
         s.twin_look = 0;
     }
     if (s.twin_look != s.look)
     {
         control_sync_twin(*s.twin, s);
+        // A pass of layout lets the control settle as it would in a window
+        // (a selector bar realizes its items, a text box lays out its text).
+        s.twin->view.UpdateLayout();
         s.twin_look = s.look;
     }
     return *s.twin;

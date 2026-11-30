@@ -422,7 +422,7 @@ void restyle_progress(ControlState &s)
     Element *element = s.element;
     auto view = make_progress(s);
     // A twin's control is in the measuring host, an element's in its host.
-    auto children = element ? element->host.Children() : s.view.Parent().as<muxc::Panel>().Children();
+    auto children = element ? element->host.Children() : control_measuring_host().Children();
     uint32_t index = 0;
     if (children.IndexOf(s.view, index)) children.SetAt(index, view);
     s.view = view;

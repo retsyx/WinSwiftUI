@@ -278,7 +278,7 @@ Task scenario_measure()
     {
         WSUElement element = make(looks()[i]);
         const WSUSize size = fresh[i];
-        wsu_element_set_frame(element, {std::fmod(i * 230.0, 690.0), y, std::isfinite(size.width) ? size.width : 100,
+        wsu_element_set_frame(element, {std::fmod(i * 230.0, 690.0), y, std::isfinite(size.width) ? size.width + 30 : 100,
                                         std::isfinite(size.height) ? size.height : 32});
         if (i % 3 == 2) y += 60;
         wsu_element_insert_child(root, element, -1);

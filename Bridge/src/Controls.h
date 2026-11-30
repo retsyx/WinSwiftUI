@@ -129,6 +129,8 @@ mux::FrameworkElement control_make_view(std::shared_ptr<ControlState> const &sta
 void control_sync_twin(ControlState &twin, ControlState const &state);
 
 // Measure.cpp
+/// The panel twins live in: in a window that is never shown.
+muxc::Panel control_measuring_host();
 /// The control's twin, in the measuring host, brought up to the control's look.
 ControlState &control_twin(ControlState &state);
 /// Takes the twin's control out of the measuring host.
