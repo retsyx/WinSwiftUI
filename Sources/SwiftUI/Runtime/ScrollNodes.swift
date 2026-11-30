@@ -28,28 +28,94 @@ internal protocol _ScrollableNode: _ViewNode {
 ///
 /// Content shorter than the viewport along a scroll axis sits at its start;
 /// across the axes it is centred.
+///
+/// On the platform a scroll view is a scroll element holding one container,
+/// the content's (see `_ScrollContentNode`). The container's frame is the
+/// content's size, and the content's elements are placed in it relative to
+/// the content's origin, so scrolling moves the container's view of them and
+/// re-places none of them. While the user scrolls, the platform owns the
+/// offset: its `offsetChanged` sets `contentOffset`, which layout, `scrollTo`
+/// and geometry read. An offset the app asks for goes the other way, through
+/// `setOffset`. Neither echoes the other: the node ignores the platform's
+/// report of an offset the node itself set, and pushes an offset only when
+/// the platform's differs from the node's.
 @MainActor
-internal final class _ScrollViewNode<Content: View>: _ViewNode, _ScrollableNode {
-    private var stack: _ViewNode?
+internal final class _ScrollViewNode<Content: View>: _ViewNode, _ScrollableNode, _ElementNode {
+    private var content: _ViewNode?
     private(set) var axes: Axis.Set = .vertical
     private(set) var showsIndicators = true
     private(set) var contentOffset: CGPoint = .zero
     /// The size of the content at the last layout.
     private(set) var contentSize: CGSize = .zero
 
-    override var children: [_ViewNode] { stack.map { [$0] } ?? [] }
+    /// The container the content's elements go in, made with the scroll
+    /// element and kept as its only child.
+    private(set) var contentElement: (any PlatformElement)?
+    /// Set while the node moves the platform's offset, so that the report
+    /// of that move is not taken for the user's.
+    private var isSettingOffset = false
+    private var pushed: (horizontal: Bool, vertical: Bool, showsIndicators: Bool)?
+
+    override var children: [_ViewNode] { content.map { [$0] } ?? [] }
 
     override func update(_ view: any View) {
         guard let scrollView = view as? ScrollView<Content> else { return }
         axes = scrollView.axes
         showsIndicators = scrollView.showsIndicators
-        let content: any View
+        let stack: any View
         if axes == .horizontal {
-            content = HStack { scrollView.content }
+            stack = HStack { scrollView.content }
         } else {
-            content = VStack { scrollView.content }
+            stack = VStack { scrollView.content }
         }
-        stack = reconcile(stack, with: content, environment: environment)
+        content = reconcile(content, with: _ScrollContent(stack: stack), environment: environment)
+    }
+
+    // MARK: The platform's elements
+
+    var elementHoldsContent: Bool { true }
+
+    func makeElement(_ platform: any PlatformServices) -> any PlatformElement {
+        let scroll = platform.makeScroll()
+        let container = platform.makeContainer()
+        scroll.insertChild(container, at: 0)
+        contentElement = container
+        // The container is already the scroll element's child: the commit
+        // step finds it arranged and leaves it in place.
+        committed.children = [container]
+        scroll.offsetChanged = { [weak self] offset in self?.platformDidScroll(to: offset) }
+        return scroll
+    }
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        guard let scroll = element as? any PlatformScrollElement else { return }
+        let horizontal = axes.contains(.horizontal), vertical = axes.contains(.vertical)
+        if pushed?.horizontal != horizontal || pushed?.vertical != vertical {
+            setting { scroll.setAxes(horizontal: horizontal, vertical: vertical) }
+        }
+        if pushed?.showsIndicators != showsIndicators { scroll.showsIndicators = showsIndicators }
+        pushed = (horizontal, vertical, showsIndicators)
+    }
+
+    /// Moves the platform's offset to the node's, if they differ. Called
+    /// once the content's container has its size, so that the platform can
+    /// scroll as far as the content reaches.
+    func pushOffset() {
+        guard let scroll = element as? any PlatformScrollElement, scroll.offset != contentOffset else { return }
+        setting { scroll.setOffset(contentOffset, animated: false) }
+    }
+
+    private func setting(_ change: () -> Void) {
+        isSettingOffset = true
+        change()
+        isSettingOffset = false
+    }
+
+    /// The platform moved the offset: the user scrolled.
+    private func platformDidScroll(to offset: CGPoint) {
+        guard !isSettingOffset, offset != contentOffset else { return }
+        contentOffset = offset
+        invalidate()
     }
 
     private func contentProposal(_ proposal: ProposedViewSize) -> ProposedViewSize {
@@ -58,7 +124,7 @@ internal final class _ScrollViewNode<Content: View>: _ViewNode, _ScrollableNode 
     }
 
     override func measure(_ proposal: ProposedViewSize) -> CGSize {
-        let content = stack?.sizeThatFits(contentProposal(proposal)) ?? .zero
+        let content = self.content?.sizeThatFits(contentProposal(proposal)) ?? .zero
         func length(_ offered: CGFloat?, content: CGFloat, scrolls: Bool) -> CGFloat {
             guard scrolls, let offered, offered.isFinite else { return content }
             return offered
@@ -69,13 +135,20 @@ internal final class _ScrollViewNode<Content: View>: _ViewNode, _ScrollableNode 
 
     override func place(at origin: CGPoint, size: CGSize) {
         super.place(at: origin, size: size)
-        guard let stack else { return }
-        let content = stack.sizeThatFits(contentProposal(ProposedViewSize(size)))
+        guard let node = self.content else { return }
+        let content = node.sizeThatFits(contentProposal(ProposedViewSize(size)))
         contentSize = content
         contentOffset = clamped(contentOffset)
-        let x = axes.contains(.horizontal) ? origin.x - contentOffset.x : origin.x + (size.width - content.width) / 2
-        let y = axes.contains(.vertical) ? origin.y - contentOffset.y : origin.y + (size.height - content.height) / 2
-        stack.place(at: CGPoint(x: x, y: y), size: content)
+        let unscrolled = unscrolledContentOrigin(in: size)
+        node.place(at: CGPoint(x: origin.x + unscrolled.x - contentOffset.x, y: origin.y + unscrolled.y - contentOffset.y),
+                   size: content)
+    }
+
+    /// Where the content sits in the viewport at offset zero: at the start
+    /// along the scroll axes, centred across them.
+    func unscrolledContentOrigin(in viewport: CGSize) -> CGPoint {
+        CGPoint(x: axes.contains(.horizontal) ? 0 : (viewport.width - contentSize.width) / 2,
+                y: axes.contains(.vertical) ? 0 : (viewport.height - contentSize.height) / 2)
     }
 
     /// The offset limited to the content: from zero to the length by which
@@ -104,6 +177,79 @@ internal final class _ScrollViewNode<Content: View>: _ViewNode, _ScrollableNode 
 extension ScrollView {
     @MainActor func _makeNode() -> _ViewNode { _ScrollViewNode<Content>() }
 }
+
+/// A scroll view's content: the stack its views are laid out in.
+internal struct _ScrollContent: View, _PrimitiveView {
+    typealias Body = Never
+    var stack: any View
+
+    @MainActor func _makeNode() -> _ViewNode { _ScrollContentNode() }
+}
+
+/// The node of a scroll view's content. It lays out as its stack does, and
+/// owns the container in the scroll element that the content's elements go
+/// in.
+///
+/// The commit step positions an element by the frame its node reports, and
+/// places the elements inside it relative to that frame's origin. For the
+/// content that origin is where layout put the content: moved by the scroll
+/// offset, so that the content's elements keep the same frames however far
+/// it is scrolled. The container itself must sit at its unscrolled place,
+/// because the scroll element moves its child by the offset already. The
+/// commit step gives it the scrolled place first, and `updateElement`
+/// corrects that; both happen only when the offset or the content's size
+/// has changed. (The commit step has no way for a node to say that its
+/// children's origin is not its own: see the 3.10A report.)
+@MainActor
+internal final class _ScrollContentNode: _ViewNode, _ElementNode {
+    private var stack: _ViewNode?
+
+    override var children: [_ViewNode] { stack.map { [$0] } ?? [] }
+
+    private var scrollView: (any _ScrollableNode & _ElementNode)? {
+        parent as? any _ScrollableNode & _ElementNode
+    }
+
+    override func update(_ view: any View) {
+        guard let content = view as? _ScrollContent else { return }
+        stack = reconcile(stack, with: content.stack, environment: environment)
+    }
+
+    override func measure(_ proposal: ProposedViewSize) -> CGSize {
+        stack?.sizeThatFits(proposal) ?? .zero
+    }
+
+    override func place(at origin: CGPoint, size: CGSize) {
+        super.place(at: origin, size: size)
+        stack?.place(at: origin, size: size)
+    }
+
+    var elementHoldsContent: Bool { true }
+
+    func makeElement(_ platform: any PlatformServices) -> any PlatformElement {
+        (parent as? _AnyScrollViewNode)?.contentElement ?? platform.makeContainer()
+    }
+
+    func updateElement(_ element: any PlatformElement, size: CGSize) {
+        guard let scrollView = parent as? _AnyScrollViewNode else { return }
+        let origin = scrollView.unscrolledContentOrigin(in: scrollView.frame.size)
+        let unscrolled = CGRect(origin: origin, size: size)
+        if element.frame != unscrolled { element.frame = unscrolled }
+        scrollView.pushOffset()
+    }
+
+    override var debugName: String { "ScrollContent" }
+}
+
+/// A scroll view's node seen by its content's node, without its content's type.
+@MainActor
+internal protocol _AnyScrollViewNode: _ScrollableNode {
+    var contentElement: (any PlatformElement)? { get }
+    func unscrolledContentOrigin(in viewport: CGSize) -> CGPoint
+    func pushOffset()
+}
+
+extension _ScrollViewNode: _AnyScrollViewNode {}
 
 // MARK: - ScrollViewReader
 

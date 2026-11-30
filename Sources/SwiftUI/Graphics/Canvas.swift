@@ -51,11 +51,15 @@ public struct GraphicsContext {
         public static let inverse = ClipOptions(rawValue: 1 << 0)
     }
 
-    /// The drawing state that applies to one recorded operation.
+    /// The drawing state that applies to one recorded operation. Clips are
+    /// in the canvas's coordinates: each was moved by the transform in force
+    /// when it was added. The environment is the one the operation's
+    /// shading is resolved in.
     internal struct State {
         var opacity: Double
         var transform: CGAffineTransform
         var clips: [(path: Path, style: FillStyle, options: ClipOptions)]
+        var environment: EnvironmentValues
     }
 
     internal enum Operation {
@@ -85,7 +89,9 @@ public struct GraphicsContext {
         self.environment = environment
     }
 
-    private var state: State { State(opacity: opacity, transform: transform, clips: _clips) }
+    private var state: State {
+        State(opacity: opacity, transform: transform, clips: _clips, environment: environment)
+    }
 
     /// Scales what is drawn from now on.
     public mutating func scaleBy(x: CGFloat, y: CGFloat) {
