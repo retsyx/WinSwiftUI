@@ -2,7 +2,7 @@
 
 Python imports this file at every start, also under -I, because it is in the
 payload's site-packages, which a venv made with --system-site-packages sees
-too. It does three things, each small, and changes no file of the standard
+too. It does five things, each small, and changes no file of the standard
 library.
 
 1. `python -m venv` makes <env>\\bin, not <env>\\Scripts.
@@ -29,6 +29,19 @@ library.
      * os.open, os.replace and os.unlink go to lad_agent_posix only when given
        a directory descriptor or one of those flags, both of which Windows
        Python refuses. Every call it accepts today is passed on untouched.
+
+4. In LAD's worker, a path's string is written as Foundation writes it.
+   The app compares the paths the worker reports with its own, as text, and
+   Foundation writes C:/Users/... where Python writes C:\\Users\\... . When the
+   program being run is LAD's Engine/worker.py (a file of that name with LAD's
+   script.sb beside it), lad_worker_paths makes str() and os.fspath() of a
+   pathlib path use forward slashes. No other process is touched.
+
+5. On request, a process says where it is stuck.
+   With LAD_RUNTIME_DUMP_STACKS_AFTER=<seconds> in the environment, every
+   Python of this runtime writes all its threads' stacks to standard error
+   each time that many seconds pass while it is still running. It is for a
+   hang that cannot be reproduced on demand; nothing sets it by default.
 """
 import os
 import select
@@ -89,3 +102,18 @@ for _function, _original in ((open, _open), (replace, _replace), (unlink, _unlin
     _function.__module__, _function.__qualname__, _function.__doc__ = "os", _function.__name__, _original.__doc__
 os.open, os.replace, os.unlink = open, replace, unlink
 del open, replace, unlink
+
+# 4. Foundation's form of a path, in LAD's worker. sys.argv[0] is the program as it was named on the command line.
+_program = sys.argv[0] if getattr(sys, "argv", None) else ""
+if os.path.basename(_program) == "worker.py" and os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(_program)), "script.sb")):
+    import lad_worker_paths
+    lad_worker_paths.install()
+
+# 5. Stacks on a timer, when asked.
+_seconds = os.environ.get("LAD_RUNTIME_DUMP_STACKS_AFTER", "")
+if _seconds.isdigit() and int(_seconds) and sys.stderr is not None:
+    import faulthandler
+    try:
+        faulthandler.dump_traceback_later(int(_seconds), repeat=True)
+    except (OSError, ValueError, RuntimeError):
+        pass   # standard error is not a real file here; there is nowhere to write
