@@ -124,6 +124,7 @@ final class _NSLayoutEngine {
     private let isFitting: Bool
     private var solver = _LayoutSolver()
     private var items: [ObjectIdentifier: Item] = [:]
+    private var itemOrder: [ObjectIdentifier] = []
     private var records: [ObjectIdentifier: Record] = [:]
     private var recordOrder: [ObjectIdentifier] = []
     private var syncedGeneration = -1
@@ -212,8 +213,16 @@ final class _NSLayoutEngine {
             changed = true
         }
 
-        // Items, with their roles.
-        for (key, role) in found.roles {
+        // Items, with their roles. An item whose object was released while
+        // another took its address is replaced.
+        for key in found.order {
+            let role = found.roles[key]!
+            let object: AnyObject? = found.views[key] ?? found.guides[key]
+            if let stale = items[key], (stale.view ?? stale.guide) !== object {
+                for constraint in stale.model + stale.content { solver.removeConstraint(constraint) }
+                items[key] = nil
+                changed = true
+            }
             if let item = items[key] {
                 if item.role != role {
                     for constraint in item.model + item.content { solver.removeConstraint(constraint) }
@@ -232,6 +241,7 @@ final class _NSLayoutEngine {
         }
 
         // Models first: they are never broken.
+        itemOrder = found.order
         for key in found.order where items[key] != nil {
             if updateModel(items[key]!) { changed = true }
         }
@@ -249,8 +259,9 @@ final class _NSLayoutEngine {
         } else if changed {
             retryBrokenConstraints()
         }
-        syncedGeneration = _NSLayoutEngine.generation
         markStaleFrames()
+        // After marking, which itself counts as a change.
+        syncedGeneration = _NSLayoutEngine.generation
     }
 
     /// What the tree asks of the engine.
@@ -519,6 +530,11 @@ final class _NSLayoutEngine {
         }
         let isRequired = constraint.priority.rawValue >= 1000
         let strength = _NSLayoutEngine.strength(constraint.priority.rawValue)
+        if let stale = records[key], stale.constraint !== constraint {
+            // Released, and another constraint took its address.
+            solver.removeConstraint(stale.solverConstraint)
+            records[key] = nil
+        }
         if let record = records[key] {
             let current = record.solverConstraint
             let sameStrength = record.isBroken ? isRequired : current.strength == strength
@@ -606,7 +622,7 @@ final class _NSLayoutEngine {
     private func rebuild() {
         needsRebuild = false
         solver = _LayoutSolver()
-        let ordered = items.values.sorted { ($0.role == .root ? 0 : 1) < ($1.role == .root ? 0 : 1) }
+        let ordered = itemOrder.compactMap { items[$0] }
         for item in ordered {
             for constraint in item.model { try? solver.addConstraint(constraint) }
         }

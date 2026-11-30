@@ -74,7 +74,7 @@ final class ALRecordingController: NSViewController {
 
 /// A subview that takes part in Auto Layout.
 @MainActor
-private func placed(_ view: NSView, in superview: NSView) -> NSView {
+private func placed<View: NSView>(_ view: View, in superview: NSView) -> View {
     view.translatesAutoresizingMaskIntoConstraints = false
     superview.addSubview(view)
     return view
