@@ -27,8 +27,12 @@ $command = @(
 ) -join ' '
 # vcvars writes harmless notes to stderr; do not let PowerShell treat them as failure.
 $ErrorActionPreference = 'Continue'
-cmd /c "`"$vcvars`" >nul 2>&1 && $command 2>&1"
-if ($LASTEXITCODE -ne 0) { throw "cl failed with exit code $LASTEXITCODE" }
+$log = Join-Path $out 'cl.log'
+cmd /c "`"$vcvars`" >nul 2>&1 && $command > `"$log`" 2>&1"
+if ($LASTEXITCODE -ne 0) {
+    Get-Content $log | Where-Object { $_ -match 'error' } | Select-Object -First 20
+    throw "cl failed with exit code $LASTEXITCODE; full output in $log"
+}
 
 Copy-Item (Join-Path $sdk.FullName 'runtimes\win-x64\native\Microsoft.WindowsAppRuntime.Bootstrap.dll') $out -Force
 "built $out\SpikeBridge.dll"

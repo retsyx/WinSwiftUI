@@ -11,8 +11,11 @@
 #include <dxgi1_2.h>
 
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <chrono>
 #include <string>
+#include <thread>
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -28,6 +31,8 @@
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Markup.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
+#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
+#include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Microsoft.UI.Xaml.XamlTypeInfo.h>
 
 #include <microsoft.ui.xaml.media.dxinterop.h>
@@ -43,7 +48,7 @@ WSUSpikeCallbacks g_callbacks{};
 bool g_autotest = false;
 mux::Window g_window{nullptr};
 mud::DispatcherQueue g_queue{nullptr};
-mud::DispatcherQueueTimer g_frameTimer{nullptr};
+std::atomic<bool> g_rendering{false};
 mud::DispatcherQueueTimer g_testTimer{nullptr};
 int g_testStep = 0;
 
@@ -51,6 +56,8 @@ com_ptr<ID3D11Device> g_device;
 com_ptr<ID3D11DeviceContext> g_context;
 com_ptr<IDXGISwapChain1> g_swapChain;
 std::atomic<int32_t> g_frames{0};
+
+bool flag(const char *name) { const char *v = std::getenv(name); return v && v[0] == '1'; }
 
 void render_frame()
 {
@@ -90,12 +97,60 @@ void attach_swap_chain(muxc::SwapChainPanel const& panel)
     check_hresult(panel.as<ISwapChainPanelNative>()->SetSwapChain(g_swapChain.get()));
 }
 
+// Asks XAML to render the tree under `element` into a bitmap and reports a few
+// pixels. This shows whether XAML is drawing, independently of any screen capture.
+fire_and_forget report_rendered_pixels(mux::UIElement element)
+{
+    try
+    {
+        mux::Media::Imaging::RenderTargetBitmap bitmap;
+        co_await bitmap.RenderAsync(element);
+        auto buffer = co_await bitmap.GetPixelsAsync();
+        const int width = bitmap.PixelWidth(), height = bitmap.PixelHeight();
+        const uint8_t *bytes = buffer.data();
+        auto pixel = [&](int x, int y) {
+            const uint8_t *p = bytes + (static_cast<size_t>(y) * width + x) * 4; // BGRA
+            char text[32];
+            std::snprintf(text, sizeof text, "(%d,%d,%d)", p[2], p[1], p[0]);
+            return std::string(text);
+        };
+        size_t white = 0, total = static_cast<size_t>(width) * height;
+        for (size_t i = 0; i < total; ++i)
+            if (bytes[i * 4] > 250 && bytes[i * 4 + 1] > 250 && bytes[i * 4 + 2] > 250) ++white;
+        std::fprintf(stderr, "rendered %dx%d: corner %s, text box %s, button %s, panel centre %s, white pixels %.1f%%\n",
+                     width, height, pixel(4, height - 4).c_str(), pixel(width / 2, 80).c_str(),
+                     pixel(30, 140).c_str(), pixel(width / 2, height - height / 4).c_str(),
+                     100.0 * static_cast<double>(white) / static_cast<double>(total));
+        // WSU_SPIKE_DUMP names a file to receive the raw BGRA pixels.
+        if (const char *path = std::getenv("WSU_SPIKE_DUMP"))
+        {
+            if (FILE *file = std::fopen(path, "wb"))
+            {
+                const int32_t header[2] = {width, height};
+                std::fwrite(header, sizeof header, 1, file);
+                std::fwrite(bytes, 4, total, file);
+                std::fclose(file);
+            }
+        }
+    }
+    catch (hresult_error const& error)
+    {
+        std::fprintf(stderr, "render check failed: 0x%08x %s\n", static_cast<unsigned>(error.code()),
+                     to_string(error.message()).c_str());
+    }
+    std::fflush(stderr);
+}
+
 struct SpikeApp : mux::ApplicationT<SpikeApp, mux::Markup::IXamlMetadataProvider>
 {
     SpikeApp() { mux::XamlTypeInfo::XamlControlsXamlMetaDataProvider::Initialize(); }
 
     void OnLaunched(mux::LaunchActivatedEventArgs const&)
     {
+        UnhandledException([](auto&&, mux::UnhandledExceptionEventArgs const& args) {
+            std::fprintf(stderr, "XAML unhandled exception: %s\n", to_string(args.Message()).c_str());
+            std::fflush(stderr);
+        });
         Resources().MergedDictionaries().Append(muxc::XamlControlsResources());
         g_queue = mud::DispatcherQueue::GetForCurrentThread();
 
@@ -156,17 +211,20 @@ struct SpikeApp : mux::ApplicationT<SpikeApp, mux::Markup::IXamlMetadataProvider
         root.Children().Append(panel);
         g_window.Content(root);
         g_window.Closed([](auto&&, auto&&) {
-            if (g_frameTimer) g_frameTimer.Stop();
+            g_rendering = false;
             if (g_callbacks.closed) g_callbacks.closed(g_callbacks.context);
         });
 
-        attach_swap_chain(panel);
-        g_frameTimer = g_queue.CreateTimer();
-        g_frameTimer.Interval(std::chrono::milliseconds(16));
-        g_frameTimer.Tick([](auto&&, auto&&) { render_frame(); });
-        g_frameTimer.Start();
+        if (!flag("WSU_SPIKE_NO_PANEL")) attach_swap_chain(panel);
+        // Present from a thread of its own, as LAD's render loop does. Present
+        // waits for vertical sync, so doing it on the UI thread would block
+        // the UI once per frame.
+        g_rendering = !flag("WSU_SPIKE_NO_PANEL");
+        std::thread([] {
+            while (g_rendering) render_frame();
+        }).detach();
 
-        if (g_autotest)
+        if (g_autotest && !flag("WSU_SPIKE_NO_PLACE"))
         {
             // A fixed, always-on-top rectangle, so that a capture of that
             // rectangle shows this window and nothing else.
@@ -182,7 +240,17 @@ struct SpikeApp : mux::ApplicationT<SpikeApp, mux::Markup::IXamlMetadataProvider
         {
             g_testTimer = g_queue.CreateTimer();
             g_testTimer.Interval(std::chrono::milliseconds(1500));
-            g_testTimer.Tick([textBox, button, openItem](auto&&, auto&&) {
+            g_testTimer.Tick([root, textBox, button, label, panel, openItem](auto&&, auto&&) {
+                auto size = [](mux::FrameworkElement const& e) {
+                    return std::to_string(static_cast<int>(e.ActualWidth())) + "x" + std::to_string(static_cast<int>(e.ActualHeight()));
+                };
+                auto bounds = g_window.Bounds();
+                auto xamlRoot = root.XamlRoot();
+                std::fprintf(stderr, "step %d: window %dx%d visible=%d | root %s textBox %s button %s label %s panel %s | xamlRoot=%d scale=%.2f hostVisible=%d\n",
+                             g_testStep, static_cast<int>(bounds.Width), static_cast<int>(bounds.Height), g_window.Visible() ? 1 : 0,
+                             size(root).c_str(), size(textBox).c_str(), size(button).c_str(), size(label).c_str(), size(panel).c_str(),
+                             xamlRoot ? 1 : 0, xamlRoot ? xamlRoot.RasterizationScale() : 0.0, xamlRoot && xamlRoot.IsHostVisible() ? 1 : 0);
+                std::fflush(stderr);
                 switch (g_testStep++)
                 {
                 case 0:
@@ -193,7 +261,8 @@ struct SpikeApp : mux::ApplicationT<SpikeApp, mux::Markup::IXamlMetadataProvider
                         .as<mux::Automation::Provider::IInvokeProvider>().Invoke();
                     break;
                 case 1:
-                    break; // Leave the window up for a screenshot.
+                    report_rendered_pixels(root); // Also leaves the window up for a screenshot.
+                    break;
                 default:
                     g_testTimer.Stop();
                     g_window.Close();
@@ -277,3 +346,14 @@ extern "C" void wsu_spike_watch_event(void *event, void (*drain)(void *), void *
 }
 
 extern "C" int32_t wsu_spike_frames_presented(void) { return g_frames.load(); }
+
+#ifdef WSU_SPIKE_EXE
+// Control experiment: the same code as a plain C++ program, with no Swift and
+// no DLL boundary.
+int main()
+{
+    WSUSpikeCallbacks callbacks{};
+    callbacks.closed = [](void *) { std::fputs("control exe: window closed\n", stderr); std::fflush(stderr); };
+    return wsu_spike_run(&callbacks, 1);
+}
+#endif

@@ -13,12 +13,13 @@ Updated as work lands. Newest state wins over anything written further down.
 | 0.3 Toolchain probe | done | `Docs/toolchain-probe.md`; lowering thunk design ran correctly |
 | 0.4 Package skeleton and LAD adapter | done | `swift build` passes; shims are `WSU<Name>` with module aliases |
 | 1.1 Objective-C compatibility runtime and lowering tool | done for LAD | `swift test`: 26 pass; all 51 LAD sites lower with no diagnostics. Selector-based Foundation API moves to 1.5A |
-| 1.2 Platform seam interface | deferred to spike 3.1 | Not needed for milestone 1; the spike will shape it |
+| 1.2 Platform seam interface | not started | Spike 3.1 is done and says what the seam must do; write `WSUPlatform` and the real bridge from `Docs/winui-bridge-spike.md` |
 | 1.3 / 1.4 Cross-module spine | done | Type names shared between modules, in each module's main file |
 | 1.5 Module API declarations (A system, B graphics, C AppKit, D SwiftUI) | in progress | Briefs in `Docs/briefs/`. One Fable agent per package, each in `.worktrees/<package>` on branch `wp/<package>` (`wp/1.5A-system`, `wp/1.5B-graphics`, `wp/1.5C-appkit`, `wp/1.5D-swiftui`), started 2026-11-29 23:40. Baseline census: 4,076 errors in 85 files. If interrupted: the branches hold the work so far; relaunch an agent on the same brief and worktree to continue, then merge the branches into `main` |
 | 1.6 Integration: LAD type-checks and links | not started | Measure: `Scripts/build-lad.ps1` error count |
 | 2.x Headless core implementations | not started | |
-| 3.x Spikes: WinUI bridge, renderer | not started | |
+| 3.1 Spike: WinUI bridge | done | `Spikes\WinUIBridgeun-autotest.ps1`: 10 of 10 checks pass. Findings in `Docs/winui-bridge-spike.md` |
+| 3.2 Spike: renderer | not started | |
 
 ## Ground rules
 
