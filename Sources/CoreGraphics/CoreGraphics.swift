@@ -1,30 +1,78 @@
 // WSUCoreGraphics: stands in for Apple's CoreGraphics.
 //
 // CGFloat, CGPoint, CGSize and CGRect already live in Windows Foundation and
-// are re-exported from there.
-// Owner: work package 1.5B. This file is the cross-module spine; expand freely.
+// are re-exported from there. This module adds what Foundation lacks.
+// Owner: work package 1.5B.
+//
+// Files:
+//   CoreGraphics.swift  this file: the re-export and the small enumerations
+//   Geometry.swift      CGVector, CGAffineTransform, additions to CGPoint, CGSize and CGRect
+//   Color.swift         CGColorSpace, CGColor
+//   Image.swift         CGDataProvider, CGImage, CGBitmapInfo, CGImageAlphaInfo
+//   Path.swift          CGPath, CGMutablePath
+//   Context.swift       CGContext
+//
+// Apple's CoreGraphics re-exports CoreFoundation. This module cannot import
+// WSUCoreFoundation (the manifest gives it no such dependency), so where
+// Apple's signatures say CFString, CFData, CFURL or CFDictionary, these say
+// NSString, NSData, NSURL or NSDictionary. WSUCoreFoundation aliases the CF
+// names to exactly those types, so calls written with either name compile.
 
 @_exported import Foundation
 
-public struct CGVector: Hashable, Sendable {
-    public var dx: CGFloat
-    public var dy: CGFloat
-    public init(dx: CGFloat, dy: CGFloat) { self.dx = dx; self.dy = dy }
-    public init() { self.dx = 0; self.dy = 0 }
+/// How colours are mapped when they fall outside the destination's gamut.
+public enum CGColorRenderingIntent: Int32, Sendable {
+    case defaultIntent = 0
+    case absoluteColorimetric = 1
+    case relativeColorimetric = 2
+    case perceptual = 3
+    case saturation = 4
 }
 
-public struct CGAffineTransform: Hashable, Sendable {
-    public var a: CGFloat, b: CGFloat, c: CGFloat, d: CGFloat, tx: CGFloat, ty: CGFloat
-    public init(a: CGFloat, b: CGFloat, c: CGFloat, d: CGFloat, tx: CGFloat, ty: CGFloat) {
-        self.a = a; self.b = b; self.c = c; self.d = d; self.tx = tx; self.ty = ty
-    }
-    public static let identity = CGAffineTransform(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0)
+/// The shape drawn at the ends of an open stroked path.
+public enum CGLineCap: Int32, Sendable {
+    case butt = 0
+    case round = 1
+    case square = 2
 }
 
-public final class CGColorSpace {}
-public final class CGColor {}
-public final class CGImage {}
-public final class CGContext {}
-public final class CGDataProvider {}
-public class CGPath {}
-public final class CGMutablePath: CGPath {}
+/// The shape drawn where two segments of a stroked path meet.
+public enum CGLineJoin: Int32, Sendable {
+    case miter = 0
+    case round = 1
+    case bevel = 2
+}
+
+/// The rule that decides which regions a path encloses.
+public enum CGPathFillRule: Int, Sendable {
+    case winding = 0
+    case evenOdd = 1
+}
+
+/// How a context paints its current path.
+public enum CGPathDrawingMode: Int32, Sendable {
+    case fill = 0
+    case eoFill = 1
+    case stroke = 2
+    case fillStroke = 3
+    case eoFillStroke = 4
+}
+
+/// How source colours combine with what is already drawn.
+public enum CGBlendMode: Int32, Sendable {
+    case normal = 0
+    case multiply, screen, overlay, darken, lighten, colorDodge, colorBurn, softLight, hardLight
+    case difference, exclusion, hue, saturation, color, luminosity
+    case clear, copy, sourceIn, sourceOut, sourceAtop
+    case destinationOver, destinationIn, destinationOut, destinationAtop
+    case xor, plusDarker, plusLighter
+}
+
+/// The quality of image resampling in a context.
+public enum CGInterpolationQuality: Int32, Sendable {
+    case `default` = 0
+    case none = 1
+    case low = 2
+    case medium = 4
+    case high = 3
+}
