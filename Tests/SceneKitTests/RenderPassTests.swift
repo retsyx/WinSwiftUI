@@ -86,6 +86,26 @@ final class RenderPassTests: RenderTestCase {
         }
     }
 
+    func testASnapshotDrawsOverTheScenesBackground() {
+        let (scene, _, renderer) = scene()
+        // sRGB (0.2, 0.6, 0.8) round-trips to bytes 51, 153 and 204.
+        scene.background.contents = NSColor(srgbRed: 0.2, green: 0.6, blue: 0.8, alpha: 1)
+        add(quad(size: 0.5), constant(1, 0, 0), to: scene)
+        let image = renderer.snapshot(atTime: 3, with: CGSize(width: 64, height: 48), antialiasingMode: .multisampling4X)
+        XCTAssertEqual(image.size, NSSize(width: 64, height: 48))
+        XCTAssertEqual(renderer.sceneTime, 3)
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let data = cgImage.dataProvider?.data.map({ Data(referencing: $0) }) else {
+            return XCTFail("no pixels")
+        }
+        XCTAssertEqual(cgImage.width, 64)
+        XCTAssertEqual(cgImage.height, 48)
+        func pixel(_ x: Int, _ y: Int) -> [UInt8] { Array(data[(y * 64 + x) * 4..<(y * 64 + x) * 4 + 4]) }
+        // RGBA, premultiplied, rows from the top: the quad's middle, then the background.
+        XCTAssertEqual(pixel(32, 24), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(2, 2), [51, 153, 204, 255])
+    }
+
     func testAPassWithoutDepthAndAViewportAwayFromTheOrigin() {
         let (scene, _, renderer) = scene()
         add(quad(size: 0.5), constant(1, 0, 0), to: scene)

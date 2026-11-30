@@ -331,10 +331,25 @@ open class SCNRenderer: NSObject, SCNSceneRenderer {
         unimplemented()
     }
 
-    /// An image of the scene as it is at `time`, `size` points in extent.
+    /// An image of the scene as it is at `time`, `size` points in extent
+    /// (a renderer has no screen: a point is a pixel), over the scene's
+    /// background colour, with as many samples per pixel as the mode asks
+    /// and the device has. See Renderer/Snapshot.swift.
     open func snapshot(atTime time: TimeInterval, with size: CGSize,
                        antialiasingMode: SCNAntialiasingMode) -> NSImage {
-        unimplemented()
+        _snapshot(atTime: time, size: size, antialiasingMode: antialiasingMode)
+    }
+
+    private var snapshotQueue: (any MTLCommandQueue)?
+
+    /// The queue snapshots are drawn on, made on first use.
+    func _snapshotQueue(_ device: any MTLDevice) -> any MTLCommandQueue {
+        frameLock.withLock {
+            if let snapshotQueue { return snapshotQueue }
+            guard let queue = device.makeCommandQueue() else { fatalError("WSUSceneKit: no command queue for a snapshot") }
+            snapshotQueue = queue
+            return queue
+        }
     }
 
     // MARK: Preparing resources
