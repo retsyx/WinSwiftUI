@@ -122,7 +122,10 @@ package struct ImageFormat: Sendable {
     package static let ico = ImageFormat(identifier: "com.microsoft.ico", aliases: [], container: GUID_ContainerFormatIco,
                                          storesAlpha: true, lossy: false, storesOrientation: false)
 
-    package static let all: [ImageFormat] = [.png, .jpeg, .tiff, .gif, .bmp, .heic, .webp, .ico]
+    package static let dds = ImageFormat(identifier: "com.microsoft.dds", aliases: [], container: GUID_ContainerFormatDds,
+                                         storesAlpha: true, lossy: false, storesOrientation: false)
+
+    package static let all: [ImageFormat] = [.png, .jpeg, .tiff, .gif, .bmp, .heic, .webp, .ico, .dds]
 
     /// The format with a container GUID.
     package static func containing(_ container: GUID) -> ImageFormat? {
