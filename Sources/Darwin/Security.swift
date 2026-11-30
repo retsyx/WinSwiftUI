@@ -10,6 +10,21 @@ import WinSDK
 // that a check which passes here would also pass on a Mac. The rules are in
 // Docs/darwin-descriptors.md, "Ownership and permissions".
 
+// MARK: Rights
+
+/// The composite access rights of a file. The system headers define them as
+/// expressions, which Swift does not import.
+internal enum Rights {
+    /// `FILE_ALL_ACCESS`.
+    static let all: DWORD = 0x001F_01FF
+    /// `FILE_GENERIC_READ`.
+    static let read: DWORD = 0x0012_0089
+    /// `FILE_GENERIC_WRITE`.
+    static let write: DWORD = 0x0012_0116
+    /// `FILE_GENERIC_EXECUTE`.
+    static let execute: DWORD = 0x0012_00A0
+}
+
 // MARK: Identities
 
 /// The security identifiers the rules name. They live for the whole process.
@@ -99,7 +114,7 @@ internal enum Identity {
     }
 
     private static func wellKnown(_ kind: WELL_KNOWN_SID_TYPE) -> PSID? {
-        var size = DWORD(SECURITY_MAX_SID_SIZE)
+        var size = DWORD(68)
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 8)
         guard CreateWellKnownSid(kind, nil, buffer, &size) else {
             buffer.deallocate()
@@ -229,10 +244,10 @@ internal struct Ownership {
     /// An access mask with the generic rights spelled out as a file's.
     private static func specific(_ mask: DWORD) -> DWORD {
         var result = mask & 0x0FFF_FFFF
-        if mask & DWORD(GENERIC_ALL) != 0 { result |= DWORD(FILE_ALL_ACCESS) }
-        if mask & DWORD(GENERIC_READ) != 0 { result |= DWORD(FILE_GENERIC_READ) }
-        if mask & DWORD(GENERIC_WRITE) != 0 { result |= DWORD(FILE_GENERIC_WRITE) }
-        if mask & DWORD(GENERIC_EXECUTE) != 0 { result |= DWORD(FILE_GENERIC_EXECUTE) }
+        if mask & DWORD(GENERIC_ALL) != 0 { result |= Rights.all }
+        if mask & DWORD(GENERIC_READ) != 0 { result |= Rights.read }
+        if mask & DWORD(GENERIC_WRITE) != 0 { result |= Rights.write }
+        if mask & DWORD(GENERIC_EXECUTE) != 0 { result |= Rights.execute }
         return result
     }
 
@@ -286,7 +301,7 @@ internal final class CreationSecurity {
             byteCount: MemoryLayout<SECURITY_DESCRIPTOR>.size, alignment: MemoryLayout<SECURITY_DESCRIPTOR>.alignment)
         let entries = list.assumingMemoryBound(to: ACL.self)
         let inheritance = isDirectory ? DWORD(OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) : 0
-        let all = DWORD(FILE_ALL_ACCESS)
+        let all = Rights.all
         guard InitializeAcl(entries, DWORD(size), DWORD(ACL_REVISION)),
               AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), inheritance, Self.rights(forOwnerBits: mode >> 6), user),
               AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), inheritance, all, system),
@@ -311,11 +326,11 @@ internal final class CreationSecurity {
     /// the rights to read the object's attributes, to remove it and to change
     /// its access control list, as the owner of a file does on POSIX.
     private static func rights(forOwnerBits bits: mode_t) -> DWORD {
-        if bits & 0o7 == 0o7 { return DWORD(FILE_ALL_ACCESS) }
+        if bits & 0o7 == 0o7 { return Rights.all }
         var rights = DWORD(READ_CONTROL | WRITE_DAC | WRITE_OWNER | DELETE) | DWORD(SYNCHRONIZE) | DWORD(FILE_READ_ATTRIBUTES)
-        if bits & 0o4 != 0 { rights |= DWORD(FILE_GENERIC_READ) }
-        if bits & 0o2 != 0 { rights |= DWORD(FILE_GENERIC_WRITE) | DWORD(FILE_DELETE_CHILD) }
-        if bits & 0o1 != 0 { rights |= DWORD(FILE_GENERIC_EXECUTE) }
+        if bits & 0o4 != 0 { rights |= Rights.read }
+        if bits & 0o2 != 0 { rights |= Rights.write | DWORD(FILE_DELETE_CHILD) }
+        if bits & 0o1 != 0 { rights |= Rights.execute }
         return rights
     }
 

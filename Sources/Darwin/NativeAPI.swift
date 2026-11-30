@@ -117,17 +117,21 @@ internal enum Native {
     /// handle behind a descriptor is.
     static let synchronous = FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT
 
-    /// Sets a file's information from a fixed-size structure.
+    /// Sets a file's information from a fixed-size structure of plain values.
     static func setInformation<Information>(_ handle: HANDLE, _ kind: Int32, _ information: Information) -> NTSTATUS {
         var information = information
         var block = IO_STATUS_BLOCK()
-        return setInformationFile(handle, &block, &information, ULONG(MemoryLayout<Information>.size), kind)
+        return withUnsafeMutableBytes(of: &information) {
+            setInformationFile(handle, &block, $0.baseAddress!, ULONG($0.count), kind)
+        }
     }
 
     /// Reads a file's information into a fixed-size structure.
     static func queryInformation<Information>(_ handle: HANDLE, _ kind: Int32, into information: inout Information) -> NTSTATUS {
         var block = IO_STATUS_BLOCK()
-        return queryInformationFile(handle, &block, &information, ULONG(MemoryLayout<Information>.size), kind)
+        return withUnsafeMutableBytes(of: &information) {
+            queryInformationFile(handle, &block, $0.baseAddress!, ULONG($0.count), kind)
+        }
     }
 }
 

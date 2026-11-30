@@ -1,14 +1,39 @@
 import CRT
-import ShimSupport
 import Synchronization
 import WinSDK
 
 // Processes, signals and the calling user.
 
 /// Sends a signal to a process.
+///
+/// A process ID is the Windows process ID, which is what Foundation's
+/// `Process` reports. Windows has no signals, so what can be done is:
+/// - Signal 0 tests whether the process exists.
+/// - `SIGKILL` and `SIGTERM` end it. It gets no chance to clean up, whichever
+///   of the two is sent. Its exit code is the one Foundation's `Process`
+///   reads back as "ended by this signal".
+/// - Any other signal fails with `EINVAL`.
+/// - A process group (an ID of zero or less) fails with `ENOTSUP`.
 @discardableResult
 public func kill(_ pid: pid_t, _ sig: Int32) -> Int32 {
-    unimplemented()
+    guard sig == 0 || sig == SIGKILL || sig == SIGTERM else { return fail(EINVAL) }
+    guard pid > 0 else { return fail(ENOTSUP) }
+
+    var access = DWORD(PROCESS_QUERY_LIMITED_INFORMATION) | DWORD(SYNCHRONIZE)
+    if sig != 0 { access |= DWORD(PROCESS_TERMINATE) }
+    guard let process = OpenProcess(access, false, DWORD(pid)) else {
+        // A process that exists and may not be touched, or no process at all.
+        return fail(GetLastError() == DWORD(ERROR_ACCESS_DENIED) ? EPERM : ESRCH)
+    }
+    defer { CloseHandle(process) }
+    // A process that has exited can still be opened for as long as somebody
+    // holds a handle to it. Its handle is signalled; a live one's is not.
+    guard WaitForSingleObject(process, 0) == DWORD(WAIT_TIMEOUT) else { return fail(ESRCH) }
+    guard sig != 0 else { return 0 }
+    guard TerminateProcess(process, 0xC000_0000 | UINT(sig)) else {
+        return fail(GetLastError() == DWORD(ERROR_ACCESS_DENIED) ? EPERM : ESRCH)
+    }
+    return 0
 }
 
 /// Sets how the process handles a signal and returns the previous handler.
@@ -20,38 +45,20 @@ public func kill(_ pid: pid_t, _ sig: Int32) -> Int32 {
 public func signal(_ sig: Int32, _ handler: sig_t!) -> sig_t! {
     switch sig {
     case SIGINT, SIGILL, SIGFPE, SIGSEGV, SIGTERM, SIGABRT, CRT.SIGBREAK:
-        return withCRT { CRT.signal(sig, handler) }
+        return CRT.signal(sig, handler)
     default:
         return nil
     }
 }
 
-/// The identifier of the user running the process.
+/// The identifier of the user running the process: a stable, non-zero number
+/// derived from the user's security identifier.
 ///
-/// Windows names a user by a security identifier, not a number. This is the
-/// identifier's last component, which is unique among a machine's or a
-/// domain's accounts. `fstat` and `lstat` report the same value as the owner
-/// of every file; see `status(of:into:)`.
+/// `fstat` and `lstat` report this number as `st_uid` for the files this
+/// user owns and never for anybody else's; see Security.swift.
 public func getuid() -> uid_t {
-    currentUserIdentifier
+    Identity.currentUserNumber
 }
-
-private let currentUserIdentifier: uid_t = {
-    var token: HANDLE?
-    guard OpenProcessToken(GetCurrentProcess(), DWORD(TOKEN_QUERY), &token), let token else { return 0 }
-    defer { CloseHandle(token) }
-    var size: DWORD = 0
-    GetTokenInformation(token, TokenUser, nil, 0, &size)
-    guard size > 0 else { return 0 }
-    let buffer = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<TOKEN_USER>.alignment)
-    defer { buffer.deallocate() }
-    guard GetTokenInformation(token, TokenUser, buffer, size, &size),
-          let sid = buffer.assumingMemoryBound(to: TOKEN_USER.self).pointee.User.Sid,
-          let count = GetSidSubAuthorityCount(sid), count.pointee > 0,
-          let last = GetSidSubAuthority(sid, DWORD(count.pointee - 1))
-    else { return 0 }
-    return uid_t(last.pointee)
-}()
 
 /// Suspends the calling thread for a number of seconds. Returns the time left
 /// unslept, which is always zero here because nothing interrupts the wait.

@@ -27,7 +27,9 @@ internal final class Description: @unchecked Sendable {
     private let lock = Lock()
     private var flags: Int32
     private var heldLock: Int32 = 0
-    private var stalled = false
+    private var modeApplied = false
+    private var stallBegan: Int64?
+    private var lastStalledWrite: Int64 = 0
 
     init(statusFlags: Int32) { flags = statusFlags & Description.settableFlags }
 
@@ -49,10 +51,44 @@ internal final class Description: @unchecked Sendable {
         set { lock.withLock { heldLock = newValue } }
     }
 
-    /// Whether the last non-blocking write to this pipe found it full. See `poll`.
-    var writeStalled: Bool {
-        get { lock.withLock { stalled } }
-        set { lock.withLock { stalled = newValue } }
+    /// Whether a pipe's end has been put into the wait mode the flags ask for.
+    var waitModeApplied: Bool {
+        get { lock.withLock { modeApplied } }
+        set { lock.withLock { modeApplied = newValue } }
+    }
+
+    // Whether a pipe can be written to without waiting.
+    //
+    // The writing end of a pipe reports how much room is left, and reports
+    // none in two cases that it does not tell apart: the pipe is full, or a
+    // reader is waiting with a buffer at least as large as the pipe, which is
+    // how a child process waits for its input. A write fails in the first
+    // case and goes straight to the reader in the second. So a pipe that
+    // reports no room is taken to be writable until a write to it has
+    // actually failed, and after that again only once a pause has passed,
+    // which grows from 1 ms to 10 ms while the writes keep failing. A full
+    // pipe then costs its writer a retry now and then, and a waiting reader
+    // is never left waiting.
+
+    /// A non-blocking write found the pipe full.
+    func noteStalledWrite(at now: Int64) {
+        lock.withLock {
+            if stallBegan == nil { stallBegan = now }
+            lastStalledWrite = now
+        }
+    }
+
+    /// A write to the pipe went through.
+    func writeProceeded() {
+        lock.withLock { stallBegan = nil }
+    }
+
+    /// Whether a pipe that reports no room is worth another write.
+    func mayRetryWrite(at now: Int64) -> Bool {
+        lock.withLock {
+            guard let stallBegan else { return true }
+            return now - lastStalledWrite >= min(1 + (lastStalledWrite - stallBegan) / 64, 10)
+        }
     }
 }
 
@@ -122,6 +158,10 @@ internal final class OpenFile: @unchecked Sendable {
     }
 
     var isPipe: Bool { kind == .pipe || kind == .fifoServer }
+    var waitModeApplied: Bool {
+        get { description.waitModeApplied }
+        set { description.waitModeApplied = newValue }
+    }
     var canRead: Bool { access != O_WRONLY }
     var canWrite: Bool { access != O_RDONLY }
 
@@ -243,17 +283,14 @@ internal final class DescriptorTable: @unchecked Sendable {
     /// The entry for a descriptor, or nil with `errno` set to `EBADF` when
     /// the descriptor is closed, was never opened, or is dead.
     func find(_ descriptor: Int32) -> Reference? {
-        var dead: OpenFile?
-        let found: Reference? = lock.withLock {
-            guard descriptor >= 0, descriptor < entries.count, let file = entries[Int(descriptor)] else { return nil }
+        let (found, dead): (Reference?, OpenFile?) = lock.withLock {
+            guard descriptor >= 0, descriptor < entries.count, let file = entries[Int(descriptor)] else { return (nil, nil) }
             let (alive, lender) = liveness(of: file)
-            guard alive else {
-                dead = vacate(Int(descriptor))
-                return nil
-            }
-            return Reference(file: file, lender: lender)
+            guard alive else { return (nil, vacate(Int(descriptor))) }
+            return (Reference(file: file, lender: lender), nil)
         }
-        dead = nil
+        // A dead entry is let go of here, outside the lock.
+        withExtendedLifetime(dead) {}
         if found == nil { errno = EBADF }
         return found
     }
@@ -276,17 +313,13 @@ internal final class DescriptorTable: @unchecked Sendable {
 
     /// The descriptor of a live entry over `handle`, if there is one.
     func descriptor(forHandle handle: HANDLE) -> Int32? {
-        var dead: OpenFile?
-        let found: Int32? = lock.withLock {
+        let (found, dead): (Int32?, OpenFile?) = lock.withLock {
             guard let descriptor = descriptors[Self.key(handle)], let file = entries[Int(descriptor)], file.handle == handle
-            else { return nil }
-            guard liveness(of: file).alive else {
-                dead = vacate(Int(descriptor))
-                return nil
-            }
-            return descriptor
+            else { return (nil, nil) }
+            guard liveness(of: file).alive else { return (nil, vacate(Int(descriptor))) }
+            return (descriptor, nil)
         }
-        dead = nil
+        withExtendedLifetime(dead) {}
         return found
     }
 

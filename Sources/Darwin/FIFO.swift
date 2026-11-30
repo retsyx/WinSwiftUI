@@ -119,8 +119,7 @@ internal final class FIFO: @unchecked Sendable {
 
     /// Removes the file open as `handle`, which must have delete access.
     private static func remove(_ handle: HANDLE) {
-        var information = FILE_DISPOSITION_INFO(DeleteFile: true)
-        SetFileInformationByHandle(handle, FileDispositionInfo, &information, DWORD(MemoryLayout<FILE_DISPOSITION_INFO>.size))
+        _ = Native.setInformation(handle, Native.fileDispositionInformation, BOOLEAN(1))
     }
 
     /// Drops the FIFO whose marker has just been removed through this module.
@@ -180,8 +179,6 @@ internal final class FIFO: @unchecked Sendable {
                 if ConnectNamedPipe(server, nil) { return nil }
                 switch Int32(bitPattern: GetLastError()) {
                 case ERROR_PIPE_CONNECTED:
-                    var mode = DWORD(PIPE_READMODE_BYTE) | DWORD(nonBlocking ? PIPE_NOWAIT : PIPE_WAIT)
-                    SetNamedPipeHandleState(server, &mode, nil, nil)
                     listening = nil
                     connected = server
                     descriptors = 1
@@ -198,10 +195,14 @@ internal final class FIFO: @unchecked Sendable {
                 }
             }
             if let handle {
-                // If the table is full the entry goes, and closes the handle.
-                return DescriptorTable.shared.insert(OpenFile(
+                let file = OpenFile(
                     handle: handle, kind: .fifoServer, access: O_WRONLY, description: Description(statusFlags: flags),
-                    closeOnExec: flags & O_CLOEXEC != 0, fifo: self))
+                    closeOnExec: flags & O_CLOEXEC != 0, fifo: self)
+                // The server end listened in no-wait mode. From here on it
+                // waits or not as the descriptor's flags say.
+                file.applyWaitMode()
+                // If the table is full the entry goes, and closes the handle.
+                return DescriptorTable.shared.insert(file)
             }
             // `ENXIO` means no reader has the FIFO open yet. A non-blocking
             // open reports that; a blocking one waits for the reader.
