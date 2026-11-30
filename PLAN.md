@@ -1,0 +1,143 @@
+# Implementation plan
+
+Companion to [DESIGN.md](DESIGN.md), which explains what is being built and why. This file says in what order, by whom, and how far it has got. **The status table is the resume point after an interruption: read it first.**
+
+## Status
+
+Updated as work lands. Newest state wins over anything written further down.
+
+| Work package | State | Evidence / notes |
+| --- | --- | --- |
+| 0.1 Repository, checkpointing, conventions | done | `Scripts/checkpoint-loop.sh` commits every 10 minutes |
+| 0.2 Swift toolchain and environment script | in progress | Swift 6.4.3 via winget |
+| 0.3 Toolchain probe | not started | |
+| 0.4 Package skeleton and LAD adapter | not started | |
+| 1.1 Objective-C compatibility runtime and lowering tool | not started | |
+| 1.2 Platform seam interface | not started | |
+| 1.3 SwiftUI core spine | not started | |
+| 1.4 AppKit spine | not started | |
+| 1.5 Module API declarations (A system, B graphics, C AppKit, D SwiftUI) | not started | |
+| 1.6 Integration: LAD type-checks and links | not started | |
+| 2.x Headless core implementations | not started | |
+| 3.x Spikes: WinUI bridge, renderer | not started | |
+
+## Ground rules
+
+1. **Target apps are read-only.** Nothing under `Apps/*/Upstream` is ever edited. It is a pinned git submodule.
+2. **General layer versus adapter.** Code under `Sources/` implements Apple's documented behaviour and contains nothing app-specific. Anything specific to one app lives under `Apps/<App>/`.
+3. **Interfaces first.** A module's public declarations and the seams between modules are written before implementations, and only by Claude Fable or a Fable peer.
+4. **Who implements.** Well-specified implementation behind a settled interface may go to Opus 5.5 at Extra High effort. Anything sensitive stays with Fable: the lowering tool, the sandbox, path translation, the concurrency model, and the platform seam.
+5. **Proof, not reports.** A work package is done when a command shows it: a build, a test run, or a diagnostic count. The command and its result go in the status table.
+6. **Unimplemented API traps by name.** A declared but unimplemented member calls `unimplemented()`, which stops with the member's name. No silent no-ops unless the Apple API is itself a no-op on this platform.
+7. **Declarations come from Apple's public documentation.** SDK interface files are not copied.
+8. **Checkpoints.** Local commits at least every 10 minutes; never push. Agents working in their own worktree commit there themselves.
+
+## Repository layout
+
+```text
+DESIGN.md  PLAN.md  CLAUDE.md
+Package.swift                 the general layer
+Sources/
+  ObjectiveC/                 Objective-C compatibility runtime
+  FoundationCompat/           Foundation API that Windows Foundation lacks
+  Darwin/                     POSIX layer over Win32
+  simd/  CoreGraphics/  ImageIO/  UniformTypeIdentifiers/  QuartzCore/
+  Metal/  SceneKit/  AppKit/  SwiftUI/  Quartz/  Network/
+  Combine/  CryptoKit/        re-exports
+  zlib/                       vendored C library
+  WSUPlatform/                Swift face of the native bridge
+  objc-lower/                 the lowering tool (executable)
+Bridge/                       C++ DLL: WinUI 3, Direct3D 11, system services
+Tests/
+Apps/LAD/
+  Package.swift               adapter manifest
+  Upstream/                   git submodule, retsyx/LAD pinned at 8c6a808
+  Overlay/                    in-module overlay sources
+  Generated/                  lowered sources (ignored by git)
+Scripts/
+  env.ps1                     puts the Swift toolchain on PATH
+  build-lad.ps1               lower, then build the LAD adapter
+  checkpoint-loop.sh
+```
+
+## Build pipeline for a target app
+
+1. `objc-lower` reads the app's sources and the overlay, and writes lowered copies to `Apps/<App>/Generated/<Module>/`. Every output starts with `#sourceLocation`, so diagnostics point at the original file and line.
+2. The adapter manifest compiles `Generated/<Module>/` against the general layer.
+3. Excluded files (for LAD, `Platform.swift`) are named in the adapter, never deleted or edited.
+
+A SwiftPM build-tool plugin can wrap step 1 later. A script does it first because it has fewer unknowns.
+
+## Phase 0: foundations
+
+| # | Work | Owner | Done when |
+| --- | --- | --- | --- |
+| 0.1 | Git repository, ignore rules, checkpoint loop, `CLAUDE.md` | Fable | Loop running; first commit exists |
+| 0.2 | Install Swift for Windows; `Scripts/env.ps1` | Fable | `swift --version` prints from a fresh shell |
+| 0.3 | Probe file: bridging casts (`as NSString`, `as? NSNumber`, `as CFData`), `@Observable`, parameter packs, `import CoreFoundation`, main-actor closures, global shadowing by in-module declarations | Fable | Results recorded in `Docs/toolchain-probe.md`; DESIGN section 4.4 updated |
+| 0.4 | Root package with every module as an empty target; LAD adapter; submodule pinned | Fable | `swift build` succeeds for the empty general layer |
+
+## Phase 1: interfaces (milestone 1, "it compiles")
+
+Goal: every LAD source type-checks and links against the shim, with unimplemented bodies trapping. The count of compiler errors in the LAD build is the progress measure; it must reach zero.
+
+| # | Work | Owner | Done when |
+| --- | --- | --- | --- |
+| 1.1 | `ObjectiveC` module: `Selector`, method registry, `autoreleasepool`. `objc-lower` tool: `@objc`, `#selector`, registry generation, module bootstrap | Fable (sensitive) | Unit tests for the tool pass; LAD's 51 sites lower; a runtime test sends a selector to a lowered class |
+| 1.2 | `WSUPlatform`: the seam to the native bridge (windows, elements, events, text, menus, dialogs, drawing surfaces), with a headless stub implementation | Fable | Compiles; used by the AppKit and SwiftUI spines |
+| 1.3 | SwiftUI core spine: `View`, builders, node tree, dynamic-property storage, environment, preferences, layout protocol, scene and command model | Fable | Compiles; a headless test builds a small view tree and lays it out |
+| 1.4 | AppKit spine: `NSResponder`, `NSView`, `NSWindow`, `NSApplication`, event types, geometry | Fable | Compiles |
+| 1.5A | System declarations: `Darwin`, `Network`, `UniformTypeIdentifiers`, `zlib`, `CryptoKit`, `Combine`, `FoundationCompat`, standard overlay | Fable peer | Each module builds alone |
+| 1.5B | Graphics declarations: `simd`, `CoreGraphics`, `ImageIO`, `QuartzCore`, `Metal`, `SceneKit`, `Quartz` | Fable peer | Each module builds alone |
+| 1.5C | AppKit declarations for everything LAD uses | Fable peer | Module builds alone |
+| 1.5D | SwiftUI declarations for everything LAD uses | Fable peer | Module builds alone |
+| 1.6 | Integration: drive LAD's error count to zero; link | Fable | `Scripts/build-lad.ps1` exits 0 |
+
+Dependency order between modules:
+
+```text
+ObjectiveC  Darwin  simd  zlib  CryptoKit  Combine  CoreGraphics  UniformTypeIdentifiers  Network
+        │
+ImageIO   Metal   QuartzCore   FoundationCompat   WSUPlatform
+        │
+      AppKit
+        │
+SceneKit   Quartz   SwiftUI
+```
+
+## Phase 2: headless core (milestone 2)
+
+Goal: LAD's tests that need no UI or graphics pass (133 files, 832 tests).
+
+| # | Work | Owner |
+| --- | --- | --- |
+| 2.1 | `simd` implementation and tests | Opus Extra High |
+| 2.2 | `Darwin` file-descriptor layer and tests | Opus Extra High; Fable reviews the handle and locking semantics |
+| 2.3 | `ImageIO` and `CoreGraphics` image paths over Windows Imaging Component | Opus Extra High |
+| 2.4 | `Network` listener and connection over Winsock | Opus Extra High |
+| 2.5 | `Process` launch mapping, path translation, sandbox (AppContainer and Job Object) | Fable (sensitive) |
+| 2.6 | LAD test target builds and runs; triage into passing, shim gap, and failing by design | Fable |
+| 2.7 | Windows Python runtime provisioning for the engine | Fable |
+
+## Phase 3: spikes, run alongside phase 2
+
+| # | Work | Owner | Done when |
+| --- | --- | --- | --- |
+| 3.1 | WinUI bridge spike: a C++/WinRT DLL with a flat C interface, called from Swift, showing a window with a text box, a menu bar and a swap-chain panel | Fable | Window appears; a Swift callback fires on a click |
+| 3.2 | Renderer spike: translate LAD's 236 lines of Metal shader and 9 modifier snippets to HLSL; draw one SceneKit pass on Direct3D 11 | Fable | Shaders compile with the system HLSL compiler; a triangle mesh renders |
+
+The spikes settle the two interfaces most likely to change: `WSUPlatform` and the Metal object model.
+
+## Later phases
+
+They follow DESIGN.md section 7: first window (3), viewport (4), interaction (5), end to end (6), product (7). Each gets its own work-package table here when phase 2 is under way, because the spikes will reshape them.
+
+## Briefing rules for delegated work
+
+Every brief names:
+
+- The files to read first: `DESIGN.md`, this file, and the interface files for the module.
+- The exact directory the agent owns. It edits nothing else.
+- The build command, with its own `--scratch-path` so parallel builds do not collide.
+- The checkpoint rule: commit in its own worktree at least every 10 minutes.
+- What to report: what was built, the command that proves it and its output, and anything left undone.
