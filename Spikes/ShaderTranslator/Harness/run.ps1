@@ -17,7 +17,7 @@ $root = Resolve-Path (Join-Path $package '..\..')
 
 if (-not $SkipSwiftBuild) {
     # Through cmd, so that swift's notes on stderr are text and not PowerShell errors.
-    cmd /c "swift build --package-path `"$package`" --product msl2hlsl 2>&1" | Where-Object { $_ -match 'error|Build complete' }
+    cmd /c "swift build --package-path `"$package`" --product msl2hlsl 2>&1" | Where-Object { $_ -match 'error:|Build complete' }
     if ($LASTEXITCODE -ne 0) { throw 'swift build failed' }
 }
 $binPath = (cmd /c "swift build --package-path `"$package`" --show-bin-path 2>nul" | Select-Object -Last 1)

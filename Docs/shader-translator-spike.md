@@ -7,9 +7,9 @@ Run on 2026-11-30. Code in `Spikes/ShaderTranslator`. It answers the largest ope
 | Question | Evidence |
 | --- | --- |
 | Do LAD's own shaders translate and compile? | All 9 entry points of `shaderSource` (3 vertex, 6 fragment) translate, and `fxc` compiles each with no errors and no warnings. |
-| Do the SceneKit shader modifiers splice, translate and compile? | All 10 modifiers do, in the 12 combinations LAD installs: 24 shaders, no errors. The only warning is X3556 on two lines of the stroke modifier (see "Warnings"). |
+| Do the SceneKit shader modifiers splice, translate and compile? | All 10 modifiers do, alone and in the combinations LAD builds: 12 sets, 24 shaders, no errors. The only warning is X3556 on two lines of the stroke modifier (see "Warnings"). |
 | Is the matrix convention right? | On a Direct3D 11 device, 16 computed values (products both ways, indexing, constructors, transpose, non-square) match numbers worked out separately, and three vertices pushed through `cad_mask_vertex` land on the three predicted pixels. |
-| Is the buffer layout right? | A constant buffer with 14 members of 9 kinds, filled byte for byte at Metal's offsets, reads back correctly through a compiled shader. The computed offsets also equal Swift's `MemoryLayout` for the equivalent structs. |
+| Is the buffer layout right? | A constant buffer with 14 members of 10 kinds, filled byte for byte at Metal's offsets, reads back correctly through a compiled shader. The computed offsets also equal Swift's `MemoryLayout` for the equivalent structs. |
 | Does a full pass from the corpus compute the right pixels? | `cad_quad` with `cad_contour`, with `cad_highlight_horizontal`, and with `cad_translucent_composite` (fed by the previous pass) each match a reference on every pixel. |
 | Does a SceneKit-style pass run? | The host shader with LAD's recessed-depth and translucent modifiers draws a triangle with the predicted colour and depth. |
 
@@ -18,11 +18,11 @@ Three commands show it:
 ```powershell
 . .\Scripts\env.ps1
 swift test --package-path Spikes\ShaderTranslator       # 103 tests, 0 failures
-.\Spikes\ShaderTranslator\Harness\run.ps1               # 46 of 46 checks passed
+.\Spikes\ShaderTranslator\Harness\run.ps1               # 47 of 47 checks passed
 .\Spikes\ShaderTranslator\Harness\mutation-check.ps1    # 10 of 10 mutants caught
 ```
 
-`run.ps1 -Warp` gives the same 46 of 46 on the software rasterizer. The hardware run was on an NVIDIA GeForce RTX 5070 Ti.
+`run.ps1 -Warp` gives the same 47 of 47 on the software rasterizer. The hardware run was on an NVIDIA GeForce RTX 5070 Ti. `swift test` runs the harness too, as one of its tests.
 
 ## What was built
 
@@ -111,7 +111,7 @@ Covered, each with unit tests:
 - Declarations: structs with member attributes, `constant` globals, functions with `vertex`, `fragment`, `static`; parameters by value, `constant T &`, `thread T &` (HLSL `inout`), `const device T *`.
 - Statements: declarations with initializers and brace lists, `if`, `for`, `while`, `do`, `return`, `break`, `continue`, `discard_fragment()`.
 - Expressions: all C operators including compound assignment and `?:`, swizzles (read and write), indexing of arrays, vectors, matrices and buffers, constructors, C-style casts, calls.
-- 37 standard-library functions whose HLSL counterparts mean the same: the 22 the corpus uses and close relatives.
+- 44 standard-library functions whose HLSL counterparts mean the same: the 22 the corpus uses and close relatives.
 - Attributes: `position`, `point_size`, `attribute(n)`, `flat`, `color(n)`, `buffer(n)`, `texture(n)`, `vertex_id`, `instance_id`, `stage_in`, `front_facing`.
 
 Rejected with a named error:
@@ -133,19 +133,20 @@ Rejected with a named error:
 | Matrix convention | 16 | `M * v`, `v * M`, `(M * N) * v`, `M[1]`, `M[c][r]`, `transpose`, `float4x4(columns)`, a `float3x3` from a buffer, `determinant`, `M *= N`, `v *= M`, component-wise operators, `float2x2` from scalars, `float3x3(2)`, `float2x3 * float2`. By hand: with columns (1,2,3,4) … (13,14,15,16) and v = (1,2,3,4), `M * v` is (90,100,110,120) and `v * M` is (30,70,110,150). |
 | Buffer layout | 13 | 14 members: `float`, `float3` at 16, `packed_float3` at 36, `float2`, `int`, `uint`, `float4x4`, `float3x3`, `int4`, `uint2`. The padding holds garbage, so a wrong offset shows. |
 | Textures | 2 | `get_width`, `get_height`, `read` at register `t1`. |
-| Vertex placement | 5 | LAD's `cad_mask_vertex` and `cad_mask_fragment`: three `packed_float3` points pulled from a structured buffer and transformed by a scale-and-translate matrix with w = 2 land exactly on pixels (40,12), (20,50), (5,5). Then an indexed draw, the NDC remap, `discard_fragment()`, and the vertex-id difference below. |
+| Vertex placement | 4 | LAD's `cad_mask_vertex` and `cad_mask_fragment`: three `packed_float3` points pulled from a structured buffer and transformed by a scale-and-translate matrix with w = 2 land exactly on pixels (40,12), (20,50), (5,5). Then an indexed draw, the NDC remap and `discard_fragment()`. |
 | Stage plumbing | 3 | Varyings, a `[[flat]]` integer, a `float3` buffer with 16-byte elements, and the fragment `[[position]]`. |
 | Corpus passes | 3 | `cad_contour` on 256 pixels (exact), `cad_highlight_horizontal` on 576 (exact), `cad_translucent_composite` on 576 (to 2e-5), the last reading the previous pass's output. |
 | SceneKit pass | 4 | A triangle through the host shader with two modifiers: vertex attributes, three constant buffers, colour and depth. |
+| Differences from Metal | 2 | Not checks of the translator: they pin down two Direct3D behaviours the Metal layer must allow for (culling and vertex id, below). |
 
 `mutation-check.ps1` then breaks the HLSL in ten ways (reversed `mul`, `column_major`, a moved `packoffset`, a dropped clamp, an off-by-one loop bound and so on) and confirms the harness fails each time. A check that cannot fail proves nothing; these can.
 
 ## What the Metal layer and the SceneKit layer must do
 
-Each of these was learned by running into it.
+These are differences between Metal and Direct3D that a translator cannot hide. The first three are demonstrated by the harness.
 
-- **Culling.** Direct3D culls back faces by default; Metal does not cull by default. `cad_quad`'s strip is counter-clockwise, so with the default rasterizer state every full-screen pass draws nothing. Create rasterizer state from the Metal cull mode, starting at "none".
-- **Vertex id.** Metal's `[[vertex_id]]` counts from the draw's `vertexStart` and includes `baseVertex`. Direct3D's `SV_VertexID` counts from 0. The harness shows it: a one-vertex draw starting at vertex 2 pulls element 0. LAD always starts at 0, so nothing is needed yet; a general layer must pass the offset in.
+- **Culling.** Direct3D culls back faces by default; Metal does not cull by default. `cad_quad`'s strip is counter-clockwise, so under the default rasterizer state every full-screen pass draws nothing. Create rasterizer state from the Metal cull mode, starting at "none".
+- **Vertex id.** Metal's `[[vertex_id]]` counts from the draw's `vertexStart` and includes `baseVertex`. Direct3D's `SV_VertexID` counts from 0. A one-vertex draw starting at vertex 2 pulls element 0. LAD always starts at 0, so nothing is needed yet; a general layer must pass the offset in.
 - **Fragment position.** Metal gives a fragment 1/w in `position.w`; Direct3D gives w. The wrapper converts, and the harness checks it. LAD reads only `.xy`.
 - **Linking the stages.** Direct3D matches a pixel shader's inputs to the vertex shader's outputs by place in the signature as well as by semantic. The emitter therefore puts `SV_Position` last and numbers the rest in declaration order, which is correct whenever the fragment input's members are a leading run of the vertex output's. LAD's are. The general rule needs both functions: translate the fragment function against the vertex function's outputs when the pipeline state is made, matching by member name.
 - **Buffers read through a pointer.** A Direct3D structured buffer cannot also be a vertex, index or constant buffer, and a Metal buffer does not say what it is for when it is made. The Metal layer must choose the Direct3D buffer kind when the buffer is first bound, or keep one buffer per use. The binding map says which kind each shader wants and the element stride.
@@ -156,17 +157,20 @@ Each of these was learned by running into it.
 
 ## Traps in HLSL
 
-- `in`, `out` and `point` are HLSL keywords. LAD uses all three as names, and SceneKit's own convention is `in.` and `out.` for varyings. The emitter renames any identifier `fxc` reserves (a 160-word list, found by trying each) and never renames onto an existing name.
-- An HLSL vector constructor with one scalar argument is an error, not a replication. `float4(65504.0f)` becomes `(float4)65504.0`.
-- An HLSL array initializer must list every element. `float3 cadPolygon[7] = { a, b, c }` is zero-filled, as C++ does.
-- `fxc` gives a `for` variable the scope of the enclosing block. The stroke modifier declares `cadIndex` in two loops of one block; each loop is wrapped in braces.
-- `fxc` reports X4000, "use of potentially uninitialized variable", when a function returns early inside an `if` after a call with `out` parameters (the texture-size query). The warning is false. Writing the early return as `if … else { the rest }` avoids it, so the emitter always does.
-- A `float(1.0)`-style scalar matrix constructor fills every element in HLSL and only the diagonal in Metal; the emitter generates a helper.
+- `in`, `out` and `point` are HLSL keywords. LAD uses all three as names, and SceneKit's own convention is `in.` and `out.` for varyings. The emitter renames any identifier `fxc` reserves (a list of 155 words, most found by offering each to `fxc`) and never renames onto an existing name.
+- An HLSL vector constructor with one scalar argument is an error (X3014), not a replication. `float4(65504.0f)` becomes `(float4)65504.0`.
+- An HLSL array initializer must list every element (X3017). `float3 cadPolygon[7] = { a, b, c }` is zero-filled, as C++ does.
+- `fxc` gives a `for` variable the scope of the enclosing block and warns when a second loop reuses the name (X3078). The stroke modifier declares `cadIndex` in two loops of one block; each loop is wrapped in braces.
+- `fxc` reports X4000, "use of potentially uninitialized variable", when a function returns early inside an `if` that holds a call with `out` parameters (the texture-size query). The warning is false. Writing the early return as `if … else { the rest }` avoids it, so the emitter always does.
+- Metal's `float3x3(2.0)` is a diagonal matrix. HLSL has no such constructor, and its cast `(float3x3)2.0` fills every element; the emitter generates a helper.
 - HLSL's `sign` returns an integer; `copysign` does not exist and is generated from the bit patterns.
+- `fxc` compiles `isfinite` to a real test on the exponent bits, with or without `/Gis`. The stroke modifier depends on it.
 
 ## Warnings
 
-The tests fail on any `fxc` warning except one: X3556, "integer divides may be much slower, try using uints". The stroke modifier computes `cadSide / 2` and `cadSide % 2` on signed integers, and the HLSL must do the same. It is advice about speed. Implicit-truncation warnings (X3206) cannot occur by construction: every conversion in the output is written explicitly by the type checker, and Metal's own rules forbid the lossy vector conversions.
+The tests fail on any `fxc` warning except one: X3556, "integer divides may be much slower, try using uints". The stroke modifier computes `cadSide / 2` and `cadSide % 2` on signed integers, and the HLSL must do the same. It is advice about speed.
+
+No implicit-truncation warning (X3206) appeared anywhere, and none should: the type checker refuses the vector conversions Metal refuses, and writes every conversion Metal does allow as an explicit cast in the output.
 
 ## Surprises in the corpus
 
@@ -184,4 +188,4 @@ The spike is about 4,300 lines. DESIGN.md's estimate of 4,000 to 6,000 for the t
 3. **Lowering for what HLSL evaluates differently**: side effects under `&&`, `||` and `?:` rewritten as `if`; early returns inside loops; the semantic gaps in `pow`, `round` and integer `%` with mixed signs.
 4. **The SceneKit side**: real lighting models in the host shader, the rest of `SCNShaderSurface`, texture and sampler arguments, functions declared before `#pragma body`, the lighting-model entry point.
 5. **Caching** of translated and compiled shaders by source hash, since `makeLibrary(source:)` runs at start-up.
-6. **A wider corpus.** Everything here was driven by one app's 450 lines of shader. A second app's shaders will find the next gaps quickly, and each gap is a clear error rather than bad output.
+6. **A wider corpus.** Everything here was driven by one app's 500 lines of shader. A second app's shaders will find the next gaps quickly, and each gap is a clear error rather than bad output.
