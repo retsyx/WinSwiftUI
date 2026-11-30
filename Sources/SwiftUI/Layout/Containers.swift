@@ -123,11 +123,12 @@ public struct GridLayout: Layout, Sendable {
     }
 
     public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        unimplemented()
+        let engine = _GridEngine(self)
+        return engine.solve(proposal, engine.structure(of: subviews)).size
     }
 
     public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        unimplemented()
+        _GridEngine(self).place(in: bounds, subviews)
     }
 }
 
@@ -325,7 +326,10 @@ public struct GeometryProxy {
     /// The container's frame in a coordinate space.
     public func frame(in coordinateSpace: CoordinateSpace) -> CGRect {
         if coordinateSpace == .local { return CGRect(origin: .zero, size: _size) }
-        unimplemented()
+        guard let node = _node else { unimplemented("the position of a GeometryProxy made without a view") }
+        let size = _size
+        // Proxies are handed to view content, which runs on the main actor.
+        return MainActor.assumeIsolated { _frame(of: node, size: size, in: coordinateSpace) }
     }
 
     /// The container's frame in a coordinate space.

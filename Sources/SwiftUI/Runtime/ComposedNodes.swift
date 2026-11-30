@@ -1,0 +1,176 @@
+import Foundation
+
+// Label, Section, Form, LabeledContent, DisclosureGroup and
+// ContentUnavailableView. The runtime shows each by building it from views
+// it already has: stacks, text, images, frames. How these look on macOS
+// (spacing, fonts, the arrangement of a form) is the platform's style and is
+// not documented; each choice below is an assumption that keeps the
+// documented structure (which parts are shown, in what order, and when).
+
+/// The node of a view shown by building other views from it. It has no
+/// layout of its own: the built view's items join the enclosing container.
+@MainActor
+internal final class _ComposedNode: _ForwardingNode {
+    private let name: String
+    private let compose: (any View, EnvironmentValues) -> (any View)?
+
+    init(name: String, compose: @escaping (any View, EnvironmentValues) -> (any View)?) {
+        self.name = name
+        self.compose = compose
+    }
+
+    override func update(_ view: any View) {
+        guard let built = compose(view, environment) else { return }
+        child = reconcile(child, with: built, environment: environment)
+    }
+
+    override var debugName: String { name }
+}
+
+extension EnvironmentValues {
+    private enum LabelAxisKey: EnvironmentKey { static var defaultValue: Axis { .horizontal } }
+
+    /// How labels arrange their icon and title: side by side, or the icon
+    /// above the title, as a `ContentUnavailableView` shows its label.
+    internal var _labelAxis: Axis {
+        get { self[LabelAxisKey.self] }
+        set { self[LabelAxisKey.self] = newValue }
+    }
+}
+
+// MARK: - Label
+
+/// A label is its icon then its title, in a stack with the default spacing:
+/// side by side and centred, or the icon above the title.
+extension Label {
+    @MainActor func _makeNode() -> _ViewNode {
+        _ComposedNode(name: "Label") { view, environment in
+            guard let label = view as? Label<Title, Icon> else { return nil }
+            if environment._labelAxis == .vertical {
+                return VStack { label._icon; label._title }
+            }
+            return HStack { label._icon; label._title }
+        }
+    }
+}
+
+// MARK: - Section and Form
+
+/// A section is its header, its content and its footer, which join the
+/// enclosing container as a group's members do. In a plain stack that is
+/// what SwiftUI shows; inside a form the header is not given a style of its
+/// own yet.
+extension Section where Parent: View, Content: View, Footer: View {
+    @MainActor func _makeNode() -> _ViewNode {
+        _ComposedNode(name: "Section") { view, _ in
+            guard let section = view as? Section<Parent, Content, Footer> else { return nil }
+            return Group { section._header; section._content; section._footer }
+        }
+    }
+}
+
+/// A form stacks its rows, leading-aligned, with the default spacing. That
+/// is a simplification of macOS's default form style, which puts labels in a
+/// trailing-aligned column beside the controls; `Grid` can build that once
+/// the form style is carried in the environment.
+extension Form {
+    @MainActor func _makeNode() -> _ViewNode {
+        _ComposedNode(name: "Form") { view, _ in
+            guard let form = view as? Form<Content> else { return nil }
+            return VStack(alignment: .leading) { form._content }
+        }
+    }
+}
+
+/// Labelled content is its label and then its content, side by side, with
+/// their first text baselines aligned.
+extension LabeledContent where Label: View, Content: View {
+    @MainActor func _makeNode() -> _ViewNode {
+        _ComposedNode(name: "LabeledContent") { view, _ in
+            guard let labeled = view as? LabeledContent<Label, Content> else { return nil }
+            return HStack(alignment: .firstTextBaseline) { labeled._label; labeled._content }
+        }
+    }
+}
+
+// MARK: - DisclosureGroup
+
+/// The node of a `DisclosureGroup`: a disclosure indicator beside a column of
+/// the label and, when expanded, the content below it, so the content lines
+/// up with the label. The content is made only while the group is expanded.
+///
+/// The group is expanded when its binding says so, or, without a binding,
+/// when its own state does; that state starts collapsed, as in SwiftUI, and
+/// lasts as long as the node. The platform toggles the group with
+/// `setExpanded(_:)` when the indicator is clicked.
+@MainActor
+internal final class _DisclosureGroupNode<Label: View, Content: View>: _ForwardingNode {
+    private var group: DisclosureGroup<Label, Content>?
+    private var ownExpansion = false
+
+    var isExpanded: Bool { group?._isExpanded?.wrappedValue ?? ownExpansion }
+
+    override func update(_ view: any View) {
+        group = view as? DisclosureGroup<Label, Content>
+        compose()
+    }
+
+    override func refresh() {
+        compose()
+    }
+
+    /// Expands or collapses the group: through its binding if it has one,
+    /// and otherwise in its own state. Takes effect in the host's next pass.
+    func setExpanded(_ expanded: Bool) {
+        if let binding = group?._isExpanded {
+            binding.wrappedValue = expanded
+        } else {
+            ownExpansion = expanded
+        }
+        invalidate()
+    }
+
+    private func compose() {
+        guard let group else { return }
+        let expanded = isExpanded
+        let built = HStack(alignment: .top) {
+            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            VStack(alignment: .leading) {
+                group._label
+                if expanded { group._content() }
+            }
+        }
+        child = reconcile(child, with: built, environment: environment)
+    }
+
+    override var debugName: String { "DisclosureGroup" }
+}
+
+extension DisclosureGroup {
+    @MainActor func _makeNode() -> _ViewNode { _DisclosureGroupNode<Label, Content>() }
+}
+
+// MARK: - ContentUnavailableView
+
+/// A content-unavailable view fills the space it is offered and centres a
+/// column of its label (icon above title, in a title font, with a large
+/// symbol), its description (secondary, centred) and its actions.
+extension ContentUnavailableView {
+    @MainActor func _makeNode() -> _ViewNode {
+        _ComposedNode(name: "ContentUnavailableView") { view, _ in
+            guard let unavailable = view as? ContentUnavailableView<Label, Description, Actions> else { return nil }
+            return VStack {
+                unavailable._label
+                    .font(.title2)
+                    .imageScale(.large)
+                    .environment(\._labelAxis, .vertical)
+                unavailable._description
+                    .font(.callout)
+                    .foregroundStyle(HierarchicalShapeStyle.secondary)
+                    .multilineTextAlignment(.center)
+                unavailable._actions
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
