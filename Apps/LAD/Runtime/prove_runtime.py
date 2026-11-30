@@ -264,7 +264,11 @@ if __name__ == "__main__":
         process = start(python, [swift(worker), "--await-build", name, "--output", swift(folder)], folder, environment,
                         utf8=utf8, stdin=lease, stdout=subprocess.DEVNULL, stderr=log)
         started = time.monotonic()
-        _winapi.ConnectNamedPipe(pipe)   # returns when the worker has loaded CadQuery and opened its end
+        try:
+            _winapi.ConnectNamedPipe(pipe)   # returns when the worker has loaded CadQuery and opened its end
+        except OSError as error:
+            if error.winerror != 535:        # ERROR_PIPE_CONNECTED: it already had
+                raise
         print(f"  the worker opened the pipe after {time.monotonic() - started:.1f} s; it is still running: {process.poll() is None}")
         _winapi.WriteFile(pipe, json.dumps({"threads": 2, "deferStep": True, "verifyLater": True}).encode())
         _winapi.CloseHandle(pipe)        # closing the writer is the end of file the worker reads to
@@ -289,4 +293,20 @@ if __name__ == "__main__":
     print(f"  reply bytes: {reply!r}; exit status after stdin closed: {status}")
     print(f"  result.json: {(folder / 'job/result.json').read_text()}")
     assert json.loads(reply) == {"id": 7, "status": "complete"} and status == 0
+
+    print("\n6. Process.terminate() on the venv python: does the interpreter it started end too?")
+    folder = scratch / "terminate"
+    folder.mkdir()
+    code = ("import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(120)")
+    process = start(python, ["-I", "-c", code, swift(folder / "pid")], folder, worker_environment(folder), utf8=utf8)
+    while not (folder / "pid").exists() or not (folder / "pid").read_text():
+        time.sleep(0.1)
+    interpreter_pid = int((folder / "pid").read_text())
+    handle = _winapi.OpenProcess(0x00100000, False, interpreter_pid)   # SYNCHRONIZE
+    process.terminate()
+    ended = _winapi.WaitForSingleObject(handle, 10_000) == 0
+    _winapi.CloseHandle(handle)
+    print(f"  started {process.pid} (the redirector), which started {interpreter_pid} (the interpreter); "
+          f"after terminating the first, the second {'ended' if ended else 'IS STILL RUNNING'}")
+    assert ended
     print("\nAll steps completed.")

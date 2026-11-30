@@ -1,0 +1,75 @@
+# LAD's CAD runtime for Windows
+
+LAD computes its geometry in a Python worker that runs CadQuery on OpenCascade. On macOS the app carries a payload, a standalone Python with pinned wheels, and installs it on first use. This directory builds the same payload for Windows x64: the same Python version and the same package versions, in the shape LAD's unmodified installer and worker accept.
+
+Nothing downloaded is committed. The recipe is; the payload is built.
+
+## Building
+
+```powershell
+.\Apps\LAD\Runtime\build-runtime.ps1          # in a worktree, add: -Upstream <main checkout>\Apps\LAD\Upstream
+```
+
+It needs Windows' own `curl.exe` and `tar.exe` and a network connection, and nothing else: it does not use an installed Python, installs nothing outside `Apps\LAD\Runtime\build`, and changes no setting of the machine. A second run with unchanged inputs does nothing.
+
+The result is `Apps\LAD\Runtime\build\payload\manifest.json` and `payload.tar.gz`. The build directory is ignored by git. It also keeps the downloads (`downloads`, `wheels`) and a copy of the standalone Python that drives the build (`driver-…`).
+
+## Installing it for LAD.exe
+
+```powershell
+.\Apps\LAD\Runtime\install-runtime.ps1 -Engine     # or: -Root <dir>
+```
+
+LAD looks for its bundled payload in `<root>\CADRuntime`, where `<root>` is the folder named by `LAD_ROOT`, or else `<folder of LAD.exe>\Contents\Resources` if that holds `Engine\worker.py`, or else the current directory. The script's header says this in full. LAD then unpacks the payload itself, on first use, under `%LOCALAPPDATA%\LAD\Runtimes\<identifier>`.
+
+## What is here
+
+| File | What it is |
+| --- | --- |
+| `runtime-source.json` | The standalone Python: its URL on the project's release page and its SHA-256. |
+| `runtime-wheels-win_amd64.json` | The lock: every distribution of LAD's `requirements-lock.txt`, at the same version, with its wheel's file name, URL and SHA-256. |
+| `lock_wheels.py` | Writes the lock from PyPI's published digests. Run by a person when LAD's pins change; the build never runs it. |
+| `build-runtime.ps1`, `build_runtime.py` | The build. The header of `build_runtime.py` lists each requirement of LAD's installer and how the payload meets it. |
+| `audit_runtime.py` | The check that every native image's imports resolve inside the payload or in Windows itself. |
+| `shims\` | Three modules copied into the payload's site-packages. |
+| `install-runtime.ps1` | Puts the built payload where LAD.exe looks. |
+| `prove_runtime.py` | LAD's installer and worker launches, done by hand on the built payload. |
+| `probe_job_write_limit.py` | A measurement of what a job object can do about file size, for the sandbox's design. |
+| `tests\test_shims.py` | What the shims promise, checked on an installed runtime. |
+
+## Trust
+
+- The standalone Python comes from the release that LAD's own `Engine/runtime-source.json` names, in its Windows x64 build. Its SHA-256 is the one that release publishes; the build refuses the file otherwise.
+- Wheels come from PyPI's file host only, by the URLs in the lock, and each is refused unless its bytes have the lock's SHA-256. The build checks that the lock names exactly the distributions and versions LAD pins. A pure-Python wheel is the same file LAD installs on macOS, and `lock_wheels.py` checks that its hash equals the one in LAD's lock.
+- Wheels are installed by the payload's own pip with `--no-index --find-links <cache> --no-deps --require-hashes`: nothing is fetched at install time, and pip checks each hash again.
+- One file is not where its wheel put it: `python\bin\msvcp140.dll`. See below.
+
+## What the build changes after installing the wheels
+
+- **Shims** are copied into `python\bin\Lib\site-packages` (next section).
+- **`python3.exe`** is a copy of `python.exe`: LAD asks for `python/bin/python3`.
+- **`msvcp140.dll`**, the C++ standard library of Visual C++, is not part of Windows. nlopt and numba import it by name without bringing it, and CadQuery imports nlopt. Four other locked wheels bring their own copy under a private name. The build copies the newest of those, Microsoft's file as the cadquery-ocp wheel carries it, to `python\bin\msvcp140.dll`. Without it the runtime would work only on machines where some other installer happened to put that file in System32.
+- **Plug-ins that cannot load are removed**, as LAD does on macOS: CasADi's interfaces to solvers and to MATLAB that are installed separately, and Numba's OpenMP and TBB thread pools. The audit finds them (an import that nothing provides); it removes only files matching the patterns in `build_runtime.py` and stops the build for any other. The manifest lists what was removed.
+- **`Scripts`** is removed: its launchers hold the path of the Python that installed them. **`__pycache__`** is removed; LAD's installer writes bytecode on first use.
+
+The manifest records the audit: the count of native images, where their imports resolve, and which Windows libraries they use.
+
+## The shims
+
+LAD's worker and agent server are written for macOS. Three modules give this Python what they use. Each file's header is the full account; in short:
+
+- **`sitecustomize.py`** makes `python -m venv` create `<env>\bin` (LAD uses `venv/bin/python`), makes standard input, output and error UTF-8 (the app and the agents read them so), and lets `agent_server.py`, and nothing else, see the macOS names it uses.
+- **`lad_agent_posix.py`** implements those names: directory descriptors (`os.open(…, dir_fd=…)`, `O_DIRECTORY`, `O_NOFOLLOW`, `os.replace` and `os.unlink` with directory descriptors) and `select.kqueue` for a directory's changes and a process's exit. Windows can do all of this, so it is the real behaviour: a link planted in the workspace is refused, not followed.
+- **`resource.py`** gives `RLIMIT_FSIZE`, the worker's bound on the size of any file an agent-written program writes. Windows has no such limit, and this is the one place where the real behaviour is not available. The module keeps the limit and ends the process when a file it can see has passed it; it cannot refuse the write, and the program it bounds could stop it. The bound that cannot be evaded has to be set from outside the process, by the sandbox.
+
+## What the launcher must do
+
+The shim's `Process` and the sandbox (work package 2.5) start these programs. For this payload they must:
+
+1. Start `python3` and `venv/bin/python` as the same path with `.exe`.
+2. Give the child `SystemRoot`, and `PYTHONUTF8=1`. Without the second, Python 3.14 on Windows reads the request and writes text files in the ANSI code page, and a design that contains `Ø` or `×` is misread.
+3. In the sandbox, start `<home>\python.exe` (`home` from `venv\pyvenv.cfg`) with `__PYVENV_LAUNCHER__` set to the venv's `python.exe`, not the venv's `python.exe` itself. That file is CPython's redirector: it starts the interpreter as a second process, which the sandbox forbids.
+4. Pass a FIFO argument as the Windows pipe name. The worker opens it like a file.
+5. Bound the size of what the worker writes, and end the worker with the app. The worker's own two mechanisms for these (a file size limit, and noticing that its parent has gone) do not exist on Windows.
+
+`prove_runtime.py` does each of these by hand and prints what came back.
