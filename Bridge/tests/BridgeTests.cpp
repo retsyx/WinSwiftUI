@@ -1895,6 +1895,8 @@ Task scenario_clipboard();
 Task scenario_controls();
 Task scenario_fields();
 Task scenario_scroll();
+Task scenario_measure();
+void measure_alone_and_exit();
 } // namespace bridge_tests
 
 namespace {
@@ -1930,6 +1932,7 @@ const Scenario scenarios[] = {
     {"controls", scenario_controls},
     {"fields", scenario_fields},
     {"scroll", scenario_scroll},
+    {"measure", scenario_measure},
     {"surfaces-in-scroll", scenario_surfaces_in_scroll},
     {"errors", scenario_errors},
 };
@@ -1998,11 +2001,13 @@ Task *g_main_task = nullptr;
 int main(int argc, char **argv)
 {
     bool thread_violation = false;
+    bool measure_alone = false;
     const char *second_instance_key = nullptr;
     for (int i = 1; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--thread-violation") == 0) thread_violation = true;
         else if (std::strcmp(argv[i], "--second-instance") == 0 && i + 1 < argc) second_instance_key = argv[++i];
+        else if (std::strcmp(argv[i], "--measure-alone") == 0) measure_alone = true;
         else g_selected.push_back(argv[i]);
     }
     WSUApplicationOptions options{};
@@ -2016,6 +2021,11 @@ int main(int argc, char **argv)
         // launch must hand over its arguments and exit without launching.
         options.single_instance_key = second_instance_key;
         callbacks.launched = [](void *) { ExitProcess(5); };
+    }
+    else if (measure_alone)
+    {
+        // Started by the measure scenario: measures controls with no window open.
+        callbacks.launched = [](void *) { measure_alone_and_exit(); };
     }
     else if (thread_violation)
     {

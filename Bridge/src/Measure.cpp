@@ -171,3 +171,29 @@ extern "C" WSU_API WSUSize wsu_control_measure(WSUElement handle, WSUSize propos
         return result;
     });
 }
+
+/// Not part of the interface. XAML's own measure of a control where it is,
+/// with the rules `wsu_control_measure` adds: what WinUI gives a control that
+/// has loaded in a window, for the tests to compare with. Wrong for a control
+/// that is not in a live tree, which is the point of the twin.
+extern "C" __declspec(dllexport) WSUSize wsu_testing_measure_in_place(WSUElement handle, WSUSize proposed)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__,
+                        {WSUElementButton, WSUElementToggle, WSUElementCheckBox, WSUElementSlider, WSUElementTextField,
+                         WSUElementTextEditor, WSUElementSecureField, WSUElementPicker, WSUElementSegmented,
+                         WSUElementProgress, WSUElementColorWell, WSUElementStepper});
+    if (!s) return {0, 0};
+    return guarded(__func__, WSUSize{0, 0}, [&]() -> WSUSize {
+        Programmatic scope(*s);
+        auto view = s->view;
+        const double width = view.Width(), height = view.Height();
+        view.ClearValue(mux::FrameworkElement::WidthProperty());
+        view.ClearValue(mux::FrameworkElement::HeightProperty());
+        const WSUSize result = measure_twin(*s, proposed);
+        view.Width(width);
+        view.Height(height);
+        view.InvalidateMeasure();
+        return result;
+    });
+}
