@@ -343,28 +343,36 @@ internal enum Sandbox {
         }
     }
 
-    /// The identity of the AppContainer with a name. It is worked out from
-    /// the name, and no AppContainer profile is made for it.
+    /// The identity of the AppContainer with a name.
     ///
-    /// A profile would give the child folders of its own under
-    /// `%LOCALAPPDATA%\Packages` and a registry key, all writable to it and
-    /// all outliving it: somewhere to leave things for the next launch,
-    /// which the Mac's sandbox does not have. A profile of that name left by
-    /// an earlier version of this code is deleted, folders and all, and the
-    /// launch fails if it cannot be.
+    /// Windows will not create a process in an AppContainer it has no
+    /// profile registered for (the attempt fails with "file not found"), so
+    /// the profile is registered. But a profile comes with folders of its
+    /// own under `%LOCALAPPDATA%\Packages`, writable to the child and
+    /// outliving it: somewhere to leave things for the next launch, which
+    /// the Mac's sandbox does not have. Those folders are deleted before
+    /// every launch, and the launch fails if they cannot be. Windows does
+    /// not make them again when a process starts, and the child cannot:
+    /// it may not write where they were.
     static func identity(named name: String) throws -> SecurityIdentifier {
         guard let functions else {
             throw LaunchFailure(code: WSUDarwin.ENOTSUP, message: "The sandbox cannot be made: this Windows has no AppContainers (userenv.dll lacks the profile functions)")
         }
-        try removeProfile(named: name)
         var identifier: UnsafeMutableRawPointer?
-        let result = name.withCString(encodedAs: UTF16.self) { functions.derive($0, &identifier) }
+        var result = name.withCString(encodedAs: UTF16.self) { wide in
+            functions.create(wide, wide, wide, nil, 0, &identifier)
+        }
+        // 0x800700B7: the profile is registered already, which is the usual case.
+        if UInt32(bitPattern: result) == 0x8007_00B7 {
+            result = name.withCString(encodedAs: UTF16.self) { functions.derive($0, &identifier) }
+        }
         guard result >= 0, let identifier, let copy = SecurityIdentifier(copying: identifier) else {
             throw LaunchFailure(
                 code: WSUDarwin.EPERM,
-                message: "The sandbox cannot be made: the AppContainer \(name) has no identity (HRESULT 0x\(String(UInt32(bitPattern: result), radix: 16)))")
+                message: "The sandbox cannot be made: registering the AppContainer \(name) failed (HRESULT 0x\(String(UInt32(bitPattern: result), radix: 16)))")
         }
         FreeSid(identifier)
+        try removeProfileFolders(named: name)
         return copy
     }
 
@@ -380,11 +388,12 @@ internal enum Sandbox {
             .appendingPathComponent("Packages").appendingPathComponent(name)
     }
 
-    /// Deletes the AppContainer profile of a name, if there is one, and
-    /// makes sure its folders are gone.
-    static func removeProfile(named name: String) throws {
-        guard let functions, let folder = profileFolder(named: name) else { return }
-        _ = name.withCString(encodedAs: UTF16.self) { functions.delete($0) }
+    /// Deletes the folders Windows made for the AppContainer profile of a
+    /// name, and makes sure they are gone.
+    static func removeProfileFolders(named name: String) throws {
+        guard let folder = profileFolder(named: name) else {
+            throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the folder of AppContainer profiles could not be found. Nothing was started.")
+        }
         if FileManager.default.fileExists(atPath: folder.path) { try? FileManager.default.removeItem(at: folder) }
         guard !FileManager.default.fileExists(atPath: folder.path) else {
             throw LaunchFailure(
@@ -392,6 +401,14 @@ internal enum Sandbox {
                 message: "The sandbox cannot be made: \(folder.path) exists and could not be removed. A sandboxed process could keep files there from one launch to the next. Nothing was started.",
                 path: folder.path)
         }
+    }
+
+    /// Removes the registration of an AppContainer profile and its folders.
+    /// For tests, which register names of their own.
+    static func removeProfile(named name: String) {
+        guard let functions else { return }
+        _ = name.withCString(encodedAs: UTF16.self) { functions.delete($0) }
+        try? removeProfileFolders(named: name)
     }
 
     // MARK: One launch

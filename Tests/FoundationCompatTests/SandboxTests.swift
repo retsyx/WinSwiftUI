@@ -60,7 +60,7 @@ final class SandboxTests: XCTestCase {
         Sandbox.setJournalFolder(nil)
         if let root { try? FileManager.default.removeItem(at: root) }
         Sandbox.usesPlainAppContainerForComparison = false
-        if !identity.isEmpty { try? Sandbox.removeProfile(named: identity) }
+        if !identity.isEmpty { Sandbox.removeProfile(named: identity) }
     }
 
     private func sandboxArguments(_ operations: [String], profile: String? = nil, command: String? = nil) -> [String] {
@@ -188,8 +188,6 @@ final class SandboxTests: XCTestCase {
             folders.map { "--write=\($0)\\\(name)" } + keys.map { "--reg-write=\($0)" } + ["--write=\(path(writable, "tmp\\kept.txt"))"]).report
         let second = try sandboxed(folders.map { "--read=\($0)\\\(name)" } + keys.map { "--reg-read=\($0)" }).report
         XCTAssertTrue(first.finished && second.finished)
-        XCTFail("MEASURE first: \(first.results.map { "\($0.argument.suffix(60)) \($0.outcome)" }) second: \(second.results.map { $0.outcome })")
-
         // The second launch finds nothing the first tried to leave.
         XCTAssertEqual(second.results.count, folders.count + keys.count)
         for result in second.results {
