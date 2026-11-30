@@ -166,23 +166,27 @@ final class ConnectionTests: XCTestCase {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 10) { data, _, complete, error in
             events.append("receive \(data?.count ?? -1) \(complete) \(error.map { "\($0)" } ?? "nil")")
         }
-        // Winsock takes the whole of a large send while its buffer has room,
-        // however large; the send after it waits, as the peer never reads.
-        connection.send(content: Data(count: 32 * 1024 * 1024), completion: .contentProcessed { error in
-            events.append("first send \(error.map { "\($0)" } ?? "nil")")
-        })
-        connection.send(content: Data(count: 1024), completion: .contentProcessed { error in
-            events.append("second send \(error.map { "\($0)" } ?? "nil")")
-        })
-        Thread.sleep(forTimeInterval: 0.2)
-        XCTAssertEqual(events.all, ["state preparing", "state ready", "first send nil"])
+        // Winsock takes the whole of a send, however large, while its buffer
+        // has room, so it takes several of these before the rest must wait
+        // for a peer that never reads.
+        let sends = 16
+        for index in 0..<sends {
+            connection.send(content: Data(count: 4 * 1024 * 1024), completion: .contentProcessed { error in
+                events.append("send \(index) \(error.map { "\($0)" } ?? "nil")")
+            })
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        let processed = events.all.count - 2
+        XCTAssertEqual(events.all, ["state preparing", "state ready"] + (0..<processed).map { "send \($0) nil" })
+        XCTAssertLessThan(processed, sends, "Some sends are still waiting.")
         connection.cancel()
         connection.cancel()
         XCTAssertTrue(events.wait { $0.last == "state cancelled" })
         Thread.sleep(forTimeInterval: 0.1)
         let cancelled = "\(NWError.cancelled)"
-        XCTAssertEqual(events.all, ["state preparing", "state ready", "first send nil", "receive -1 false \(cancelled)",
-                                    "second send \(cancelled)", "state cancelled"])
+        XCTAssertEqual(events.all, ["state preparing", "state ready"] + (0..<processed).map { "send \($0) nil" }
+                           + ["receive -1 false \(cancelled)"] + (processed..<sends).map { "send \($0) \(cancelled)" }
+                           + ["state cancelled"])
 
         // Calls after the cancel complete at once with the same error.
         let late = Log<NWError?>()
