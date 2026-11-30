@@ -106,8 +106,12 @@ final class CodecTests: XCTestCase {
         let decoded = try decode(jpeg)
         XCTAssertEqual(decoded.alphaInfo, .noneSkipLast)
         let got = decoded.pixels(in: .rgbx), expected = original.pixels(in: .rgbx)
+        // The decoder interpolates colour between its half-resolution
+        // samples, which blends the blocks at their edges; look inside them.
         for index in got.indices where index % 4 != 3 {
-            XCTAssertLessThanOrEqual(abs(Int(got[index]) - Int(expected[index])), 12, "byte \(index)")
+            let x = (index / 4) % 32, y = (index / 4) / 32
+            guard (2..<14).contains(x % 16), (2..<14).contains(y % 16) else { continue }
+            XCTAssertLessThanOrEqual(abs(Int(got[index]) - Int(expected[index])), 6, "byte \(index)")
         }
     }
 
@@ -408,16 +412,14 @@ final class CodecTests: XCTestCase {
     func testDecodingWorksOnAnotherThread() throws {
         let png = try encode([asymmetric()], as: "public.png")
         let done = expectation(description: "decoded")
-        let result = UnsafeMutablePointer<Int>.allocate(capacity: 1)
-        defer { result.deallocate() }
-        result.pointee = 0
+        nonisolated(unsafe) var width = 0
         let thread = Thread {
             let source = CGImageSourceCreateWithData(png as CFData, nil)!
-            result.pointee = CGImageSourceCreateImageAtIndex(source, 0, nil)?.width ?? -1
+            width = CGImageSourceCreateImageAtIndex(source, 0, nil)?.width ?? -1
             done.fulfill()
         }
         thread.start()
         wait(for: [done], timeout: 10)
-        XCTAssertEqual(result.pointee, 3)
+        XCTAssertEqual(width, 3)
     }
 }

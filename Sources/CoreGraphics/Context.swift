@@ -721,15 +721,15 @@ public final class CGContext {
                                           bottom: Float(bottom)), antialias: D2D.antialiasAliased)
                 pops.append { target.popClip() }
             } else {
-                // The clip's elements are in device space; the layer's mask
-                // is drawn with the transform at the time of the push.
-                target.setTransform(surfaceTransform(.identity))
+                // The clip's elements are in device space. The world
+                // transform is the identity here, so the mask transform
+                // alone flips them to Direct2D's.
                 let mask = try geometry(clip.elements, rule: clip.rule)
                 let layer = try target.makeLayer()
                 target.pushLayer(D2D.LayerParameters(
                     contentBounds: D2D.infiniteRect, geometricMask: mask.raw,
                     maskAntialiasMode: antialias ? D2D.antialiasPerPrimitive : D2D.antialiasAliased,
-                    maskTransform: D2D.identity, opacity: 1, opacityBrush: nil, layerOptions: 0), layer)
+                    maskTransform: surfaceTransform(.identity), opacity: 1, opacityBrush: nil, layerOptions: 0), layer)
                 pops.append { withExtendedLifetime((mask, layer)) { target.popLayer() } }
             }
         }
