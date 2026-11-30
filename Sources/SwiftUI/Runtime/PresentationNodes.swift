@@ -334,7 +334,9 @@ internal final class _SheetNode<Item, SheetContent: View>: _PresentingNode<_Shee
         }
         let frame = NSRect(origin: .zero, size: size)
         let holder = _PresentedContentView(frame: frame)
-        let sheet = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
+        // A panel: it is not one of the app's windows to the Window menu or
+        // to the count of windows left open.
+        let sheet = NSPanel(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
         sheet.isReleasedWhenClosed = false
         sheet.contentView = holder
         holder._hostedElement = root
