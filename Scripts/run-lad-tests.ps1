@@ -22,7 +22,8 @@
 #   name>.plist of the real profile whatever the environment says. Each worker
 #   therefore runs the tests through its own hard link to the test product,
 #   whose name no other program uses, and the runner deletes that link's
-#   preferences file after every test.
+#   preferences file after every test. (The link also gives the product the
+#   .exe extension, without which neither PowerShell nor cmd will start it.)
 # - Each test's processes are held in a job object and ended with the test.
 # - Before and after the run the script lists the places a stray file would
 #   land (the drive root, the profile folder, Documents, Desktop, AppData) and
@@ -160,7 +161,7 @@ New-Item -ItemType Directory -Force $rawDir | Out-Null
 # One hard link to the product per worker. See the note on UserDefaults above.
 $workers = @()
 for ($index = 0; $index -lt $Jobs; $index++) {
-    $link = Join-Path $binDir "LADPackageTests-worker$index.xctest"
+    $link = Join-Path $binDir "LADPackageTests-worker$index.exe"
     if (Test-Path $link) { Remove-Item -Force $link }
     New-Item -ItemType HardLink -Path $link -Target $product | Out-Null
     $workers += [pscustomobject]@{ Link = $link; Preferences = (Join-Path $realLocal ((Split-Path -Leaf $link) + '.plist')); Running = $null }
@@ -386,7 +387,7 @@ if ($excluded.Count -gt 0) {
     $summary.Add('')
     $summary.Add('## Excluded')
     $summary.Add('')
-    foreach ($name in ($excluded.Keys | Sort-Object)) { $summary.Add("- $name: $($excluded[$name])") }
+    foreach ($name in ($excluded.Keys | Sort-Object)) { $summary.Add("- ${name}: $($excluded[$name])") }
 }
 $summaryFile = Join-Path $OutputPath 'summary.md'
 [IO.File]::WriteAllLines($summaryFile, $summary)
