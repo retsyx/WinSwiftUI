@@ -65,31 +65,51 @@ extension _HostedViewNode {
 }
 
 /// What a hosting view keeps: the host, and the element its content is shown in.
+///
+/// Nothing is built when a hosting view is made or given a root view. The
+/// node tree is built the first time the view is laid out or asked for a
+/// size, which is also the first time a platform is needed; a hosting view
+/// that is made and never shown costs nothing and evaluates no `body`.
 @MainActor
 internal final class _HostingCore {
-    let host: _ViewHost
     private weak var view: NSView?
     private var rootElement: (any PlatformElement)?
+    private var pendingRootView: (any View)?
     /// Environment values the owner of the hosting view supplies: a scene
     /// gives its windows their actions here.
     var baseEnvironment = EnvironmentValues() {
-        didSet { applyEnvironment() }
+        didSet { environmentIsStale = true }
     }
 
     init(view: NSView) {
         self.view = view
-        host = _ViewHost(services: Platform.current)
+    }
+
+    /// The host, made on first use.
+    private(set) lazy var host: _ViewHost = {
+        let host = _ViewHost(services: Platform.current)
         host.ownerView = view
         host.scheduleUpdate = { [weak view] in
             // AppKit lays views out in the window's display pass, before the
             // loop waits; SwiftUI's pass runs from the hosting view's `layout()`.
             view?.needsLayout = true
         }
-        applyEnvironment()
-    }
+        return host
+    }()
 
     func setRootView(_ rootView: any View) {
-        host.setRoot(rootView)
+        pendingRootView = rootView
+        view?.needsLayout = true
+    }
+
+    /// Gives the host the root view it is waiting to show, and the
+    /// environment of the moment.
+    func prepare() {
+        applyEnvironment()
+        if let rootView = pendingRootView {
+            pendingRootView = nil
+            host.setRoot(rootView)
+        }
     }
 
     /// Shows the content in the view: called when the view has an element to
@@ -106,7 +126,7 @@ internal final class _HostingCore {
     func layout() {
         guard let view else { return }
         attach()
-        applyEnvironment()
+        prepare()
         host.size = view.bounds.size
         host.update()
     }
@@ -203,6 +223,7 @@ internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _Hos
 extension NSHostingView {
     /// The size the content takes for a proposal.
     internal func _contentSize(_ proposal: ProposedViewSize) -> CGSize {
-        _core.host.sizeThatFits(proposal)
+        _core.prepare()
+        return _core.host.sizeThatFits(proposal)
     }
 }
