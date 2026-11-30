@@ -65,8 +65,31 @@ WSUSize desired(mux::FrameworkElement const &view, WSUSize proposed)
 
 WSUSize measure_twin(ControlState &twin, WSUSize proposed)
 {
-    WSUSize result = desired(twin.view, proposed);
     const bool finite_w = std::isfinite(proposed.width), finite_h = std::isfinite(proposed.height);
+    // XAML never reports more than it is offered, but a control wants its
+    // own size whatever it is offered, as in the headless platform: only the
+    // controls that stretch are offered the width proposed, and only an
+    // editor the height.
+    const double inf = std::numeric_limits<double>::infinity();
+    WSUSize offered{inf, inf};
+    switch (twin.kind)
+    {
+    case WSUElementTextEditor:
+        offered.height = proposed.height;
+        [[fallthrough]];
+    case WSUElementSlider:
+    case WSUElementTextField:
+    case WSUElementSecureField:
+        offered.width = proposed.width;
+        break;
+    case WSUElementProgress:
+        if (!twin.circular) offered.width = proposed.width;
+        break;
+    default:
+        break;
+    }
+    proposed = offered;
+    WSUSize result = desired(twin.view, proposed);
     switch (twin.kind)
     {
     case WSUElementPicker: {

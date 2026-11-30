@@ -1,4 +1,4 @@
-﻿// OwnWindowTests.cpp: tests act only on their own windows (CLAUDE.md).
+// OwnWindowTests.cpp: tests act only on their own windows (CLAUDE.md).
 //
 // Every window a test looks up goes through the helpers in TestSupport.h,
 // which return only windows of this process. This scenario asks them for

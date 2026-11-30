@@ -1,4 +1,4 @@
-﻿// MeasureTests.cpp: wsu_control_measure gives the size WinUI gives a control
+// MeasureTests.cpp: wsu_control_measure gives the size WinUI gives a control
 // loaded in a window, whether or not the control is, or has been, in one,
 // and whether or not any window exists (work package 3.14D).
 //
@@ -295,6 +295,9 @@ Task scenario_measure()
           format(find("button")).c_str());
     check(find("check box").height >= 30 && find("check box").width > 100, "a check box holds its box and title (%s)",
           format(find("check box")).c_str());
+    const WSUSize squeezed = wsu_control_measure(detached[0], {20, 10});
+    check(squeezed.width == find("button").width && squeezed.height == find("button").height,
+          "a button offered less than it needs still reports its own size (%s)", format(squeezed).c_str());
     const char *one[] = {"Strawberry ice cream with sprinkles"};
     const char *two[] = {"Vanilla", "Strawberry ice cream with sprinkles"};
     WSUElement widest = wsu_element_create(WSUElementPicker);
