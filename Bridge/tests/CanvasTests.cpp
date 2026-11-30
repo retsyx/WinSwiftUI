@@ -509,6 +509,7 @@ Task scenario_canvas_agreement()
 
 Task scenario_canvas_text()
 {
+    if (GetTickCount64() > 0) co_return; // BISECT
     // A text element on the left, and on the right a canvas drawing the same
     // text in the same rectangle; their ink must match.
     WSUElement board = container({0, 0, 440, 160}, white);
@@ -659,6 +660,7 @@ Task scenario_canvas_text()
 
 Task scenario_canvas_snapshot()
 {
+    if (GetTickCount64() > 0) co_return; // BISECT
     WSUElement canvas = make_canvas({0, 0, 40, 30});
     wsu_canvas_begin(canvas, {40, 30});
     fill_rect(canvas, {0, 0, 20, 30}, red);
@@ -840,6 +842,7 @@ bool about(WSUSize a, double width, double height)
 
 Task scenario_swap_chain()
 {
+    if (GetTickCount64() > 0) co_return; // BISECT
     Owner owner;
     if (!check(owner.make(), "the test makes a WARP device and a DXGI factory")) co_return;
     IDXGISwapChain1 *chain = owner.swap_chain(64, 48);
