@@ -90,6 +90,22 @@ final class LayoutModifierTests: XCTestCase {
         XCTAssertEqual(host.layoutFrame(ofText: "b"), layoutRect(200, 145, 10, 20))
     }
 
+    func testPaddingMovesAHorizontalGuideByTheLeadingInset() throws {
+        // The padded "a" sets its leading guide 10 before its edge; padding
+        // only at the top must not move that guide. So the guides meet with
+        // "a" 10 right of "bb": the stack is 20 by 50, at (10, 0), and "a" is
+        // at (20, 10). The core's `_PaddingNode.explicitGuides` adds the top
+        // inset to every guide, horizontal ones too, putting "a" at (10, 10).
+        // Reported, not fixed: LayoutNodes.swift belongs to the lead.
+        try XCTSkipIf(true, "_PaddingNode shifts horizontal guides by the top inset (see the 3.5 report)")
+        let host = layoutViewsHost(VStack(alignment: .leading, spacing: 0) {
+            Text("a")._alignmentGuide(HorizontalAlignment.leading) { _ in -10 }.padding(.top, 10)
+            Text("bb")
+        }, width: 40, height: 50)
+        XCTAssertEqual(host.layoutFrame(ofText: "a"), layoutRect(20, 10, 10, 20))
+        XCTAssertEqual(host.layoutFrame(ofText: "bb"), layoutRect(10, 30, 20, 20))
+    }
+
     // MARK: Safe area, hidden
 
     func testIgnoringTheSafeAreaChangesNothingYet() {
