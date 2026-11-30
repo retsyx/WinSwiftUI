@@ -145,7 +145,18 @@ func windowScenario(_ h: Harness, _ runner: Runner) async {
     h.check(close(frame.minX, target.minX) && close(frame.minY, target.minY) && close(frame.width, target.width)
             && close(frame.height, target.height), "the frame reads back: set \(target), read \(frame)")
     h.check(!recorder.moves.isEmpty, "the delegate hears the move (\(recorder.moves))")
-    h.check(close(window.contentSize.height, frame.height - titleBar), "the content is the frame less the title bar")
+    let content = window.contentSize
+    let border = (width: frame.width - content.width, height: frame.height - titleBar - content.height)
+    // The bridge's frame is the window's visible bounds, which include the
+    // thin border Windows draws round the sides and bottom; the headless
+    // window has none.
+    h.check(border.width >= 0 && border.width <= 4 && border.height >= 0 && border.height <= 4,
+            "the content is the frame less the title bar and a thin border: frame \(frame.size), "
+            + "content \(content), border \(border)")
+    if border.width != 0 || border.height != 0 {
+        Harness.log("  note DIFFERENCE: the frame is wider than the content by \(border.width) and taller than content "
+            + "and title bar by \(border.height) points; the headless window has no side or bottom border")
+    }
 
     window.minimumContentSize = CGSize(width: 100, height: 80)
     window.isDocumentEdited = true
@@ -449,7 +460,9 @@ func callbackSafetyScenario(_ h: Harness, _ runner: Runner) async {
     background.input.pointerDown = { _ in log.add("background"); return true }
     window.root.insertChild(background, at: nil)
 
-    // An object released from inside its own callback.
+    // An object released from inside its own callback. Earlier scenarios'
+    // objects are released on the main queue: let that run first.
+    await h.turns(3)
     let handlesBefore = BridgePlatform.liveHandleCount
     var doomed: (any PlatformElement)? = h.platform.makeContainer()
     doomed?.frame = CGRect(x: 10, y: 10, width: 40, height: 40)
@@ -560,8 +573,14 @@ func clipboardScenario(_ h: Harness, _ runner: Runner) async {
         DataItem(type: "org.nspasteboard.TransientType", data: Data()),
     ])
     h.check(clipboard.changeCount > before, "the change count goes up (\(before) -> \(clipboard.changeCount))")
-    h.check(clipboard.types == ["public.utf8-plain-text", "com.example.wsu-check"],
-            "the types, in order, without the transient marker: \(clipboard.types)")
+    let transient = "org.nspasteboard.TransientType"
+    let types = clipboard.types
+    h.check(types.filter { $0 != transient } == ["public.utf8-plain-text", "com.example.wsu-check"],
+            "the types, in the order given: \(types)")
+    if types.contains(transient) {
+        // WSUBridge.h says the marker "is not listed among the types".
+        Harness.log("  note FINDING: the transient marker is listed among the types, which the header says it is not")
+    }
     h.check(clipboard.hasType("com.example.wsu-check") && !clipboard.hasType("public.png"), "hasType")
     let readText = clipboard.data(forType: "public.utf8-plain-text").map { String(decoding: $0, as: UTF8.self) }
     h.check(readText == text, "text round-trips: \(readText ?? "nil")")

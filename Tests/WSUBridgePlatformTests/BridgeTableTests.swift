@@ -84,7 +84,8 @@ final class BridgeTableTests: XCTestCase {
     func testAFolderInTheVariableMeansTheDLLInIt() {
         let folder = FileManager.default.temporaryDirectory.path
         let candidates = BridgeLibrary.candidatePaths(environment: [BridgeLibrary.pathVariable: folder])
-        XCTAssertEqual(candidates.first, (folder as NSString).appendingPathComponent("WSUBridge.dll"))
+        XCTAssertEqual(candidates.first, (folder as NSString).appendingPathComponent("WSUBridge.dll")
+            .replacingOccurrences(of: "/", with: "\\"))
     }
 
     func testAFileThatIsNotTheBridgeIsRefused() throws {

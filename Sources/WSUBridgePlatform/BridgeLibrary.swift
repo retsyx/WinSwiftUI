@@ -67,7 +67,7 @@ public final class BridgeLibrary: @unchecked Sendable {
         if let directory = executableDirectory() {
             paths.append((directory as NSString).appendingPathComponent(fileName))
         }
-        return paths
+        return paths.map { $0.replacingOccurrences(of: "/", with: "\\") }
     }
 
     /// Loads the first candidate that exists. Throws, listing the places
