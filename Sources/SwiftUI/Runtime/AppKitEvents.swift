@@ -23,10 +23,10 @@ import WSUPlatform
 // 3. The event goes to that element's handlers and then up its ancestors
 //    until one handles it, as the platform sends it. A stock control's own
 //    handling of the primary button comes first (note 79), and runs the
-//    control's own response through its `ControlHandlers`. The press is
-//    held by the control, or by an element whose handler captured the
-//    pointer: its moves and its release go there; otherwise they go where a
-//    press would.
+//    control's own response through its `ControlHandlers`. The press's
+//    drags and its release go to the element that took the down (a control,
+//    or one whose handler took it, and captured the pointer if it did), and
+//    up from there; when nothing took the down, where a press would go.
 //
 // What nothing in the content takes goes on up the responder chain, as an
 // event the hosting view does not handle.
@@ -250,13 +250,18 @@ internal final class _AppKitMouseDispatcher {
         return Target(element: element, node: node)
     }
 
-    /// Where a press's moves and release go: the element holding it, or
-    /// failing that where a press would go. A press whose holder has left
-    /// the content is cancelled, and its events reach nothing.
+    /// Where a press's moves and release go: the element holding it (a
+    /// control, or one whose handler captured the pointer), or else the
+    /// element that took the down, as AppKit sends a view the drags and the
+    /// up of the down it took; when nothing took the down, where a press
+    /// would go. (The platform sends a handler that did not capture its
+    /// moves by hit testing; no handler in the runtime takes a down without
+    /// capturing, so the two agree.) A press whose holder has left the
+    /// content is cancelled, and its events reach nothing.
     private func pressTarget(_ press: _AppKitPress, at point: CGPoint) -> Target? {
-        if let capturer = press.capturer {
-            if let node = _ElementOwners.node(for: capturer), capturer.window != nil {
-                return Target(element: capturer, node: node)
+        if let holder = press.capturer ?? press.handler {
+            if let node = _ElementOwners.node(for: holder), holder.window != nil {
+                return Target(element: holder, node: node)
             }
             presses[press.buttonNumber] = nil
             cancel(press)
