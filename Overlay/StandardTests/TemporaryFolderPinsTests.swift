@@ -24,7 +24,9 @@ final class TemporaryFolderPinsTests: XCTestCase {
     override func tearDownWithError() throws {
         try? manager.removeItem(atPath: real)
         XCTAssertFalse(manager.fileExists(atPath: real), "the test's folder could not be removed")
-        XCTAssertFalse(manager.fileExists(atPath: #"\tmp"#) || manager.fileExists(atPath: #"\private"#),
+        // `\tmp` would be read as a Mac's /tmp too: the root of the drive is named with its letter.
+        let drive = String(Array(manager.currentDirectoryPath)[1]) + #":\"#
+        XCTAssertFalse(manager.fileExists(atPath: drive + "tmp") || manager.fileExists(atPath: drive + "private"),
                        "nothing was made at the root of the drive")
     }
 
