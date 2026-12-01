@@ -157,7 +157,8 @@ function Invoke-Action([Diagnostics.Process]$process, [string]$action) {
                 foreach ($element in $all) {
                     $kind = $element.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
                     if ($element.Current.Name -or $kind -notin 'Pane', 'Group', 'Custom') {
-                        "  $kind `"$($element.Current.Name)`""
+                        $r = $element.Current.BoundingRectangle
+                        "  $kind `"$($element.Current.Name)`" at ($([int]$r.X), $([int]$r.Y)) $([int]$r.Width) x $([int]$r.Height) px"
                     }
                 }
             }
@@ -218,10 +219,13 @@ try {
         & taskkill /PID $process.Id /T /F | Out-Null
         $process.WaitForExit(5000) | Out-Null
     }
-    $out = $stdout.Result
-    $err = $stderr.Result
-    if ($out) { '--- stdout'; ($out -split "`r?`n") | Select-Object -First 40 }
-    if ($err) { '--- stderr'; ($err -split "`r?`n") | Select-Object -First 40 | ForEach-Object { if ($_.Length -gt 300) { $_.Substring(0, 300) } else { $_ } } }
+    $appOut = $stdout.Result
+    $appErr = $stderr.Result
+    # All of it is kept beside the pictures; the first lines are shown.
+    [IO.File]::WriteAllText((Join-Path $Out 'app-stdout.txt'), $appOut)
+    [IO.File]::WriteAllText((Join-Path $Out 'app-stderr.txt'), $appErr)
+    if ($appOut) { '--- stdout'; ($appOut -split "`r?`n") | Select-Object -First 40 }
+    if ($appErr) { '--- stderr'; ($appErr -split "`r?`n") | Select-Object -First 40 | ForEach-Object { if ($_.Length -gt 300) { $_.Substring(0, 300) } else { $_ } } }
 } finally {
     if ($held) { $lock.ReleaseMutex() }
     $lock.Dispose()

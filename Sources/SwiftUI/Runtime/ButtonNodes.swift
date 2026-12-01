@@ -255,7 +255,7 @@ internal struct _SystemButton<Label: View>: View, _PrimitiveView {
 /// padding along the vertical from the minimum height, so a label taller
 /// than the minimum gets no padding above and below. The label is centred.
 @MainActor
-internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _FocusableControlNode {
+internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _FocusableControlNode, _LabelOfControl {
     private(set) var button: _SystemButton<Label>?
     private var labelNode: _ViewNode?
     private(set) var isEnabled = true
@@ -411,6 +411,9 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
             control.isEnabled = isEnabled
             pushed.isEnabled = isEnabled
         }
+        // Named by its label, which it draws over itself (ControlLabels.swift).
+        let name = _textTitle(of: labelNode)
+        _nameControl(control, name.isEmpty ? nil : name)
         host?.takePendingElementFocus(for: self, element: control)
     }
 

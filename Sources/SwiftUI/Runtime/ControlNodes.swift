@@ -127,8 +127,27 @@ internal final class _ControlMeasurer {
                      platform: any PlatformServices) -> CGSize {
         let control = measurer(for: platform).control(kind, on: platform)
         look.apply(to: control)
-        return control.measure(CGSize(width: proposal.width ?? .infinity, height: proposal.height ?? .infinity))
+        var result = control.measure(CGSize(width: proposal.width ?? .infinity, height: proposal.height ?? .infinity))
+        // Sliders, fields and linear progress views take all the width they
+        // are offered, and an editor all the height, as SwiftUI's do: offered
+        // an infinite length, they take it. A platform reports only its
+        // control's ideal length there (nil and infinity are one to it), and
+        // a stack that thought one of them no more flexible than a label
+        // beside it would size it first, from part of the row.
+        if proposal.width == .infinity, _stretchesAcross(kind, look: look) { result.width = .infinity }
+        if proposal.height == .infinity, kind == .textEditor { result.height = .infinity }
+        if tracesMeasurement {
+            let line = "WinSwiftUI measure \(kind) \"\(look.title)\" items \(look.items.count) "
+                + "proposed \(proposal.width.map { "\($0)" } ?? "nil") x \(proposal.height.map { "\($0)" } ?? "nil") "
+                + "-> \(result.width) x \(result.height)\n"
+            FileHandle.standardError.write(Data(line.utf8))
+        }
+        return result
     }
+
+    /// `WSU_TRACE_MEASURE=1` prints every measurement of a platform control
+    /// to standard error: what a layout on a real platform was told.
+    private static let tracesMeasurement = ProcessInfo.processInfo.environment["WSU_TRACE_MEASURE"] == "1"
 
     /// The height an editor of `kind` needs for `text` at a width.
     static func contentHeight(of kind: ControlKind, text: String, look: _ControlLook, width: CGFloat,
@@ -142,6 +161,15 @@ internal final class _ControlMeasurer {
 
 internal func _isFieldKind(_ kind: ControlKind) -> Bool {
     kind == .textField || kind == .secureField || kind == .textEditor
+}
+
+/// Whether a control takes all the width it is offered.
+internal func _stretchesAcross(_ kind: ControlKind, look: _ControlLook) -> Bool {
+    switch kind {
+    case .slider, .textField, .secureField, .textEditor: return true
+    case .progress: return !(look.progress?.isCircular ?? false)
+    default: return false
+    }
 }
 
 extension _ViewNode {
@@ -284,6 +312,8 @@ internal final class _ControlLeafNode: _ViewNode, _ElementNode, _FocusableContro
             control.isEnabled = isEnabled
             pushed.isEnabled = isEnabled
         }
+        // Named by the label of the composed control it is part of.
+        _nameControl(control, _composedControlLabel)
         host?.takePendingElementFocus(for: self, element: control)
     }
 
@@ -493,16 +523,18 @@ internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration
                              labelStyle: prominent ? .prominent : .standard, action: flip, label: label)
     case is SwitchToggleStyle:
         return HStack(spacing: _controlLabelSpacing) {
-            if showsLabel { _Pressable(action: flip, content: label) }
+            if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart() }
             _ControlLeaf(kind: .toggle, value: { isOn.wrappedValue ? 1 : 0 },
                          valueChanged: { isOn.wrappedValue = $0 != 0 })
         }
+        ._controlLabelScope()
     default:
         return HStack(spacing: _controlLabelSpacing) {
             _ControlLeaf(kind: .checkBox, value: { isOn.wrappedValue ? 1 : 0 },
                          valueChanged: { isOn.wrappedValue = $0 != 0 })
-            if showsLabel { _Pressable(action: flip, content: label) }
+            if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart() }
         }
+        ._controlLabelScope()
     }
 }
 
@@ -520,7 +552,7 @@ internal final class _SliderNode<Label: View, ValueLabel: View>: _ForwardingNode
         let fraction = slider._fraction
         let showsLabel = !environment._labelsHidden
         let built = HStack(spacing: _controlLabelSpacing) {
-            if showsLabel { slider._label }
+            if showsLabel { slider._label._controlLabelPart() }
             slider._minimumValueLabel
             _ControlLeaf(kind: .slider, value: { fraction.wrappedValue },
                          range: _ControlRange(minimum: 0, maximum: 1, step: slider._step ?? 0),
@@ -528,6 +560,7 @@ internal final class _SliderNode<Label: View, ValueLabel: View>: _ForwardingNode
                          editingChanged: { slider._onEditingChanged($0) })
             slider._maximumValueLabel
         }
+        ._controlLabelScope()
         child = reconcile(child, with: built, environment: environment)
     }
 
@@ -861,10 +894,11 @@ internal final class _PickerNode<Label: View, SelectionValue: Hashable, Content:
         switch kind {
         case .menu, .segmented:
             built = HStack(spacing: _controlLabelSpacing) {
-                if showsLabel { picker._label }
+                if showsLabel { picker._label._controlLabelPart() }
                 _ControlLeaf(kind: kind == .menu ? .picker : .segmented, value: index, items: options.map(\.title),
                              valueChanged: choose)
             }
+            ._controlLabelScope()
         case .inline:
             let selection = picker._selection
             built = HStack(alignment: .top, spacing: _controlLabelSpacing) {

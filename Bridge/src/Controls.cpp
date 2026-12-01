@@ -149,10 +149,9 @@ void update_content(ControlState &s)
     default:
         break;
     }
-    // A control that does not show its title still gives it to assistive technology.
-    if (!s.title.empty()) muxa::AutomationProperties::SetName(s.view, s.title);
-    else s.view.ClearValue(muxa::AutomationProperties::NameProperty());
+    control_apply_accessible_name(s);
 }
+
 
 void apply_value(ControlState &s);
 
@@ -526,6 +525,11 @@ mux::FrameworkElement control_make_view(std::shared_ptr<ControlState> const &sta
     }
     case WSUElementToggle: {
         muxc::ToggleSwitch toggle;
+        // WinUI's style gives a switch a minimum width of 154 and a check box
+        // one of 120, which only pads a short title; macOS's have none, and
+        // a control with no title (its label drawn beside it by the shim) is
+        // as wide as its switch or box.
+        toggle.MinWidth(0);
         toggle.Toggled(user_handler(state, [](ControlState &s, auto &&...) {
             report_value(s, s.view.as<muxc::ToggleSwitch>().IsOn() ? 1 : 0);
         }));
@@ -533,6 +537,7 @@ mux::FrameworkElement control_make_view(std::shared_ptr<ControlState> const &sta
     }
     case WSUElementCheckBox: {
         muxc::CheckBox box;
+        box.MinWidth(0);
         auto changed = user_handler(state, [](ControlState &s, auto &&...) {
             auto checked = s.view.as<muxc::CheckBox>().IsChecked();
             report_value(s, checked && checked.Value() ? 1 : 0);
@@ -711,6 +716,17 @@ void control_press_canceled(Element *element)
     }
     // A cancelled drag ends.
     slider_press_ended(s);
+}
+
+/// The control's name to assistive technology: the label its element was
+/// given (`wsu_element_set_accessibility`), or else its title, which a
+/// control that does not show it still gives to assistive technology.
+void control_apply_accessible_name(ControlState &s)
+{
+    const std::wstring &label = s.element ? s.element->accessibility.label : std::wstring();
+    const std::wstring &name = !label.empty() ? label : s.title;
+    if (!name.empty()) muxa::AutomationProperties::SetName(s.view, name);
+    else s.view.ClearValue(muxa::AutomationProperties::NameProperty());
 }
 
 } // namespace wsu

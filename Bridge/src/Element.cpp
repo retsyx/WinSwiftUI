@@ -8,6 +8,7 @@
 // clip, background, input handlers and automation peer for every kind.
 #include "pch.h"
 #include "Internal.h"
+#include "Controls.h"
 
 #include <inspectable.h>
 
@@ -1209,6 +1210,22 @@ extern "C" WSU_API void wsu_element_set_accessibility(WSUElement handle, const W
             a.range_maximum = info->range_maximum;
         }
         auto &host = element->host;
+        if (element->control)
+        {
+            // A control is what assistive technology finds: its own peer has
+            // the role, the value and the actions, so the label, help,
+            // identifier and visibility go on it, and the element around it
+            // stays out of the tree, so that the control is not found twice.
+            auto view = element->control->view;
+            control_apply_accessible_name(*element->control);
+            muxa::AutomationProperties::SetHelpText(view, a.hint);
+            muxa::AutomationProperties::SetAutomationId(view, a.identifier);
+            muxa::AutomationProperties::SetAutomationId(host, a.identifier);
+            muxa::AutomationProperties::SetAccessibilityView(view, a.hidden ? muxap::AccessibilityView::Raw
+                                                                            : muxap::AccessibilityView::Content);
+            muxa::AutomationProperties::SetAccessibilityView(host, muxap::AccessibilityView::Raw);
+            return;
+        }
         muxa::AutomationProperties::SetName(host, a.label);
         muxa::AutomationProperties::SetHelpText(host, a.hint);
         muxa::AutomationProperties::SetAutomationId(host, a.identifier);

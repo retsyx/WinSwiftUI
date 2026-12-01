@@ -119,6 +119,9 @@ bool is_field_kind(WSUElementKind kind) noexcept;
 double control_font_size(WSUControlSize size) noexcept;
 /// Applies the font of the control size to a control.
 void control_apply_size(ControlState &state);
+/// Gives the control its name to assistive technology: its element's
+/// accessibility label, or else its title.
+void control_apply_accessible_name(ControlState &state);
 /// Makes a control look its theme resources up again, its own resources
 /// first: WinUI's lightweight styling, applied after the control loaded.
 void reread_theme_resources(muxc::Control const &control);

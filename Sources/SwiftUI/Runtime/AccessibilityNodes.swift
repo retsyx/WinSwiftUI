@@ -324,6 +324,8 @@ internal func _soleAccessibleLeaf(under node: _ViewNode?) -> (any _AccessibleLea
 internal func _isHiddenByAncestor(_ node: _ViewNode) -> Bool {
     var current = node.parent
     while let ancestor = current {
+        // A control's label: the control is named by it (ControlLabels.swift).
+        if ancestor is any _LabelOfControl { return true }
         if let modifier = ancestor as? _AccessibilityNode, modifier.mode == .container {
             let behavior = modifier.chainAttached.children
             if behavior == .ignore || behavior == .combine { return true }
