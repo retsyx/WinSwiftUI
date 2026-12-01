@@ -58,11 +58,16 @@ import WSUUniformTypeIdentifiers
     /// The panel that shows the alert. The platform's dialog shows it in
     /// fact; the panel stands for it, and showing the panel shows the alert
     /// as a window of its own.
-    public private(set) lazy var window: NSWindow = {
+    open var window: NSWindow {
+        if let _panel { return _panel }
         let panel = _NSAlertPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
         panel._alert = self
+        _panel = panel
         return panel
-    }()
+    }
+
+    /// The panel, once something asked for it.
+    var _panel: _NSAlertPanel?
 
     /// Lays out the alert's panel. The platform lays out its dialog itself,
     /// so there is no layout here to do.

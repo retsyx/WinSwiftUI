@@ -138,8 +138,9 @@ final class AlertAndPanelTests: XCTestCase {
             alert.window.orderOut(nil)
             XCTAssertEqual(responses, [.abort])
             XCTAssertNil(window.attachedSheet)
-            platform.pendingAlerts.last!.respond(button: 1)
-            XCTAssertEqual(responses, [.abort], "a late answer from the platform's dialog is ignored")
+            XCTAssertTrue(platform.pendingAlerts.isEmpty, "the platform's dialog is closed")
+            XCTAssertTrue(platform.alerts.last?.wasDismissedByApp ?? false)
+            XCTAssertEqual(platform.alerts.last?.result?.button, -1, "with no button chosen")
         }
     }
 

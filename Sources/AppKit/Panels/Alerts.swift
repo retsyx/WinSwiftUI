@@ -55,7 +55,7 @@ extension NSAlert {
                                         shortcut: _NSKeyEquivalent.shortcut(button.keyEquivalent,
                                                                             mask: button.keyEquivalentModifierMask))
         }
-        let windowTitle = window.title
+        let windowTitle = _panel?.title ?? ""
         var alert = PlatformAlert(style: style, title: messageText, message: informativeText, buttons: platformButtons,
                                   suppressionTitle: showsSuppressionButton ? suppressionButton?.title : nil,
                                   isSuppressionChecked: showsSuppressionButton && suppressionButton?.state == .on,
