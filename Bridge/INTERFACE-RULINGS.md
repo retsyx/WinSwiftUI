@@ -214,7 +214,7 @@ Work package 1.2R2 made version 2 of the header from the notes of 3.14A to 3.14D
 | 106 | Changed: a canvas's shadow is the coverage of its drawing. |
 | 107 | Accepted. |
 | 108 | Changed for the bridge: every gradient interpolates with straight alpha, as Core Graphics does; `angular_gradient_pixels` must stop premultiplying. |
-| 109 | Changed: `miter_limit` is Core Graphics's (a multiple of the line width). Direct2D documents its limit, and XAML its `StrokeMiterLimit`, as a ratio to half the stroke's thickness, so the bridge passes twice the given limit to both. A test should confirm it with a join just inside and just outside a limit. Cutting a miter off where Core Graphics bevels it is accepted as a known difference, since shapes and canvases must agree and XAML's shapes cannot bevel. |
+| 109 | Changed: `miter_limit` is Core Graphics's (a multiple of the line width). **Corrected by note 155:** measured on a join whose Core Graphics ratio is 4, Direct2D and XAML take the same number, so the bridge passes the limit unchanged (the documented "half the thickness" did not hold; doubled, every join drew whole). Cutting a miter off where Core Graphics bevels it is accepted as a known difference, since shapes and canvases must agree and XAML's shapes cannot bevel. |
 | 110 to 113 | Accepted. |
 | 114 | Accepted: the bridge's own device draws canvases, and `wsu_element_render_image` too. |
 

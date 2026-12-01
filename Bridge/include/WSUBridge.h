@@ -1015,9 +1015,9 @@ typedef struct WSUStrokeStyle {
     WSULineCap cap;
     WSULineJoin join;
     /// As Core Graphics means it: the longest miter, as a multiple of the
-    /// line width. (Direct2D and XAML measure it against half the line width,
-    /// so the bridge passes them twice this; note 109.) Past it, a join is
-    /// cut off, as XAML cuts it.
+    /// line width. (Direct2D and XAML take the same number: measured in
+    /// note 155, which corrects ruling 109.) Past it, a join is cut off, as
+    /// XAML cuts it.
     double miter_limit;
     /// Alternating dash and gap lengths in points; NULL for a solid line.
     /// Ignored when the line width is zero.

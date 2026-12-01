@@ -106,6 +106,7 @@ const char *object_type_name(ObjectType type) noexcept
     case ObjectType::Image: return "image";
     case ObjectType::Menu: return "menu";
     case ObjectType::DragSession: return "drag session";
+    case ObjectType::AlertSession: return "alert session";
     }
     return "object";
 }

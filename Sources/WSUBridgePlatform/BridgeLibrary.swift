@@ -38,12 +38,10 @@ public final class BridgeLibrary: @unchecked Sendable {
     /// The environment variable that names the DLL, or a folder holding it.
     public static let pathVariable = "WSU_BRIDGE_PATH"
     public static let fileName = "WSUBridge.dll"
-    /// The oldest version of the header a DLL may implement. A DLL of version
-    /// 1 still loads, with the functions version 2 added treated as not
-    /// implemented and the event fields it added read as zero, until both
-    /// halves of work package 3.16 have landed; raise this to 2 then, and a
-    /// version-1 DLL is refused with a message naming its version.
-    public static let minimumVersion: Int32 = 1
+    /// The oldest version of the header a DLL may implement. AppKit and
+    /// SwiftUI call what version 2 added, so a version-1 DLL (a stale build
+    /// left beside an app) is refused with a message naming its version.
+    public static let minimumVersion: Int32 = 2
 
     private let module: HMODULE
 
