@@ -356,7 +356,8 @@ final class ScrollViewAppKitTests: XCTestCase {
         let geometry = try XCTUnwrap(captured.geometry)
         XCTAssertEqual(geometry.frame(in: .global), CGRect(x: 100, y: 280, width: 200, height: 60))
         let container = try contentContainer(of: scroll)
-        let row = container.children[3]
+        let row = try XCTUnwrap(container.children.first { describeElement($0) == "text(row3)" })
+        let elements = container.children
         let bounds = BoundsCounter(scroll.contentView)
 
         // As LAD's tests and its scroll anchor do.
@@ -372,7 +373,7 @@ final class ScrollViewAppKitTests: XCTestCase {
         XCTAssertEqual(bounds.count, 1)
         XCTAssertEqual(scroll.contentView.bounds.origin, NSPoint(x: 0, y: 350))
         // The content's elements stay where they are in the document.
-        XCTAssertTrue(container.children[3] === row)
+        XCTAssertTrue(container.children.elementsEqual(elements, by: { $0 === $1 }))
         XCTAssertEqual(row.frame, CGRect(x: 80, y: 200, width: 40, height: 20))
         // Where AppKit says row 3's text is, the platform shows it.
         XCTAssertEqual(row.convertToWindow(.zero), CGPoint(x: 180, y: -50))
@@ -485,18 +486,20 @@ final class ScrollViewAppKitTests: XCTestCase {
         XCTAssertEqual(element.frame, CGRect(x: 0, y: 0, width: 200, height: 600))
         XCTAssertEqual(container.children.count, 11)
 
-        // AppKit's conversion and the platform agree, scrolled or not.
-        XCTAssertEqual(shown.hosting.convert(NSPoint.zero, from: view), NSPoint(x: 100, y: 100))
+        // AppKit's conversion and the platform agree, scrolled or not. (The
+        // view is not flipped: its bounds' origin is its bottom-left corner.)
+        XCTAssertEqual(shown.hosting.convert(view.bounds, from: view), NSRect(x: 100, y: 100, width: 200, height: 600))
         XCTAssertEqual(element.convertToWindow(.zero), CGPoint(x: 100, y: 100))
         scroll.contentView.scroll(to: NSPoint(x: 0, y: 350))
         scroll.reflectScrolledClipView(scroll.contentView)
         shown.layOut()
         XCTAssertEqual(view.frame, NSRect(x: 0, y: 0, width: 200, height: 600), "scrolling moves no view")
         XCTAssertEqual(element.frame, CGRect(x: 0, y: 0, width: 200, height: 600), "nor any element")
-        XCTAssertEqual(shown.hosting.convert(NSPoint.zero, from: view), NSPoint(x: 100, y: -250))
+        XCTAssertEqual(shown.hosting.convert(view.bounds, from: view), NSRect(x: 100, y: -250, width: 200, height: 600))
         XCTAssertEqual(element.convertToWindow(.zero), CGPoint(x: 100, y: -250))
-        // The view is visible only where the viewport shows it.
-        XCTAssertEqual(view.visibleRect, NSRect(x: 0, y: 350, width: 200, height: 100))
+        // The view is visible only where the viewport shows it: 350 to 450
+        // from the document's top, which is 150 to 250 from its own bottom.
+        XCTAssertEqual(view.visibleRect, NSRect(x: 0, y: 150, width: 200, height: 100))
 
         // AppKit's hit testing finds the view inside the viewport and not outside it.
         let inside = shown.hosting.convert(NSPoint(x: 150, y: 150), to: nil)
@@ -538,7 +541,7 @@ final class ScrollViewAppKitTests: XCTestCase {
         shown.layOut()
         XCTAssertEqual(inner.frame, NSRect(x: 0, y: 60, width: 200, height: 40))
         XCTAssertEqual(innerElement.frame, CGRect(x: 0, y: 60, width: 200, height: 40))
-        XCTAssertEqual(shown.hosting.convert(NSPoint.zero, from: inner), NSPoint(x: 100, y: 130))
+        XCTAssertEqual(shown.hosting.convert(inner.bounds, from: inner), NSRect(x: 100, y: 130, width: 200, height: 40))
         XCTAssertEqual(innerElement.convertToWindow(.zero), CGPoint(x: 100, y: 130))
         // Scrolling the inner one moves its own clip view only.
         inner.contentView.scroll(to: NSPoint(x: 100, y: 0))
@@ -717,7 +720,7 @@ final class ScrollViewAppKitTests: XCTestCase {
         XCTAssertEqual(try scrollElement(of: scroll).offset, CGPoint(x: 0, y: 300))
         XCTAssertEqual(root.children.count, 1)
         XCTAssertTrue(root.children.first === (scroll._platformElement as? HeadlessElement))
-        XCTAssertEqual(try contentContainer(of: scroll).children.count, 10)
+        XCTAssertEqual(try contentContainer(of: scroll).children.count, 11, "ten rows and row 3's background")
         XCTAssertEqual(captured.geometry?.frame(in: .global), CGRect(x: 100, y: -20, width: 200, height: 60))
 
         // The user scrolls in AppKit mode; then the owner goes.
@@ -730,7 +733,7 @@ final class ScrollViewAppKitTests: XCTestCase {
         XCTAssertFalse(second === first)
         XCTAssertEqual(root.children.count, 1)
         XCTAssertEqual(second.offset, CGPoint(x: 0, y: 200))
-        XCTAssertEqual(second.children.first?.children.count, 10)
+        XCTAssertEqual(second.children.first?.children.count, 11)
         XCTAssertEqual(captured.geometry?.frame(in: .global), CGRect(x: 100, y: 80, width: 200, height: 60))
     }
 }
