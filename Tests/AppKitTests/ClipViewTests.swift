@@ -177,4 +177,32 @@ final class ClipViewTests: XCTestCase {
             XCTAssertLessThan(calls, 20)
         }
     }
+
+    /// A wheel event an app sends through AppKit scrolls the scroll view;
+    /// one from the platform, which scrolls the view itself, does not.
+    func testAWheelEventSentThroughAppKitScrolls() {
+        onMainActor {
+            installHeadlessPlatform()
+            let (scroll, _) = makeScrollView()
+            let clip = scroll.contentView
+            func wheel(_ dy: CGFloat, precise: Bool, fromPlatform: Bool = false) -> NSEvent {
+                var record = NSEvent._Record()
+                record.type = .scrollWheel
+                record.scrollingDeltaY = dy
+                record.deltaY = dy
+                record.hasPreciseScrollingDeltas = precise
+                record.isFromPlatform = fromPlatform
+                return NSEvent(_record: record, window: scroll.window)
+            }
+            scroll.scrollWheel(with: wheel(-30, precise: true))
+            XCTAssertEqual(clip.bounds.origin.y, 30, "a negative delta moves toward the document's end")
+            scroll.scrollWheel(with: wheel(-2, precise: false))
+            XCTAssertEqual(clip.bounds.origin.y, 30 + 2 * scroll.verticalLineScroll, "lines of verticalLineScroll")
+            scroll.scrollWheel(with: wheel(1000, precise: true))
+            XCTAssertEqual(clip.bounds.origin.y, 0, "kept inside the document")
+            XCTAssertEqual(scrollElement(of: scroll).offset.y, 0, "and the platform shows it")
+            scroll.scrollWheel(with: wheel(-30, precise: true, fromPlatform: true))
+            XCTAssertEqual(clip.bounds.origin.y, 0, "the platform's own wheel is the platform's to scroll")
+        }
+    }
 }

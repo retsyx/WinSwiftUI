@@ -242,6 +242,28 @@ import WSUPlatform
     open var automaticallyAdjustsContentInsets: Bool = true
     open var findBarPosition: FindBarPosition = .aboveContent
 
+    /// Scrolls by a scroll-wheel event an app sends through AppKit: by its
+    /// deltas in points when they are precise, else by lines of
+    /// `horizontalLineScroll` and `verticalLineScroll`. A positive delta
+    /// moves toward the document's top or left, as a wheel turned away from
+    /// the user does. The platform scrolls the view itself for the user's
+    /// own wheel, so an event that came from the platform, and one that
+    /// would move nothing, goes on up the responder chain.
+    open override func scrollWheel(with event: NSEvent) {
+        guard !event._isFromPlatform, documentView != nil else { return super.scrollWheel(with: event) }
+        let precise = event.hasPreciseScrollingDeltas
+        let dx = event.scrollingDeltaX * (precise ? 1 : horizontalLineScroll)
+        let dy = event.scrollingDeltaY * (precise ? 1 : verticalLineScroll)
+        let clip = contentView
+        var proposed = clip.bounds
+        proposed.origin.x -= dx
+        proposed.origin.y += clip.isFlipped ? -dy : dy
+        let origin = clip.constrainBoundsRect(proposed).origin
+        guard origin != clip.bounds.origin else { return super.scrollWheel(with: event) }
+        clip.scroll(to: origin)
+        reflectScrolledClipView(clip)
+    }
+
     /// Lays out the clip view: it fills the scroll view inside the border.
     /// The scroll bars are the platform's and need no place.
     open func tile() {
