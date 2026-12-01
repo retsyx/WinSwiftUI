@@ -58,6 +58,7 @@ let scenarios: [Scenario] = [
     Scenario(name: "clipboard", run: clipboardScenario),
     Scenario(name: "images", run: imagesScenario),
     Scenario(name: "lifetime", run: lifetimeScenario),
+    Scenario(name: "revision2", run: revisionTwoScenario),
     Scenario(name: "controls", isPending: true, run: controlsScenario),
     Scenario(name: "fields", isPending: true, run: fieldsScenario),
     Scenario(name: "scroll", isPending: true, run: scrollScenario),

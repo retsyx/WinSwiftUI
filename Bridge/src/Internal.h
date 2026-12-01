@@ -151,6 +151,11 @@ struct App
     bool terminating = false;
     /// Open windows, in creation order. Each holds a reference.
     std::vector<Window *> windows;
+    /// One of the app's windows is the active window (`active_changed`).
+    bool active = false;
+    /// The icon set with `wsu_application_set_icon` (an Image), and the badge.
+    Ref<Object> icon;
+    std::wstring badge;
 };
 App &app();
 
@@ -167,6 +172,13 @@ void application_window_closed(Window *window);
 void application_terminate(bool force);
 /// Whether the system is in dark mode right now.
 bool system_is_dark();
+/// The app became active or stopped being active: calls `active_changed`
+/// when that changes anything. (Core.cpp)
+void application_set_active(bool active);
+/// Shows the application's icon and badge on a window, new or whose taskbar
+/// button was just made. (Core.cpp)
+void application_icon_apply(Window *window);
+void application_badge_apply(Window *window);
 
 // MARK: Windows
 
@@ -192,12 +204,29 @@ struct Window : Object
     bool minimized = false;
     bool visible = true;
     WSUSize min_content{};
+    /// Infinity on an axis is no limit.
+    WSUSize max_content{INFINITY, INFINITY};
+    /// The content size `resized` last reported (or the first one).
+    WSUSize reported_size{};
     Window *owner = nullptr;
     std::vector<Window *> owned;
     bool (*key_preview)(void *, const WSUKeyEvent *, bool) = nullptr;
     void *key_preview_context = nullptr;
+    /// The theme the window shows: its own, or the application's when its
+    /// own (`own_theme`, from `wsu_window_set_theme`) is System.
     WSUTheme theme = WSUThemeSystem;
+    WSUTheme own_theme = WSUThemeSystem;
     double last_scale = 0;
+    /// The bridge's own resizes are under way: the user's limits do not apply.
+    int sizing_by_call = 0;
+    /// Between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE; `live_resizing` once
+    /// the loop sized the window (WM_SIZING), so that a move is no resize.
+    bool in_size_move = false;
+    bool live_resizing = false;
+    /// The last WM_ACTIVATE: whether it was a click's, and for a
+    /// deactivation the window being activated.
+    bool activation_by_click = false;
+    HWND activation_other = nullptr;
 
     // Input state, kept by Input.cpp. Each element here holds a reference.
     /// The element with keyboard focus, as the interface sees it; WinUI's
@@ -207,6 +236,11 @@ struct Window : Object
     std::vector<Element *> hovered;
     WSUPoint pointer{};
     bool has_pointer = false;
+    /// A click activated the window at this time, and no press has taken
+    /// it yet (`WSUPointerEvent.activated_window`); negative for none.
+    double click_activation_time = -1;
+    /// A touch pinch has reported its beginning.
+    bool pinching = false;
 
     // Menus, popovers and sheets (Menus.cpp, Presentations.cpp).
     /// The menu bar's menu; a Menu.
@@ -221,8 +255,12 @@ double window_scale(Window const *window) noexcept;
 WSURect window_visible_frame(Window const *window);
 /// Closes without consulting `should_close`.
 void window_close(Window *window);
-/// Applies the app theme to every open window.
+/// Applies the app theme to every open window, but to those with a theme
+/// of their own.
 void windows_apply_theme(WSUTheme theme);
+/// The app's activation changed (WM_ACTIVATEAPP): a window still active is
+/// deactivated first, then the app's change is reported. (Window.cpp)
+void application_activation(bool active);
 
 // MARK: Menus, popovers, sheets, dialogs, drag and drop
 // (Menus.cpp, Presentations.cpp, Dialogs.cpp, DragDrop.cpp, FileIcons.cpp)
@@ -267,6 +305,11 @@ Element *layer_key_target(Window *window, Element *focused);
 /// The window was hidden, minimized or closed: its popovers are dismissed,
 /// and when it closed its sheet too.
 void layers_window_lost(Window *window, bool closed);
+/// The window was deactivated: its popovers are dismissed, during the event
+/// (note 124).
+void layers_window_deactivated(Window *window);
+/// The window's theme changed: its popover and sheet layers follow.
+void layers_theme_changed(Window *window);
 /// The window's content size changed: sheets and popovers keep their place.
 void layers_window_resized(Window *window);
 /// Makes the window's root take drops for the elements with drop callbacks.
@@ -608,8 +651,16 @@ void input_drag_started(Element *source);
 void input_window_shown(Window *window);
 /// Drops the window's references to elements.
 void input_window_destroyed(Window *window);
-/// Whether the element has input callbacks, so that it takes pointer input.
+/// Whether the element counts for the press hit test (it takes presses: a
+/// control, a context menu, or a press, release, cancel, scroll or pinch
+/// callback, or a move callback while it does not track the pointer), so
+/// that XAML hit-tests it too (A1, at `wsu_element_set_hit_testable`).
 bool element_takes_pointer_input(Element const *element) noexcept;
+/// The three hit tests over a window's elements, with the same rules: where
+/// presses go, where hover goes, and which drop target is under a point.
+enum class HitTest { Press, Hover, Drop };
+/// The element `point` (content coordinates) reaches by that test, or NULL.
+Element *window_hit_test(Window *window, WSUPoint point, HitTest kind);
 /// Whether `element` could hold focus in its window now.
 bool element_can_take_focus(Element const *element) noexcept;
 /// Delivers a key event to a window's preview hook; true when consumed.

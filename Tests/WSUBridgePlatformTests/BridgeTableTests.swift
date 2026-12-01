@@ -37,11 +37,11 @@ final class BridgeTableTests: XCTestCase {
         return names
     }
 
-    /// The functions version 2 of the header added (work package 1.2R2).
+    /// The functions version 2 of the header added (work package 1.2R2) that
+    /// the bridge does not implement yet. Work package 3.16A implemented
+    /// those of windows, input and the application.
     static let addedInVersion2: Set<String> = [
-        "wsu_bridge_version", "wsu_application_set_icon", "wsu_application_set_badge", "wsu_window_set_callbacks",
-        "wsu_window_set_theme", "wsu_window_set_max_content_size", "wsu_window_content_insets",
-        "wsu_window_style_content_insets", "wsu_element_render_image", "wsu_window_clear_focus", "wsu_text_line_rect",
+        "wsu_element_render_image", "wsu_text_line_rect",
         "wsu_scroll_set_indicators", "wsu_control_set_items_enabled", "wsu_control_content_insets",
         "wsu_field_set_wraps", "wsu_field_set_text_insets", "wsu_field_set_scrollers",
         "wsu_field_scroll_range_to_visible", "wsu_field_line_rect", "wsu_menu_set_callbacks", "wsu_menu_set_title",

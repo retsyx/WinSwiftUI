@@ -126,6 +126,9 @@ public final class BridgePlatform: PlatformServices {
         callbacks.reopen = { context in
             BridgePlatform.notify(context) { $0.applicationDidReopen() }
         }
+        callbacks.active_changed = { context, isActive in
+            BridgePlatform.notify(context) { $0.applicationDidChangeActive(isActive) }
+        }
 
         let arena = CallArena()
         var c = WSUApplicationOptions()
@@ -157,6 +160,26 @@ public final class BridgePlatform: PlatformServices {
 
     public func setTheme(_ theme: PlatformTheme) {
         bridge.wsu_application_set_theme(Convert.theme(theme))
+    }
+
+    /// As set. The bridge holds a reference to the image's handle.
+    public var applicationIcon: (any PlatformImage)? {
+        didSet {
+            guard applicationIcon !== oldValue else { return }
+            bridge.wsu_application_set_icon(applicationIcon.map { Self.image($0, "BridgePlatform.applicationIcon").handle })
+        }
+    }
+
+    /// As set; nil and "" both show no badge.
+    public var badgeLabel: String? {
+        didSet {
+            guard badgeLabel != oldValue else { return }
+            if let badgeLabel {
+                badgeLabel.withCString { bridge.wsu_application_set_badge($0) }
+            } else {
+                bridge.wsu_application_set_badge(nil)
+            }
+        }
     }
 
     private final class PostedWork {
@@ -222,6 +245,11 @@ public final class BridgePlatform: PlatformServices {
         let window = BridgeWindow(platform: self, style: style, title: options?.displayName ?? "")
         openWindows.append(window)
         return window
+    }
+
+    /// Measured by the bridge on a window of the style on the primary screen.
+    public func windowContentInsets(for style: WindowStyle, hasMenuBar: Bool) -> PlatformInsets {
+        PlatformInsets(bridge.wsu_window_style_content_insets(style.rawValue, hasMenuBar))
     }
 
     public func makeContainer() -> any PlatformElement {
