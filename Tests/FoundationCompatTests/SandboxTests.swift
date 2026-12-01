@@ -350,6 +350,15 @@ final class SandboxTests: XCTestCase {
         XCTAssertFalse(storageExists(), storage)
     }
 
+    func testANameThatIsNotOneKeyIsNeverRemoved() {
+        // An empty name would be the storage of every AppContainer, and one
+        // with a backslash another AppContainer's key: both are refused
+        // before anything is opened.
+        for name in ["", "WSU.app\\other"] {
+            XCTAssertThrowsError(try Sandbox.removeRegistryStorage(named: name), "\"\(name)\"")
+        }
+    }
+
     func testTheProfilesFoldersAreRemovedWithoutFollowingALinkInThem() throws {
         // What a sandboxed process could once leave in its AppContainer's
         // folders: a junction to a folder of the user's, here one of the test's.

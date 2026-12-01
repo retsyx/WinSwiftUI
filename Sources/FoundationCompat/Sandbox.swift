@@ -414,6 +414,14 @@ internal enum Sandbox {
     /// write to. Every key is opened as itself (`REG_OPTION_OPEN_LINK`): a
     /// registry link is deleted, and what it points at is never touched.
     static func removeRegistryStorage(named name: String) throws {
+        // The name is one key below the storage of every AppContainer. An
+        // empty one would name that whole key, and a backslash a key of
+        // another AppContainer's: neither is ever removed.
+        guard !name.isEmpty, !name.contains("\\") else {
+            throw LaunchFailure(
+                code: WSUDarwin.EINVAL,
+                message: "The sandbox cannot be made: \"\(name)\" is not an AppContainer name. Nothing was started.")
+        }
         var parent: HKEY?
         let opened = registryStorageParent.withCString(encodedAs: UTF16.self) {
             RegOpenKeyExW(currentUserKey, $0, 0, 0x0000_0008 | 0x0000_0001, &parent)  // KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE
