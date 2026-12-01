@@ -69,18 +69,31 @@ extension NSWindow {
 
     /// Whether the window shows the main menu: a titled window that is not a
     /// panel. A borderless window has no place for a menu bar.
-    var _showsMainMenu: Bool { styleMask.contains(.titled) && !(self is NSPanel) }
+    var _showsMainMenu: Bool { NSWindow._showsMainMenu(styleMask, isPanel: self is NSPanel) }
+
+    /// The menu bar the window shows now: the main menu's, or the window's own.
+    var _shownMenuBar: (any PlatformMenu)? {
+        if let mainMenu = NSApplication.shared.mainMenu, _showsMainMenu { return mainMenu._ensurePlatformMenu() }
+        return _menuBar
+    }
+
+    /// Gives a platform window the menu bar the window shows, and nothing
+    /// else: the caller deals with the frame that changes with it.
+    func _setPlatformMenuBar(on platformWindow: any PlatformWindow) {
+        let bar = _shownMenuBar
+        if platformWindow.menuBar !== bar { platformWindow.menuBar = bar }
+    }
 
     /// Gives the platform window the menu bar it shows now: the main menu's,
     /// or the window's own.
+    ///
+    /// The menu bar is inside the frame. Adding one, the platform grows the
+    /// frame and keeps the content size (a maximized window keeps its frame,
+    /// and its content shrinks); removing one does the reverse. No callback
+    /// reports the new frame, so it is read again here.
     func _installMainMenu() {
-        guard let platformWindow = _platformWindow else { return }
-        let bar: (any PlatformMenu)?
-        if let mainMenu = NSApplication.shared.mainMenu, _showsMainMenu {
-            bar = mainMenu._ensurePlatformMenu()
-        } else {
-            bar = _menuBar
-        }
-        if platformWindow.menuBar !== bar { platformWindow.menuBar = bar }
+        guard let platformWindow = _platformWindow, platformWindow.menuBar !== _shownMenuBar else { return }
+        _setPlatformMenuBar(on: platformWindow)
+        _contentAreaDidChange()
     }
 }

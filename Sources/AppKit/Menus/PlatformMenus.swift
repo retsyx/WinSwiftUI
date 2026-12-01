@@ -225,7 +225,7 @@ extension NSMenu {
             inWindow = window?.convertPoint(fromScreen: location) ?? location
         }
         guard let window, let root = window._platformWindow?.root else { return nil }
-        return (root, _NSGeometry.contentPoint(fromWindow: inWindow, contentHeight: window.contentLayoutRect.height))
+        return (root, _NSGeometry.contentPoint(fromWindow: inWindow, contentArea: window._contentArea))
     }
 
     // MARK: Validation

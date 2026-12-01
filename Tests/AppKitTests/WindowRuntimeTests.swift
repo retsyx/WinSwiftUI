@@ -68,8 +68,13 @@ final class WindowRuntimeTests: XCTestCase {
 
         // A window's content area: 300 tall, y measured from the top by the
         // platform and from the bottom by AppKit.
-        XCTAssertEqual(_NSGeometry.windowPoint(fromContent: CGPoint(x: 5, y: 20), contentHeight: 300), NSPoint(x: 5, y: 280))
-        XCTAssertEqual(_NSGeometry.contentPoint(fromWindow: NSPoint(x: 5, y: 280), contentHeight: 300), CGPoint(x: 5, y: 20))
+        let area = rect(0, 0, 400, 300)
+        XCTAssertEqual(_NSGeometry.windowPoint(fromContent: CGPoint(x: 5, y: 20), contentArea: area), NSPoint(x: 5, y: 280))
+        XCTAssertEqual(_NSGeometry.contentPoint(fromWindow: NSPoint(x: 5, y: 280), contentArea: area), CGPoint(x: 5, y: 20))
+        // Inside a 2-point border: the content area starts 2 points in.
+        let bordered = rect(2, 2, 400, 300)
+        XCTAssertEqual(_NSGeometry.windowPoint(fromContent: CGPoint(x: 5, y: 20), contentArea: bordered), NSPoint(x: 7, y: 282))
+        XCTAssertEqual(_NSGeometry.contentPoint(fromWindow: NSPoint(x: 7, y: 282), contentArea: bordered), CGPoint(x: 5, y: 20))
     }
 
     func testFrameContentSizeAndTitleReachThePlatform() {
