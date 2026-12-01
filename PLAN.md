@@ -51,14 +51,14 @@ Updated as work lands. Newest state wins over anything written further down.
 
 ## What comes next
 
-In order of what unblocks most, as of 2026-11-30 05:30:
+In order of what unblocks most, as of 2026-11-30 17:40 (3.14D, 4.3 and 5.1 have landed):
 
-1. **Controls measured out of a window** (3.14D, running): until it lands a real window lays its controls out wrongly. Then the Hello app is pictured again and operated through `Scripts\snapshot-app.ps1 -Actions`.
-2. **The SceneKit renderer** (4.3, running): LAD's launch stops at its first viewport frame until it lands. Then LAD is run on the real platform, pictured, and what the picture shows is fixed.
-3. **The seam's revision 2** (1.2R2, running), then three packages written from its report: the native bridge, the platform over it, and the callers in AppKit and SwiftUI (first: a window's content inside its frame, and hover that does not block clicks).
+1. **The real window, operated.** The Hello app is pictured and driven through `Scripts\snapshot-app.ps1 -Actions`; LAD is run on the real platform (its launch on the headless platform now gets past the first viewport frame), pictured, and what the pictures show is fixed. By the lead.
+2. **The seam's revision 2** (1.2R2, running), then three packages written from its report: the native bridge, the platform over it, and the callers in AppKit and SwiftUI (first: a window's content inside its frame, and hover that does not block clicks).
+3. **AppKit's bitmaps** (5.2, running): where 49 of LAD's 63 still-trapped rendering tests stop.
 4. **The engine end to end** (2.5B and 2.7B, running): the worker in a less-privileged sandbox, paths that agree, then LAD's build tests through the real worker.
-5. **A new baseline of LAD's own tests** on `main`, and packages for whatever unimplemented members still stop the most tests.
-6. Small general-layer pieces owed: `POSIXErrorCode` with Darwin's full list; AppKit's input dispatch inside sheets; Undo and Redo in the standard menus; a window resized by its content's constraints.
+5. **A new baseline of LAD's own tests** on `main`, and packages for whatever unimplemented members then stop the most tests.
+6. Small general-layer pieces owed: `POSIXErrorCode` with Darwin's full list; AppKit's input dispatch inside sheets; Undo and Redo in the standard menus; a window resized by its content's constraints; `/tmp` for Mac code that writes there.
 7. Then the later milestones of DESIGN.md section 7: interaction details, state restoration, accessibility, and packaging (the Swift runtime and the Windows App Runtime beside the app, an icon, file associations).
 
 ## Decisions waiting for the user
