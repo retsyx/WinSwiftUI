@@ -603,10 +603,10 @@ final class ScrollViewAppKitTests: XCTestCase {
         }
     }
 
-    /// AppKit's hit view in a scroll view is its document view, which sends
-    /// the click up the responder chain (clip view, scroll view) to the
-    /// hosting view, and that delivers it to the button the platform finds
-    /// there, wherever the content is scrolled to.
+    /// AppKit's hit view in a scroll view is the button's stand-in in the
+    /// document view, which sends the click up the responder chain (document,
+    /// clip and scroll views) to the hosting view, and that delivers it to the
+    /// button the platform finds there, wherever the content is scrolled to.
     func testAClickSentThroughAppKitReachesAButtonInTheScrolledContent() throws {
         _ = install()
         let presses = Presses()
@@ -623,7 +623,8 @@ final class ScrollViewAppKitTests: XCTestCase {
         let scroll = try XCTUnwrap(shown.scrollViews.first)
         // Row 0's label is centred at (200, 130) in the hosting view.
         let point = NSPoint(x: 200, y: 130)
-        XCTAssertTrue(shown.window._hitView(at: shown.hosting.convert(point, to: nil)) === scroll.documentView)
+        let hit = shown.window._hitView(at: shown.hosting.convert(point, to: nil))
+        XCTAssertTrue(hit is any _StandInView && hit?.superview === scroll.documentView)
         click(at: point, in: shown)
         XCTAssertEqual(presses.names, ["b0"])
 

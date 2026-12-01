@@ -71,11 +71,25 @@ internal struct _CommitCursor {
     let views: _HostedViewOrder?
     /// The children gathered so far, back to front.
     var children: [any PlatformElement] = []
+    /// Whether the content here is hidden (`hidden()` above it), and so the
+    /// stand-ins of the controls in it.
+    var hidesStandIns = false
+    /// Whether the content here takes hits: false under
+    /// `allowsHitTesting(false)`, where a control's stand-in takes none.
+    var standInsTakeHits = true
 
     init(parent: any PlatformElement, origin: CGPoint, views: _HostedViewOrder?) {
         self.parent = parent
         self.origin = origin
         self.views = views
+    }
+
+    /// Takes on what `outer`, the cursor of the content around this one,
+    /// says of the content, and what `node`, the node whose element this
+    /// cursor is inside, adds to it.
+    mutating func inherit(from outer: _CommitCursor, through node: _ViewNode?) {
+        hidesStandIns = outer.hidesStandIns || node is _HiddenNode
+        standInsTakeHits = outer.standInsTakeHits && (node as? _AllowsHitTestingNode)?.allowsHitTesting != false
     }
 }
 
@@ -85,7 +99,8 @@ extension _ViewHost {
     /// end of `update()`, when the tree has settled.
     internal func commit() {
         guard let rootElement else { return }
-        let views = ownerView.map(_HostedViewOrder.init(container:))
+        _StandIns.hostWillCommit(self, owner: ownerView)
+        let views = ownerView.map { _HostedViewOrder(container: $0, origin: .zero) }
         var cursor = _CommitCursor(parent: rootElement, origin: .zero, views: views)
         commit(root, into: &cursor)
         _arrange(cursor.children, in: rootElement, replacing: &committedRootChildren)
@@ -93,6 +108,11 @@ extension _ViewHost {
     }
 
     private func commit(_ node: _ViewNode, into cursor: inout _CommitCursor) {
+        // A control has its AppKit stand-in at its place in the drawing
+        // order, before what it draws (Runtime/StandIns.swift).
+        if let control = node as? any _ControlStandInNode {
+            commitStandIn(of: control, in: cursor)
+        }
         if let container = node as? any _AppKitContainerNode {
             // Shown as an AppKit view now, or else as an element node.
             if container.showsAppKitView {
@@ -127,6 +147,7 @@ extension _ViewHost {
         if owner.elementHoldsContent {
             var inner = _CommitCursor(parent: element, origin: owner.elementContentOrigin ?? frame.origin,
                                       views: cursor.views)
+            inner.inherit(from: cursor, through: node)
             for child in node.drawingChildren { commit(child, into: &inner) }
             _arrange(inner.children, in: element, replacing: &node.committed.children)
         } else {
@@ -176,8 +197,9 @@ extension _ViewHost {
     fileprivate func commit(_ node: any _AppKitContainerNode, into cursor: inout _CommitCursor) {
         commit(node as any _HostedViewNode, into: &cursor)
         guard let element = node.contentContainerElement else { return }
-        let views = node.contentContainerView.map(_HostedViewOrder.init(container:))
+        let views = node.contentContainerView.map { _HostedViewOrder(container: $0, origin: node.contentContainerOrigin) }
         var inner = _CommitCursor(parent: element, origin: node.contentContainerOrigin, views: views)
+        inner.inherit(from: cursor, through: nil)
         for child in node.drawingChildren { commit(child, into: &inner) }
         _arrange(inner.children, in: element, replacing: &node.committedContentChildren)
         views?.apply()

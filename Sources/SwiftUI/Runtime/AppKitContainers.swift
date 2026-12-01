@@ -6,18 +6,20 @@ import WSUPlatform
 //
 // In a host that has an owner view (a hosting view, or a sheet's content
 // view), some of the content is AppKit views, as on macOS: a representable's
-// view, and a `ScrollView`, which is an `NSScrollView` whose document view
-// holds the scroll content. Each of those views is a subview of its *AppKit
-// container*: the document view of the nearest scroll view around it that is
-// shown as one, or else the owner view. So `enclosingScrollView`, `superview`,
-// `visibleRect`, coordinate conversion, hit testing and the responder chain
-// are AppKit's own, as an app's code expects of them.
+// view, a `ScrollView`, which is an `NSScrollView` whose document view holds
+// the scroll content, and each control's stand-in (StandIns.swift). Each of
+// those views is a subview of its *AppKit container*: the document view of
+// the nearest scroll view around it that is shown as one, or else the owner
+// view. So `enclosingScrollView`, `superview`, `visibleRect`, coordinate
+// conversion, hit testing and the responder chain are AppKit's own, as an
+// app's code expects of them.
 //
 // The views' elements are AppKit's, but each view's own element is placed by
 // the commit step among SwiftUI's elements, at its node's place in the
-// drawing order (`NSView._elementIsPlacedByHost`). The commit step also keeps
-// each container's subviews in that order, so that AppKit's hit testing
-// finds the frontmost view where SwiftUI draws it in front.
+// drawing order (`NSView._elementIsPlacedByHost`); a stand-in has none. The
+// commit step also keeps each container's subviews in that order, so that
+// AppKit's hit testing finds the frontmost view where SwiftUI draws it in
+// front.
 //
 // A container's coordinates and the host's differ only by the container's
 // origin: the owner view and every document view are flipped, and neither is
@@ -72,14 +74,18 @@ internal func _appKitContainer(of node: _ViewNode) -> (view: NSView, origin: CGP
     return (owner, .zero)
 }
 
-/// The AppKit views of one container met during a commit, in drawing order.
+/// The AppKit views of one container met during a commit, in drawing order:
+/// representables' views, scroll views and controls' stand-ins.
 @MainActor
 internal final class _HostedViewOrder {
     let container: NSView
+    /// The container's top-left corner in the host's coordinates.
+    let origin: CGPoint
     private(set) var views: [NSView] = []
 
-    init(container: NSView) {
+    init(container: NSView, origin: CGPoint) {
         self.container = container
+        self.origin = origin
     }
 
     func append(_ view: NSView) {
@@ -88,9 +94,14 @@ internal final class _HostedViewOrder {
 
     /// Gives the container's subviews that were met the order they were met
     /// in, back to front. Subviews that were not met (an app's own, say) keep
-    /// their places, and nothing moves when the order is already right.
+    /// their places, and nothing moves when the order is already right. A
+    /// control's stand-in that was not met stands for nothing shown here any
+    /// longer, and goes.
     func apply() {
         let met = Set(views.lazy.filter { $0.superview === self.container }.map(ObjectIdentifier.init))
+        for case let standIn as any _StandInView in container.subviews where !met.contains(ObjectIdentifier(standIn)) {
+            _StandIns.remove(standIn)
+        }
         guard !met.isEmpty else { return }
         let subviews = container.subviews
         let current = subviews.filter { met.contains(ObjectIdentifier($0)) }
