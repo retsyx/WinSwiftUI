@@ -239,6 +239,30 @@ final class AppKitEventTests: XCTestCase {
         XCTAssertFalse(slider.isPressed)
     }
 
+    // MARK: Other buttons
+
+    func testASecondaryPressNothingTakesOpensTheContextMenuUnderIt() throws {
+        let log = EventsLog()
+        let shown = host(VStack(spacing: 20) {
+            Text("menu").contextMenu { Button("Rename") { log.add("rename") } }
+            Button("Go") { log.add("go") }.buttonStyle(.plain)
+        })
+        let label = try text("menu", in: shown.platformWindow)
+        let holder = try XCTUnwrap(shown.platformWindow.firstElement { $0.contextMenu != nil })
+        let menu = try XCTUnwrap(holder.contextMenu as? HeadlessMenu)
+        let point = center(of: label)
+        send(.rightMouseDown, at: point, in: shown)
+        XCTAssertTrue(menu.isOpen, "the content's context menu opens on the press, as a view's menu(for:) does")
+        XCTAssertTrue(menu.popUpElement === holder)
+        XCTAssertEqual(menu.popUpLocation, CGPoint(x: point.x - frame(of: holder).minX, y: point.y - frame(of: holder).minY))
+        send(.rightMouseUp, at: point, in: shown)
+        // A secondary click on the plain button is not the button's.
+        let go = center(of: try text("Go", in: shown.platformWindow))
+        send(.rightMouseDown, at: go, in: shown)
+        send(.rightMouseUp, at: go, in: shown)
+        XCTAssertEqual(log.entries, [])
+    }
+
     // MARK: What must not happen
 
     func testASyntheticDragPastItsThresholdIsRefusedAndDoesNotBegin() throws {
