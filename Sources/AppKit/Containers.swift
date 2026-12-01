@@ -29,8 +29,15 @@ import WSUPlatform
     open var contentInsets: NSEdgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
     open var automaticallyAdjustsContentInsets: Bool = true
 
-    /// The document view's frame, or an empty rectangle without one.
-    open var documentRect: NSRect { documentView?.frame ?? .zero }
+    /// The document view's frame, made as wide and as high as the clip
+    /// view's bounds where the document is narrower or lower: never smaller
+    /// than what the clip view shows. An empty rectangle without a document
+    /// view (Apple does not say).
+    open var documentRect: NSRect {
+        guard let document = documentView?.frame else { return .zero }
+        return NSRect(origin: document.origin, size: NSSize(width: max(document.width, bounds.width),
+                                                            height: max(document.height, bounds.height)))
+    }
 
     /// The part of the document view that shows, in its coordinates.
     open var documentVisibleRect: NSRect {
@@ -70,8 +77,28 @@ import WSUPlatform
         didSet { if bounds != oldValue { _boundsDidChange() } }
     }
 
+    /// A clip view whose size changes keeps its bounds inside the document
+    /// (after the frame-change notification, as GNUstep's does; Apple does
+    /// not give the order), which posts the bounds-change notification when
+    /// that moves them.
     open override var frame: NSRect {
-        didSet { if frame.size != oldValue.size { _fitTextDocument() } }
+        didSet {
+            guard frame.size != oldValue.size else { return }
+            _fitTextDocument()
+            _keepBoundsInDocument()
+        }
+    }
+
+    /// The document view's frame changed: the bounds are kept inside the
+    /// document, which posts the bounds-change notification when that moves
+    /// them, and the scroll view shows the result. The notification's
+    /// object is the document view.
+    ///
+    /// AppKit calls this when the document view's frame changes, whether
+    /// or not the document view posts frame-change notifications; an
+    /// override calls `super`.
+    open func viewFrameChanged(_ notification: Notification) {
+        _keepBoundsInDocument()
     }
 
     // MARK: The scroll element

@@ -291,6 +291,9 @@ import WSUPlatform
             _geometryDidChange()
             needsDisplay = true
             _superview?.needsDisplay = true
+            // A clip view follows its document view's frame whether or not
+            // the document posts notifications.
+            if let clip = _superview as? NSClipView, clip.documentView === self { clip._documentFrameDidChange() }
             if postsFrameChangedNotifications {
                 NotificationCenter.default.post(name: NSView.frameDidChangeNotification, object: self)
             }
@@ -757,9 +760,25 @@ import WSUPlatform
     /// use it, and nothing links.
     public var _platformElementDidChange: (() -> Void)?
 
-    /// Whether the view is given an element when it enters a window. The
-    /// views that stand in for the title bar are not: the platform draws it.
-    var _ownsPlatformElement: Bool { true }
+    /// Whether the view is given a platform element when it enters a
+    /// window. True by default. SPI: the SwiftUI runtime overrides it.
+    ///
+    /// A view that answers false is still a view for everything AppKit does
+    /// without the platform: it is a subview, has a frame, takes part in
+    /// hit testing, coordinate conversion and the responder chain, and a
+    /// click sent to it travels up the responder chain as usual. But the
+    /// platform never shows it: it draws nothing, has no context menu, drop
+    /// target or tooltip of its own on screen, takes no pointer input from
+    /// the platform, and adds nothing to what assistive technology sees.
+    /// Its subviews get no elements either, since theirs would have no
+    /// parent. The answer is read when the view enters a window, and must
+    /// not change while it is in one.
+    ///
+    /// AppKit's own views that stand in for the title bar answer false,
+    /// because Windows draws it; so do the SwiftUI runtime's stand-ins for
+    /// its controls, which give AppKit a view at each control without
+    /// costing the platform anything.
+    open var _ownsPlatformElement: Bool { true }
 
     /// Called when the view's element has been made and shows the view's
     /// own state, before the subviews get theirs. A view that shows a
