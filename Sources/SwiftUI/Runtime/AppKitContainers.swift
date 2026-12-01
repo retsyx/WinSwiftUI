@@ -6,18 +6,20 @@ import WSUPlatform
 //
 // In a host that has an owner view (a hosting view, or a sheet's content
 // view), some of the content is AppKit views, as on macOS: a representable's
-// view, and a `ScrollView`, which is an `NSScrollView` whose document view
-// holds the scroll content. Each of those views is a subview of its *AppKit
-// container*: the document view of the nearest scroll view around it that is
-// shown as one, or else the owner view. So `enclosingScrollView`, `superview`,
-// `visibleRect`, coordinate conversion, hit testing and the responder chain
-// are AppKit's own, as an app's code expects of them.
+// view, a `ScrollView`, which is an `NSScrollView` whose document view holds
+// the scroll content, and each control's stand-in (StandIns.swift). Each of
+// those views is a subview of its *AppKit container*: the document view of
+// the nearest scroll view around it that is shown as one, or else the owner
+// view. So `enclosingScrollView`, `superview`, `visibleRect`, coordinate
+// conversion, hit testing and the responder chain are AppKit's own, as an
+// app's code expects of them.
 //
 // The views' elements are AppKit's, but each view's own element is placed by
 // the commit step among SwiftUI's elements, at its node's place in the
-// drawing order (`NSView._elementIsPlacedByHost`). The commit step also keeps
-// each container's subviews in that order, so that AppKit's hit testing
-// finds the frontmost view where SwiftUI draws it in front.
+// drawing order (`NSView._elementIsPlacedByHost`); a stand-in has none. The
+// commit step also keeps each container's subviews in that order, so that
+// AppKit's hit testing finds the frontmost view where SwiftUI draws it in
+// front.
 //
 // A container's coordinates and the host's differ only by the container's
 // origin: the owner view and every document view are flipped, and neither is

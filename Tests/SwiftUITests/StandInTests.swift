@@ -448,6 +448,41 @@ final class StandInTests: XCTestCase {
         XCTAssertEqual(shown.frame(of: save), shown.frame(of: try shown.control(.button)))
     }
 
+    /// The title follows the label; a button whose style changes between a
+    /// plain one and a borderless one changes class, keeping one stand-in.
+    func testAButtonStandInFollowsItsLabelAndStyle() throws {
+        let name = ControlCapture<String>(), borderless = ControlCapture<Bool>()
+        struct Changing: View {
+            @State var name = "Save"
+            @State var isBorderless = true
+            let nameCapture: ControlCapture<String>
+            let styleCapture: ControlCapture<Bool>
+            var body: some View {
+                nameCapture.binding = $name
+                styleCapture.binding = $isBorderless
+                let button = Button(name) {}
+                return Group {
+                    if isBorderless { button.buttonStyle(.borderless) } else { button.buttonStyle(.plain) }
+                }
+            }
+        }
+        let shown = show(Changing(nameCapture: name, styleCapture: borderless))
+        let first = try XCTUnwrap(shown.standIns.first as? NSButton)
+        XCTAssertEqual(first.title, "Save")
+        name.binding?.wrappedValue = "Save As"
+        shown.layOut()
+        XCTAssertTrue(shown.standIns.elementsEqual([first], by: ===))
+        XCTAssertEqual(first.title, "Save As")
+        XCTAssertEqual(shown.frame(of: first), shown.frame(of: try shown.control(.button)))
+
+        borderless.binding?.wrappedValue = false
+        shown.layOut()
+        XCTAssertEqual(shown.standIns.count, 1)
+        XCTAssertTrue(shown.standIns.first is _ControlStandIn)
+        XCTAssertNil(first.superview)
+        XCTAssertEqual(shown.frame(of: try XCTUnwrap(shown.standIns.first)), shown.frame(of: try shown.text("Save As")))
+    }
+
     /// What a stand-in is not: an element, a first responder, an
     /// accessibility element, or a poster of frame notifications.
     func testAStandInIsLight() throws {
