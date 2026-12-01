@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<!-- Embedded by the linker in the bridge's test programs. An executable that
-     hosts the bridge needs both settings: without per-monitor DPI awareness
-     Windows scales its windows as bitmaps, and without the Windows 10
-     compatibility entry it is treated as built for Windows 8. -->
+<!-- Embedded by the linker in the bridge's test programs, and put beside apps
+     built on the shim. An executable that hosts the bridge needs the first
+     two settings: without per-monitor DPI awareness Windows scales its
+     windows as bitmaps, and without the Windows 10 compatibility entry it is
+     treated as built for Windows 8. The third lets file paths pass 260
+     characters, as a Mac's paths may (up to 1024), once Windows allows it
+     (the system's LongPathsEnabled setting); without that setting it does
+     nothing. -->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
@@ -13,6 +17,7 @@
     <windowsSettings>
       <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
     </windowsSettings>
   </application>
 </assembly>
