@@ -142,6 +142,19 @@ Task scenario_clipboard()
     CloseClipboard();
     check(private_marked, "a transient item keeps the content out of clipboard history");
 
+    // The markers are not types: not listed, not found, not read (version 2).
+    WSUDataItem concealed_items[] = {item("public.utf8-plain-text", "concealed"),
+                                     item("org.nspasteboard.ConcealedType", "")};
+    status = wsu_clipboard_set(concealed_items, 2);
+    const char *only = wsu_clipboard_type_count() == 1 ? wsu_clipboard_type(0) : nullptr;
+    check(status == 0 && only && std::strcmp(only, "public.utf8-plain-text") == 0,
+          "with the concealed marker, only the text is listed (%d types)", wsu_clipboard_type_count());
+    check(!wsu_clipboard_has_type("org.nspasteboard.ConcealedType") && !wsu_clipboard_has_type("org.nspasteboard.TransientType"),
+          "has_type finds neither marker");
+    bool marker_present = true;
+    read_type("org.nspasteboard.ConcealedType", &marker_present);
+    check(!marker_present, "a marker reads as absent");
+
     // File URLs.
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);

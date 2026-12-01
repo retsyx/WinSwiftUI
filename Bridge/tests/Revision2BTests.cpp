@@ -917,8 +917,11 @@ Task scenario_menus_v2()
     check(take() == "File.closed", "dismissing the bar's own menu closes its open menus");
 
     // Shortcuts (note 116): matched enabled or not; chosen only if enabled
-    // after will_open.
+    // after will_open. Keys go to the root, with an element of it focused.
     HWND input = input_site(title);
+    wsu_element_set_focusable(anchor, true);
+    check(wsu_element_focus(anchor), "an element of the root takes focus");
+    co_await Delay{200};
     static int root_keys = 0;
     root_keys = 0;
     WSUInputCallbacks keys{};
@@ -1456,7 +1459,11 @@ Task scenario_render_image()
     const WSUPoint samples[] = {{5, 5}, {20, 15}, {60, 20}, {25, 55}, {70, 45}, {110, 50}, {140, 55}};
     int agree = 0;
     for (auto s : samples)
+    {
         if (close_to(shown.at(s.x, s.y), q.at(s.x, s.y).r, q.at(s.x, s.y).g, q.at(s.x, s.y).b, q.at(s.x, s.y).a, 12)) ++agree;
+        else log("  at (%.0f, %.0f): rendered %s, drawn %s\n", s.x, s.y, describe(shown.at(s.x, s.y)).c_str(),
+                 describe(q.at(s.x, s.y)).c_str());
+    }
     check(agree == 7, "it agrees with wsu_element_render at %d of 7 points", agree);
     wsu_release(again);
 
@@ -1506,10 +1513,13 @@ Task scenario_render_image()
     wsu_release(whole);
 
     // Failures and nothing to draw.
-    check(wsu_element_render_image(row, 0) == nullptr && std::strstr(wsu_last_error_message(), "scale") != nullptr,
-          "a scale of zero is refused: %s", wsu_last_error_message());
+    const bool refused = wsu_element_render_image(row, 0) == nullptr;
+    std::string why = wsu_last_error_message();
+    check(refused && why.find("scale") != std::string::npos, "a scale of zero is refused: %s", why.c_str());
     WSUElement empty = wsu_element_create(WSUElementContainer);
-    check(wsu_element_render_image(empty, 1) == nullptr, "an element with no area has no image: %s", wsu_last_error_message());
+    const bool nothing = wsu_element_render_image(empty, 1) == nullptr;
+    why = wsu_last_error_message();
+    check(nothing && why.find("no area") != std::string::npos, "an element with no area has no image: %s", why.c_str());
     wsu_release(empty);
     wsu_element_set_hidden(row, true);
     WSUImage hidden = wsu_element_render_image(row, 1);

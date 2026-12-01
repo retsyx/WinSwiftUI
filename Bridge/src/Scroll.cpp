@@ -138,6 +138,12 @@ mux::FrameworkElement scroll_create(Element *element, std::shared_ptr<ControlSta
         s.offset = now;
         report(s);
     }));
+    // An offset set before the viewer was in a live tree is shown once it
+    // is: a viewer not loaded ignores ChangeView.
+    s.viewer.Loaded(user_handler(state, [](ControlState &s, auto &&...) {
+        const WSUPoint shown{s.viewer.HorizontalOffset(), s.viewer.VerticalOffset()};
+        if (!same(shown, s.offset)) jump(s, s.offset);
+    }));
     // Panning by touch or touchpad.
     s.viewer.DirectManipulationStarted(user_handler(state, [](ControlState &s, auto &&...) { begin_user(s); }));
     s.viewer.DirectManipulationCompleted(user_handler(state, [](ControlState &s, auto &&...) {

@@ -139,14 +139,27 @@ enum class AlertKey { Left, Taken, Chose };
 AlertKey alert_key(std::shared_ptr<Alert> const &alert, uint32_t key, uint32_t modifiers)
 {
     modifiers &= ~uint32_t(WSUModifierCapsLock);
-    for (int32_t i = 0; i < static_cast<int32_t>(alert->buttons.size()); ++i)
-    {
-        auto const &shortcut = alert->buttons[static_cast<size_t>(i)].shortcut;
-        if (!shortcut.key || shortcut.key != key || shortcut.modifiers != modifiers) continue;
-        if (!alert->button_enabled(i) || !alert->dialog || alert->finished) return AlertKey::Taken;
+    auto choose = [&](int32_t i) {
+        if (i < 0 || !alert->button_enabled(i) || !alert->dialog || alert->finished) return AlertKey::Taken;
         alert->extra_chosen = i;
         alert->dialog.Hide();
         return AlertKey::Chose;
+    };
+    for (int32_t i = 0; i < static_cast<int32_t>(alert->buttons.size()); ++i)
+    {
+        auto const &shortcut = alert->buttons[static_cast<size_t>(i)].shortcut;
+        if (shortcut.key && shortcut.key == key && shortcut.modifiers == modifiers) return choose(i);
+    }
+    // Enter is the first default button's, and Escape the first cancel
+    // button's, whatever has focus in the dialog (WinUI would give Enter to
+    // the focused button); a disabled one, or none, takes the key and
+    // chooses nothing.
+    if (modifiers == 0 && (key == VK_RETURN || key == VK_ESCAPE))
+    {
+        const auto role = key == VK_RETURN ? WSUAlertButtonDefault : WSUAlertButtonCancel;
+        for (int32_t i = 0; i < static_cast<int32_t>(alert->buttons.size()); ++i)
+            if (alert->buttons[static_cast<size_t>(i)].role == role) return choose(i);
+        return AlertKey::Taken;
     }
     return AlertKey::Left;
 }
