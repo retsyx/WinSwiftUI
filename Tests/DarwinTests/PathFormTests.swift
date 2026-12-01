@@ -1,4 +1,5 @@
 import Foundation
+import WinSDK
 import WSUDarwin
 import XCTest
 
@@ -68,6 +69,122 @@ final class PathFormTests: DarwinTestCase {
         }
         // Text that is not ASCII around a path is kept.
         XCTAssertEqual(_wsuWin32Text("Ø /C:/ü/ß ×"), "Ø C:/ü/ß ×")
+    }
+
+    // MARK: A Mac's /tmp
+
+    /// The user's temporary folder as the conversion writes it.
+    private var temporary: String { _wsuMacTemporaryFolder() }
+
+    func testTheTemporaryFolderIsTheUsersInTheDisksSpelling() throws {
+        let folder = temporary
+        XCTAssertFalse(folder.contains("\\") || folder.hasSuffix("/"), folder)
+        let head = Array(folder.utf8.prefix(3))
+        XCTAssertTrue(head.count == 3 && head[0] >= UInt8(ascii: "A") && head[0] <= UInt8(ascii: "Z") && head[1] == UInt8(ascii: ":"),
+                      "an upper-case drive letter: \(folder)")
+        // The same folder as Foundation's, the item itself.
+        var mine = stat(), foundations = stat()
+        XCTAssertEqual(lstat(folder, &mine), 0, "errno \(errno)")
+        XCTAssertEqual(lstat(NSTemporaryDirectory(), &foundations), 0, "errno \(errno)")
+        XCTAssertEqual(mine.st_ino, foundations.st_ino)
+        XCTAssertEqual(try XCTUnwrap(resolved(folder)), try XCTUnwrap(resolved("/tmp")))
+    }
+
+    func testAPathInAMacsTemporaryFolderIsInTheUsersTemporaryFolder() {
+        let folder = temporary
+        XCTAssertEqual(_wsuWin32Path("/tmp/x.png"), folder + "/x.png")
+        XCTAssertEqual(_wsuWin32Path("/private/tmp/a b/ü.txt"), folder + "/a b/ü.txt")
+        XCTAssertEqual(_wsuWin32Path("/var/tmp/x"), folder + "/x")
+        XCTAssertEqual(_wsuWin32Path("/private/var/tmp/x/"), folder + "/x/")
+        XCTAssertEqual(_wsuWin32Path("/tmp"), folder)
+        XCTAssertEqual(_wsuWin32Path("/tmp/"), folder + "/")
+        // The system's spelling of the same path, as Windows Foundation's
+        // withUnsafeFileSystemRepresentation gives it.
+        XCTAssertEqual(_wsuWin32Path(#"\tmp\x.png"#), folder + #"\x.png"#)
+        XCTAssertEqual(_wsuWin32Path(#"\private\tmp"#), folder)
+        XCTAssertEqual(_wsuTemporaryFolderPath(forMacPath: "/tmp/x"), folder + "/x")
+        for unchanged in [
+            "/tmpx", "/tmp.x", "tmp/x", "/private", "/private/tmpx", "/var", "/var/tmpx", "/usr/tmp/x", "/private/var/tmp2",
+            "/Users/me/tmp", "//tmp/x", "/TMP/x", "~/tmp", "",
+        ] {
+            XCTAssertEqual(_wsuWin32Path(unchanged), unchanged, unchanged)
+            XCTAssertNil(_wsuTemporaryFolderPath(forMacPath: unchanged), unchanged)
+        }
+        // Code that compares paths as text keeps /tmp as written.
+        XCTAssertEqual(_wsuWin32DrivePath("/tmp/x"), "/tmp/x")
+        XCTAssertEqual(_wsuWin32DrivePath("/C:/x"), "C:/x")
+    }
+
+    func testAPathInAMacsTemporaryFolderInAChildsTextIsInTheUsersTemporaryFolder() {
+        let folder = _wsuMacTemporaryFolder(forText: true)
+        func child(_ text: String) -> String { _wsuWin32Text(text, includingTemporaryFolder: true) }
+        XCTAssertEqual(child("/tmp/x"), folder + "/x")
+        XCTAssertEqual(child("/tmp"), folder)
+        XCTAssertEqual(child("--out=/tmp/x"), "--out=" + folder + "/x")
+        XCTAssertEqual(child(#"{"a":"/private/tmp/x","b":"/var/tmp"}"#), #"{"a":""# + folder + #"/x","b":""# + folder + #""}"#)
+        XCTAssertEqual(child(#"{"a":"\/tmp\/x"}"#), #"{"a":""# + folder + #"\/x"}"#)
+        XCTAssertEqual(child("cat '/tmp/a b' /private/var/tmp;"), "cat '" + folder + "/a b' " + folder + ";")
+        XCTAssertEqual(child("(/tmp) [/tmp/x] /tmp:/C:/y"), "(" + folder + ") [" + folder + "/x] " + folder + ":C:/y")
+        for unchanged in [
+            "/tmpx", "/tmp.x", "a/tmp/x", "file:///tmp/x", "http://host/tmp/x", "x/private/tmp", "/private/tmpx", "tmp",
+            #"\tmp\x"#, "/usr/tmp",
+        ] {
+            XCTAssertEqual(child(unchanged), unchanged, unchanged)
+        }
+        // An adapter's message keeps /tmp as written; its drive paths are converted as before.
+        XCTAssertEqual(_wsuWin32Text(#"{"a":"/tmp/x","b":"/C:/y"}"#), #"{"a":"/tmp/x","b":"C:/y"}"#)
+    }
+
+    func testATemporaryFolderWithASpaceIsGivenToATextByItsShortName() throws {
+        // A temporary folder of the test's own, with a space in its name, as a user's might have.
+        let spaced = folder.appendingPathComponent("a b \(UUID().uuidString.prefix(4))")
+        try FileManager.default.createDirectory(at: spaced, withIntermediateDirectories: true)
+        let original = ProcessInfo.processInfo.environment["TMP"]
+        XCTAssertTrue(SetEnvironmentVariableW(Array("TMP".utf16) + [0], Array(Self.fileSystemPath(spaced).utf16) + [0]))
+        defer {
+            _ = original.map { SetEnvironmentVariableW(Array("TMP".utf16) + [0], Array($0.utf16) + [0]) }
+                ?? SetEnvironmentVariableW(Array("TMP".utf16) + [0], nil)
+        }
+        let long = _wsuMacTemporaryFolder()
+        XCTAssertTrue(long.hasSuffix("/" + spaced.lastPathComponent), long)
+        XCTAssertEqual(_wsuWin32Path("/tmp/x"), long + "/x", "Win32 is given the long name")
+        var buffer = [WCHAR](repeating: 0, count: 1024)
+        let length = GetShortPathNameW(Array(Self.fileSystemPath(spaced).utf16) + [0], &buffer, DWORD(buffer.count))
+        let short = String(decoding: buffer.prefix(Int(length)), as: UTF16.self).replacingOccurrences(of: "\\", with: "/")
+        let expected = length > 0 && !short.contains(" ") ? short : long
+        XCTAssertEqual(_wsuMacTemporaryFolder(forText: true).lowercased(), expected.lowercased())
+        XCTAssertEqual(_wsuWin32Text("sh -c 'ls /tmp/x'", includingTemporaryFolder: true).lowercased(),
+                       "sh -c 'ls \(expected)/x'".lowercased())
+    }
+
+    func testDarwinCallsReachAMacsTemporaryFolder() throws {
+        // A folder of the test's own in the user's temporary folder, named through /tmp.
+        let name = "WSUDarwinTmp-\(UUID().uuidString.prefix(8))"
+        XCTAssertEqual(mkdirat(AT_FDCWD, "/tmp/" + name, 0o700), 0, "errno \(errno)")
+        defer {
+            _ = unlinkat(AT_FDCWD, "/private/tmp/" + name + "/file.txt", 0)
+            _ = unlinkat(AT_FDCWD, "/tmp/" + name, AT_REMOVEDIR)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: temporary + "/" + name))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: temporary + "/" + name))
+        let descriptor = open("/private/tmp/" + name + "/file.txt", O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        XCTAssertGreaterThanOrEqual(descriptor, 0, "errno \(errno)")
+        if descriptor >= 0 {
+            XCTAssertEqual(write(descriptor, "hello", 5), 5)
+            close(descriptor)
+        }
+        XCTAssertEqual(try String(contentsOfFile: temporary + "/" + name + "/file.txt", encoding: .utf8), "hello")
+        // The system's spelling of the same path reaches it too, as Mac code passes
+        // `withUnsafeFileSystemRepresentation` to a call.
+        let url = URL(fileURLWithPath: "/tmp/" + name + "/file.txt")
+        var info = stat()
+        XCTAssertEqual(url.withUnsafeFileSystemRepresentation { lstat($0!, &info) }, 0, "errno \(errno)")
+        XCTAssertEqual(info.st_size, 5)
+        // realpath follows the link, as a Mac's does (/private/tmp/...): to the
+        // user's temporary folder, in a Mac app's form.
+        let real = try XCTUnwrap(resolved("/tmp/" + name + "/file.txt"))
+        XCTAssertEqual(real.lowercased(), ("/" + temporary + "/" + name + "/file.txt").lowercased())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: #"\tmp"#), "nothing at the root of the drive")
     }
 
     func testTheTwoUndoEachOther() {

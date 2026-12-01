@@ -263,6 +263,127 @@ extension NSString {
     var expandingTildeInPath: String { _wsuExpandingTildeInPath }
 }
 
+// A Mac's shared temporary folder. On a Mac `/tmp` is a symbolic link to
+// `/private/tmp`, and Mac code writes there by literal path. Here a path in
+// `/tmp`, `/private/tmp`, `/var/tmp` or `/private/var/tmp` names the same path
+// in the user's temporary folder. The path is kept as written (`url.path` is
+// `/tmp/x`, as on a Mac) and converted where it reaches the file system: the
+// members here, and every pin above that takes a path. Windows Foundation
+// alone reads `/tmp/x` as `\tmp\x` at the root of the current drive. See
+// Docs/path-form.md, "A Mac's /tmp", and FoundationCompat/TemporaryFolder.swift.
+//
+// A pin takes Foundation's member's place only if its type is the same, and
+// Windows Foundation declares three of the initialisers with a `__shared`
+// parameter, so their pins do too.
+
+extension Data {
+    /// The contents of a file.
+    init(contentsOf url: __shared URL, options: Data.ReadingOptions = []) throws {
+        try self.init(_wsuContentsOf: url, options: options)
+    }
+
+    /// Writes the data to a file.
+    func write(to url: URL, options: Data.WritingOptions = []) throws {
+        try _wsuWrite(to: url, options: options)
+    }
+}
+
+extension String {
+    /// The text of a file.
+    init(contentsOf url: __shared URL, encoding enc: String.Encoding) throws {
+        try self.init(_wsuContentsOf: url, encoding: enc)
+    }
+
+    /// The text of a file.
+    init(contentsOfFile path: __shared String, encoding enc: String.Encoding) throws {
+        try self.init(_wsuContentsOfFile: path, encoding: enc)
+    }
+
+    /// Writes the text to a file.
+    func write(to url: URL, atomically useAuxiliaryFile: Bool, encoding enc: String.Encoding) throws {
+        try _wsuWrite(to: url, atomically: useAuxiliaryFile, encoding: enc)
+    }
+
+    /// Writes the text to a file.
+    func write(toFile path: String, atomically useAuxiliaryFile: Bool, encoding enc: String.Encoding) throws {
+        try _wsuWrite(toFile: path, atomically: useAuxiliaryFile, encoding: enc)
+    }
+}
+
+extension FileManager {
+    /// The contents of a file.
+    func contents(atPath path: String) -> Data? { _wsuContents(atPath: path) }
+
+    /// The names of the items in a folder.
+    func contentsOfDirectory(atPath path: String) throws -> [String] { try _wsuContentsOfDirectory(atPath: path) }
+
+    /// The items in a folder.
+    func contentsOfDirectory(
+        at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: FileManager.DirectoryEnumerationOptions = []
+    ) throws -> [URL] {
+        try _wsuContentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+    }
+
+    /// An enumerator of the items below a folder, by relative path.
+    func enumerator(atPath path: String) -> FileManager.DirectoryEnumerator? { _wsuEnumerator(atPath: path) }
+
+    /// An enumerator of the items below a folder.
+    func enumerator(
+        at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: FileManager.DirectoryEnumerationOptions = [],
+        errorHandler handler: ((URL, any Error) -> Bool)? = nil
+    ) -> FileManager.DirectoryEnumerator? {
+        _wsuEnumerator(at: url, includingPropertiesForKeys: keys, options: mask, errorHandler: handler)
+    }
+
+    /// Removes an item.
+    func removeItem(atPath path: String) throws { try _wsuRemoveItem(atPath: path) }
+
+    /// Removes an item.
+    func removeItem(at URL: URL) throws { try _wsuRemoveItem(at: URL) }
+
+    /// Copies an item.
+    func copyItem(atPath srcPath: String, toPath dstPath: String) throws { try _wsuCopyItem(atPath: srcPath, toPath: dstPath) }
+
+    /// Copies an item.
+    func copyItem(at srcURL: URL, to dstURL: URL) throws { try _wsuCopyItem(at: srcURL, to: dstURL) }
+
+    /// Moves an item.
+    func moveItem(atPath srcPath: String, toPath dstPath: String) throws { try _wsuMoveItem(atPath: srcPath, toPath: dstPath) }
+
+    /// Moves an item.
+    func moveItem(at srcURL: URL, to dstURL: URL) throws { try _wsuMoveItem(at: srcURL, to: dstURL) }
+}
+
+extension FileHandle {
+    /// A file handle for reading a file.
+    convenience init?(forReadingAtPath path: String) { self.init(_wsuForReadingAtPath: path) }
+
+    /// A file handle for writing a file.
+    convenience init?(forWritingAtPath path: String) { self.init(_wsuForWritingAtPath: path) }
+
+    /// A file handle for reading and writing a file.
+    convenience init?(forUpdatingAtPath path: String) { self.init(_wsuForUpdatingAtPath: path) }
+
+    /// A file handle for reading a file.
+    convenience init(forReadingFrom url: URL) throws { try self.init(_wsuForReadingFrom: url) }
+
+    /// A file handle for writing a file.
+    convenience init(forWritingTo url: URL) throws { try self.init(_wsuForWritingTo: url) }
+
+    /// A file handle for reading and writing a file.
+    convenience init(forUpdating url: URL) throws { try self.init(_wsuForUpdating: url) }
+}
+
+extension URL {
+    /// The resource values of the item the URL names.
+    func resourceValues(forKeys keys: Set<URLResourceKey>) throws -> URLResourceValues {
+        try _wsuResourceValues(forKeys: keys)
+    }
+
+    /// Whether the item the URL names can be reached.
+    func checkResourceIsReachable() throws -> Bool { try _wsuCheckResourceIsReachable() }
+}
+
 extension NotificationCenter {
     /// Removes every registration of the observer, the selector-based ones
     /// FoundationCompat keeps as well as Foundation's.

@@ -90,6 +90,37 @@ internal enum AccessList {
         var isAllow: Bool { type == 0 }
     }
 
+    /// Runs `body` while no other launch in this user's session changes an
+    /// access list.
+    ///
+    /// A list is changed by reading it, editing the copy and writing the
+    /// copy back, and the system then works out again what the items below
+    /// inherit. Two launches that change one list at once lose each other's
+    /// entries: measured, four threads each adding an entry to one folder
+    /// left 37 of 40 entries missing from the folder or a file below it
+    /// (`GrantRaceTests`). Two sandboxed launches of two apps, or of two test
+    /// workers, granting read on a runtime or an engine folder they share
+    /// did so, and a child was then refused its own interpreter's script
+    /// ("can't open file …\Engine\worker.py: [Errno 13]"). So every change a
+    /// launch makes to lists, the grants, their removal and the sweep of
+    /// abandoned ones, is made under one named mutex of the session's.
+    ///
+    /// Throws if the mutex cannot be had.
+    static func serialized<Result>(_ body: () throws -> Result) throws -> Result {
+        let mutex = "Local\\WSU.sandbox.access-lists".withCString(encodedAs: UTF16.self) { CreateMutexW(nil, false, $0) }
+        guard let mutex else {
+            throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the lock on access lists could not be created (Windows error \(GetLastError()))")
+        }
+        defer { CloseHandle(mutex) }
+        // WAIT_OBJECT_0, or WAIT_ABANDONED: a launch died holding it, and the lock is this one's now.
+        let waited = WaitForSingleObject(mutex, INFINITE)
+        guard waited == 0 || waited == 0x80 else {
+            throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the lock on access lists could not be taken (Windows error \(GetLastError()))")
+        }
+        defer { ReleaseMutex(mutex) }
+        return try body()
+    }
+
     /// Opens a file or directory to read and change its list. A symbolic
     /// link or junction is opened itself, never followed.
     static func open(_ path: String, write: Bool = true) -> HANDLE? {
@@ -652,7 +683,13 @@ internal enum Sandbox {
     }
 
     /// Cleans up after launches whose app was killed before they ended.
+    /// Under the lock on access lists (`AccessList.serialized`), or without
+    /// it if it cannot be had: a stale entry allows nobody anything.
     static func sweepAbandonedGrants() {
+        if (try? AccessList.serialized(sweepAbandonedGrantsNow)) == nil { sweepAbandonedGrantsNow() }
+    }
+
+    private static func sweepAbandonedGrantsNow() {
         let folder = journalFolder
         guard let notes = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return }
         for note in notes where note.pathExtension == "txt" {
@@ -773,7 +810,13 @@ internal enum Sandbox {
 
         /// Read locations go to the app's identity and stay: they are the
         /// runtime, granted once. Write locations go to this launch alone.
+        /// Under the lock on access lists: another launch may be granting on
+        /// the same location (`AccessList.serialized`).
         private func grantLocations() throws {
+            try AccessList.serialized { try grantLocationsNow() }
+        }
+
+        private func grantLocationsNow() throws {
             let writable = policy.writable
             for location in policy.readable where !writable.contains(where: { $0.path.lowercased() == location.path.lowercased() }) {
                 guard let handle = AccessList.open(location.path, write: false) else {
@@ -895,6 +938,16 @@ internal enum Sandbox {
                 CloseHandle(job)
             }
             job = nil
+            // Under the lock on access lists, or without it if it cannot be
+            // had: the entries are this launch's, and must go either way.
+            if (try? AccessList.serialized(removeGrants)) == nil { removeGrants() }
+            try? FileManager.default.removeItem(at: Sandbox.journal(for: random))
+            if let marker { CloseHandle(marker) }
+            marker = nil
+        }
+
+        /// Takes this launch's entries away from what it was granted.
+        private func removeGrants() {
             let mine: (UnsafeMutableRawPointer) -> Bool = { EqualSid($0, self.launch.pointer) }
             for location in granted {
                 if let handle = AccessList.open(location.path) {
@@ -912,9 +965,6 @@ internal enum Sandbox {
                 }
             }
             granted = []
-            try? FileManager.default.removeItem(at: Sandbox.journal(for: random))
-            if let marker { CloseHandle(marker) }
-            marker = nil
         }
     }
 }

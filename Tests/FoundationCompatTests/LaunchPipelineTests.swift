@@ -131,9 +131,10 @@ final class LaunchPipelineTests: XCTestCase {
             try ProcessLaunch.resolve("C:/x/codex", context: context(files: files, configured: configured)),
             ProcessLaunch.Resolution(program: "C:\\Git\\sh.exe", leadingArguments: ["C:\\x\\codex"]))
         // Everything after the interpreter is one argument, as the kernel passes it.
+        // A Python the table gives for /usr/bin/python3 is to be a Mac's (MacPython.swift).
         XCTAssertEqual(
             try ProcessLaunch.resolve("C:/x/flagged", context: context(files: files, configured: configured)),
-            ProcessLaunch.Resolution(program: "C:\\Python\\python.exe", leadingArguments: ["-u -B", "C:\\x\\flagged"]))
+            ProcessLaunch.Resolution(program: "C:\\Python\\python.exe", leadingArguments: ["-u -B", "C:\\x\\flagged"], isMacPython: true))
         // An interpreter given as a path is resolved like any executable.
         XCTAssertEqual(
             try ProcessLaunch.resolve("C:/x/direct", context: context(files: files)),

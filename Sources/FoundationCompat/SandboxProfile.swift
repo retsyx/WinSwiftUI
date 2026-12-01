@@ -227,7 +227,15 @@ internal enum SandboxProfile {
     /// `/usr/lib`, `/dev/null`, `/` itself) is not, and a rule about it
     /// grants nothing: what the child needs of Windows itself it can read
     /// already.
+    ///
+    /// A Mac's shared temporary folder (`/tmp`, `/private/tmp`, `/var/tmp`)
+    /// is a Mac location here too, although a path in it reaches the user's
+    /// temporary folder everywhere else (Docs/path-form.md, "A Mac's /tmp").
+    /// A rule about it would grant the child the whole of that folder, the
+    /// files of every program of the user's in it, where on a Mac it grants
+    /// a folder kept for sharing. A child denied it is denied, not widened.
     static func windowsLocation(_ text: String) -> String? {
+        guard _wsuTemporaryFolderPath(forMacPath: text) == nil else { return nil }
         var path = _wsuWindowsPath(text).replacingOccurrences(of: "/", with: "\\")
         if path.hasPrefix("\\"), !path.hasPrefix("\\\\") {
             // `\C:\...`, from a file URL's path.

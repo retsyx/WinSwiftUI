@@ -67,7 +67,8 @@ internal enum ProcessLaunch {
     }
 
     /// Whether a path starts at a Mac's root: `/usr/bin/env`, but not
-    /// `/c/Users/me/tool`, which names drive C.
+    /// `/c/Users/me/tool`, which names drive C, nor `/tmp/tool`, which is in
+    /// the user's temporary folder (Docs/path-form.md, "A Mac's /tmp").
     static func isMacPath(_ path: String) -> Bool {
         path.hasPrefix("/") && _wsuWindowsPath(path) == path && SandboxProfile.windowsLocation(path) == nil
     }
@@ -97,6 +98,10 @@ internal enum ProcessLaunch {
         /// the script's own path.
         var leadingArguments: [String] = []
         var isSandbox = false
+        /// The program is a Python interpreter that `WSU_VIRTUAL_EXECUTABLES`
+        /// gave for a Mac path, directly or as a script's interpreter: the
+        /// child is to be a Mac's python3 (MacPython.swift).
+        var isMacPython = false
     }
 
     /// Resolves what the app asked to run.
@@ -126,7 +131,7 @@ internal enum ProcessLaunch {
                     code: WSUDarwin.ENOENT,
                     message: "\(written) is set by \(configurationVariable) to \(program), which does not exist", path: written)
             }
-            return Resolution(program: program)
+            return Resolution(program: program, isMacPython: MacPython.isInterpreter(program))
         }
         guard !isMacPath(written) else {
             throw LaunchFailure(code: WSUDarwin.ENOENT, message: "The file \(written) doesn't exist: Windows has no such program", path: written)
@@ -188,7 +193,8 @@ internal enum ProcessLaunch {
         }
         return Resolution(
             program: interpreter.program,
-            leadingArguments: interpreter.leadingArguments + (line.argument.map { [$0] } ?? []) + [path])
+            leadingArguments: interpreter.leadingArguments + (line.argument.map { [$0] } ?? []) + [path],
+            isMacPython: interpreter.isMacPython)
     }
 
     /// The interpreter a `#!` line names, and the one argument it may carry:
@@ -254,10 +260,12 @@ internal enum ProcessLaunch {
     /// The arguments a Windows child is given for the app's: every path in a
     /// Mac app's form in an argument, the whole of it (`/C:/x`) or embedded in
     /// it (`--output=/C:/x`, a JSON configuration, a prompt), loses its first
-    /// slash (`_wsuWin32Text`, Sources/Darwin/PathForm.swift). The child is a
-    /// Windows program, and cannot open that form. Nothing else is changed.
+    /// slash (`_wsuWin32Text`, Sources/Darwin/PathForm.swift), and every path
+    /// in a Mac's `/tmp` is the same path in the user's temporary folder. The
+    /// child is a Windows program, and cannot open either form. Nothing else
+    /// is changed.
     static func windowsArguments(_ arguments: [String]) -> [String] {
-        arguments.map(_wsuWin32Text)
+        arguments.map { _wsuWin32Text($0, includingTemporaryFolder: true) }
     }
 
     /// An environment with every value but `PATH`'s in the same form.
@@ -265,7 +273,7 @@ internal enum ProcessLaunch {
     static func windowsValues(_ environment: [String: String]) -> [String: String] {
         var result = environment
         for (name, value) in environment where name.caseInsensitiveCompare("PATH") != .orderedSame {
-            let converted = _wsuWin32Text(value)
+            let converted = _wsuWin32Text(value, includingTemporaryFolder: true)
             if converted != value { result[name] = converted }
         }
         return result

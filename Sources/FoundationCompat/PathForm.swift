@@ -25,7 +25,7 @@
 ///
 /// Not Apple API.
 public func _wsuIsMacDrivePath(_ path: String) -> Bool {
-    _wsuWin32Path(path) != path
+    _wsuWin32DrivePath(path) != path
 }
 
 // MARK: JSON that crosses to or from a Windows program
@@ -205,16 +205,18 @@ extension NSString {
     // Windows Foundation's keep the form they are given, except
     // `standardizingPath`, which drops the first slash of the Mac form, and
     // `expandingTildeInPath`, which writes the home directory with
-    // backslashes before a rest with slashes.
+    // backslashes before a rest with slashes. A path in a Mac's `/tmp` is
+    // left as written: a Mac's `standardizingPath` and
+    // `resolvingSymlinksInPath` keep `/tmp/x` too.
 
     /// `standardizingPath`, in a Mac app's form for an absolute path.
     public var _wsuStandardizingPath: String {
-        _wsuMacPath((_wsuWin32Path(self as String) as NSString).standardizingPath)
+        _wsuMacPath((_wsuWin32DrivePath(self as String) as NSString).standardizingPath)
     }
 
     /// `resolvingSymlinksInPath`, in a Mac app's form for an absolute path.
     public var _wsuResolvingSymlinksInPath: String {
-        _wsuMacPath((_wsuWin32Path(self as String) as NSString).resolvingSymlinksInPath)
+        _wsuMacPath((_wsuWin32DrivePath(self as String) as NSString).resolvingSymlinksInPath)
     }
 
     /// `expandingTildeInPath`: a leading `~` becomes the current user's home
