@@ -480,6 +480,25 @@ final class BitmapTests: XCTestCase {
         XCTAssertNil(NSImage(data: Data()))
     }
 
+    func testUnderTheHeadlessPlatformADecodedImageIsShownByItsPixels() throws {
+        try onMainActor {
+            _ = installHeadlessPlatform()
+            let png = try XCTUnwrap(sampleBitmap().representation(using: .png, properties: [:]))
+            let image = try XCTUnwrap(NSImage(data: png))
+            let shown = try XCTUnwrap(image._platformImage() as? HeadlessImage)
+            // Straight alpha is converted to what the platform takes.
+            XCTAssertEqual(shown.source, .pixels(.bgra8Premultiplied))
+            let pixels = try XCTUnwrap(shown.pixels)
+            XCTAssertEqual(pixels.width, 4)
+            let one = pixels.pixel(x: 1, y: 0)
+            XCTAssertEqual([one.red, one.green, one.blue, one.alpha], [20, 238, 100, 255])
+            // An image made from a CGImage encodes without the platform's help.
+            let fromImage = NSImage(cgImage: try XCTUnwrap(sampleBitmap().cgImage), size: .zero)
+            let decoded = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(fromImage.tiffRepresentation)))
+            XCTAssertEqual(pixel(decoded, 2, 2), expectedSample(10))
+        }
+    }
+
     func testTheBestBitmapIsChosenForTheProposedSize() throws {
         let small = try sampleBitmap()
         small.size = NSSize(width: 4, height: 3)
