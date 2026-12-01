@@ -49,6 +49,19 @@ private struct FocusedToggle: View {
     }
 }
 
+/// Text that shows a popover whose focused toggle has an exit command, as
+/// LAD's revision list in a popover has.
+private struct PopoverPresenter: View {
+    let count: Count
+    @State private var isShown = true
+    var body: some View {
+        Text("Anchor")
+            .popover(isPresented: $isShown) {
+                FocusedToggle(count: count, focus: true, innerHandles: true)
+            }
+    }
+}
+
 @MainActor
 final class ExitCommandTests: XCTestCase {
     private func install() -> HeadlessPlatform {
@@ -145,5 +158,23 @@ final class ExitCommandTests: XCTestCase {
         hosting.nextResponder = catcher
         view.cancelOperation(nil)
         XCTAssertEqual(catcher.cancelled, 1)
+    }
+
+    /// Content in a popover, which is a layer of its own: the command runs,
+    /// and the popover, whose Escape was taken, stays.
+    func testEscapeInAPopoverRunsTheFocusedViewsExitCommand() throws {
+        let platform = install()
+        let count = Count()
+        let (window, hosting) = host(PopoverPresenter(count: count), platform: platform)
+        let headless = window._platformWindow as! HeadlessWindow
+        for _ in 0..<3 {
+            platform.simulateLoopTurn()
+            hosting.layoutSubtreeIfNeeded()
+        }
+        XCTAssertEqual(headless.popovers.count, 1)
+        XCTAssertNotNil(headless.focusedElement, "the popover's toggle has focus")
+        XCTAssertTrue(headless.userPressesKey(VirtualKey.escape, characters: "\u{1b}"))
+        XCTAssertEqual(count.inner, 1)
+        XCTAssertEqual(headless.popovers.count, 1, "the popover stays")
     }
 }
