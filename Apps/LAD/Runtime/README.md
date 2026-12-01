@@ -13,7 +13,7 @@ git submodule update --init Apps/LAD/Upstream     # 1. LAD's sources (read only)
 . .\Scripts\env.ps1                               # 2. the Swift toolchain on PATH (installed once: winget install --id Swift.Toolchain -e)
 .\Bridge\fetch-dependencies.ps1; .\Bridge\build.ps1   # 3a. the native bridge, for windows on screen (skip both to run headless)
 .\Scripts\build-lad.ps1                           # 3b. LAD.exe, with the bridge copied beside it
-.\Apps\LAD\Runtime\build-runtime.ps1              # 4. the payload: about 15 minutes, downloads about 400 MB, once
+.\Apps\LAD\Runtime\build-runtime.ps1              # 4. the payload: about 15 minutes, downloads about 325 MB, once
 .\Apps\LAD\Runtime\install-runtime.ps1 -Engine    # 5. payload and LAD's Engine beside LAD.exe, in Contents\Resources
 ```
 
