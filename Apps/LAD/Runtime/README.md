@@ -19,7 +19,7 @@ git submodule update --init Apps/LAD/Upstream     # 1. LAD's sources (read only)
 
 Then run `Apps\LAD\.build\x86_64-unknown-windows-msvc\debug\LAD.exe`. The first design it builds makes LAD install the runtime under `%LOCALAPPDATA%\LAD\Runtimes\<identifier>`, which takes a few minutes (unpacking 1.1 GB and warming its bytecode); later starts reuse it. In a git worktree, which has no submodule, steps 3b, 4 and 5 take the main checkout's copy: `-Upstream <main>\Apps\LAD\Upstream\Sources\LAD` for `build-lad.ps1`, `-Upstream <main>\Apps\LAD\Upstream` for the other two.
 
-Until the launcher gives a Python child UTF-8 mode and starts the real interpreter inside the sandbox (work package 2.5B, "What the launcher must do" below), LAD's sandboxed builds fail at launch; its measurements and exports, which run outside the sandbox, do not.
+Until the launcher gives a Python child UTF-8 mode and starts the real interpreter inside the sandbox (work package 2.5B, "What the launcher must do" below), every build LAD starts fails at launch ("The process creation has been blocked": the venv's `python.exe` is a redirector that starts a second process, which the sandbox forbids). The long-lived native worker, which LAD runs outside the sandbox, starts and answers.
 
 ## Building
 
@@ -121,6 +121,8 @@ $env:WSU_VIRTUAL_EXECUTABLES = '/bin/sh=C:\Program Files\Git\bin\sh.exe;/usr/bin
     -RuntimePayload Apps\LAD\Runtime\build\payload `
     -InstalledRuntime (Get-ChildItem $env:LOCALAPPDATA\Temp\lad-rt\cpython-* -Directory).FullName
 ```
+
+`CADRuntimeManagerTests/testOfflineInstallationCoalescesAndSurvivesPayloadRemoval` runs LAD's own installer on the payload, in a folder of its own about 100 characters deep in the test's temporary directory. Everything up to the bytecode warm-up works there; the warm-up then fails with "DLL load failed while importing OCP: The filename or extension is too long", because the deepest native images pass the 259 characters Windows loads a DLL from. Under `%LOCALAPPDATA%\LAD\Runtimes` they fit.
 
 ### A Python process that hangs
 
