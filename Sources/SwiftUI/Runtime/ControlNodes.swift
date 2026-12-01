@@ -873,9 +873,11 @@ internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _Focu
 
     // MARK: The AppKit view (AppKit mode)
 
-    /// Gives the AppKit view what the field shows now.
+    /// Gives the AppKit view what the field shows now. The text is compared
+    /// with the view's own, so that an edit the binding did not take is
+    /// undone.
     private func pushToView() {
-        guard showsAppKitView, let view = textField, viewLook != look else { return }
+        guard showsAppKitView, let view = textField else { return }
         look.push(to: view, previous: viewLook)
         viewLook = look
     }
