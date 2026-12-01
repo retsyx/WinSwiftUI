@@ -55,18 +55,11 @@ internal func isSeparator(_ unit: UInt8) -> Bool {
 
 /// A path as the caller wrote it, in the form Win32 takes.
 ///
-/// Foundation on Windows spells a file URL's path either as `C:/dir/file` or
-/// as `/C:/dir/file`. The second form is not a Win32 path, so its leading
-/// slash is dropped. Translation of paths beyond that belongs to the path
-/// layer of phase 2.5.
+/// An app writes an absolute path in a Mac app's form, `/C:/dir/file`, which
+/// is not a Win32 path; it loses its first slash (`_wsuWin32Path`,
+/// PathForm.swift). Every other path is passed as it is.
 internal func windowsPath(_ path: UnsafePointer<CChar>) -> String {
-    var text = String(cString: path)
-    let units = Array(text.utf8.prefix(3))
-    if units.count == 3, isSeparator(units[0]), units[2] == UInt8(ascii: ":"),
-       (units[1] | 0x20) >= UInt8(ascii: "a"), (units[1] | 0x20) <= UInt8(ascii: "z") {
-        text.removeFirst()
-    }
-    return text
+    _wsuWin32Path(String(cString: path))
 }
 
 /// Calls `body` with `path` as a null-terminated UTF-16 string in Win32 form.

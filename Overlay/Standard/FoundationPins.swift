@@ -149,18 +149,126 @@ extension FileManager {
     }
 }
 
-/// The temporary directory for the current user, in the file system's spelling.
+/// The temporary directory for the current user, in the file system's
+/// spelling and a Mac app's form: `/C:/Users/me/AppData/Local/Temp/`.
 func NSTemporaryDirectory() -> String { _wsuNSTemporaryDirectory() }
 
-/// The home directory for the current user, in the file system's spelling.
+/// The home directory for the current user, in the file system's spelling
+/// and a Mac app's form: `/C:/Users/me`.
 func NSHomeDirectory() -> String { _wsuNSHomeDirectory() }
+
+/// The home directory for a user, in the file system's spelling and a Mac app's form.
+func NSHomeDirectoryForUser(_ user: String?) -> String? { _wsuNSHomeDirectoryForUser(user) }
+
+/// The directories of a kind, in the file system's spelling and a Mac app's form.
+func NSSearchPathForDirectoriesInDomains(
+    _ directory: FileManager.SearchPathDirectory, _ domainMask: FileManager.SearchPathDomainMask, _ expandTilde: Bool
+) -> [String] {
+    _wsuNSSearchPathForDirectoriesInDomains(directory, domainMask, expandTilde)
+}
 
 extension ProcessInfo {
     /// The environment, with `PATH` in POSIX form: entries separated by
     /// `:`, each written `/c/Users/...`. A Mac app splits it on colons.
+    /// `HOME` and `TMPDIR`, where they are set, are in a Mac app's form.
     var environment: [String: String] {
         _wsuEnvironment
     }
+
+    /// The program's arguments, the first, its own path, in a Mac app's form.
+    var arguments: [String] {
+        _wsuArguments
+    }
+}
+
+// Paths in a Mac app's form. On a Mac every absolute path starts with `/`,
+// and Mac code relies on it (`path.hasPrefix("/")`). Each member here gives
+// an absolute drive path as `/C:/Users/me/...`, which is the file URL's own
+// path, and anything else as Foundation gives it. Windows Foundation takes
+// that form back wherever it takes a path. See Docs/path-form.md and
+// FoundationCompat/PathForm.swift. `path(percentEncoded:)` needs no pin: it
+// gives the Mac form already.
+
+extension URL {
+    /// The path, in a Mac app's form for a file URL.
+    var path: String { _wsuPath }
+
+    /// The path as relative to the base URL, in a Mac app's form when it is absolute.
+    var relativePath: String { _wsuRelativePath }
+}
+
+extension FileManager {
+    /// The working directory, in a Mac app's form. Windows Foundation gives it with backslashes.
+    var currentDirectoryPath: String { _wsuCurrentDirectoryPath }
+
+    /// Changes the working directory, taking a path in any form.
+    func changeCurrentDirectoryPath(_ path: String) -> Bool { _wsuChangeCurrentDirectoryPath(path) }
+
+    /// What a symbolic link points at: an absolute destination in a Mac app's form.
+    func destinationOfSymbolicLink(atPath path: String) throws -> String {
+        try _wsuDestinationOfSymbolicLink(atPath: path)
+    }
+}
+
+extension Bundle {
+    // A bundle's paths, each in a Mac app's form.
+    var bundlePath: String { _wsuBundlePath }
+    var resourcePath: String? { _wsuResourcePath }
+    var executablePath: String? { _wsuExecutablePath }
+    var privateFrameworksPath: String? { _wsuPrivateFrameworksPath }
+    var sharedFrameworksPath: String? { _wsuSharedFrameworksPath }
+    var sharedSupportPath: String? { _wsuSharedSupportPath }
+    var builtInPlugInsPath: String? { _wsuBuiltInPlugInsPath }
+
+    func path(forAuxiliaryExecutable executableName: String) -> String? {
+        _wsuPath(forAuxiliaryExecutable: executableName)
+    }
+
+    func path(forResource name: String?, ofType ext: String?) -> String? {
+        _wsuPath(forResource: name, ofType: ext)
+    }
+
+    func path(forResource name: String?, ofType ext: String?, inDirectory subpath: String?) -> String? {
+        _wsuPath(forResource: name, ofType: ext, inDirectory: subpath)
+    }
+
+    func path(
+        forResource name: String?, ofType ext: String?, inDirectory subpath: String?, forLocalization localizationName: String?
+    ) -> String? {
+        _wsuPath(forResource: name, ofType: ext, inDirectory: subpath, forLocalization: localizationName)
+    }
+
+    func paths(forResourcesOfType ext: String?, inDirectory subpath: String?) -> [String] {
+        _wsuPaths(forResourcesOfType: ext, inDirectory: subpath)
+    }
+
+    func paths(forResourcesOfType ext: String?, inDirectory subpath: String?, forLocalization localizationName: String?) -> [String] {
+        _wsuPaths(forResourcesOfType: ext, inDirectory: subpath, forLocalization: localizationName)
+    }
+
+    static func path(forResource name: String?, ofType ext: String?, inDirectory bundlePath: String) -> String? {
+        _wsuPath(forResource: name, ofType: ext, inDirectory: bundlePath)
+    }
+
+    static func paths(forResourcesOfType ext: String?, inDirectory bundlePath: String) -> [String] {
+        _wsuPaths(forResourcesOfType: ext, inDirectory: bundlePath)
+    }
+}
+
+extension NSString {
+    // The path members that give a path, each in a Mac app's form for an
+    // absolute path. The rest (`appendingPathComponent`,
+    // `deletingLastPathComponent` and the like) keep the form they are given,
+    // and need no pin. `abbreviatingWithTildeInPath` is FoundationCompat's own.
+
+    /// The path with `.` and `..` removed and a leading `~` expanded.
+    var standardizingPath: String { _wsuStandardizingPath }
+
+    /// The path with its symbolic links resolved.
+    var resolvingSymlinksInPath: String { _wsuResolvingSymlinksInPath }
+
+    /// The path with a leading `~` expanded to the home directory.
+    var expandingTildeInPath: String { _wsuExpandingTildeInPath }
 }
 
 extension NotificationCenter {

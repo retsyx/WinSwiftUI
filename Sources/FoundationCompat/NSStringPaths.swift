@@ -3,19 +3,28 @@
 extension NSString {
     /// The path with the current user's home directory replaced by `~`, or
     /// the path unchanged if it is not inside the home directory.
+    ///
+    /// The home directory is recognised in a Mac app's form (`/C:/Users/me`,
+    /// as `NSHomeDirectory()` gives it to an app) and in Windows' forms
+    /// (`C:\Users\me`, `C:/Users/me`), without regard to case, in the
+    /// spelling Windows keeps for it and in the disk's. What follows `~` is
+    /// written with forward slashes, as a Mac writes it. See PathForm.swift.
     public var abbreviatingWithTildeInPath: String {
         let path = self as String
-        var home = NSHomeDirectory()
-        while home.count > 1, let last = home.last, last == "/" || last == "\\" { home.removeLast() }
-        guard !home.isEmpty, path.count >= home.count else { return path }
-
         // Windows paths compare without regard to case or to which slash is used.
-        func comparable<Text: StringProtocol>(_ text: Text) -> String {
-            text.replacingOccurrences(of: "\\", with: "/").lowercased()
+        func comparable(_ text: String) -> String {
+            _wsuWin32Path(text).replacingOccurrences(of: "\\", with: "/")
         }
-        let rest = path.dropFirst(home.count)
-        guard comparable(path.prefix(home.count)) == comparable(home),
-              rest.isEmpty || rest.first == "/" || rest.first == "\\" else { return path }
-        return "~" + rest
+        let written = comparable(path)
+        for candidate in [NSHomeDirectory(), _wsuNSHomeDirectory()] {
+            var home = comparable(candidate)
+            while home.count > 1, home.hasSuffix("/") { home.removeLast() }
+            guard !home.isEmpty, written.count >= home.count,
+                  String(written.prefix(home.count)).caseInsensitiveCompare(home) == .orderedSame else { continue }
+            let rest = written.dropFirst(home.count)
+            guard rest.isEmpty || rest.first == "/" else { continue }
+            return "~" + rest
+        }
+        return path
     }
 }

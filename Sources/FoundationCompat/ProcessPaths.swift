@@ -10,14 +10,16 @@
 
 /// The path in a form Windows and Foundation understand.
 ///
-/// A path in POSIX drive form, `/c/Users/me`, becomes `C:/Users/me`. The
-/// first component must be one letter, which is how the form is recognised;
-/// a folder with a one-letter name at the root of the current drive cannot
-/// be named that way. Every other path is returned as it is: Foundation
-/// takes `C:\...`, `C:/...` and `/C:/...` already.
+/// A path in a Mac app's form, `/C:/Users/me`, becomes `C:/Users/me`
+/// (`_wsuWin32Path`, PathForm.swift). A path in POSIX drive form,
+/// `/c/Users/me`, becomes `C:/Users/me`. The first component must be one
+/// letter, which is how the form is recognised; a folder with a one-letter
+/// name at the root of the current drive cannot be named that way. Every
+/// other path is returned as it is: `C:\...` and `C:/...` are Windows' own.
 ///
 /// Not Apple API.
 public func _wsuWindowsPath(_ path: String) -> String {
+    let path = _wsuWin32Path(path)
     let units = Array(path.utf8)
     guard units.count >= 2, units[0] == UInt8(ascii: "/"), isDriveLetter(units[1]),
           units.count == 2 || units[2] == UInt8(ascii: "/")
@@ -73,9 +75,13 @@ internal enum SearchPath {
     ///
     /// The app joins with `:` what it has: entries of the `PATH` it was
     /// shown, in POSIX form, but also paths it took from URLs, which are in
-    /// Windows form (`C:/Users/me/bin`) and so contain a colon themselves.
-    /// A one-letter entry followed by one that starts with a slash is such a
-    /// path cut in two, and is put together again.
+    /// a Mac app's form (`/C:/Users/me/bin`, PathForm.swift) or in Windows
+    /// form (`C:/Users/me/bin`), and so contain a colon themselves. A
+    /// one-letter entry, or a slash and one letter, followed by one that
+    /// starts with a slash is such a path cut in two, and is put together
+    /// again. (`/c` alone is the POSIX form of drive C's root; a `PATH` that
+    /// names that root and then a Mac location, `/c:/usr/bin`, is read as
+    /// the one path `C:/usr/bin`.)
     static func entries(ofPOSIX path: String) -> [String] {
         var entries: [String] = []
         var pendingDrive: String?
@@ -88,7 +94,10 @@ internal enum SearchPath {
                 }
                 entries.append(drive)
             }
-            if piece.utf8.count == 1, let unit = piece.utf8.first, isDriveLetter(unit) {
+            let units = Array(piece.utf8)
+            if units.count == 1, isDriveLetter(units[0]) {
+                pendingDrive = piece
+            } else if units.count == 2, units[0] == UInt8(ascii: "/"), isDriveLetter(units[1]) {
                 pendingDrive = piece
             } else if !piece.isEmpty {
                 entries.append(piece)
@@ -129,14 +138,21 @@ internal enum SearchPath {
 }
 
 extension ProcessInfo {
-    /// `environment`, with `PATH` in POSIX form under that name.
+    /// `environment`, with `PATH` in POSIX form under that name, and `HOME`
+    /// and `TMPDIR`, where they are set, in a Mac app's form.
     ///
     /// Windows spells the variable `Path`, and a Swift dictionary tells the
-    /// two apart, so the entry is also renamed. Nothing else is changed.
+    /// two apart, so the entry is also renamed. `HOME` and `TMPDIR` are a
+    /// Mac's names for the home and temporary directories, which Mac code
+    /// takes for absolute paths; Windows sets neither, but a shell or a
+    /// parent may (PathForm.swift). Nothing else is changed.
     ///
     /// Not Apple API. The standard overlay pins `environment` to this.
     public var _wsuEnvironment: [String: String] {
         var environment = self.environment
+        for name in ["HOME", "TMPDIR"] {
+            if let value = environment[name] { environment[name] = _wsuMacPath(value) }
+        }
         let keys = environment.keys.filter { $0.caseInsensitiveCompare("PATH") == .orderedSame }
         guard let value = keys.sorted().compactMap({ environment[$0] }).first else { return environment }
         for key in keys { environment.removeValue(forKey: key) }

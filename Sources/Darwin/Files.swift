@@ -234,7 +234,9 @@ public func _wsuChangeMode(ofItemAtPath path: String, to mode: mode_t) -> Int32 
 /// Resolves a path to an absolute one with no symbolic links.
 ///
 /// The result is written to `resolved`, which must hold `PATH_MAX` bytes, or
-/// to memory from `malloc` when `resolved` is nil.
+/// to memory from `malloc` when `resolved` is nil. It is in a Mac app's
+/// form, `/C:/Users/me/...` (PathForm.swift): long names, the case the disk
+/// keeps, an upper-case drive letter, forward slashes.
 @discardableResult
 public func realpath(
     _ path: UnsafePointer<CChar>!, _ resolved: UnsafeMutablePointer<CChar>!
@@ -263,15 +265,78 @@ public func realpath(
     } else if text.hasPrefix(#"\\?\"#) {
         text = String(text.dropFirst(4))
     }
+    return copyOut(_wsuMacPath(text), to: resolved, capacity: Int(PATH_MAX))
+}
 
+/// The current working directory, in a Mac app's form (PathForm.swift).
+///
+/// Written to `buf`, which holds `size` bytes, or, when `buf` is nil, to
+/// memory from `malloc` of the size needed. Fails with `ERANGE` when `buf`
+/// is too small and `EINVAL` when `size` is 0 with a buffer.
+@discardableResult
+public func getcwd(_ buf: UnsafeMutablePointer<CChar>!, _ size: Int) -> UnsafeMutablePointer<CChar>! {
+    if buf != nil, size <= 0 {
+        errno = EINVAL
+        return nil
+    }
+    var wide = [WCHAR](repeating: 0, count: 32_768)
+    let length = GetCurrentDirectoryW(DWORD(wide.count), &wide)
+    guard length > 0, Int(length) < wide.count else {
+        _ = failWithLastError()
+        return nil
+    }
+    var text = String(decoding: wide[..<Int(length)], as: UTF16.self)
+    if text.hasPrefix(#"\\?\UNC\"#) {
+        text = #"\\"# + text.dropFirst(8)
+    } else if text.hasPrefix(#"\\?\"#) {
+        text = String(text.dropFirst(4))
+    }
+    return copyOut(_wsuMacPath(text), to: buf, capacity: buf == nil ? nil : size, tooSmall: ERANGE)
+}
+
+/// Makes a directory with a unique name, readable and writable by its owner
+/// only (mode `0700`), from a template whose name ends in `X`s, which are
+/// replaced. Returns the template, changed in place to the directory's path,
+/// in the form it was written in, or nil with `errno` set: `EINVAL` for a
+/// template with no `X`s at its end.
+public func mkdtemp(_ template: UnsafeMutablePointer<CChar>!) -> UnsafeMutablePointer<CChar>! {
+    guard let template else {
+        errno = EINVAL
+        return nil
+    }
+    let length = strlen(template)
+    var count = 0
+    while count < length, template[length - 1 - count] == CChar(UInt8(ascii: "X")) { count += 1 }
+    guard count > 0 else {
+        errno = EINVAL
+        return nil
+    }
+    let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".utf8)
+    var generator = SystemRandomNumberGenerator()
+    for _ in 0..<1_000 {
+        for index in (length - count)..<length {
+            template[index] = CChar(bitPattern: alphabet[Int(generator.next(upperBound: UInt(alphabet.count)))])
+        }
+        if mkdirat(AT_FDCWD, template, 0o700) == 0 { return template }
+        guard errno == EEXIST else { return nil }
+    }
+    errno = EEXIST
+    return nil
+}
+
+/// Copies a path out as C text: into `buffer`, which holds `capacity` bytes,
+/// or into memory from `malloc` when `buffer` is nil.
+private func copyOut(
+    _ text: String, to buffer: UnsafeMutablePointer<CChar>?, capacity: Int?, tooSmall: Int32 = ENAMETOOLONG
+) -> UnsafeMutablePointer<CChar>? {
     let bytes = Array(text.utf8CString)
-    if let resolved {
-        guard bytes.count <= Int(PATH_MAX) else {
-            errno = ENAMETOOLONG
+    if let buffer {
+        guard bytes.count <= capacity ?? Int(PATH_MAX) else {
+            errno = tooSmall
             return nil
         }
-        resolved.update(from: bytes, count: bytes.count)
-        return resolved
+        buffer.update(from: bytes, count: bytes.count)
+        return buffer
     }
     guard let allocated = malloc(bytes.count)?.assumingMemoryBound(to: CChar.self) else {
         errno = ENOMEM
