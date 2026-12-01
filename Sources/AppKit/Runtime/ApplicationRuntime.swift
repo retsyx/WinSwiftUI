@@ -99,6 +99,7 @@ extension NSApplication {
     /// on macOS, and then whatever they and the turn's events invalidated is
     /// displayed.
     func _platformWillWait() {
+        _sendPostedEvents()
         CFRunLoopGetMain()._notifyObservers(.beforeWaiting)
         if _eventsSinceUpdate {
             _eventsSinceUpdate = false
@@ -258,6 +259,76 @@ extension NSApplication {
         return _eventNumber
     }
 
+    // MARK: Posted events
+    //
+    // On a Mac the loop takes each event from the queue and sends it. Here
+    // the platform's input never enters the queue (it comes by callback),
+    // so the queue holds only what the application posts, and a turn of the
+    // platform's loop sends what nobody took.
+
+    /// Asks the platform's loop for a turn that sends the posted events,
+    /// unless one is coming, nothing is queued, a `nextEvent` is waiting
+    /// (it may want them), or there is no platform yet. With no platform the
+    /// events wait in the queue: the first turn of the loop sends them.
+    func _schedulePostedEventDelivery() {
+        guard !_postedEvents.isEmpty, !_postedEventDeliveryScheduled, _eventWaits == 0,
+              _didStartPlatform || windows.contains(where: { $0._platformWindow != nil }) else { return }
+        _postedEventDeliveryScheduled = true
+        let generation = _postedEventGeneration
+        Platform.current.post {
+            let application = NSApplication.shared
+            guard generation == application._postedEventGeneration else { return }
+            application._postedEventDeliveryScheduled = false
+            application._sendPostedEvents()
+        }
+    }
+
+    /// Sends the posted events through `sendEvent(_:)`, front first,
+    /// including those posted meanwhile. Not while a `nextEvent` waits.
+    func _sendPostedEvents() {
+        while _eventWaits == 0, !_postedEvents.isEmpty {
+            sendEvent(_postedEvents.removeFirst())
+        }
+    }
+
+    /// What `nextEvent(matching:until:inMode:dequeue:)` does.
+    func _nextPostedEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?, inMode mode: RunLoop.Mode,
+                          dequeue: Bool) -> NSEvent? {
+        if let event = _takePostedEvent(matching: mask, dequeue: dequeue) { return event }
+        guard let expiration, expiration > Date() else { return nil }
+        if expiration >= .distantFuture {
+            unimplemented("NSApplication.nextEvent(matching:until:inMode:dequeue:) waiting with no end for the platform's input")
+        }
+        _eventWaits += 1
+        defer {
+            _eventWaits -= 1
+            _schedulePostedEventDelivery()
+        }
+        while true {
+            let now = Date()
+            guard now < expiration else { return nil }
+            // In short slices, so that an event posted by a timer of the
+            // mode is seen soon. A mode with nothing in it returns at once;
+            // the slice is then slept.
+            let slice = min(expiration, now.addingTimeInterval(0.01))
+            if !RunLoop.current.run(mode: mode, before: slice) { Thread.sleep(until: slice) }
+            if let event = _takePostedEvent(matching: mask, dequeue: dequeue) { return event }
+        }
+    }
+
+    /// The first posted event whose type is in `mask`, removed from the
+    /// queue and made the current event when `dequeue` is set.
+    private func _takePostedEvent(matching mask: NSEvent.EventTypeMask, dequeue: Bool) -> NSEvent? {
+        guard let index = _postedEvents.firstIndex(where: { !mask.intersection(NSEvent.EventTypeMask(type: $0.type)).isEmpty })
+        else { return nil }
+        let event = _postedEvents[index]
+        if dequeue {
+            _postedEvents.remove(at: index)
+            _currentEvent = event
+        }
+        return event
+    }
+
     // MARK: Tests
 
     /// Forgets every window and returns the application to its state before
@@ -278,6 +349,9 @@ extension NSApplication {
         _lastWindowCheckScheduled = false
         _eventsSinceUpdate = false
         _currentEvent = nil
+        _postedEvents = []
+        _postedEventDeliveryScheduled = false
+        _postedEventGeneration += 1
         _occlusionState = []
         NSCursor._reset()
     }
