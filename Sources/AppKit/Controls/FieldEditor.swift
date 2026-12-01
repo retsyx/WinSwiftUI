@@ -27,6 +27,8 @@ final class _NSFieldEditor: NSTextView {
         isFieldEditor = true
         isRichText = false
         drawsBackground = false
+        // It covers the field it edits, whatever size the field takes.
+        autoresizingMask = [.width, .height]
     }
 
     required init?(coder: NSCoder) { unimplemented() }

@@ -119,7 +119,7 @@ extension _ViewHost {
                 commit(container, into: &cursor)
                 return
             }
-        } else if let hosted = node as? any _HostedViewNode {
+        } else if let hosted = node as? any _HostedViewNode, hosted.showsAppKitView {
             commit(hosted, into: &cursor)
             return
         }
@@ -170,6 +170,7 @@ extension _ViewHost {
             return
         }
         cursor.views?.append(view)
+        node.hostedViewWillCommit(hidden: cursor.hidesStandIns, takesHits: cursor.standInsTakeHits)
         guard let element = view._platformElement else {
             node.element = nil
             return

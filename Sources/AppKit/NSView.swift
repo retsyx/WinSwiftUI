@@ -780,6 +780,16 @@ import WSUPlatform
     /// costing the platform anything.
     open var _ownsPlatformElement: Bool { true }
 
+    /// Called after the window's first responder changed to or from this
+    /// view or a view inside it (a text field's field editor, say), once per
+    /// change, with `window.firstResponder` already the new one. A view
+    /// leaving its window is told before it leaves. Nothing by default.
+    ///
+    /// SPI: Apple's AppKit has no such call. The SwiftUI runtime follows the
+    /// first responder of the AppKit views it shows (a `TextField`'s
+    /// `NSTextField`) with it, to keep `@FocusState` in step.
+    open func _firstResponderDidChange() {}
+
     /// Called when the view's element has been made and shows the view's
     /// own state, before the subviews get theirs. A view that shows a
     /// platform control, field or scroll element makes it here.
