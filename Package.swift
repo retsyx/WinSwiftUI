@@ -58,6 +58,8 @@ let shims: [Shim] = [
     ]),
     Shim(apple: "SceneKit", dependencies: [
         shim("AppKit"), shim("Metal"), shim("QuartzCore"), shim("CoreGraphics"), shim("simd"), "ShimSupport",
+        // The splitting of shader modifiers at their pragmas.
+        "WSUShaderTranslator",
     ]),
     Shim(apple: "Quartz", dependencies: [shim("AppKit"), "ShimSupport"]),
     Shim(apple: "SwiftUI", dependencies: [
