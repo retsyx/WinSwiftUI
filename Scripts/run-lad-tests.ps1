@@ -196,6 +196,9 @@ New-Item -ItemType Directory -Force $runRoot | Out-Null
 $ladRoot = Join-Path $runRoot 'root'
 New-Item -ItemType Directory -Force $ladRoot | Out-Null
 Copy-Item -LiteralPath (Join-Path $UpstreamRoot 'Engine') -Destination (Join-Path $ladRoot 'Engine') -Recurse
+# Some engine tests read LAD's sample designs from <root>\Examples, as they
+# would from the checkout.
+Copy-Item -LiteralPath (Join-Path $UpstreamRoot 'Examples') -Destination (Join-Path $ladRoot 'Examples') -Recurse
 
 # The CAD runtime, when asked for: the payload where LAD looks for its bundled
 # one, and the installed copy that each test's junction will name.
