@@ -185,12 +185,16 @@ extension _ViewNode {
 /// follows the user. See `Runtime/DataFlow.swift`.
 @MainActor
 internal func _reportFocus(of element: any PlatformElement, to node: _ViewNode) {
-    element.input.focusChanged = { [weak node] isFocused in
+    element.input.focusChanged = { [weak node, weak element] isFocused in
         guard let node, let host = node.host else { return }
         if isFocused {
+            host.dataFlow.focusedControlElement = element
             host.requestFocus(node)
-        } else if host.focusedNode === node {
-            host.resignFocus()
+        } else {
+            // The platform's focus has gone already: clearing the host's
+            // focus must not take it from wherever it went.
+            if host.dataFlow.focusedControlElement === element { host.dataFlow.focusedControlElement = nil }
+            if host.focusedNode === node { host.resignFocus() }
         }
     }
 }
@@ -209,6 +213,8 @@ internal struct _ControlLeaf: View, _PrimitiveView {
     var value: @MainActor () -> Double = { 0 }
     var range: _ControlRange?
     var items: [String] = []
+    /// The indexes of the items the user cannot choose.
+    var disabledItems = IndexSet()
     var progress: _ProgressLook?
     var prominence: ControlProminence = .standard
     var valueChanged: (@MainActor (Double) -> Void)?
@@ -229,6 +235,7 @@ internal final class _ControlLeafNode: _ViewNode, _ElementNode, _FocusableContro
         var value: Double?
         var range: _ControlRange?
         var items: [String]?
+        var disabledItems: IndexSet?
         var progress: _ProgressLook?
         var prominence: ControlProminence?
         var size: WSUPlatform.ControlSize?
@@ -297,9 +304,17 @@ internal final class _ControlLeafNode: _ViewNode, _ElementNode, _FocusableContro
             pushed.progress = progress
         }
         // Items before the value: a picker's value is an index into them.
-        if (leaf.kind == .picker || leaf.kind == .segmented), pushed.items != leaf.items {
-            control.items = leaf.items
-            pushed.items = leaf.items
+        if (leaf.kind == .picker || leaf.kind == .segmented) {
+            if pushed.items != leaf.items {
+                control.items = leaf.items
+                pushed.items = leaf.items
+                // Setting the items enables every one of them.
+                pushed.disabledItems = IndexSet()
+            }
+            if pushed.disabledItems != leaf.disabledItems {
+                control.disabledItems = leaf.disabledItems
+                pushed.disabledItems = leaf.disabledItems
+            }
         }
         // A value that comes back through a binding that scales it (a
         // slider's bounds) may differ from the one the user set in its last
@@ -508,7 +523,10 @@ extension Toggle {
 /// What a built-in toggle style shows. A check box (macOS's default) has its
 /// label after it; a switch has its label before it, as macOS lays them out.
 /// Clicking the label toggles as clicking the control does. The button style
-/// is a button that stays prominent while the toggle is on.
+/// is the platform's toggle button, which stays pressed while the toggle is
+/// on, with the label on top: white while on, since the platform fills a
+/// pressed toggle button with the accent colour, as it does a prominent
+/// button.
 @MainActor
 internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration,
                              environment: EnvironmentValues) -> any View {
@@ -518,9 +536,10 @@ internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration
     let showsLabel = !environment._labelsHidden
     switch style {
     case is ButtonToggleStyle:
-        let prominent = isOn.wrappedValue
-        return _SystemButton(prominence: prominent ? .prominent : .standard,
-                             labelStyle: prominent ? .prominent : .standard, action: flip, label: label)
+        return _SystemButton(prominence: .standard, labelStyle: isOn.wrappedValue ? .prominent : .standard,
+                             action: nil,
+                             toggle: _ButtonToggle(isOn: { isOn.wrappedValue }, setOn: { isOn.wrappedValue = $0 }),
+                             label: label)
     case is SwitchToggleStyle:
         return HStack(spacing: _controlLabelSpacing) {
             if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart() }
@@ -773,9 +792,12 @@ internal func _textTitle(of node: _ViewNode?) -> String {
 /// ones in the same pass.
 ///
 /// The menu style (macOS's default) is a stock drop-down; the segmented and
-/// palette styles a stock segmented control; the inline and radio-group
-/// styles a column of check boxes, one checked, each followed by its
-/// option's title. The label comes first unless labels are hidden.
+/// palette styles a stock segmented control; the radio-group style a column
+/// of radio buttons, as Apple documents it, each followed by its option's
+/// title. Apple does not say how the inline style looks outside a menu or a
+/// list on macOS; it is a radio group here too, as one of several choices
+/// shown in place. The label comes first unless labels are hidden. Options
+/// made with `disabled` are shown and cannot be chosen.
 @MainActor
 internal final class _PickerNode<Label: View, SelectionValue: Hashable, Content: View>: _ViewNode {
     private(set) var picker: Picker<Label, SelectionValue, Content>?
@@ -893,10 +915,12 @@ internal final class _PickerNode<Label: View, SelectionValue: Hashable, Content:
         let built: any View
         switch kind {
         case .menu, .segmented:
+            // An option made with `disabled` is shown and cannot be chosen.
+            let disabled = IndexSet(options.indices.filter { !options[$0].isEnabled })
             built = HStack(spacing: _controlLabelSpacing) {
                 if showsLabel { picker._label._controlLabelPart() }
                 _ControlLeaf(kind: kind == .menu ? .picker : .segmented, value: index, items: options.map(\.title),
-                             valueChanged: choose)
+                             disabledItems: disabled, valueChanged: choose)
             }
             ._controlLabelScope()
         case .inline:
@@ -920,8 +944,13 @@ internal final class _PickerNode<Label: View, SelectionValue: Hashable, Content:
     override var debugName: String { "Picker" }
 }
 
-/// One option of an inline picker: a check box, checked when the option is
-/// selected, and the option's title, either of which selects it.
+/// One option of an inline or radio-group picker: a radio button, on when
+/// the option is selected, and the option's title, which names the button
+/// and which a click selects the option by too.
+///
+/// The platform's radio buttons are not grouped: the user turns one on, its
+/// option is selected, and the pass that follows turns the others off from
+/// the selection.
 internal struct _PickerRow: View, _PrimitiveView {
     typealias Body = Never
     var option: _PickerOption
@@ -933,11 +962,12 @@ internal struct _PickerRow: View, _PrimitiveView {
             guard let row = view as? _PickerRow else { return nil }
             let select = row.select, isSelected = row.isSelected
             return HStack(spacing: _controlLabelSpacing) {
-                // Unchecking the selected option leaves it selected: the
-                // control is brought back to the selection after the pass.
-                _ControlLeaf(kind: .checkBox, value: { isSelected() ? 1 : 0 }, valueChanged: { _ in select() })
-                _Pressable(action: select, content: Text(verbatim: row.option.title))
+                // A selection that does not take the option turns the radio
+                // button off again after the pass.
+                _ControlLeaf(kind: .radioButton, value: { isSelected() ? 1 : 0 }, valueChanged: { _ in select() })
+                _Pressable(action: select, content: Text(verbatim: row.option.title))._controlLabelPart()
             }
+            ._controlLabelScope()
             .disabled(!row.option.isEnabled)
         }
     }

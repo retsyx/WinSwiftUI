@@ -214,6 +214,13 @@ internal enum _SystemButtonLabelStyle {
     case link
 }
 
+/// What makes a stock button a toggle button: whether it is on, and how to
+/// set it. A toggle in the button style is one.
+internal struct _ButtonToggle {
+    var isOn: @MainActor () -> Bool
+    var setOn: @MainActor (Bool) -> Void
+}
+
 /// A stock button with SwiftUI content on top of it. Buttons, toggles in the
 /// button style and menus are shown with it.
 internal struct _SystemButton<Label: View>: View, _PrimitiveView {
@@ -227,17 +234,24 @@ internal struct _SystemButton<Label: View>: View, _PrimitiveView {
     /// secondary click instead.
     var menu: _MenuController?
     var menuIsSecondary = false
+    /// Set for a toggle button: the platform's toggle button, which stays
+    /// pressed while on and flips when pressed, instead of a push button.
+    var toggle: _ButtonToggle?
     var label: Label
 
     init(prominence: ControlProminence, labelStyle: _SystemButtonLabelStyle, action: (@MainActor () -> Void)?,
-         menu: _MenuController? = nil, menuIsSecondary: Bool = false, label: Label) {
+         menu: _MenuController? = nil, menuIsSecondary: Bool = false, toggle: _ButtonToggle? = nil, label: Label) {
         self.prominence = prominence
         self.labelStyle = labelStyle
         self.action = action
         self.menu = menu
         self.menuIsSecondary = menuIsSecondary
+        self.toggle = toggle
         self.label = label
     }
+
+    /// The kind of stock control the button is.
+    var kind: ControlKind { toggle == nil ? .button : .toggleButton }
 
     @MainActor func _makeNode() -> _ViewNode { _SystemButtonNode<Label>() }
 }
@@ -267,14 +281,26 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
         var isEnabled: Bool?
         var menu: ObjectIdentifier??
         var contextMenu: ObjectIdentifier??
+        var value: Double?
     }
 
     private var pushed = Pushed()
+    /// The kind of control the element was made as.
+    private var madeKind: ControlKind?
 
     override var children: [_ViewNode] { labelNode.map { [$0] } ?? [] }
 
     override func update(_ view: any View) {
         guard let button = view as? _SystemButton<Label> else { return }
+        if let madeKind, madeKind != button.kind, element != nil {
+            // A push button cannot become a toggle button: the element made
+            // as the other kind leaves the platform's tree at this commit,
+            // and a new one is made.
+            element = nil
+            committed = _CommittedState()
+            pushed = Pushed()
+            self.madeKind = nil
+        }
         self.button = button
         isEnabled = environment.isEnabled
         size = environment.controlSize._platformSize
@@ -322,11 +348,12 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
     /// platform lay it out again each time.
     private var chrome: CGSize {
         guard let button, let platform = _controlPlatform else { return .zero }
-        let key = _ChromeKey(size: size, prominence: button.prominence, platform: ObjectIdentifier(platform))
+        let key = _ChromeKey(kind: button.kind, size: size, prominence: button.prominence,
+                             platform: ObjectIdentifier(platform))
         if let cached = chromeCache, cached.key == key { return cached.size }
-        let empty = _ControlMeasurer.size(of: .button, look: _ControlLook(size: size, prominence: button.prominence),
+        let empty = _ControlMeasurer.size(of: button.kind, look: _ControlLook(size: size, prominence: button.prominence),
                                           proposal: .unspecified, platform: platform)
-        let oneLine = _ControlMeasurer.size(of: .button,
+        let oneLine = _ControlMeasurer.size(of: button.kind,
                                             look: _ControlLook(title: "X", size: size, prominence: button.prominence),
                                             proposal: .unspecified, platform: platform)
         let measured = CGSize(width: empty.width, height: max(empty.height, oneLine.height))
@@ -335,6 +362,7 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
     }
 
     private struct _ChromeKey: Equatable {
+        var kind: ControlKind
         var size: WSUPlatform.ControlSize
         var prominence: ControlProminence
         var platform: ObjectIdentifier
@@ -378,10 +406,22 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
     var acceptsElementFocus: Bool { isEnabled }
 
     func makeElement(_ platform: any PlatformServices) -> any PlatformElement {
-        let control = platform.makeControl(.button)
+        let kind = button?.kind ?? .button
+        let control = platform.makeControl(kind)
+        madeKind = kind
         control.handlers.activated = { [weak self] in self?.button?.action?() }
+        // A toggle button flips itself and reports its new value.
+        control.handlers.valueChanged = { [weak self] value in self?.userToggled(value) }
         _reportFocus(of: control, to: self)
         return control
+    }
+
+    private func userToggled(_ value: Double) {
+        guard let toggle = button?.toggle else { return }
+        // The control shows the value already; pushing it again would echo.
+        pushed.value = value
+        toggle.setOn(value != 0)
+        invalidate()
     }
 
     func updateElement(_ element: any PlatformElement, size: CGSize) {
@@ -393,6 +433,13 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
         if pushed.prominence != button.prominence {
             control.prominence = button.prominence
             pushed.prominence = button.prominence
+        }
+        if let toggle = button.toggle {
+            let value: Double = toggle.isOn() ? 1 : 0
+            if pushed.value != value {
+                control.value = value
+                pushed.value = value
+            }
         }
         let menu = button.menu.flatMap { controller in _controlPlatform.map { controller.menu(on: $0) } }
         let dropped = button.menuIsSecondary ? nil : menu

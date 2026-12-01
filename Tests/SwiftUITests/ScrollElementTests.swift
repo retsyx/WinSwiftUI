@@ -66,6 +66,45 @@ final class ScrollElementTests: XCTestCase {
         // As wide as offered and as high as its content.
         XCTAssertEqual(scroll.frame, elementRect(0, 40, 100, 20))
         XCTAssertEqual(scroll.children.first?.frame, elementRect(0, 0, 150, 20))
+        XCTAssertFalse(scroll.showsHorizontalIndicator || scroll.showsVerticalIndicator)
+    }
+
+    func testScrollIndicatorsAreHiddenPerAxis() throws {
+        let both: Axis.Set = [.horizontal, .vertical]
+        let vertical = elementsShow(ScrollView(both) { rows() }.scrollIndicators(.hidden, axes: .vertical),
+                                    width: 100, height: 100)
+        var scroll = try scroll(in: vertical)
+        XCTAssertTrue(scroll.showsHorizontalIndicator)
+        XCTAssertFalse(scroll.showsVerticalIndicator)
+
+        let never = elementsShow(ScrollView(both) { rows() }.scrollIndicators(.never), width: 100, height: 100)
+        scroll = try self.scroll(in: never)
+        XCTAssertFalse(scroll.showsHorizontalIndicator || scroll.showsVerticalIndicator)
+
+        // Visible does not override the view's own choice to hide them.
+        let visible = elementsShow(ScrollView(showsIndicators: false) { rows() }.scrollIndicators(.visible),
+                                   width: 100, height: 100)
+        scroll = try self.scroll(in: visible)
+        XCTAssertFalse(scroll.showsIndicators)
+
+        // The environment reaches scroll views further in, and changes follow it.
+        struct Toggling: View {
+            @State var hides = false
+            let capture: ControlCapture<Bool>
+            var body: some View {
+                capture.binding = $hides
+                return VStack { ScrollView { rows() } }
+                    .scrollIndicators(hides ? .hidden : .automatic, axes: .vertical)
+            }
+        }
+        let capture = ControlCapture<Bool>()
+        let toggling = elementsShow(Toggling(capture: capture), width: 100, height: 100)
+        scroll = try self.scroll(in: toggling)
+        XCTAssertTrue(scroll.showsVerticalIndicator)
+        capture.binding?.wrappedValue = true
+        toggling.host.update()
+        XCTAssertFalse(scroll.showsVerticalIndicator)
+        XCTAssertTrue(scroll.showsHorizontalIndicator)
     }
 
     func testTheUserScrollingMovesTheGeometryAndReplacesNothing() throws {
