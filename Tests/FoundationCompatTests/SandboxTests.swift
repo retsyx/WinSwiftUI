@@ -238,6 +238,16 @@ final class SandboxTests: XCTestCase {
             XCTAssertTrue(result.outcome.hasPrefix("error"), "\(result.operation) \(result.argument): \(result.outcome)")
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: profile.path), "the launch made the AppContainer folders of its own")
+        // Nor its registry storage: the launcher removed it, and the child, which
+        // may read the registry, could not make it again.
+        var storage: HKEY?
+        XCTAssertEqual(Sandbox.registryStorageParent.withCString(encodedAs: UTF16.self) {
+            RegOpenKeyExW(Sandbox.currentUserKey, $0, 0, 0x0002_0019, &storage)
+        }, ERROR_SUCCESS)
+        if let storage {
+            XCTAssertFalse(Sandbox.registryKeyExists(in: storage, named: Sandbox.registryStorageName(named: identity)), "the AppContainer's registry storage")
+            RegCloseKey(storage)
+        }
         for key in keys {
             var opened: HKEY?
             // HKEY_CURRENT_USER and KEY_READ, which do not import as constants.
@@ -247,6 +257,97 @@ final class SandboxTests: XCTestCase {
         }
         // A worker that honours TMPDIR has its temporary folder, in the output folder.
         XCTAssertEqual(first.outcome("write", "out\\tmp\\kept.txt"), "ok")
+    }
+
+    /// The current user's security identifier, as text.
+    private func currentUserText() throws -> String {
+        var token: HANDLE?
+        XCTAssertTrue(OpenProcessToken(GetCurrentProcess(), DWORD(TOKEN_QUERY), &token))
+        defer { CloseHandle(token) }
+        var size: DWORD = 0
+        GetTokenInformation(token, TokenUser, nil, 0, &size)
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 8)
+        defer { buffer.deallocate() }
+        XCTAssertTrue(GetTokenInformation(token, TokenUser, buffer, size, &size))
+        var text: UnsafeMutablePointer<UInt16>?
+        XCTAssertTrue(ConvertSidToStringSidW(buffer.assumingMemoryBound(to: TOKEN_USER.self).pointee.User.Sid, &text))
+        defer { LocalFree(text) }
+        return String(decodingCString: try XCTUnwrap(text), as: UTF16.self)
+    }
+
+    /// A string value of a key below the current user's, or nil.
+    private func registryText(_ key: String, _ name: String) -> String? {
+        var buffer = [UInt16](repeating: 0, count: 256)
+        var size = DWORD(buffer.count * 2)
+        let status = key.withCString(encodedAs: UTF16.self) { path in
+            name.withCString(encodedAs: UTF16.self) { RegGetValueW(Sandbox.currentUserKey, path, $0, 0x0000_0002, nil, &buffer, &size) }  // RRF_RT_REG_SZ
+        }
+        guard status == ERROR_SUCCESS else { return nil }
+        return String(decoding: buffer.prefix(while: { $0 != 0 }), as: UTF16.self)
+    }
+
+    func testTheRegistryStorageIsRemovedWithoutFollowingALinkInIt() throws {
+        // A key of the test's own, in the same hive as the storage, with a value.
+        let targetName = "WSUTests-\(UUID().uuidString.prefix(8))"
+        let target = "Software\\Classes\\" + targetName
+        var made: HKEY?
+        XCTAssertEqual(target.withCString(encodedAs: UTF16.self) {
+            RegCreateKeyExW(Sandbox.currentUserKey, $0, 0, nil, 0, 0x0002_0006, nil, &made, nil)  // KEY_WRITE
+        }, ERROR_SUCCESS)
+        defer { _ = target.withCString(encodedAs: UTF16.self) { RegDeleteKeyW(Sandbox.currentUserKey, $0) } }
+        let value = Array("the user's".utf16) + [0]
+        XCTAssertEqual("kept".withCString(encodedAs: UTF16.self) { name in
+            value.withUnsafeBytes { RegSetValueExW(made, name, 0, DWORD(REG_SZ), $0.bindMemory(to: UInt8.self).baseAddress, DWORD($0.count)) }
+        }, ERROR_SUCCESS)
+        RegCloseKey(made)
+
+        // The storage, as Windows makes it with the profile, and in it a
+        // registry link to that key, as a sandboxed process might leave one.
+        _ = try Sandbox.identity(named: identity)
+        let storage = Sandbox.registryStorageParent + "\\" + Sandbox.registryStorageName(named: identity)
+        var storageKey: HKEY?
+        XCTAssertEqual(storage.withCString(encodedAs: UTF16.self) {
+            RegCreateKeyExW(Sandbox.currentUserKey, $0, 0, nil, 0, 0x0002_0006 | 0x0000_0020, nil, &storageKey, nil)  // KEY_WRITE | KEY_CREATE_LINK
+        }, ERROR_SUCCESS)
+        defer { try? Sandbox.removeRegistryStorage(named: identity) }
+        var link: HKEY?
+        let created = "link".withCString(encodedAs: UTF16.self) {
+            // REG_OPTION_CREATE_LINK | REG_OPTION_VOLATILE; KEY_SET_VALUE | KEY_CREATE_LINK.
+            RegCreateKeyExW(storageKey, $0, 0, nil, 0x0000_0003, 0x0000_0002 | 0x0000_0020, nil, &link, nil)
+        }
+        RegCloseKey(storageKey)
+        guard created == ERROR_SUCCESS, let link else { throw XCTSkip("this account cannot create a registry link: error \(created)") }
+        let user = try currentUserText()
+        let destination = Array("\\REGISTRY\\USER\\\(user)_Classes\\\(targetName)".utf16)
+        let set = "SymbolicLinkValue".withCString(encodedAs: UTF16.self) { name in
+            destination.withUnsafeBytes { RegSetValueExW(link, name, 0, 6, $0.bindMemory(to: UInt8.self).baseAddress, DWORD($0.count)) }  // REG_LINK, no terminating zero
+        }
+        RegCloseKey(link)
+        guard set == ERROR_SUCCESS else { throw XCTSkip("this account cannot point a registry link: error \(set)") }
+        XCTAssertEqual(registryText(storage + "\\link", "kept"), "the user's", "the link does not lead to the test's key")
+
+        // The removal every launch makes once the profile is registered. It
+        // is called here directly: a launch would first register the profile
+        // again, and Windows refused that, "access denied", over this storage
+        // key, which the test made with a link in it; the launch then failed
+        // and nothing started before the removal was reached.
+        try Sandbox.removeRegistryStorage(named: identity)
+        func storageExists() -> Bool {
+            var parent: HKEY?
+            XCTAssertEqual(Sandbox.registryStorageParent.withCString(encodedAs: UTF16.self) {
+                RegOpenKeyExW(Sandbox.currentUserKey, $0, 0, 0x0002_0019, &parent)
+            }, ERROR_SUCCESS)
+            defer { if let parent { RegCloseKey(parent) } }
+            return parent.map { Sandbox.registryKeyExists(in: $0, named: Sandbox.registryStorageName(named: identity)) } ?? true
+        }
+        // The storage is gone, the link with it; the key it led to is untouched.
+        XCTAssertFalse(storageExists(), storage)
+        XCTAssertEqual(registryText(target, "kept"), "the user's")
+
+        // And a launch after it runs, and leaves no storage behind.
+        let (report, _) = try sandboxed([])
+        XCTAssertTrue(report.finished)
+        XCTAssertFalse(storageExists(), storage)
     }
 
     func testTheProfilesFoldersAreRemovedWithoutFollowingALinkInThem() throws {
@@ -303,10 +404,37 @@ final class SandboxTests: XCTestCase {
         let outcome = try XCTUnwrap(report.outcome("connect", port))
         XCTAssertTrue(outcome.hasPrefix("error"), "the sandboxed child connected: \(outcome)")
 
-        // And why: its token has no network capability. The one capability
-        // it has is the one made for this launch.
-        XCTAssertEqual(report.capabilities.count, 1, "\(report.capabilities)")
+        // And why: its token has no network capability. It has two: the one
+        // made for this launch, and registryRead.
+        XCTAssertEqual(report.capabilities.count, 2, "\(report.capabilities)")
+        XCTAssertTrue(report.capabilities.contains(SecurityIdentifier.registryRead.text), "\(report.capabilities)")
         XCTAssertTrue(report.capabilities.allSatisfy { $0.hasPrefix("S-1-15-3-1024-") }, "\(report.capabilities)")
+    }
+
+    private typealias DeriveCapability = @convention(c) (
+        UnsafePointer<UInt16>?, UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutableRawPointer?>?>?, UnsafeMutablePointer<DWORD>?,
+        UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutableRawPointer?>?>?, UnsafeMutablePointer<DWORD>?
+    ) -> WindowsBool
+
+    func testTheRegistryReadCapabilityIsTheOneWindowsDerives() throws {
+        let module = try XCTUnwrap("kernelbase.dll".withCString(encodedAs: UTF16.self) { LoadLibraryW($0) })
+        guard let address = GetProcAddress(module, "DeriveCapabilitySidsFromName") else {
+            throw XCTSkip("this Windows cannot derive a capability from its name")
+        }
+        let derive = unsafeBitCast(address, to: DeriveCapability.self)
+        var groups: UnsafeMutablePointer<UnsafeMutableRawPointer?>?
+        var groupCount: DWORD = 0
+        var identifiers: UnsafeMutablePointer<UnsafeMutableRawPointer?>?
+        var count: DWORD = 0
+        XCTAssertTrue("registryRead".withCString(encodedAs: UTF16.self) { derive($0, &groups, &groupCount, &identifiers, &count) }.boolValue)
+        defer {
+            for index in 0..<Int(groupCount) { LocalFree(groups?[index]) }
+            for index in 0..<Int(count) { LocalFree(identifiers?[index]) }
+            LocalFree(groups)
+            LocalFree(identifiers)
+        }
+        let first = try XCTUnwrap(count > 0 ? identifiers?[0] : nil)
+        XCTAssertEqual(SecurityIdentifier(copying: first)?.text, SecurityIdentifier.registryRead.text)
     }
 
     func testAProfileThatAllowsTheNetworkGetsItsCapabilities() throws {

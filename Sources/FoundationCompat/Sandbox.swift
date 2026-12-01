@@ -55,6 +55,14 @@ internal final class SecurityIdentifier {
     /// less-privileged AppContainer belongs to. Windows grants it what a
     /// process cannot run without, such as the system directory.
     static let allRestrictedApplicationPackages = SecurityIdentifier(authority: 15, subAuthorities: [2, 2])
+
+    /// The capability `registryRead`, as Windows derives it from that name
+    /// (`DeriveCapabilitySidsFromName`; a test checks the two agree). It
+    /// lets a less-privileged AppContainer read the parts of the machine's
+    /// registry that grant it, which is most of `HKEY_LOCAL_MACHINE`.
+    static let registryRead = SecurityIdentifier(
+        authority: 15,
+        subAuthorities: [3, 1024, 1_065_365_936, 1_281_604_716, 3_511_738_428, 1_654_721_687, 432_734_479, 3_232_135_806, 4_053_264_122, 3_456_934_681])
 }
 
 /// Access control lists, as far as the sandbox needs to read and change them.
@@ -475,8 +483,9 @@ internal enum Sandbox {
             let code = deleteKeyWithoutFollowing(in: key, named: child)
             guard code == ERROR_SUCCESS || code == ERROR_FILE_NOT_FOUND else { return code }
         }
+        // An NTSTATUS: a failure is negative, so never ERROR_FILE_NOT_FOUND.
         let deleted = ntDeleteKey(HANDLE(key))
-        return deleted == 0 ? ERROR_SUCCESS : Int32(RtlNtStatusToDosError(deleted))
+        return deleted == 0 ? ERROR_SUCCESS : deleted
     }
 
     /// Where an AppContainer profile of a name keeps its folders.
@@ -696,10 +705,17 @@ internal enum Sandbox {
 
         deinit { end() }
 
-        /// The capabilities of the child's token: this launch's own, and the
+        /// The capabilities of the child's token: this launch's own;
+        /// `registryRead` for a less-privileged AppContainer; and the
         /// network's if the profile allows the network.
+        ///
+        /// Without `registryRead` a less-privileged AppContainer cannot load
+        /// a library that carries a manifest, as CPython's do: the loader
+        /// reads the machine's registry to set it up, and the load fails
+        /// with "access denied". No grant on a file can stand in for it.
         var capabilities: [SecurityIdentifier] {
             var result = [launch]
+            if lessPrivileged { result.append(SecurityIdentifier.registryRead) }
             if policy.allowsNetwork {
                 // internetClient, internetClientServer, privateNetworkClientServer.
                 result += [1, 2, 3].map { SecurityIdentifier(authority: 15, subAuthorities: [3, $0]) }

@@ -222,15 +222,30 @@ final class LaunchPipelineTests: XCTestCase {
         XCTAssertEqual(mode(["LC_ALL": "", "LC_CTYPE": "C", "LANG": "ja_JP.eucJP"]), "1")
         XCTAssertNil(mode(["LC_ALL": "ja_JP.eucJP", "LANG": "en_US.UTF-8"]))
         XCTAssertNil(mode(["LC_CTYPE": "en_US.ISO8859-1", "LANG": "C"]))
-        // Any other locale, or none, leaves Python as Windows has it.
+        // No locale at all is the C locale, as for a Mac app's child: no
+        // locale variable, or only empty ones.
+        XCTAssertEqual(mode(["PATH": "/usr/bin"]), "1")
+        XCTAssertEqual(mode([:]), "1")
+        XCTAssertEqual(mode(["LC_ALL": "", "LANG": ""]), "1")
+        // A locale that names another codeset, or none, is left as it is.
         XCTAssertNil(mode(["LANG": "en_US"]))
         XCTAssertNil(mode(["LANG": "en_US.ISO8859-1"]))
-        XCTAssertNil(mode(["PATH": "/usr/bin"]))
+        XCTAssertNil(mode(["LC_ALL": "ja_JP.SJIS"]))
         // What the app says about it itself stands.
         XCTAssertEqual(mode(["LC_ALL": "C", "PYTHONUTF8": "0"]), "0")
         XCTAssertEqual(mode(["LC_ALL": "C", "pythonutf8": "0"]), nil)
-        // Explicit environments only: the parent's locale adds nothing.
-        XCTAssertNil(ProcessLaunch.childEnvironment(explicit: nil, parent: ["LC_ALL": "C"], systemDirectory: system, sandboxed: false))
+
+        // An inherited environment is the parent's with that one variable added.
+        func inherited(_ parent: [String: String]) -> [String: String]? {
+            ProcessLaunch.childEnvironment(explicit: nil, parent: parent, systemDirectory: system, sandboxed: false)
+        }
+        XCTAssertEqual(inherited(["Path": "C:\\Windows", "USERNAME": "me"]), ["Path": "C:\\Windows", "USERNAME": "me", "PYTHONUTF8": "1"])
+        XCTAssertEqual(inherited(["LC_ALL": "C"]), ["LC_ALL": "C", "PYTHONUTF8": "1"])
+        XCTAssertEqual(inherited(["LANG": "en_US.UTF-8", "A": "1"]), ["LANG": "en_US.UTF-8", "A": "1", "PYTHONUTF8": "1"])
+        // Left alone, and so passed as the parent's own: another codeset, or the parent's say.
+        XCTAssertNil(inherited(["LANG": "en_US.ISO8859-1", "A": "1"]))
+        XCTAssertNil(inherited(["PYTHONUTF8": "0", "A": "1"]))
+        XCTAssertNil(inherited(["PythonUTF8": "1"]))
     }
 
     func testAVirtualEnvironmentsPythonIsRecognisedByItsConfiguration() {
@@ -294,8 +309,13 @@ final class LaunchPipelineTests: XCTestCase {
     }
 
     func testNoExplicitEnvironmentMeansTheParents() {
-        XCTAssertNil(ProcessLaunch.childEnvironment(explicit: nil, parent: ["A": "1"], systemDirectory: system, sandboxed: false))
-        XCTAssertNil(ProcessLaunch.childEnvironment(explicit: nil, parent: ["A": "1"], systemDirectory: system, sandboxed: true))
+        // The parent's own, where nothing is to be added to it.
+        let parent = ["A": "1", "LANG": "en_US.ISO8859-1"]
+        XCTAssertNil(ProcessLaunch.childEnvironment(explicit: nil, parent: parent, systemDirectory: system, sandboxed: false))
+        XCTAssertNil(ProcessLaunch.childEnvironment(explicit: nil, parent: parent, systemDirectory: system, sandboxed: true))
+        // With no locale, it is the parent's and PYTHONUTF8.
+        XCTAssertEqual(
+            ProcessLaunch.childEnvironment(explicit: nil, parent: ["A": "1"], systemDirectory: system, sandboxed: true), ["A": "1", "PYTHONUTF8": "1"])
     }
 
     func testConfiguredExecutablesFollowTheProcessTreeButNotIntoASandbox() throws {
@@ -306,7 +326,7 @@ final class LaunchPipelineTests: XCTestCase {
             explicit: ["B": "2", "WSU_VIRTUAL_EXECUTABLES": "/bin/sh=C:\\sh.exe"], parent: parent, systemDirectory: system, sandboxed: true))
         XCTAssertNil(closed["WSU_VIRTUAL_EXECUTABLES"])
         let inherited = try XCTUnwrap(ProcessLaunch.childEnvironment(explicit: nil, parent: parent, systemDirectory: system, sandboxed: true))
-        XCTAssertEqual(inherited, ["A": "1"])
+        XCTAssertEqual(inherited, ["A": "1", "PYTHONUTF8": "1"])
     }
 
     // MARK: Step 5, the command line

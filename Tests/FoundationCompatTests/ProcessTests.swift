@@ -63,6 +63,17 @@ final class ProcessTests: XCTestCase {
         let (report, _) = try Probe.run(probe, [])
         XCTAssertEqual(report.environment["USERNAME"], ProcessInfo.processInfo.environment["USERNAME"])
         XCTAssertNotNil(report.environment.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame })
+        // Plus PYTHONUTF8 where this process's locale would make a Mac's Python use UTF-8.
+        let own = ProcessInfo.processInfo.environment
+        if ProcessLaunch.pythonShouldUseUTF8(in: own) {
+            XCTAssertEqual(report.environment["PYTHONUTF8"], "1")
+        } else {
+            XCTAssertEqual(report.environment["PYTHONUTF8"], own.first { $0.key.caseInsensitiveCompare("PYTHONUTF8") == .orderedSame }?.value)
+        }
+        // Everything else of this process's reaches it as it is.
+        for name in ["USERPROFILE", "SystemRoot", "LOCALAPPDATA", "TEMP", "COMPUTERNAME"] {
+            XCTAssertEqual(report.environment[name], own[name], name)
+        }
     }
 
     func testExitStatusAndTerminationHandler() throws {

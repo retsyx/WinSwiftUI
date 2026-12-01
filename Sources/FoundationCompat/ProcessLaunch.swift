@@ -260,17 +260,28 @@ internal enum ProcessLaunch {
     /// `WSU_VIRTUAL_EXECUTABLES` is for one process tree, so it is passed
     /// down too, except into a sandbox, where it never applies. A sandboxed
     /// child also gets `LOCALAPPDATA`, without which it cannot be created.
+    ///
+    /// Either environment, explicit or inherited, gets `PYTHONUTF8=1` where a
+    /// Python on a Mac would run in UTF-8 (`pythonShouldUseUTF8(in:)`). An
+    /// inherited one is then passed as the parent's with that one variable
+    /// added.
     static func childEnvironment(
         explicit: [String: String]?, parent: [String: String], systemDirectory: String, sandboxed: Bool
     ) -> [String: String]? {
         guard var environment = explicit else {
-            guard sandboxed, parent.keys.contains(where: { $0.caseInsensitiveCompare(configurationVariable) == .orderedSame })
-            else { return nil }
             var inherited = parent
-            for key in parent.keys where key.caseInsensitiveCompare(configurationVariable) == .orderedSame {
-                inherited.removeValue(forKey: key)
+            var changed = false
+            if sandboxed {
+                for key in parent.keys where key.caseInsensitiveCompare(configurationVariable) == .orderedSame {
+                    inherited.removeValue(forKey: key)
+                    changed = true
+                }
             }
-            return inherited
+            if pythonShouldUseUTF8(in: inherited) {
+                inherited["PYTHONUTF8"] = "1"
+                changed = true
+            }
+            return changed ? inherited : nil
         }
         func key(_ name: String) -> String? {
             environment.keys.first { $0.caseInsensitiveCompare(name) == .orderedSame }
@@ -293,20 +304,7 @@ internal enum ProcessLaunch {
         if let name = key("HOME"), let home = environment[name], !home.isEmpty, key("USERPROFILE") == nil {
             environment["USERPROFILE"] = _wsuWindowsPath(home).replacingOccurrences(of: "/", with: "\\")
         }
-        // A Python child. On a Mac, Python started in the C or POSIX locale
-        // switches itself to UTF-8 (PEP 540's locale coercion), and in a
-        // UTF-8 locale it uses UTF-8 anyway. Windows has no locale variables
-        // and no such coercion: Python there reads and writes text in the
-        // system's code page unless told otherwise. So an environment that
-        // asks for one of those locales, as POSIX resolves them (LC_ALL,
-        // else LC_CTYPE, else LANG), and says nothing about PYTHONUTF8
-        // itself, gets PYTHONUTF8=1. The variable means nothing to a child
-        // that is not Python.
-        if key("PYTHONUTF8") == nil {
-            let locale = ["LC_ALL", "LC_CTYPE", "LANG"].lazy.compactMap { name in key(name).flatMap { environment[$0] } }
-                .first { !$0.isEmpty }
-            if let locale, asksForUTF8(locale: locale) { environment["PYTHONUTF8"] = "1" }
-        }
+        if pythonShouldUseUTF8(in: environment) { environment["PYTHONUTF8"] = "1" }
         if sandboxed {
             if let name = key(configurationVariable) { environment.removeValue(forKey: name) }
             // Windows refuses to create a process in an AppContainer whose
@@ -317,6 +315,28 @@ internal enum ProcessLaunch {
             environment[configurationVariable] = configured
         }
         return environment
+    }
+
+    /// Whether a child with this environment is to be told `PYTHONUTF8=1`.
+    ///
+    /// On a Mac, a Python started in the C or POSIX locale switches itself
+    /// to UTF-8 (PEP 538 and 540), and in a UTF-8 locale uses UTF-8 anyway.
+    /// No locale variable at all is the C locale, which is how a Mac app
+    /// started from the Finder starts its children. Windows has no locale
+    /// variables and no such coercion: Python there reads and writes text in
+    /// the system's code page unless told otherwise. So an environment whose
+    /// locale, as POSIX resolves it (`LC_ALL` if set and not empty, else
+    /// `LC_CTYPE`, else `LANG`), is unset, C, POSIX, or names the UTF-8
+    /// codeset, and which says nothing about `PYTHONUTF8` itself, gets it.
+    /// A locale that names another codeset is left as it is. The variable
+    /// means nothing to a child that is not Python.
+    static func pythonShouldUseUTF8(in environment: [String: String]) -> Bool {
+        func value(_ name: String) -> String? {
+            environment.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+        }
+        guard value("PYTHONUTF8") == nil else { return false }
+        guard let locale = ["LC_ALL", "LC_CTYPE", "LANG"].lazy.compactMap(value).first(where: { !$0.isEmpty }) else { return true }
+        return asksForUTF8(locale: locale)
     }
 
     /// Whether a locale name makes Python on a Mac use UTF-8: the C and
