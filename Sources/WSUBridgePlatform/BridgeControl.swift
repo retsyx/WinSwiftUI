@@ -105,14 +105,32 @@ public class BridgeControl: BridgeElement, PlatformControl {
         checkImplemented("wsu_control_set_range")
     }
 
+    /// Setting them enables every item, here as in the bridge.
     public var items: [String] = [] {
         didSet {
             guard items != oldValue else { return }
+            storedDisabledItems = []
             let arena = CallArena()
             withExtendedLifetime(arena) {
                 bridge.wsu_control_set_items(handle, arena.strings(items), Int32(items.count))
             }
             checkImplemented("wsu_control_set_items")
+        }
+    }
+
+    private var storedDisabledItems = IndexSet()
+
+    /// One flag per item to the bridge; indexes past the items are kept and
+    /// apply to none.
+    public var disabledItems: IndexSet {
+        get { storedDisabledItems }
+        set {
+            guard newValue != storedDisabledItems else { return }
+            storedDisabledItems = newValue
+            let flags = items.indices.map { !newValue.contains($0) }
+            flags.withUnsafeBufferPointer {
+                bridge.wsu_control_set_items_enabled(handle, $0.baseAddress, Int32($0.count))
+            }
         }
     }
 
@@ -141,6 +159,11 @@ public class BridgeControl: BridgeElement, PlatformControl {
         checkImplemented("wsu_control_measure")
         return CGSize(size)
     }
+
+    /// Read from the bridge, which measures them from the template.
+    public var contentInsets: PlatformInsets {
+        PlatformInsets(bridge.wsu_control_content_insets(handle))
+    }
 }
 
 /// A text field, secure field or text editor.
@@ -151,6 +174,7 @@ public final class BridgeField: BridgeControl, PlatformField {
 
     override init(handle: OpaquePointer, controlKind: ControlKind) {
         super.init(handle: handle, controlKind: controlKind)
+        storedWrapsLines = controlKind == .textEditor
     }
 
     private final class TextReceiver {
@@ -245,6 +269,54 @@ public final class BridgeField: BridgeControl, PlatformField {
     public func scrollSelectionToVisible() {
         bridge.wsu_field_scroll_selection_to_visible(handle)
         checkImplemented("wsu_field_scroll_selection_to_visible")
+    }
+
+    private var storedWrapsLines = false
+
+    /// An editor wraps by default; a single-line field does not, and
+    /// ignores the setting.
+    public var wrapsLines: Bool {
+        get { storedWrapsLines }
+        set {
+            guard controlKind == .textEditor, newValue != storedWrapsLines else { return }
+            storedWrapsLines = newValue
+            bridge.wsu_field_set_wraps(handle, newValue)
+        }
+    }
+
+    /// Nil for the platform's padding. `contentInsets` reads what is in effect.
+    public var textInsets: PlatformInsets? {
+        didSet {
+            guard textInsets != oldValue else { return }
+            if let textInsets {
+                var insets = WSUInsets(textInsets)
+                bridge.wsu_field_set_text_insets(handle, &insets)
+            } else {
+                bridge.wsu_field_set_text_insets(handle, nil)
+            }
+        }
+    }
+
+    public var showsHorizontalScroller = false {
+        didSet {
+            guard showsHorizontalScroller != oldValue else { return }
+            bridge.wsu_field_set_scrollers(handle, showsHorizontalScroller, showsVerticalScroller)
+        }
+    }
+
+    public var showsVerticalScroller = true {
+        didSet {
+            guard showsVerticalScroller != oldValue else { return }
+            bridge.wsu_field_set_scrollers(handle, showsHorizontalScroller, showsVerticalScroller)
+        }
+    }
+
+    public func scrollRangeToVisible(_ range: NSRange) {
+        bridge.wsu_field_scroll_range_to_visible(handle, Int32(clamping: range.location), Int32(clamping: range.length))
+    }
+
+    public func lineRect(containing index: Int) -> CGRect {
+        CGRect(bridge.wsu_field_line_rect(handle, Int32(clamping: index)))
     }
 }
 

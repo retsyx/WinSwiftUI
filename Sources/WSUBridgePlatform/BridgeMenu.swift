@@ -32,6 +32,14 @@ final class MenuLifetime: @unchecked Sendable {
         // (an element's context menu, a button's menu), or holds it in Swift
         // (a window's menu bar, a parent menu's items), and a menu keeps
         // itself alive while it pops up; so nothing shows it now.
+        if BridgeMenu.clearsCallbacks {
+            // From version 2: once cleared, no callback comes, queued ones
+            // included, so the boxes can go at once.
+            bridge.wsu_menu_set_callbacks(handle, nil)
+            bridge.wsu_release(UnsafeMutableRawPointer(handle))
+            boxes.removeAll()
+            return
+        }
         bridge.wsu_release(UnsafeMutableRawPointer(handle))
         releaseAfterBridgeQueue(boxes)
         boxes.removeAll()
@@ -88,12 +96,15 @@ public final class BridgeMenu: PlatformMenu {
         disposeOnMainQueue(lifetime) { $0.dispose() }
     }
 
-    /// The header has no function to rename a menu, so a title is given once.
+    /// Whether the DLL can clear a menu's callbacks (version 2 of the header).
+    nonisolated static let clearsCallbacks: Bool =
+        (try? BridgeLoader.shared())?.missingFunctions.contains("wsu_menu_set_callbacks") == false
+
+    /// It can change at any time, open or not.
     public var title: String {
         didSet {
             guard title != oldValue else { return }
-            fatalError("WinSwiftUI: PlatformMenu.title cannot change over the bridge: WSUBridge.h has no function "
-                + "that renames a menu (\"\(oldValue)\" to \"\(title)\")")
+            title.withCString { bridge.wsu_menu_set_title(handle, $0) }
         }
     }
 
@@ -111,6 +122,11 @@ public final class BridgeMenu: PlatformMenu {
                 bridge.wsu_menu_set_items(handle, arena.array(converted), Int32(converted.count))
             }
             checkImplemented("wsu_menu_set_items")
+            // Replacing the items cleared their marks: destructive ones are
+            // marked again.
+            for item in newValue where item.isDestructive && !item.isSeparator {
+                bridge.wsu_menu_set_item_destructive(handle, item.tag, true)
+            }
         }
     }
 
@@ -120,6 +136,7 @@ public final class BridgeMenu: PlatformMenu {
             bridge.wsu_menu_update_item(handle, tag, arena.value(Self.convert(item, arena: arena)))
         }
         checkImplemented("wsu_menu_update_item")
+        if item.isDestructive && !item.isSeparator { bridge.wsu_menu_set_item_destructive(handle, item.tag, true) }
         if let index = storedItems.firstIndex(where: { !$0.isSeparator && $0.tag == tag }) {
             storedItems[index] = item
         }
@@ -153,5 +170,11 @@ public final class BridgeMenu: PlatformMenu {
         let chose = bridge.wsu_menu_popup_modal(handle, anchor.handle, WSUPoint(location))
         checkImplemented("wsu_menu_popup_modal")
         return chose
+    }
+
+    /// `closed` comes for each menu that closes, innermost first, before
+    /// this returns or later.
+    public func dismiss() {
+        bridge.wsu_menu_dismiss(handle)
     }
 }

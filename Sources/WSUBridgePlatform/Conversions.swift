@@ -48,6 +48,24 @@ extension WSUTransform {
     init(_ t: PlatformTransform) { self.init(a: t.a, b: t.b, c: t.c, d: t.d, tx: t.tx, ty: t.ty) }
 }
 
+extension WSUInsets {
+    init(_ insets: PlatformInsets) {
+        self.init(top: insets.top, leading: insets.leading, bottom: insets.bottom, trailing: insets.trailing)
+    }
+}
+
+extension PlatformInsets {
+    init(_ insets: WSUInsets) {
+        self.init(top: insets.top, leading: insets.leading, bottom: insets.bottom, trailing: insets.trailing)
+    }
+}
+
+extension WSUKeyShortcut {
+    init(_ shortcut: KeyShortcut?) {
+        self.init(key: shortcut?.virtualKey ?? 0, modifiers: shortcut?.modifiers.rawValue ?? 0)
+    }
+}
+
 // MARK: Enumerations
 
 enum Convert {
@@ -74,8 +92,8 @@ enum Convert {
             case .progress: return WSUElementProgress
             case .colorWell: return WSUElementColorWell
             case .stepper: return WSUElementStepper
-            // Version 2 of the header; the bridge platform takes them up in its own package.
-            case .radioButton, .toggleButton: unimplemented("ControlKind.radioButton and .toggleButton over the bridge")
+            case .radioButton: return WSUElementRadioButton
+            case .toggleButton: return WSUElementToggleButton
             }
         }
     }
@@ -102,6 +120,8 @@ enum Convert {
         case WSUElementProgress: return .control(.progress)
         case WSUElementColorWell: return .control(.colorWell)
         case WSUElementStepper: return .control(.stepper)
+        case WSUElementRadioButton: return .control(.radioButton)
+        case WSUElementToggleButton: return .control(.toggleButton)
         default: fatalError("WinSwiftUI: the bridge reported element kind \(kind.rawValue), which WSUPlatform does not have")
         }
     }
@@ -166,8 +186,7 @@ enum Convert {
         case .tail: return WSUTruncationTail
         case .head: return WSUTruncationHead
         case .middle: return WSUTruncationMiddle
-        // Version 2 of the header; the bridge platform takes it up in its own package.
-        case .clip: unimplemented("TextTruncation.clip over the bridge")
+        case .clip: return WSUTruncationClip
         }
     }
 
@@ -429,6 +448,13 @@ final class CallArena {
             result.range_minimum = range.minimum
             result.range_maximum = range.maximum
         }
+        // Version 2's fields, which an older DLL does not read.
+        result.is_selected = info.isSelected
+        if !info.customActions.isEmpty {
+            result.action_names = UnsafePointer(strings(info.customActions))
+            result.action_count = Int32(info.customActions.count)
+        }
+        result.stands_for_children = info.standsForChildren
         return value(result)
     }
 
