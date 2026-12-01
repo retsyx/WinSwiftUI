@@ -54,6 +54,10 @@ final class _NSWindowPlatformDelegate: PlatformWindowDelegate {
     func window(_ window: any PlatformWindow, didChangeOcclusion isVisible: Bool) {
         owner(of: window)?._platformDidChangeOcclusion(isVisible)
     }
+
+    func window(_ window: any PlatformWindow, didChangeLiveResize isResizing: Bool) {
+        owner(of: window)?._platformDidChangeLiveResize(isResizing)
+    }
 }
 
 extension NSWindow {
@@ -68,6 +72,29 @@ extension NSWindow {
                       height: max(contentMinSize.height, minSize.height - CGFloat(insets.top + insets.bottom)))
     }
 
+    /// The largest content size the platform is asked to let the user give
+    /// the window: the smaller of `contentMaxSize` and what `maxSize`, a
+    /// frame size, leaves inside the window's insets. AppKit says "no limit"
+    /// with the largest float, the platform with infinity.
+    var _maximumContentSize: CGSize {
+        let insets = _contentInsets
+        func limit(content: CGFloat, frame: CGFloat, insets: Double) -> CGFloat {
+            let noLimit = CGFloat(Float.greatestFiniteMagnitude)
+            let fromContent = content >= noLimit ? CGFloat.infinity : content
+            let fromFrame = frame >= noLimit ? CGFloat.infinity : frame - CGFloat(insets)
+            return max(0, min(fromContent, fromFrame))
+        }
+        return CGSize(width: limit(content: contentMaxSize.width, frame: maxSize.width, insets: insets.leading + insets.trailing),
+                      height: limit(content: contentMaxSize.height, frame: maxSize.height, insets: insets.top + insets.bottom))
+    }
+
+    /// Gives the platform window the limits of the user's resizing.
+    func _pushSizeLimits() {
+        guard let platformWindow = _platformWindow else { return }
+        platformWindow.minimumContentSize = _minimumContentSize
+        platformWindow.maximumContentSize = _maximumContentSize
+    }
+
     /// Gives the platform window everything the window already is, and takes
     /// its root element as the frame view's.
     func _configurePlatformWindow() {
@@ -78,13 +105,16 @@ extension NSWindow {
         platformWindow.title = title
         // The menu bar before the frame: the frame is measured around it.
         _setPlatformMenuBar(on: platformWindow)
-        platformWindow.minimumContentSize = _minimumContentSize
+        _pushSizeLimits()
         platformWindow.frame = _NSGeometry.platformScreenRect(_frame, primary: primary)
         _isApplyingFrame = false
         // What the platform made of the frame is the frame.
         _frame = _NSGeometry.appKitScreenRect(platformWindow.frame, primary: primary)
         _frameView.frame = NSRect(origin: .zero, size: _frame.size)
         platformWindow.opacity = Double(alphaValue)
+        // A new platform window follows the application's theme: only a
+        // theme of the window's own is given to it.
+        if _platformTheme != .system { platformWindow.theme = _platformTheme }
         platformWindow.isAlwaysOnTop = level > .normal
         platformWindow.isDocumentEdited = isDocumentEdited
         platformWindow.owner = _parent?._platformWindow
@@ -172,7 +202,7 @@ extension NSWindow {
     /// the content view is placed in the new content area even where the
     /// frame did not change.
     func _contentAreaDidChange() {
-        _platformWindow?.minimumContentSize = _minimumContentSize
+        _pushSizeLimits()
         _syncFrameFromPlatform()
         _layoutChrome()
         _frameView._syncSubviewElementFrames()
@@ -241,6 +271,26 @@ extension NSWindow {
         _updateOcclusion()
     }
 
+    /// The user started or finished resizing the window by its border.
+    /// `inLiveResize` is true from the start to the end. Apple does not say
+    /// in which order the window and its views hear of it; here the window's
+    /// delegate and observers hear of the start before the views
+    /// (`viewWillStartLiveResize`), and of the end after them
+    /// (`viewDidEndLiveResize`, by which `inLiveResize` is already false, so
+    /// that a view redisplaying there draws as it does outside a resize).
+    func _platformDidChangeLiveResize(_ isResizing: Bool) {
+        guard isResizing != _inLiveResize else { return }
+        if isResizing {
+            _inLiveResize = true
+            _announce(NSWindow.willStartLiveResizeNotification) { $0.windowWillStartLiveResize($1) }
+            _frameView._subtree { $0.viewWillStartLiveResize() }
+        } else {
+            _inLiveResize = false
+            _frameView._subtree { $0.viewDidEndLiveResize() }
+            _announce(NSWindow.didEndLiveResizeNotification) { $0.windowDidEndLiveResize($1) }
+        }
+    }
+
     func _platformDidChangeActivation(_ isActive: Bool) {
         // The platform activates a window as part of showing it, before the
         // call that shows it returns.
@@ -287,6 +337,7 @@ extension NSWindow {
         _frameView._releaseRootElement()
         _input = _NSWindowInputState()
         _isMiniaturized = false
+        _inLiveResize = false
         if let parent = _parent { parent.removeChildWindow(self) }
         let application = NSApplication.shared
         application._windowDidClose(self)
@@ -330,6 +381,15 @@ extension NSWindow {
 
     func _effectiveAppearanceDidChange() {
         _frameView._effectiveAppearanceDidChangeInSubtree()
+    }
+
+    /// The platform window's theme: the window's own appearance, dark or
+    /// light, or `.system`, which follows the application's theme, when it
+    /// has none. A high-contrast or vibrant appearance is shown as the dark
+    /// or light theme it is a kind of.
+    var _platformTheme: PlatformTheme {
+        guard let appearance else { return .system }
+        return appearance._isDark ? .dark : .light
     }
 
     // MARK: The display pass

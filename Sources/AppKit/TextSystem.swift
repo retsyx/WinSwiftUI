@@ -204,7 +204,11 @@ open class NSTextContainer: NSObject {
         self.init(size: aContainerSize)
     }
 
-    open var size: NSSize
+    /// The container's text view shows a change to the size, the padding
+    /// and the tracking in its editor.
+    open var size: NSSize {
+        didSet { if size != oldValue { _layoutDidChange() } }
+    }
 
     /// The older name of `size`.
     open var containerSize: NSSize {
@@ -213,8 +217,14 @@ open class NSTextContainer: NSObject {
     }
 
     /// The space left empty at each end of a line. Five points by default.
-    open var lineFragmentPadding: CGFloat = 5
-    open var widthTracksTextView: Bool = false
+    open var lineFragmentPadding: CGFloat = 5 {
+        didSet { if lineFragmentPadding != oldValue { _layoutDidChange() } }
+    }
+
+    open var widthTracksTextView: Bool = false {
+        didSet { if widthTracksTextView != oldValue { _layoutDidChange() } }
+    }
+
     open var heightTracksTextView: Bool = false
     open var maximumNumberOfLines: Int = 0
     open var lineBreakMode: NSLineBreakMode = .byWordWrapping
@@ -222,6 +232,13 @@ open class NSTextContainer: NSObject {
 
     weak var _layoutManager: NSLayoutManager?
     weak var _textView: NSTextView?
+
+    private func _layoutDidChange() {
+        _onMain { [weak self] in
+            guard let self, let textView = _textView, textView.textContainer === self else { return }
+            textView._pushEditorState()
+        }
+    }
 
     open var layoutManager: NSLayoutManager? { _layoutManager }
 
@@ -307,31 +324,46 @@ open class NSLayoutManager: NSObject {
         return range
     }
 
-    /// The line a glyph is on, across the container's width. The line is
-    /// found by measuring the text up to the end of the glyph's word: its
-    /// bottom is that text's height, and it is one line of the glyph's font
-    /// high. The effective range is the glyph alone.
+    /// The line a glyph is on, across the container's width (or, in a
+    /// container as wide as can be, as far as the line's text and its
+    /// padding); see `lineFragmentUsedRect`.
     open func lineFragmentRect(forGlyphAt glyphIndex: Int, effectiveRange effectiveGlyphRange: NSRangePointer?) -> NSRect {
         guard let container = _textContainers.first else { return .zero }
         let used = lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: effectiveGlyphRange)
-        let width = container.size.width < CGFloat.greatestFiniteMagnitude / 2 ? container.size.width : used.width
+        let width = container.size.width < CGFloat.greatestFiniteMagnitude / 2
+            ? container.size.width
+            : used.maxX + container.lineFragmentPadding
         return NSRect(x: 0, y: used.minY, width: width, height: used.height)
     }
 
-    /// The part of a glyph's line its text takes; see `lineFragmentRect`.
+    /// The part of a glyph's line its text takes, in the container's
+    /// coordinates: the platform's rectangle of the line, moved right by the
+    /// line fragment padding. For the container of a text view shown in a
+    /// window it is the editor's own line (`PlatformField.lineRect`); for
+    /// any other, the line of the text laid out at the container's width
+    /// (`PlatformServices.textLineRect`), as `usedRect(for:)` measures it.
+    /// The platform does not say where a line starts and ends, so the
+    /// effective range is the glyph alone.
     open func lineFragmentUsedRect(forGlyphAt glyphIndex: Int, effectiveRange effectiveGlyphRange: NSRangePointer?) -> NSRect {
         guard let container = _textContainers.first, let storage = _textStorage, storage.length > 0 else { return .zero }
         let index = min(max(0, glyphIndex), storage.length - 1)
         effectiveGlyphRange?.pointee = NSRange(location: index, length: 1)
-        let text = storage.string as NSString
-        var end = index + 1
-        let separators = CharacterSet.whitespacesAndNewlines
-        while end < text.length, let scalar = Unicode.Scalar(text.character(at: end)), !separators.contains(scalar) { end += 1 }
-        let width = _lineWidth(in: container)
-        let prefix = _measure(storage.attributedSubstring(from: NSRange(location: 0, length: end)), width: width)
-        let line = _measure(storage.attributedSubstring(from: NSRange(location: index, length: 1)), width: .infinity)
-        let top = max(0, prefix.height - line.height)
-        return NSRect(x: container.lineFragmentPadding, y: top, width: min(prefix.width, width), height: line.height)
+        let shown: CGRect? = _onMain {
+            guard let textView = container.textView, textView.textContainer === container,
+                  let editor = textView._ownEditor else { return nil }
+            return editor.lineRect(containing: index)
+        }
+        let line: CGRect
+        if let shown {
+            line = shown
+        } else {
+            let layout = _NSTextLayout(_uncoloured(storage))
+            let proposed = CGSize(width: _lineWidth(in: container), height: .infinity)
+            line = _onMain {
+                Platform.current.textLineRect(layout.runs, options: layout.options, proposed: proposed, index: index)
+            }
+        }
+        return NSRect(x: line.minX + container.lineFragmentPadding, y: line.minY, width: line.width, height: line.height)
     }
 
     /// The width lines wrap at: the container's, or its text view's when it
@@ -350,9 +382,13 @@ open class NSLayoutManager: NSObject {
     /// The size of text laid out at a width. Colour does not change the
     /// size, so it is left out rather than resolved.
     private func _measure(_ text: NSAttributedString, width: CGFloat) -> CGSize {
+        _NSTextLayout(_uncoloured(text)).size(proposed: CGSize(width: width, height: .infinity))
+    }
+
+    private func _uncoloured(_ text: NSAttributedString) -> NSAttributedString {
         let uncoloured = NSMutableAttributedString(attributedString: text)
         uncoloured.removeAttribute(.foregroundColor, range: NSRange(location: 0, length: uncoloured.length))
-        return _NSTextLayout(uncoloured).size(proposed: CGSize(width: width, height: .infinity))
+        return uncoloured
     }
 
     private func _clamped(_ range: NSRange) -> NSRange {

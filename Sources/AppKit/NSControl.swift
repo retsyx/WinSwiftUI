@@ -459,7 +459,11 @@ extension NSControlTextEditingDelegate {
         }
     }
 
-    open var alternateTitle: String = ""
+    /// Shown instead of the title while a toggle-type button is on.
+    open var alternateTitle: String = "" {
+        didSet { if alternateTitle != oldValue { _controlContentDidChange() } }
+    }
+
     open var attributedTitle: NSAttributedString {
         get { _attributedTitle ?? NSAttributedString(string: title) }
         set {
@@ -474,7 +478,11 @@ extension NSControlTextEditingDelegate {
         didSet { if image !== oldValue { _controlContentDidChange() } }
     }
 
-    open var alternateImage: NSImage?
+    /// Shown instead of the image while a toggle-type button is on.
+    open var alternateImage: NSImage? {
+        didSet { if alternateImage !== oldValue { _controlContentDidChange() } }
+    }
+
     open var imagePosition: NSControl.ImagePosition = .noImage {
         didSet { if imagePosition != oldValue { _controlContentDidChange() } }
     }
@@ -496,7 +504,12 @@ extension NSControlTextEditingDelegate {
         didSet { if hasDestructiveAction != oldValue { _controlContentDidChange() } }
     }
 
-    open var allowsMixedState: Bool = false
+    /// Whether the button has a third, mixed state, which a check box shows
+    /// as such. A button that does not takes `.mixed` as on.
+    open var allowsMixedState: Bool = false {
+        didSet { if allowsMixedState != oldValue, let element = _shownElement { _pushState(to: element) } }
+    }
+
     open var keyEquivalent: String = "" {
         didSet { if keyEquivalent != oldValue { _controlContentDidChange() } }
     }
@@ -555,11 +568,15 @@ extension NSControlTextEditingDelegate {
 
     // MARK: Showing the button
 
-    /// A check box or a radio button is the platform's check box (the
-    /// platform has no radio button); every other type is its button.
+    /// A check box is the platform's check box, a radio button its radio
+    /// button, and a button that stays on until clicked again (push on push
+    /// off, on-off, toggle) its toggle button, which stays pressed while on.
+    /// Every other type is its button.
     var _platformKind: ControlKind {
         switch _buttonType {
-        case .switch, .radio: return .checkBox
+        case .switch: return .checkBox
+        case .radio: return .radioButton
+        case .pushOnPushOff, .onOff, .toggle: return .toggleButton
         default: return .button
         }
     }
@@ -575,26 +592,43 @@ extension NSControlTextEditingDelegate {
         return .standard
     }
 
-    /// Whether the button's state is shown, as a check box's.
-    var _showsState: Bool { _platformKind == .checkBox }
+    /// Whether the button's state is shown, as a check box's, a radio
+    /// button's or a toggle button's.
+    var _showsState: Bool { [.checkBox, .radioButton, .toggleButton].contains(_platformKind) }
+
+    /// The state as the platform shows it: a check box shows a mixed state
+    /// as -1, as AppKit numbers it; a radio button and a toggle button,
+    /// which have no third state, show it as on.
+    var _shownValue: Double {
+        switch state {
+        case .off: return 0
+        case .mixed: return _platformKind == .checkBox ? -1 : 1
+        default: return 1
+        }
+    }
+
+    /// A toggle-type button shows its alternate title and image while on,
+    /// where it has them.
+    var _showsAlternate: Bool { _buttonType == .toggle && state != .off }
 
     override func _makeShownElement() -> (any PlatformElement)? {
         Platform.current.makeControl(_platformKind)
     }
 
     /// The title, the image where the image position shows one, and the
-    /// state, which the platform shows as checked or not: a mixed state is
-    /// shown checked, since the platform's check box has no third state.
+    /// state (see `_shownValue`).
     override func _pushState(to element: any PlatformElement) {
         super._pushState(to: element)
         guard let control = element as? any PlatformControl else { return }
+        let title = _showsAlternate && !alternateTitle.isEmpty ? alternateTitle : self.title
         let shownTitle = imagePosition == .imageOnly ? "" : title
         if control.title != shownTitle { control.title = shownTitle }
+        let image = _showsAlternate ? alternateImage ?? self.image : self.image
         let shownImage = imagePosition == .noImage ? nil : image?._platformImage()
         if control.image !== shownImage { control.image = shownImage }
         if control.prominence != _prominence { control.prominence = _prominence }
         if _showsState {
-            let value: Double = state == .off ? 0 : 1
+            let value = _shownValue
             if control.value != value { control.value = value }
         }
     }

@@ -31,6 +31,9 @@ final class _NSSheetSession {
     var isEnded = false
     /// For a window's content: the element shown in the parent's sheet.
     var element: (any PlatformElement)?
+    /// For an alert: the platform's dialog, through which ending the sheet
+    /// closes it.
+    var alert: (any PlatformAlertSession)?
 
     init(sheet: NSWindow, parent: NSWindow, handler: ((NSApplication.ModalResponse) -> Void)?) {
         self.sheet = sheet
@@ -83,7 +86,13 @@ extension NSWindow {
         }
         session.isEnded = true
         _NSSheets.sessions[ObjectIdentifier(sheet)] = nil
-        if !(sheet is _NSAlertPanel), !(sheet is NSSavePanel) { sheet._dismissContentSheet(session) }
+        if sheet is _NSAlertPanel {
+            // Closed by the application, or already closed by the user's answer.
+            session.alert?.dismiss(button: -1)
+            session.alert = nil
+        } else if !(sheet is NSSavePanel) {
+            sheet._dismissContentSheet(session)
+        }
         sheet._sheetParent = nil
         if _attachedSheet === sheet { _attachedSheet = nil }
         _announce(NSWindow.didEndSheetNotification) { $0.windowDidEndSheet($1) }
@@ -109,6 +118,14 @@ extension NSWindow {
         } else {
             content._elementIsPlacedByHost = false
         }
+    }
+
+    /// The window's content area changed size: if the window is shown as a
+    /// sheet, the parent's sheet takes the new size.
+    func _sheetContentDidResize() {
+        guard let session = _NSSheets.sessions[ObjectIdentifier(self)], !session.isEnded, let element = session.element,
+              let parentWindow = session.parent?._platformWindow else { return }
+        parentWindow.setSheetSize(_contentArea.size, for: element)
     }
 
     /// Takes the content view's element back from the parent's sheet.

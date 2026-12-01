@@ -87,9 +87,23 @@ extension NSMenu {
     func _platformItems() -> [MenuItem] {
         let isMainMenu = NSApplication.shared.mainMenu === self
         var result: [MenuItem] = []
+        // A plain separator, not a section header, which the platform also
+        // holds as a separator (with a title).
+        func endsWithSeparator() -> Bool { result.last.map { $0.isSeparator && !$0.isSectionHeader } ?? false }
         for (index, item) in items.enumerated() where item._isShownOnPlatform {
             if item.isSeparatorItem {
-                if let last = result.last, !last.isSeparator { result.append(.separator) }
+                if !result.isEmpty, !endsWithSeparator() { result.append(.separator) }
+                continue
+            }
+            if item.isSectionHeader {
+                // The platform's header is a separator with a title; one
+                // without a title is a plain separator.
+                let header = item.attributedTitle?.string ?? item.title
+                if !header.isEmpty {
+                    result.append(.sectionHeader(header))
+                } else if !result.isEmpty, !endsWithSeparator() {
+                    result.append(.separator)
+                }
                 continue
             }
             if item.view != nil, !_NSMenuTracking.reportedCustomView {
@@ -117,7 +131,7 @@ extension NSMenu {
                 image: item.image?._platformImage(), submenu: item.submenu?._ensurePlatformMenu(),
                 tooltip: item.toolTip))
         }
-        while result.last?.isSeparator == true { result.removeLast() }
+        while endsWithSeparator() { result.removeLast() }
         return result
     }
 

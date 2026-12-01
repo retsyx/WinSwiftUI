@@ -645,11 +645,16 @@ import WSUPlatform
     }
 
     /// A bitmap of the right size and format to hold the view's drawing of
-    /// `rect`, for `cacheDisplay(in:to:)`.
-    open func bitmapImageRepForCachingDisplay(in rect: NSRect) -> NSBitmapImageRep? { unimplemented() }
+    /// `rect`, for `cacheDisplay(in:to:)` (see Images/CachingDisplay.swift).
+    open func bitmapImageRepForCachingDisplay(in rect: NSRect) -> NSBitmapImageRep? {
+        _bitmapForCachingDisplay(in: rect)
+    }
 
-    /// Draws the part of the view and its subviews inside `rect` into a bitmap.
-    open func cacheDisplay(in rect: NSRect, to bitmapImageRep: NSBitmapImageRep) { unimplemented() }
+    /// Draws the part of the view and its subviews inside `rect` into a
+    /// bitmap, as the platform shows them (see Images/CachingDisplay.swift).
+    open func cacheDisplay(in rect: NSRect, to bitmapImageRep: NSBitmapImageRep) {
+        _cacheDisplay(in: rect, to: bitmapImageRep)
+    }
     open var wantsDefaultClipping: Bool { true }
     open var canDraw: Bool { _window != nil && !isHiddenOrHasHiddenAncestor }
     open var inLiveResize: Bool { _window?.inLiveResize ?? false }

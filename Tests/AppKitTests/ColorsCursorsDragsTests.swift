@@ -98,6 +98,7 @@ final class ColorsCursorsDragsTests: XCTestCase {
             XCTAssertEqual(NSApp.activationPolicy(), .regular)
             XCTAssertFalse(NSWindow.allowsAutomaticWindowTabbing)
             XCTAssertEqual(NSApp.applicationIconImage?.size, NSSize(width: 16, height: 16), "the icon is kept")
+            XCTAssertEqual(platform.applicationIcon?.size, CGSize(width: 16, height: 16), "and shown, drawn as it draws")
             XCTAssertFalse(NSApp.setActivationPolicy(.accessory), "Windows has no accessory applications")
             XCTAssertEqual(NSApp.activationPolicy(), .regular)
             NSWindow.allowsAutomaticWindowTabbing = true

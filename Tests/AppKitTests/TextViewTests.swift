@@ -237,8 +237,11 @@ final class TextViewTests: XCTestCase {
             XCTAssertEqual(layout.usedRect(for: container), rect(0, 0, 48, 24))
             XCTAssertEqual(layout.glyphRange(forCharacterRange: NSRange(location: 9, length: 9), actualCharacterRange: nil),
                            NSRange(location: 9, length: 4))
-            XCTAssertEqual(layout.lineFragmentUsedRect(forGlyphAt: 9, effectiveRange: nil), rect(0, 12, 48, 12))
-            XCTAssertEqual(layout.lineFragmentUsedRect(forGlyphAt: 1, effectiveRange: nil), rect(0, 0, 18, 12))
+            // Each glyph's line, as the platform lays the text out: "one two "
+            // and "three".
+            XCTAssertEqual(layout.lineFragmentUsedRect(forGlyphAt: 9, effectiveRange: nil), rect(0, 12, 30, 12))
+            XCTAssertEqual(layout.lineFragmentUsedRect(forGlyphAt: 1, effectiveRange: nil), rect(0, 0, 48, 12))
+            XCTAssertEqual(layout.lineFragmentRect(forGlyphAt: 9, effectiveRange: nil), rect(0, 12, 50, 12))
         }
     }
 

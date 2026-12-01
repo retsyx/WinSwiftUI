@@ -251,7 +251,7 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
     }
 
     /// The picture drawn into a new bitmap of the given pixel size.
-    private func _rendered(pixelsWide: Int, pixelsHigh: Int) -> NSBitmapImageRep {
+    func _rendered(pixelsWide: Int, pixelsHigh: Int) -> NSBitmapImageRep {
         let bitmap = NSBitmapImageRep(_premultipliedWidth: pixelsWide, height: pixelsHigh)
         bitmap.size = size
         guard let context = bitmap._makeCGContext() else { preconditionFailure("NSImage: a premultiplied bitmap had no context") }
@@ -266,7 +266,7 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
 
     /// The pixels of an image the platform made, when it has them or can
     /// give them as a PNG.
-    private static func _cgImage(of platform: any PlatformImage) -> CGImage? {
+    static func _cgImage(of platform: any PlatformImage) -> CGImage? {
         let (bitmap, png) = _onMain { () -> (PlatformBitmap?, Data?) in
             let pixels = platform.pixels
             return (pixels, pixels == nil ? platform.encoded(as: "public.png", quality: 1) : nil)

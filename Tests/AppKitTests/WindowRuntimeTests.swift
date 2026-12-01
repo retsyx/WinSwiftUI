@@ -152,6 +152,8 @@ final class WindowRuntimeTests: XCTestCase {
     func testDelegateCallsAndNotificationsInOrder() {
         onMainActor {
             let platform = installHeadlessPlatform()
+            // Launched, so that the platform reports the application's activation.
+            platform.launch(delegate: NSApp._platformDelegate)
             let window = NSWindow(contentRect: rect(100, 200, 400, 300), styleMask: [.titled, .closable, .resizable],
                                   backing: .buffered, defer: false)
             let log = WindowLog()
@@ -210,9 +212,7 @@ final class WindowRuntimeTests: XCTestCase {
             XCTAssertNil(NSApp.keyWindow)
             XCTAssertTrue(platform.windows.isEmpty)
 
-            // The application hears that it is no longer active a turn later.
-            XCTAssertTrue(NSApp.isActive)
-            platform.runPostedWork()
+            // The platform says the application is no longer active.
             XCTAssertFalse(NSApp.isActive)
             observation.invalidate()
         }
@@ -287,6 +287,7 @@ final class WindowRuntimeTests: XCTestCase {
     func testKeyAndMainFollowActivation() {
         onMainActor {
             let platform = installHeadlessPlatform()
+            platform.launch(delegate: NSApp._platformDelegate)
             let document = makeShownWindow()
             let panel = NSPanel(contentRect: rect(0, 0, 200, 100), styleMask: [.titled, .utilityWindow], backing: .buffered, defer: false)
             XCTAssertTrue(NSApp.windows.contains { $0 === document } && NSApp.windows.contains { $0 === panel })

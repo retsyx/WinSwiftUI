@@ -43,13 +43,15 @@ enum _NSControlMapping {
         }
     }
 
-    /// The platform truncates with an ellipsis or not at all; clipping is
-    /// shown as truncation at the tail.
+    /// How text that does not fit ends: with an ellipsis at the head, the
+    /// middle or the tail, or clipped at the edge with no ellipsis. Where a
+    /// wrapping mode's text runs out of lines, it ends at the tail.
     static func truncation(_ mode: NSLineBreakMode) -> TextTruncation {
         switch mode {
         case .byTruncatingHead: return .head
         case .byTruncatingMiddle: return .middle
-        case .byWordWrapping, .byCharWrapping, .byClipping, .byTruncatingTail: return .tail
+        case .byClipping: return .clip
+        case .byWordWrapping, .byCharWrapping, .byTruncatingTail: return .tail
         }
     }
 
