@@ -60,7 +60,8 @@ public func _wsuCanonicalSpelling(ofPath path: String) -> String {
         found += 1
     }
     for component in components.dropFirst(found) { result += "\\" + component }
-    if components.isEmpty || text.hasSuffix("\\") { result += "\\" }
+    // A drive's root keeps its separator: `C:` alone would name the drive's current directory.
+    if text.hasSuffix("\\") || (components.isEmpty && !root.hasPrefix(#"\\"#)) { result += "\\" }
     return result
 }
 
