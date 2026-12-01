@@ -10,7 +10,9 @@ import WSUPlatform
 // distance from the document's top-left corner to the visible area's, and
 // the clip view's bounds origin is kept to match it either way: the user
 // scrolls and the bounds follow, with the notifications AppKit posts; the
-// application moves the bounds and the element follows.
+// application moves the bounds and the element follows. When the clip
+// view's frame or the document's changes, the bounds are moved back inside
+// the document, as AppKit's clip view does.
 
 extension NSClipView {
     /// A text view's editor scrolls its text itself.
@@ -26,6 +28,7 @@ extension NSClipView {
         }
         _syncScrollElement()
         _fitTextDocument()
+        _keepBoundsInDocument()
         _pushOffset()
     }
 
@@ -111,6 +114,25 @@ extension NSClipView {
 
     func _boundsDidChange() {
         _pushOffset()
+    }
+
+    /// The document view's frame changed (NSView's frame setter calls this).
+    func _documentFrameDidChange() {
+        guard let document = documentView else { return }
+        viewFrameChanged(Notification(name: NSView.frameDidChangeNotification, object: document))
+    }
+
+    /// Moves the bounds back inside the document if a change of either
+    /// frame left them showing past its edges, with `constrainBoundsRect`
+    /// as `scroll(to:)` uses it, and has the scroll view show the result.
+    /// Moving the bounds posts the bounds-change notification.
+    func _keepBoundsInDocument() {
+        guard documentView != nil else { return }
+        let origin = constrainBoundsRect(bounds).origin
+        if origin != bounds.origin { setBoundsOrigin(origin) }
+        if let scrollView = enclosingScrollView, scrollView.contentView === self {
+            scrollView.reflectScrolledClipView(self)
+        }
     }
 
     /// The user scrolled: the bounds follow, which posts the bounds-change

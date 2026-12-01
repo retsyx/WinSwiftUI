@@ -9,6 +9,11 @@ import WSUPlatform
 // `hitTest` and calls the responder method; NSResponder's defaults pass an
 // event nobody overrides up the responder chain.
 //
+// Every event made here is marked as the platform's (`isFromPlatform`).
+// An event an app or a test makes and sends through the application is
+// dispatched the same way, except that its press does not ask the platform
+// to capture the pointer: nothing holds a real button down for it.
+//
 // Keys come in two stages, because that is the order the platform gives
 // them in. The window's key preview sees a key before anything else: there
 // the event goes to the monitors and to the views as a key equivalent. If
@@ -60,6 +65,8 @@ struct _NSWindowInputState {
     /// Buttons whose press only activated the window, its view not taking
     /// a first mouse: their drags and release go to no view.
     var swallowedButtons: Set<Int> = []
+    /// The root element holds the pointer, for a press the platform sent.
+    var pointerCaptured = false
     var cursorIsFromRect = false
     var drag = _NSDragState()
 }
@@ -98,6 +105,8 @@ extension NSWindow {
         record.timestamp = timestamp
         record.windowNumber = windowNumber
         record.eventNumber = NSApplication.shared._nextEventNumber()
+        // Every event made here answers the platform's input.
+        record.isFromPlatform = true
         fill(&record)
         return NSEvent(_record: record, window: self)
     }
@@ -213,6 +222,7 @@ extension NSWindow {
         if _input.draggingSessionBegan {
             _input.draggingSessionBegan = false
             _input.mouseTargets = [:]
+            _input.pointerCaptured = false
             return
         }
         for button in 0..<3 where _input.mouseTargets[button]?.view != nil {
@@ -395,8 +405,14 @@ extension NSWindow {
                 return
             }
             _input.mouseTargets[event.buttonNumber] = _WeakView(target)
-            // Moves and the release now come to the root wherever the pointer goes.
-            _platformWindow?.root.capturePointer()
+            // Moves and the release now come to the root wherever the
+            // pointer goes. Only for a press the platform sent: an event an
+            // app sent has no pointer behind it, and the drags and release
+            // that follow it reach the target through `mouseTargets` alone.
+            if event._isFromPlatform, let root = _platformWindow?.root {
+                root.capturePointer()
+                _input.pointerCaptured = true
+            }
             _input.delivered = true
             if event.type == .leftMouseDown, firstResponder !== target, target.acceptsFirstResponder {
                 makeFirstResponder(target)
@@ -414,7 +430,10 @@ extension NSWindow {
             }
             let target = _input.mouseTargets[event.buttonNumber]?.view ?? _hitView(at: event.locationInWindow)
             _input.mouseTargets[event.buttonNumber] = nil
-            if _input.mouseTargets.isEmpty { _platformWindow?.root.releasePointer() }
+            if _input.mouseTargets.isEmpty, _input.pointerCaptured {
+                _input.pointerCaptured = false
+                _platformWindow?.root.releasePointer()
+            }
             guard let target else { return }
             _input.delivered = true
             switch event.type {

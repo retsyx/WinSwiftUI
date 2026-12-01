@@ -35,11 +35,25 @@ extension NSRect {
     public func clip() { NSBezierPath.clip(self) }
 }
 
+// On a Mac, AppKit makes both of these modes common modes of the main run
+// loop, so that a timer or source added for `.common` runs while the loop
+// runs in either. Here they are not, and cannot be: Foundation on Windows
+// keeps its Core Foundation private. `CFRunLoopAddCommonMode` is linked
+// into Foundation.dll and not exported from it (no Core Foundation function
+// is: none of the DLL's 13,449 exports, nor any other runtime DLL's), the
+// SDK has no Core Foundation module to import, and `RunLoop` has no API for
+// common modes (its `getCFRunLoop()` is unavailable). Linking the SDK's
+// static Core Foundation would give a second copy with run loops of its
+// own. So running the main loop in one of these modes runs only what was
+// added for that mode by name: `RunLoop.main.run(mode: .eventTracking,
+// before:)` returns false at once when nothing was.
+
 extension RunLoop.Mode {
     /// The mode a run loop is in while the user drags, resizes or otherwise
-    /// tracks with the pointer held down.
+    /// tracks with the pointer held down. Not a common mode here (see above).
     public static let eventTracking = RunLoop.Mode("NSEventTrackingRunLoopMode")
 
-    /// The mode a run loop is in while it waits on a modal panel.
+    /// The mode a run loop is in while it waits on a modal panel. Not a
+    /// common mode here (see above).
     public static let modalPanel = RunLoop.Mode("NSModalPanelRunLoopMode")
 }
