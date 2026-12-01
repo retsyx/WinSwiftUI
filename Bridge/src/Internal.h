@@ -167,6 +167,9 @@ void loop_activity();
 double monotonic_seconds() noexcept;
 uint32_t modifiers_now() noexcept;
 mux::ElementTheme element_theme(WSUTheme theme) noexcept;
+/// The background Windows 11 gives a title bar of the theme, which the menu
+/// bar under it shares so that the two read as one strip of chrome.
+winrt::Windows::UI::Color chrome_background_color(WSUTheme theme) noexcept;
 /// Called by a window once it has closed.
 void application_window_closed(Window *window);
 void application_terminate(bool force);

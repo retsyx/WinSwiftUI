@@ -597,6 +597,9 @@ void ensure_menu_bar_frame(Window *window)
     bar.Visibility(mux::Visibility::Collapsed);
     muxc::Grid::SetRow(bar, 0);
     frame.RequestedTheme(element_theme(window->theme));
+    // WinUI's MenuBar is transparent, and what shows through is the window's
+    // own background, white whatever the theme: dark text on it would vanish.
+    bar.Background(muxm::SolidColorBrush(chrome_background_color(window->theme)));
     window->xaml.Content(nullptr);
     frame.Children().Append(bar);
     muxc::Grid::SetRow(window->root->host, 1);
@@ -817,6 +820,7 @@ void menus_theme_changed(Window *window)
 {
     if (!window->menu_bar_view) return;
     window->menu_bar_view->frame.RequestedTheme(element_theme(window->theme));
+    window->menu_bar_view->bar.Background(muxm::SolidColorBrush(chrome_background_color(window->theme)));
     // Template images follow the theme's text colour.
     if (window->menu_bar_view->host) build_menu_bar(window);
 }

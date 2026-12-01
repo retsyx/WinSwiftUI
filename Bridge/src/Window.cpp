@@ -82,7 +82,7 @@ void apply_chrome_theme(Window *window)
     using Color = winrt::Windows::UI::Color;
     using Reference = wf::IReference<Color>;
     auto grey = [](uint8_t level) { return Color{255, level, level, level}; };
-    const Color background = dark ? grey(0x20) : grey(0xF3);
+    const Color background = chrome_background_color(theme);
     const Color text = dark ? grey(0xFF) : grey(0x00);
     const Color inactive_text = dark ? grey(0x8A) : grey(0x7A);
     const Color hover = dark ? grey(0x2D) : grey(0xE5);
@@ -558,6 +558,12 @@ void install_events(Window *window)
 }
 
 } // namespace
+
+winrt::Windows::UI::Color chrome_background_color(WSUTheme theme) noexcept
+{
+    const uint8_t level = theme_is_dark(theme) ? 0x20 : 0xF3;
+    return winrt::Windows::UI::Color{255, level, level, level};
+}
 
 Window::~Window()
 {
