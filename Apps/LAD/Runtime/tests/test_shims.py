@@ -4,11 +4,14 @@
 
 LAD's own engine tests cover the agent server's use of the shims; these cover
 what those do not: that the rest of the runtime does not see the macOS names,
-what happens to links, and the file size limit.
+what happens to links, the file size limit, which process writes paths in
+Foundation's form and that nothing else about pathlib changes there, and the
+stack dumps on a timer.
 """
 import _winapi
 import errno
 import importlib.util
+import json
 import os
 from pathlib import Path
 import select
@@ -233,6 +236,198 @@ class ShimTests(unittest.TestCase):
             ended = subprocess.run([sys.executable, "-I", "-c", flood], stderr=stream, timeout=60, env=clean_environment())
         self.assertEqual(ended.returncode, 153)
         self.assertLess(log.stat().st_size, 200_000_000)
+
+
+# Pathlib's answers, printed as JSON: [label, compared as path text?, value].
+# Run once as Windows Python is and once with lad_worker_paths installed.
+PATHLIB_BATTERY = textwrap.dedent(r"""
+    import json, os, pathlib, shutil, subprocess, sys, tempfile
+    if sys.argv[1] == "on":
+        import lad_worker_paths
+        lad_worker_paths.install()
+    W, P = pathlib.PureWindowsPath, pathlib.Path
+    results = []
+
+    def record(label, compute, text=False):
+        try:
+            value = compute()
+        except Exception as error:
+            value = "raises " + type(error).__name__
+        results.append([label, text, value])
+
+    samples = ["C:\\Users\\Me\\model.tar.gz", "C:/Users/Me/dir/", "c:\\users\\me\\Model.brep", "relative\\a\\b.txt",
+               "relative/a/b.txt", "\\\\server\\share\\x\\y.step", "//server/share/x/y.step", "C:\\", "C:", "\\Users\\x",
+               "\\\\.\\pipe\\lad-start-1", "\\\\?\\C:\\very\\long\\name.brep", "..\\up\\.\\here", "", "."]
+    for s in samples:
+        p = W(s)
+        other = W(s.replace("\\", "/"))
+        record(s + " str", lambda: str(p), True)
+        record(s + " fspath", lambda: os.fspath(p), True)
+        record(s + " repr", lambda: repr(p), True)
+        record(s + " bytes", lambda: bytes(P(s)).decode(), True)
+        record(s + " parts", lambda: list(p.parts))
+        record(s + " drive root anchor", lambda: [p.drive, p.root, p.anchor])
+        record(s + " name stem suffix", lambda: [p.name, p.stem, p.suffix, p.suffixes])
+        record(s + " parent", lambda: str(p.parent), True)
+        record(s + " parents", lambda: [str(x) for x in p.parents], True)
+        record(s + " absolute", lambda: p.is_absolute())
+        record(s + " as_posix", lambda: p.as_posix())
+        record(s + " as_uri", lambda: P(s).as_uri())
+        record(s + " join", lambda: str(p / "child" / "leaf.brep"), True)
+        record(s + " join absolute", lambda: str(p / "D:\\other"), True)
+        record(s + " with_name", lambda: str(p.with_name("other.json")), True)
+        record(s + " with_suffix", lambda: str(p.with_suffix(".json")), True)
+        record(s + " with_stem", lambda: str(p.with_stem("x")), True)
+        record(s + " relative_to", lambda: str(p.relative_to("C:/Users")), True)
+        record(s + " is_relative_to", lambda: [p.is_relative_to("C:\\Users"), p.is_relative_to("c:/users/me")])
+        record(s + " equal to the other spelling", lambda: [p == other, hash(p) == hash(other), p == W(s.upper())])
+        record(s + " match", lambda: [p.match("*.gz"), p.match("Me\\*"), p.match("me/*.brep"), p.match("*")])
+        record(s + " full_match", lambda: [p.full_match("C:/Users/**"), p.full_match("**/*.step"),
+                                           p.full_match("C:\\Users\\*\\*"), p.full_match("relative/a/*.txt"), p.full_match("**"),
+                                           p.full_match("**/me/*", case_sensitive=False), p.full_match("C:/Users/Me/*", case_sensitive=True),
+                                           p.full_match(W("//server/share/**")), p.full_match("*")])
+        record(s + " ordering", lambda: [p < W("C:/Users/Me/b"), p <= other, p > W("A:/"), p < W("C:/Users/Me b")])
+    record("sorted", lambda: [x.as_posix() for x in sorted([W("C:/b"), W("C:\\a"), W("c:/A/x"), W("relative"), W("C:\\B\\y")])])
+    # A space and a hyphen come before the separator in the code table: parts, not text, decide the order.
+    record("sorted by parts", lambda: [x.as_posix() for x in sorted([W("C:/a-b"), W("C:/a/b"), W("C:\\a b"), W("C:/a.b/c")])])
+    record("set", lambda: len({W("C:/a/b"), W("C:\\a\\b"), W("c:\\A\\B"), W("C:/a/c")}))
+    record("dict key", lambda: {W("C:/a/b"): 1}.get(W("C:\\A\\b")))
+
+    root = P(tempfile.mkdtemp()).resolve()
+    folder = root / "Sub Dir"
+    record("mkdir", lambda: (folder.mkdir(), (folder / "deep" / "er").mkdir(parents=True))[1])
+    record("write", lambda: [(folder / "a.txt").write_text("\u00d8\u00d7", encoding="utf-8"), (folder / "b.step").write_bytes(b"step")])
+    record("exists", lambda: [(folder / "a.txt").exists(), folder.is_dir(), (folder / "a.txt").is_file(), (root / "missing").exists()])
+    record("read", lambda: (folder / "a.txt").read_text(encoding="utf-8"))
+    record("open", lambda: open(folder / "b.step", "rb").read().decode())
+    record("os.open", lambda: os.close(os.open(folder / "b.step", os.O_RDONLY)))
+    record("iterdir", lambda: sorted(str(x.relative_to(root)) for x in folder.iterdir()), True)
+    record("iterdir names", lambda: sorted(x.name for x in folder.iterdir()))
+    record("iterdir children equal", lambda: sorted(folder.iterdir()) == sorted([folder / "a.txt", folder / "b.step", folder / "deep"]))
+    record("glob", lambda: sorted(str(x.relative_to(root)) for x in root.glob("*/*.txt")), True)
+    record("glob children equal", lambda: list(root.glob("**/a.txt")) == [folder / "a.txt"])
+    record("glob full_match", lambda: [x.full_match("**/Sub Dir/*.step") for x in root.glob("*/*.step")])
+    record("rglob", lambda: sorted(x.name for x in root.rglob("*")))
+    record("walk", lambda: sorted((str(d.relative_to(root)), sorted(f)) for d, _, f in root.walk()), True)
+    record("resolve", lambda: str((folder / ".." / "Sub Dir" / "a.txt").resolve().relative_to(root)), True)
+    record("resolve equal", lambda: (folder / "deep" / ".." / "a.txt").resolve() == folder / "a.txt")
+    record("absolute", lambda: P("relative").absolute() == P.cwd() / "relative")
+    record("os.path.join", lambda: os.path.relpath(os.path.join(folder, "a.txt"), root), True)
+    record("os.path functions", lambda: [os.path.basename(folder / "a.txt"), os.path.isfile(folder / "a.txt"),
+                                         os.path.getsize(folder / "b.step"), os.path.splitext(folder / "a.txt")[1]])
+    record("os.listdir", lambda: sorted(os.listdir(folder)))
+    record("stat", lambda: [(folder / "b.step").stat().st_size, (folder / "b.step").lstat().st_size])
+    record("samefile", lambda: (folder / "b.step").samefile(str(folder / "b.step").replace("/", "\\")))
+    record("rename", lambda: [(folder / "b.step").rename(folder / "c.step").name, sorted(os.listdir(folder))])
+    record("replace", lambda: [(folder / "c.step").replace(folder / "d.step").name, sorted(os.listdir(folder))])
+    record("shutil.copy", lambda: os.path.basename(shutil.copy(folder / "d.step", folder / "deep")))
+    record("subprocess", lambda: subprocess.run([P(sys.executable), "-I", "-c",
+                                                 "import os, sys; print(sorted(os.listdir()), os.path.relpath(sys.argv[1]), os.path.isfile(sys.argv[1]))",
+                                                 folder / "a.txt"], cwd=folder, capture_output=True, text=True, check=True).stdout)
+    record("chdir", lambda: [os.chdir(folder), sorted(os.listdir("."))][1])
+    os.chdir(root.anchor)
+    record("rmtree", lambda: [shutil.rmtree(folder), folder.exists()])
+    record("unlink missing", lambda: (root / "gone.txt").unlink())
+    record("rmdir", lambda: [root.rmdir(), root.exists()])
+    print(json.dumps(results))
+""")
+
+
+def by_separator(value):
+    if isinstance(value, str):
+        return value.replace("\\", "/")
+    if isinstance(value, list):
+        return [by_separator(item) for item in value]
+    return value
+
+
+def worker_program(folder, text, profile=True):
+    """LAD's layout: Engine/worker.py with the sandbox profile beside it."""
+    engine = folder / "Engine"
+    engine.mkdir(exist_ok=True)
+    (engine / "worker.py").write_text(text)
+    if profile:
+        (engine / "script.sb").write_text("(version 1)\n")
+    return engine / "worker.py"
+
+
+class WorkerPathTests(unittest.TestCase):
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.folder = Path(holder.name).resolve()
+
+    def run_python(self, *arguments, **options):
+        # The child's temporary files go in this test's folder, not in Windows' own.
+        return subprocess.run([sys.executable, "-I", "-B", *map(str, arguments)], capture_output=True, text=True, check=True,
+                              env=clean_environment(TEMP=str(self.folder), TMP=str(self.folder)), **options).stdout
+
+    def test_only_lads_worker_writes_paths_in_foundations_form(self):
+        show = "import os, pathlib, sys\np = pathlib.Path(r'C:\\Users\\Me\\model.brep')\nprint(str(p), os.fspath(p))\n"
+        worker = worker_program(self.folder, show)
+        self.assertEqual(self.run_python(worker).split(), ["C:/Users/Me/model.brep"] * 2)
+        # Named on the command line in Foundation's form and relative to the current directory: the same.
+        self.assertEqual(self.run_python(worker.as_posix()).split(), ["C:/Users/Me/model.brep"] * 2)
+        self.assertEqual(self.run_python("Engine/worker.py", cwd=self.folder).split(), ["C:/Users/Me/model.brep"] * 2)
+        # A worker.py without LAD's profile beside it, another file beside the profile, and code given
+        # on the command line are not LAD's worker.
+        elsewhere = self.folder / "elsewhere"
+        elsewhere.mkdir()
+        lone = worker_program(elsewhere, show, profile=False)
+        (worker.parent / "helper.py").write_text(show)
+        for arguments in ([lone], [worker.parent / "helper.py"], ["-c", show]):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.run_python(*arguments).split(), ["C:\\Users\\Me\\model.brep"] * 2)
+
+    def test_pathlib_answers_are_the_same_but_for_the_separator(self):
+        script = self.folder / "battery.py"
+        script.write_text(PATHLIB_BATTERY, encoding="utf-8")
+        plain = json.loads(self.run_python(script, "off", cwd=self.folder))
+        foundation = json.loads(self.run_python(script, "on", cwd=self.folder))
+        self.assertEqual([label for label, _, _ in plain], [label for label, _, _ in foundation])
+        self.assertGreater(len(plain), 350)
+        for (label, text, before), (_, _, after) in zip(plain, foundation):
+            with self.subTest(label=label):
+                if text:
+                    self.assertEqual(by_separator(after), by_separator(before))
+                else:
+                    self.assertEqual(after, before)
+        written = {label: value for label, _, value in foundation}
+        unchanged = {label: value for label, _, value in plain}
+        # The point of it: a drive path and a UNC path are written with forward slashes...
+        self.assertEqual(written["C:\\Users\\Me\\model.tar.gz str"], "C:/Users/Me/model.tar.gz")
+        self.assertEqual(written["\\\\server\\share\\x\\y.step fspath"], "//server/share/x/y.step")
+        self.assertEqual(written["relative\\a\\b.txt join"], "relative/a/b.txt/child/leaf.brep")
+        self.assertNotIn("\\", json.dumps(written["iterdir"]))
+        # ...and a name in a device namespace, which Windows reads literally, is not.
+        for device in ("\\\\.\\pipe\\lad-start-1", "\\\\?\\C:\\very\\long\\name.brep"):
+            self.assertEqual(written[device + " str"], unchanged[device + " str"])
+            self.assertEqual(written[device + " fspath"], device)
+
+    def test_a_named_pipe_is_opened_by_its_own_name(self):
+        name = rf"\\.\pipe\lad-worker-paths-{os.getpid()}"
+        # A byte pipe (PIPE_TYPE_BYTE is 0), as LAD's FIFO becomes.
+        pipe = _winapi.CreateNamedPipe(name, _winapi.PIPE_ACCESS_INBOUND, _winapi.PIPE_WAIT, 1, 0, 65536, 0, _winapi.NULL)
+        self.addCleanup(_winapi.CloseHandle, pipe)
+        writer = worker_program(self.folder, "import pathlib, sys\nwith open(pathlib.Path(sys.argv[1]), 'w') as s: s.write('started')\n")
+        child = subprocess.Popen([sys.executable, "-I", "-B", str(writer), name], env=clean_environment())
+        self.addCleanup(child.wait, 30)
+        _winapi.ConnectNamedPipe(pipe, False)
+        self.assertEqual(_winapi.ReadFile(pipe, 64)[0], b"started")
+        self.assertEqual(child.wait(30), 0)
+
+
+class StackDumpTests(unittest.TestCase):
+    def test_stacks_are_written_on_a_timer_only_when_asked(self):
+        sleeper = "import time\ndef waiting_here():\n    time.sleep(3.5)\nwaiting_here()\n"
+        asked = subprocess.run([sys.executable, "-I", "-c", sleeper], capture_output=True, text=True, timeout=60,
+                               env=clean_environment(LAD_RUNTIME_DUMP_STACKS_AFTER="1"))
+        self.assertEqual(asked.returncode, 0, asked.stderr)
+        self.assertGreaterEqual(asked.stderr.count("most recent call first"), 2, asked.stderr)
+        self.assertIn("waiting_here", asked.stderr)
+        plain = subprocess.run([sys.executable, "-I", "-c", sleeper], capture_output=True, text=True, timeout=60,
+                               env=clean_environment())
+        self.assertEqual(plain.stderr, "")
 
 
 if __name__ == "__main__":
