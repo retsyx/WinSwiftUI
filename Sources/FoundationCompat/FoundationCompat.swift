@@ -12,6 +12,9 @@
 // - FileSystemObjectSource.swift: `DispatchSource.makeFileSystemObjectSource`.
 // - FileHandleDescriptor.swift: `FileHandle.fileDescriptor`.
 // - NSStringPaths.swift: `NSString.abbreviatingWithTildeInPath`.
+// - PathForm.swift: what the standard overlay's pins of path-giving members
+//   forward to, so that an app gets absolute paths as `/C:/...`
+//   (Docs/path-form.md).
 // - UndoManager.swift: `UndoManager`.
 //
 // A member Foundation already has under the same signature cannot be replaced

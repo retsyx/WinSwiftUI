@@ -249,28 +249,53 @@ internal enum ProcessLaunch {
         return (replaced, fifos)
     }
 
+    // MARK: Paths in a Mac app's form
+
+    /// The arguments a Windows child is given for the app's: every path in a
+    /// Mac app's form in an argument, the whole of it (`/C:/x`) or embedded in
+    /// it (`--output=/C:/x`, a JSON configuration, a prompt), loses its first
+    /// slash (`_wsuWin32Text`, Sources/Darwin/PathForm.swift). The child is a
+    /// Windows program, and cannot open that form. Nothing else is changed.
+    static func windowsArguments(_ arguments: [String]) -> [String] {
+        arguments.map(_wsuWin32Text)
+    }
+
+    /// An environment with every value but `PATH`'s in the same form.
+    /// `PATH` has a translation of its own (`SearchPath`).
+    static func windowsValues(_ environment: [String: String]) -> [String: String] {
+        var result = environment
+        for (name, value) in environment where name.caseInsensitiveCompare("PATH") != .orderedSame {
+            let converted = _wsuWin32Text(value)
+            if converted != value { result[name] = converted }
+        }
+        return result
+    }
+
     // MARK: Step 4, the environment
 
     /// The environment the child gets, or nil for "the same as this process".
     ///
     /// An explicit environment is passed on, with `PATH` turned from the
-    /// POSIX form the app was shown into Windows directories, and with what
-    /// a Windows process cannot run without: `SystemRoot`, `TEMP` and `TMP`
-    /// (from `TMPDIR`, when that is set), and `USERPROFILE` (from `HOME`).
-    /// `WSU_VIRTUAL_EXECUTABLES` is for one process tree, so it is passed
-    /// down too, except into a sandbox, where it never applies. A sandboxed
-    /// child also gets `LOCALAPPDATA`, without which it cannot be created.
+    /// POSIX form the app was shown into Windows directories, every other
+    /// value that is a path in a Mac app's form without its first slash
+    /// (`windowsValues`), and with what a Windows process cannot run
+    /// without: `SystemRoot`, `TEMP` and `TMP` (from `TMPDIR`, when that is
+    /// set), and `USERPROFILE` (from `HOME`). `WSU_VIRTUAL_EXECUTABLES` is
+    /// for one process tree, so it is passed down too, except into a
+    /// sandbox, where it never applies. A sandboxed child also gets
+    /// `LOCALAPPDATA`, without which it cannot be created.
     ///
     /// Either environment, explicit or inherited, gets `PYTHONUTF8=1` where a
     /// Python on a Mac would run in UTF-8 (`pythonShouldUseUTF8(in:)`). An
-    /// inherited one is then passed as the parent's with that one variable
-    /// added.
+    /// inherited one is then passed as the parent's with that variable
+    /// added, and with a value in a Mac app's form, which the app may have
+    /// set in its own environment, without its first slash.
     static func childEnvironment(
         explicit: [String: String]?, parent: [String: String], systemDirectory: String, sandboxed: Bool
     ) -> [String: String]? {
-        guard var environment = explicit else {
-            var inherited = parent
-            var changed = false
+        guard var environment = explicit.map(windowsValues) else {
+            var inherited = windowsValues(parent)
+            var changed = inherited != parent
             if sandboxed {
                 for key in parent.keys where key.caseInsensitiveCompare(configurationVariable) == .orderedSame {
                     inherited.removeValue(forKey: key)

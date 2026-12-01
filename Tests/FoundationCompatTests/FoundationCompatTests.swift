@@ -284,7 +284,8 @@ final class NSStringPathTests: XCTestCase {
         let home = NSHomeDirectory()
         XCTAssertEqual((home as NSString).abbreviatingWithTildeInPath, "~")
         XCTAssertEqual(((home + "/Documents/a.lad") as NSString).abbreviatingWithTildeInPath, "~/Documents/a.lad")
-        XCTAssertEqual(((home.uppercased() + #"\Desktop"#) as NSString).abbreviatingWithTildeInPath, #"~\Desktop"#)
+        // What follows `~` is written as a Mac writes it (PathForm.swift).
+        XCTAssertEqual(((home.uppercased() + #"\Desktop"#) as NSString).abbreviatingWithTildeInPath, "~/Desktop")
         XCTAssertEqual(((home + "-other/file") as NSString).abbreviatingWithTildeInPath, home + "-other/file")
         XCTAssertEqual(("Z:/elsewhere/file" as NSString).abbreviatingWithTildeInPath, "Z:/elsewhere/file")
         // The round trip Foundation already provides.

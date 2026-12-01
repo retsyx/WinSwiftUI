@@ -72,6 +72,17 @@ func signal(_ sig: Int32, _ handler: sig_t!) -> sig_t! { Darwin.signal(sig, hand
 @inline(__always)
 func strerror(_ errnum: Int32) -> UnsafeMutablePointer<CChar>! { Darwin.strerror(errnum) }
 
+// The working directory in a Mac app's form, `/C:/...` (Docs/path-form.md).
+// The C runtime's `getcwd` takes an `int` size and gives `C:\...`.
+
+@inline(__always) @discardableResult
+func getcwd(_ buf: UnsafeMutablePointer<CChar>!, _ size: Int) -> UnsafeMutablePointer<CChar>! { Darwin.getcwd(buf, size) }
+
+@_disfavoredOverload @inline(__always) @discardableResult
+func getcwd(_ buf: UnsafeMutablePointer<CChar>!, _ size: Int32) -> UnsafeMutablePointer<CChar>! {
+    Darwin.getcwd(buf, Int(size))
+}
+
 // MARK: errno and error numbers
 
 var errno: Int32 {

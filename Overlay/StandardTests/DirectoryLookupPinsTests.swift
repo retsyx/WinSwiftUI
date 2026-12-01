@@ -46,8 +46,10 @@ final class DirectoryLookupPinsTests: XCTestCase {
     }
 
     /// The folder's path written as Windows writes it, in upper case: a spelling that is not the disk's.
+    /// The variables it goes into are read by Windows, so it is in Windows' form, not the Mac form
+    /// `path` gives in an app (Docs/path-form.md).
     private func shouted(_ path: String) -> String {
-        path.replacingOccurrences(of: "/", with: "\\").uppercased()
+        _wsuWin32Path(path).replacingOccurrences(of: "/", with: "\\").uppercased()
     }
 
     func testABuildFolderUnderTheTemporaryDirectoryStillStartsWithIt() throws {
@@ -55,7 +57,7 @@ final class DirectoryLookupPinsTests: XCTestCase {
         try with(["TMP": shouted(real), "TEMP": shouted(real)]) {
             let temporary = manager.temporaryDirectory
             XCTAssertEqual(temporary.path, real)
-            XCTAssertEqual(NSTemporaryDirectory(), real.replacingOccurrences(of: "/", with: "\\") + "\\")
+            XCTAssertEqual(NSTemporaryDirectory(), real + "/")
             // LAD's build folder: made in the temporary directory, then resolved, then compared as text.
             let scratch = temporary.appendingPathComponent("LAD-build-\(UUID().uuidString)", isDirectory: true)
             try manager.createDirectory(at: scratch, withIntermediateDirectories: false)

@@ -42,7 +42,7 @@ final class LaunchPipelineTests: XCTestCase {
         XCTAssertEqual(_wsuWindowsPath("C:/Users/me"), "C:/Users/me")
         XCTAssertEqual(_wsuWindowsPath("C:\\Users\\me"), "C:\\Users\\me")
         XCTAssertEqual(_wsuWindowsPath("/usr/bin/tar"), "/usr/bin/tar")
-        XCTAssertEqual(_wsuWindowsPath("/C:/Users/me"), "/C:/Users/me")
+        XCTAssertEqual(_wsuWindowsPath("/C:/Users/me"), "C:/Users/me")
         XCTAssertEqual(_wsuWindowsPath("relative/x"), "relative/x")
         XCTAssertEqual(_wsuWindowsPath(""), "")
     }

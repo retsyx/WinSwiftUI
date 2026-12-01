@@ -1,69 +1,260 @@
 # Paths as a Mac app sees them
 
-The lead's design, 2026-11-30. Work package 2.8 builds it.
+The lead's design, 2026-11-30, as built in work packages 2.8 and 2.8B, which merge together. Where the build departs from the design, the section says so and why.
+
+The principle: **the Mac form inside the app, Windows' form at every boundary to a Windows program.** 2.8 gives app code the Mac form and takes it back everywhere; 2.8B converts it back to Windows' form wherever a path leaves for another program: in arguments and environment values, whole or embedded (the launcher), in the messages LAD writes to its agents (LAD's adapter), and in what LAD's agent server returns to an agent (LAD's runtime).
 
 ## The problem
 
-On a Mac every absolute path starts with `/`, and Mac code relies on it. LAD does in three places, each a real fault on Windows, where every path the shim gives out is `C:/…`:
+On a Mac every absolute path starts with `/`, and Mac code relies on it. LAD does in three places, each a real fault on Windows, where every path the shim gave out was `C:/…`:
 
-- `RecentProjects.init` keeps a stored path only if `path.hasPrefix("/")`. Every recent project is dropped at launch.
-- `ProjectSaveLocation.directory` uses the stored save location only if `path.hasPrefix("/")`. The user's choice is ignored.
-- `CADAgentWorkspace.url` treats a path as absolute only if it starts with `/`. An absolute path the app gives an agent, and gets back, is appended to the workspace root: `<root>/C:/Users/…`. The descriptor walk below the root then fails, with "Workspace output directories must not contain symbolic links". This is the cause of 8 of LAD's test failures, and of agents' tool calls failing in the real app.
+- `RecentProjects.init` keeps a stored path only if `path.hasPrefix("/")`. Every recent project was dropped at launch.
+- `ProjectSaveLocation.directory` uses the stored save location only if `path.hasPrefix("/")`. The user's choice was ignored.
+- `CADAgentWorkspace.url` treats a path as absolute only if it starts with `/`. An absolute path the app gives an agent, and gets back, was appended to the workspace root: `<root>/C:/Users/…`. The descriptor walk below the root then failed, with "Workspace output directories must not contain symbolic links". This was the cause of 8 of LAD's test failures, and of agents' tool calls failing in the real app.
 
 Other Mac code does the same: `path.first == "/"`, `components(separatedBy: "/")` with the first one empty, a root of `"/"`.
 
-## Measured: Windows Foundation already accepts `/C:/…`
-
-The probe was a program built against Windows Foundation, run on this machine. Every one of these accepted `/C:/Windows` as it accepts `C:/Windows`:
-
-- `fileExists`, `contentsOfDirectory`, `attributesOfItem`;
-- `Data(contentsOf:)`, `String(contentsOfFile:)`, `FileHandle(forReadingAtPath:)`;
-- `createDirectory`, `write(to:)`, `write(toFile:atomically:)`, `moveItem`, `removeItem`;
-- `NSString.isAbsolutePath`, `fileSystemRepresentation`.
-
-`URL(fileURLWithPath: "/C:/Windows")` equals `URL(fileURLWithPath: "C:/Windows")`. Its `absoluteString` is `file:///C:/WINDOWS/`, and its `pathComponents` are already `["/", "C:", "WINDOWS"]`, as a Mac's begin with `"/"`. The URL's own path, the part after `file://`, is `/C:/WINDOWS`. It is Windows Foundation's `URL.path` that drops the slash. The shim's Darwin layer already takes `/C:/…` too (`windowsPath` in `Sources/Darwin/Support.swift`).
-
 ## The rule
 
-**Every absolute path the shim gives app code starts with `/`: a drive path is written `/C:/Users/me/…`, forward slashes, the drive letter kept.** That is the file URL's own path. A UNC path is `//server/share/…`, which starts with `/` already.
+**Every absolute path the shim gives app code starts with `/`: a drive path is written `/C:/Users/me/…`, forward slashes, the drive letter kept.** That is the file URL's own path (`file:///C:/Users/me/…`). A UNC path is `//server/share/…`, which starts with `/` already.
 
 **Every place that takes a path from app code accepts that form, as well as the Windows forms it accepts today.**
 
 `PATH` keeps its own form, `/c/Users/…` (`Docs/process-and-sandbox.md`). It is a list split on `:`, so its entries cannot contain one. Both forms are accepted wherever a path is.
 
+### The conversion, both ways
+
+Three functions are the whole of it. They are WSUDarwin's (`Sources/Darwin/PathForm.swift`), because Darwin's own calls need them and Darwin cannot import FoundationCompat; FoundationCompat re-exports WSUDarwin, so the rest of the general layer, and the pins, use the same ones.
+
+- `_wsuWin32Path(_:)`, for everything in `Sources/` that hands a path to Win32: a string that starts `/X:/` or `/X:\` (one ASCII letter) loses its first slash. Nothing else changes.
+- `_wsuWin32Text(_:)`, for a text that goes to another program and may hold paths anywhere in it: every argument and environment value the launcher passes a child, and the messages an adapter converts (below). The rule:
+  - An occurrence of `/X:`, X one ASCII letter, followed by `/`, `\` or the end of the text, is a path in the Mac form when its `/` is at the start of the text or follows whitespace (space, tab, line feed, carriage return, vertical tab, form feed), `"`, `'`, `=`, `,`, `(`, `[`, `{` or `:`.
+  - Such an occurrence loses its `/`. At the end of the text, `/X:` becomes `X:/`, as `_wsuWin32Path` reads it. The separator after the drive belongs to the path, and is not the start of another, though it follows a colon: `list:/C:/a:/D:/b` is `list:C:/a:D:/b`.
+  - JSON's escaped slash counts as a slash: `\/X:` followed by `\/` (or `/`, `\`, the end) loses its `\/` when the character before the `\` is one of those. JSON written with `.withoutEscapingSlashes` has plain slashes and is covered by the first rule.
+  - A `/` that follows a letter, a digit, another `/` or anything else not listed is left alone: `file:///C:/x`, `http://host/C:/x`, `a/C:/x` do not change. Nothing else in the text changes.
+  - Examples, from `DarwinTests.PathFormTests.testAPathEmbeddedInATextLosesItsFirstSlash`: `{"command":"/C:/rt/python","args":["/C:/LAD/agent_server.py","--workspace","/C:/ws"]}` becomes `{"command":"C:/rt/python","args":["C:/LAD/agent_server.py","--workspace","C:/ws"]}`; `{"cwd":"\/C:\/Users\/me"}` becomes `{"cwd":"C:\/Users\/me"}`; `--output=/C:/out` becomes `--output=C:/out`; `'/C:/a b'` becomes `'C:/a b'`; `list:/C:/a:/D:/b` becomes `list:C:/a:D:/b`; `TASK WORKSPACE: /C:/ws` becomes `TASK WORKSPACE: C:/ws`.
+- `_wsuMacPath(_:)`, for everything that gives a path to app code: `X:\…` and `X:/…` become `/X:/…` with forward slashes, `/X:\…` gets forward slashes, `\\server\share\…` becomes `//server/share/…`. Anything else is returned as it is: a relative path, `C:` and `C:name` (relative to the drive's current directory), a Mac location such as `/usr/bin`, and a device name (`\\?\…`, `\\.\pipe\…`).
+
+**One departure from the design.** The design has a string that is exactly `/X:` lose its first slash, giving `X:`. Built: it becomes `X:/`, the drive's root. Measured: Windows Foundation itself reads `/C:` as the root (`URL(fileURLWithPath: "/C:").path` is `C:/`, `absoluteString` `file:///C:/`), and `NSString.deletingLastPathComponent` of `/C:/Users` gives `/C:`, so `/C:` is what Mac code gets for the parent of a folder at a drive's root. `C:` alone means the drive's current directory to Win32, to a child's C runtime and to Python (`os.path.isabs("C:")` is false); `lstat("/C:")` would have reported the working directory. `DarwinTests.PathFormTests.testTheDriveAloneIsItsRoot` checks it.
+
+## Measured in full
+
+Windows Foundation, without the shim, given the same paths in three forms: Windows' own (`C:/…`), a Mac app's (`/C:/…`), and a Mac app's with Windows separators after the drive (`/C:\…`). The probe is `Scripts/path-form-probe.swift`, built with `swiftc` alone and run on this machine (Windows 11 build 26300, Swift 6.4.3); its header says how. It works in one folder of its own in the temporary directory and removes it, and runs each row in a child process of itself, so that a member that traps is a result. Folders are shortened: `…` is the probe's folder, `C:/…/exe` the folder of its executable, `C:\…\cwd` the working directory, `me` the user.
+
+| Takes a path | Given `C:/…` | Given `/C:/…` | Given `/C:\…` |
+| --- | --- | --- | --- |
+| `fileExists(atPath:)` | true | true | true |
+| `fileExists(atPath:isDirectory:)` | true, isDirectory true | true, isDirectory true | true, isDirectory true |
+| `isReadableFile(atPath:)` | true | true | true |
+| `isWritableFile(atPath:)` | true | true | true |
+| `isDeletableFile(atPath:)` | true | true | true |
+| `contentsOfDirectory(atPath:)` | [`a b`, `file.txt`, `sub`] | [`a b`, `file.txt`, `sub`] | [`a b`, `file.txt`, `sub`] |
+| `contentsOfDirectory(at:includingPropertiesForKeys:)`, then `.path` | [`C:/…/dir/a b`, `C:/…/dir/file.txt`, `C:/…/dir/sub`] | [`C:/…/dir/a b`, `C:/…/dir/file.txt`, `C:/…/dir/sub`] | [`C:/…/dir/a b`, `C:/…/dir/file.txt`, `C:/…/dir/sub`] |
+| `attributesOfItem(atPath:)[.size]` | `5` | `5` | `5` |
+| `contents(atPath:)` | `hello` | `hello` | `hello` |
+| `contentsEqual(atPath:andPath:)` | true | true | true |
+| `enumerator(atPath:)` | [`a b`, `a b\space.txt`, `file.txt`, `sub`, `sub\inner.txt`] | [`a b`, `a b\space.txt`, `file.txt`, `sub`, `sub\inner.txt`] | [`a b`, `a b\space.txt`, `file.txt`, `sub`, `sub\inner.txt`] |
+| `enumerator(at:includingPropertiesForKeys:)`, then `.path` | [`C:/…/dir/a b`, `C:/…/dir/a b/space.txt`, `C:/…/dir/file.txt`, `C:/…/dir/sub`, `C:/…/dir/sub/inner.txt`] | [`C:/…/dir/a b`, `C:/…/dir/a b/space.txt`, `C:/…/dir/file.txt`, `C:/…/dir/sub`, `C:/…/dir/sub/inner.txt`] | [`C:/…/dir/a b`, `C:/…/dir/a b/space.txt`, `C:/…/dir/file.txt`, `C:/…/dir/sub`, `C:/…/dir/sub/inner.txt`] |
+| `subpathsOfDirectory(atPath:)` | [`a b`, `a b/space.txt`, `file.txt`, `sub`, `sub/inner.txt`] | [`a b`, `a b/space.txt`, `file.txt`, `sub`, `sub/inner.txt`] | [`a b`, `a b/space.txt`, `file.txt`, `sub`, `sub/inner.txt`] |
+| `subpaths(atPath:)` | [`a b`, `a b/space.txt`, `file.txt`, `sub`, `sub/inner.txt`] | [`a b`, `a b/space.txt`, `file.txt`, `sub`, `sub/inner.txt`] | [`a b`, `a b/space.txt`, `file.txt`, `sub`, `sub/inner.txt`] |
+| `displayName(atPath:)` | `file.txt` | `file.txt` | `file.txt` |
+| `componentsToDisplay(forPath:)` | [`/`, `C:`, `Users`, `me`, …] | [`/`, `C:`, `Users`, `me`, …] | [`/`, `C:`, `Users`, `me`, …] |
+| `createDirectory(atPath:withIntermediateDirectories:)` | true | true | true |
+| `createFile(atPath:contents:)` | true | true | true |
+| `copyItem(atPath:toPath:)` | `hello` | `hello` | `hello` |
+| `copyItem(at:to:)`, a folder | [`a b`, `file.txt`, `sub`] | [`a b`, `file.txt`, `sub`] | [`a b`, `file.txt`, `sub`] |
+| `moveItem(atPath:toPath:)` | true | true | true |
+| `removeItem(atPath:)` | `removed` | `removed` | `removed` |
+| `replaceItemAt(_:withItemAt:)` | traps (exit 1d) | | |
+| `setAttributes([.modificationDate:], ofItemAtPath:)` | true | true | true |
+| `createSymbolicLink(atPath:withDestinationPath:)` | throws NSCocoaErrorDomain 512 | throws NSCocoaErrorDomain 512 | throws NSCocoaErrorDomain 512 |
+| `destinationOfSymbolicLink(atPath:)`, a junction to `dir` | `C:\…\dir` | `C:\…\dir` | `C:\…\dir` |
+| `URL.resolvingSymlinksInPath()` through a junction to `dir`, `path` | `C:/…/dir/sub` | `C:/…/dir/sub` | `C:/…/dir/sub` |
+| `NSString.resolvingSymlinksInPath` through a junction to `dir` | `C:\…\dir/sub` | `C:\…\dir/sub` | `C:\…\dir/sub` |
+| `changeCurrentDirectoryPath(_:)`, then `currentDirectoryPath` | true, `C:\…\dir` | true, `C:\…\dir` | true, `C:\…\dir` |
+| `Data(contentsOf: URL(fileURLWithPath:))` | `hello` | `hello` | `hello` |
+| `NSData(contentsOfFile:)` | `hello` | `hello` | `hello` |
+| `String(contentsOfFile:encoding:)` | `space` | `space` | `space` |
+| `Data.write(to:)` | true | true | true |
+| `String.write(toFile:atomically:encoding:)` | true | true | true |
+| `FileHandle(forReadingAtPath:)` | true | true | true |
+| `FileHandle(forWritingAtPath:)` | true | true | true |
+| `FileHandle(forReadingFrom:)` | true | true | true |
+| `InputStream(fileAtPath:)`, opened | read 5 | read 5 | read 5 |
+| `Bundle(path:)`, then `bundlePath` | `C:/…/dir` | `C:/…/dir` | `C:/…/dir` |
+| `Bundle(path:)`, then `path(forResource:ofType:)` | `C:/…/dir/file.txt` | `C:/…/dir/file.txt` | `C:/…/dir/file.txt` |
+| `URL(fileURLWithPath:)`, `absoluteString` | `file:///C:/…/dir/a%20b/` | `file:///C:/…/dir/a%20b/` | `file:///C:/…/dir/a%20b/` |
+| `URL(fileURLWithPath:)`, `path` | `C:/…/dir/a b` | `C:/…/dir/a b` | `C:/…/dir/a b` |
+| `URL(fileURLWithPath:)`, `path(percentEncoded: false)` | `/C:/…/dir/a b/` | `/C:/…/dir/a b/` | `/C:/…/dir/a b/` |
+| `URL(fileURLWithPath:)`, `path(percentEncoded: true)` | `/C:/…/dir/a%20b/` | `/C:/…/dir/a%20b/` | `/C:/…/dir/a%20b/` |
+| `URL(fileURLWithPath:)`, `relativePath` | `C:/…/dir/a b` | `C:/…/dir/a b` | `C:/…/dir/a b` |
+| `URL(fileURLWithPath:)`, `pathComponents` | [`/`, `C:`, `Users`, `me`, …] | [`/`, `C:`, `Users`, `me`, …] | [`/`, `C:`, `Users`, `me`, …] |
+| `URL(fileURLWithPath:)`, `lastPathComponent` | `a b` | `a b` | `a b` |
+| `URL(fileURLWithPath:)`, `hasDirectoryPath` (an existing folder) | true | true | true |
+| `URL(fileURLWithPath:)` ==  the same URL from `C:/…` | true | true | true |
+| `URL(fileURLWithPath:isDirectory: true)`, `path` | `C:/…/dir` | `C:/…/dir` | `C:/…/dir` |
+| `URL(fileURLWithPath: "sub", relativeTo:)`, `path` | `C:/…/dir/sub` | `C:/…/dir/sub` | `C:/…/dir/sub` |
+| `URL(fileURLWithPath: "sub", relativeTo:)`, `relativePath` | `sub` | `sub` | `sub` |
+| `URL(fileURLWithPath:relativeTo:)`, an absolute path | `C:/…/dir/sub` | `C:/…/dir/sub` | `C:/…/dir/sub` |
+| `URL(filePath:)`, `path` | `C:/…/dir` | `C:/…/dir` | `C:/…/dir` |
+| `URL(string: "file://" + path)`, `path` | `C:/…/dir` | `C:/…/dir` | `/C:\…/dir` |
+| `appendingPathComponent("x/y")`, `path` | `C:/…/dir/x/y` | `C:/…/dir/x/y` | `C:/…/dir/x/y` |
+| `appending(path: "x")`, `path` | `C:/…/dir/x` | `C:/…/dir/x` | `C:/…/dir/x` |
+| `deletingLastPathComponent()`, `path` | `C:/…/dir` | `C:/…/dir` | `C:/…/dir` |
+| `deletingLastPathComponent()` up to the drive, `path` | `C:/`, components [`/`, `C:`], once more `/` | `C:/`, components [`/`, `C:`], once more `/` | `C:/`, components [`/`, `C:`], once more `/` |
+| `standardized`, `path` (with `..`) | `C:/…/dir/a b` | `C:/…/dir/a b` | `C:/…/dir/a b` |
+| `standardizedFileURL`, `path` | `C:/…/dir/sub` | `C:/…/dir/sub` | `C:/…/dir/sub` |
+| `resolvingSymlinksInPath()`, `path` | `C:/…/dir/sub` | `C:/…/dir/sub` | `C:/…/dir/sub` |
+| `checkResourceIsReachable()` | true | true | true |
+| `resourceValues(forKeys: [.isDirectoryKey])` | true | true | true |
+| `withUnsafeFileSystemRepresentation` | `C:\…\dir\sub` | `C:\…\dir\sub` | `C:\…\dir\sub` |
+| `FileManager.fileSystemRepresentation(withPath:)` | `C:\…\dir\sub` | `C:\…\dir\sub` | `C:\…\dir\sub` |
+| `FileManager.string(withFileSystemRepresentation:length:)` of `C:/…` text | `C:/…/dir` | `/C:/…/dir` | `/C:\…/dir` |
+| `NSString.isAbsolutePath` | true | true | true |
+| `NSString.standardizingPath` | `C:/…/dir/sub` | `C:/…/dir/sub` | `C:/…/dir/sub` |
+| `NSString.resolvingSymlinksInPath` | `C:/…/dir/sub` | `/C:/…/dir/sub` | `/C:\…/dir/sub` |
+| `NSString.expandingTildeInPath` | `C:/…/dir` | `/C:/…/dir` | `/C:\…/dir` |
+| `NSString.appendingPathComponent("x")` | `C:/…/x` | `/C:/…/x` | `/C:\…/x` |
+| `NSString.deletingLastPathComponent` | `C:/…` | `/C:/…` | `/C:\…` |
+| `NSString.deletingLastPathComponent` of the drive | `C:` then `` | `/C:` then `/` | `/C:` then `/` |
+| `NSString.lastPathComponent` | `file.txt` | `file.txt` | `file.txt` |
+| `NSString.pathComponents` | [`C:`, `Users`, `me`, …] | [`/`, `C:`, `Users`, …] | [`/`, `C:\…`, `dir`, …] |
+| `NSString.pathExtension` | `txt` | `txt` | `txt` |
+| `NSString.deletingPathExtension` | `C:/…/dir/file` | `/C:/…/dir/file` | `/C:\…/dir/file` |
+| `NSString.appendingPathExtension("x")` | `C:/…/dir/file.x` | `/C:/…/dir/file.x` | `/C:\…/dir/file.x` |
+| `NSString.fileSystemRepresentation` | `C:\…\dir` | `C:\…\dir` | `C:\…\dir` |
+| `NSString.path(withComponents:)` of `pathComponents` | `C:/…/dir` | `/C:/…/dir` | `/C:\…/dir` |
+
+| Gives a path | Gives |
+| --- | --- |
+| `NSTemporaryDirectory()` | `C:\Users\me\AppData\Local\Temp\` |
+| `NSHomeDirectory()` | `C:\Users\me` |
+| `NSHomeDirectoryForUser(nil)` | `C:\Users\me` |
+| `NSSearchPathForDirectoriesInDomains(.cachesDirectory, .userDomainMask, true)` | [`C:/Users/me/AppData/Local/Temp`] |
+| `FileManager.currentDirectoryPath` | `C:\…\cwd` |
+| `FileManager.temporaryDirectory.path` | `C:/Users/me/AppData/Local/Temp` |
+| `FileManager.homeDirectoryForCurrentUser.path` | `C:/Users/me` |
+| `urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].path` | `C:/Users/me/AppData/Local` |
+| `ProcessInfo.environment["HOME"]`, `["TMPDIR"]` | nil, nil |
+| `ProcessInfo.arguments[0]` | `C:\…\exe\path-form-probe.exe` |
+| `CommandLine.arguments[0]` | `C:\…\exe\path-form-probe.exe` |
+| `Bundle.main.bundlePath` | `C:/…/exe` |
+| `Bundle.main.bundleURL.path` | `C:/…/exe` |
+| `Bundle.main.resourcePath` | `C:/…/exe` |
+| `Bundle.main.executablePath` | `C:/…/exe/path-form-probe.exe` |
+| `Bundle.main.executableURL?.path` | `C:/…/exe/path-form-probe.exe` |
+| `Bundle.main.privateFrameworksPath` | `C:/…/exe/Frameworks` |
+| `Bundle.main.builtInPlugInsPath` | `C:/…/exe/PlugIns` |
+| `Bundle.main.sharedSupportPath` | `C:/…/exe/SharedSupport` |
+| `URL(fileURLWithPath: "C:\\")`, `path` | `C:/` |
+| `URL(fileURLWithPath: "/C:")`, `path`, `absoluteString` | `C:/`, `file:///C:/` |
+| `URL(fileURLWithPath: "/C:/")`, `path` | `C:/` |
+| `URL(fileURLWithPath: "c:/windows")`, `path` | `c:/windows` |
+| `URL(fileURLWithPath: "/c:/windows")`, `path` | `c:/windows` |
+| `URL(fileURLWithPath: "\\\\server\\share\\x")`, `path`, `absoluteString` | `//server/share/x`, `file:////server/share/x` |
+| `URL(fileURLWithPath: "//server/share/x")`, `path`, `absoluteString` | `//server/share/x`, `file:////server/share/x` |
+| `URL(fileURLWithPath: "/usr/bin/env")`, `path`, `absoluteString` | `/usr/bin/env`, `file:///usr/bin/env` |
+| `URL(fileURLWithPath: "relative/x")`, `path` | `C:/…/cwd/relative/x` |
+| `NSString("/C:").isAbsolutePath`, `"/usr"`, `"C:"`, `"C:x"` | true, true, true, true |
+| `NSString("~/x").expandingTildeInPath` | `C:\Users\me/x` |
+| `NSString("/C:/Users").deletingLastPathComponent`, twice | `/C:`, `/` |
+| `fileExists(atPath: "/C:")`, `"/C:/"`, `"C:"` | true, true, true |
+
+What follows from it:
+
+- **Every path-taking member accepts all three forms**, with the same result: `FileManager`'s reading and writing members, `Data`, `NSData`, `String`, `FileHandle`, `InputStream`, `Bundle(path:)`, `URL(fileURLWithPath:)` (the URL is equal whichever form made it), `relativeTo:`, `appendingPathComponent`, `standardized`, `resolvingSymlinksInPath()`, `checkResourceIsReachable`, `resourceValues`, `withUnsafeFileSystemRepresentation`, and `NSString`'s members. Nothing in Foundation needs a pin to take the Mac form.
+- **Foundation's `URL.path` drops the slash**, and so does `relativePath`: they give `C:/…`. Both are pinned.
+- **`path(percentEncoded:)` gives the Mac form already**, `/C:/…/a b/`, with a trailing slash for a folder as on a Mac. Not pinned.
+- **`pathComponents`** is `["/", "C:", …]` already, as a Mac's begins with `"/"`. Not pinned.
+- **The lookups give Windows' form, some with backslashes**: `NSTemporaryDirectory()` and `NSHomeDirectory()` (`C:\Users\me…`), `currentDirectoryPath` (backslashes), `NSSearchPathForDirectoriesInDomains`, `Bundle`'s paths, `ProcessInfo.arguments[0]`. All pinned except `CommandLine.arguments` (below).
+- **`destinationOfSymbolicLink` gives backslashes**, `C:\…\dir`. Pinned.
+- **`NSString`'s members keep the form they are given**, except three: `standardizingPath` drops the slash (`/C:/…` gives `C:/…`); `expandingTildeInPath` writes the home directory with backslashes before a rest with slashes (`C:\Users\me/x`); `resolvingSymlinksInPath`, through a junction, gives the resolved part with backslashes (`C:\…\dir/sub`). Those three are pinned. `appendingPathComponent`, `deletingLastPathComponent`, `deletingPathExtension`, `appendingPathExtension` and `path(withComponents:)` keep the Mac form when given it, and are not.
+- **`replaceItemAt(_:withItemAt:)` traps in Windows Foundation**, whatever the form ("not yet implemented"). LAD calls it (`ProjectAutosaveStore`); it is a gap of its own, not of the path form.
+- **`enumerator(atPath:)` gives relative paths with backslashes** (`a b\space.txt`), where `subpathsOfDirectory(atPath:)` and `subpaths(atPath:)` give `a b/space.txt`. A separator matter, not an absolute path; not pinned (LAD does not use it).
+- **`Bundle.path(forResource:ofType:inDirectory:)`, the class method, traps** in Windows Foundation. Not pinned: a pin would only move the trap.
+- Python and Node on Windows cannot open the Mac form (measured with the system's Python 3.12 and Node 20): Python's `open("/C:/…")` fails with `EINVAL`, and `pathlib.Path("/C:/…").is_absolute()` is false; Node resolves it to `C:\C:\…`. Hence the launcher's rule for children, the LAD worker's shim, and the limit at the end of this document.
+
 ## What gives out paths, and is pinned in app modules
 
-This is done through the standard overlay, as `FileManager`'s lookups are pinned. Code in `Sources/` keeps Windows Foundation's form, which Win32 takes.
+Through the standard overlay (`Overlay/Standard/FoundationPins.swift`, `DarwinPins.swift`), forwarding to FoundationCompat (`Sources/FoundationCompat/PathForm.swift`, `DirectoryLookups.swift`). Each gives an absolute drive or UNC path in the Mac form and anything else as Foundation gives it. Code in `Sources/` keeps Windows Foundation's form, which Win32 takes.
 
-- `URL.path`, and `path(percentEncoded:)` and `relativePath` where the URL is a file URL with an absolute path.
-- `NSTemporaryDirectory()`, `NSHomeDirectory()` and `FileManager.currentDirectoryPath`. The last one is given out with backslashes today.
-- `Bundle`'s `bundlePath`, `resourcePath`, `executablePath`, `path(forResource:ofType:)` and the like.
-- The `NSString` path methods that return a path: `standardizingPath`, which drops the slash today, `resolvingSymlinksInPath`, `expandingTildeInPath`, and `abbreviatingWithTildeInPath`, which must recognise the home directory in either form.
-- The Darwin layer's paths: `getcwd`, `realpath`, `mkdtemp`'s result.
-- `ProcessInfo.environment`'s `HOME` and `TMPDIR`, if Mac code reads them. LAD's runtime is told `TMPDIR` by LAD, so check.
+| Pinned | Forwards to | Note |
+| --- | --- | --- |
+| `URL.path`, `URL.relativePath` | `_wsuPath`, `_wsuRelativePath` | File URLs only; a path relative to a base stays relative |
+| `NSTemporaryDirectory()`, `NSHomeDirectory()` | `_wsuNSTemporaryDirectory()`, `_wsuNSHomeDirectory()` | Also in the disk's spelling (2.7B); the temporary directory keeps a Mac's trailing slash |
+| `NSHomeDirectoryForUser(_:)`, `NSSearchPathForDirectoriesInDomains` | `_wsuNSHomeDirectoryForUser`, `_wsuNSSearchPathForDirectoriesInDomains` | In the disk's spelling too |
+| `FileManager.currentDirectoryPath`, `changeCurrentDirectoryPath(_:)` | `_wsuCurrentDirectoryPath`, `_wsuChangeCurrentDirectoryPath` | The second only so that it takes the POSIX drive form too |
+| `FileManager.destinationOfSymbolicLink(atPath:)` | `_wsuDestinationOfSymbolicLink` | A relative destination as the link holds it |
+| `Bundle`'s `bundlePath`, `resourcePath`, `executablePath`, `privateFrameworksPath`, `sharedFrameworksPath`, `sharedSupportPath`, `builtInPlugInsPath`, `path(forAuxiliaryExecutable:)`, `path(forResource:ofType:)` and its `inDirectory:` and `forLocalization:` forms, `paths(forResourcesOfType:inDirectory:)` and its `forLocalization:` form | `_wsu…` of the same name | |
+| `NSString.standardizingPath`, `resolvingSymlinksInPath`, `expandingTildeInPath` | `_wsuStandardizingPath`, `_wsuResolvingSymlinksInPath`, `_wsuExpandingTildeInPath` | `~` expands to `NSHomeDirectory()` as pinned |
+| `ProcessInfo.arguments` | `_wsuArguments` | The first, the program's own path; the rest are what it was given |
+| `ProcessInfo.environment` | `_wsuEnvironment` | `PATH` in POSIX form as before; `HOME` and `TMPDIR`, when set, in the Mac form |
+| `getcwd` | `Darwin.getcwd` | The C runtime declares one with an `Int32` size, so it is pinned in both signatures |
 
-## What takes paths from app code, and must accept the form
+Not a pin, but FoundationCompat's own: `NSString.abbreviatingWithTildeInPath`, which Windows Foundation lacks, recognises the home directory in either form, in Windows' spelling and the disk's, and writes what follows `~` with forward slashes. `Process.launchPath` and `Process.currentDirectoryPath`, the shim's own `Process`, give the Mac form.
 
-- Foundation: measured above. The package checks every path-taking Foundation member LAD uses.
-- Everything in `Sources/` that hands a path string to Win32 or to another program goes through one function that turns `/C:/…` into `C:/…`. That covers:
-  - the `FileManager` pins and `DirectoryLookups`;
-  - `Process`'s executable, current directory, arguments and environment values;
-  - the sandbox profile's parameters and rules;
-  - file icons, `NSWorkspace`, Quick Look, file dialogs' directory URLs;
-  - anything else found by searching `Sources/` for `fileSystemRepresentation`, `withCString(encodedAs: UTF16.self)` on a path, and `.path`.
-- **A child process is a Windows program.** An argument, or an environment value, that is exactly `/X:` or starts with `/X:/` or `/X:\` (one ASCII letter) is passed without its first slash. Such a string cannot be a Windows path in any other reading, because `:` cannot appear in a file name. That is how LAD's `--request` and `--output` arguments, its `TMPDIR`, and `sandbox-exec`'s `-D` parameters reach the worker.
+The Darwin layer: `realpath` gives the Mac form (`/C:/Users/me/…`: long names, the disk's case, an upper-case drive letter). `getcwd` and `mkdtemp`, which WSUDarwin did not have, are added: `getcwd` gives the Mac form; `mkdtemp` makes a private (`0700`) directory and returns its template, changed in place, in the form the template was written in (a template made from `NSTemporaryDirectory()` is in the Mac form). Every Darwin call that takes a path reads it through `windowsPath`, which is `_wsuWin32Path`.
 
-## LAD's worker (app-specific, in `Apps/LAD/Runtime`)
+Not pinned, with the reason:
 
-The worker reports paths that LAD compares, as text, with `folder.appendingPathComponent("model.brep").path`. With the pin, that path is `/C:/…`. `lad_worker_paths.py` makes pathlib write Foundation's separators today. Two parts stay as they are:
+- `CommandLine.arguments`: the standard library's, an enumeration's static property; `ProcessInfo.arguments` is the Foundation spelling, and is pinned. LAD uses neither.
+- `withUnsafeFileSystemRepresentation` and `fileSystemRepresentation`: they give the system's own representation (`C:\…`) for a system call, and every Darwin call takes it.
+- `enumerator(atPath:)`'s relative paths with backslashes, and the two traps above.
+- `ProcessInfo.environment`'s other variables (`LAD_ROOT` and the like): whatever the parent set; `URL(fileURLWithPath:)` takes any form.
 
-- Python on Windows cannot open `/C:/…`: Win32 reads it as a rooted path on the current drive.
-- OpenCascade and the other native libraries are given paths as strings.
+## What takes paths from app code, and accepts the form
 
-So `__fspath__` and `__str__` keep `C:/…`, which every library opens. The worker's results, written as JSON, give the Mac form: a JSON string value that is a drive path (`X:/…`) gets the leading slash when the worker writes its result files and replies. The package finds the narrowest place to do that, the worker's own JSON writing, and tests it with LAD's engine tests.
+- **Foundation**: measured above; every member LAD uses.
+- **Everything in `Sources/` that hands a path string to Win32 or to another program** goes through `_wsuWin32Path`, directly or through `_wsuWindowsPath` (which also turns the POSIX drive form `/c/…` into `C:/…`) or Darwin's `windowsPath`:
+  - Darwin: `open`, `openat`, `lstat`, `mkdirat`, `unlinkat`, `rename`, `renameat`, `renamex_np`, `mkfifo` and the FIFO lookups, `realpath`, `copyfile`, `getxattr`, `setxattr`, `_wsuChangeMode`, `mkdtemp`.
+  - FoundationCompat's `FileManager` members behind pins: `_wsuCreateDirectory` (both), `_wsuCreateFile`, `_wsuSetAttributes`, `_wsuAttributesOfItem`, `_wsuFileExists` (both), `_wsuIsExecutableFile`, `_wsuChangeCurrentDirectoryPath`, `_wsuDestinationOfSymbolicLink`; the lookups' `_wsuCanonicalSpelling(ofPath:)`.
+  - `Process`: the executable (`ProcessLaunch.resolve`), `sandbox-exec`'s `-f` profile, the current directory, every argument (`ProcessLaunch.windowsArguments`), every environment value but `PATH`'s (`ProcessLaunch.windowsValues`), `TMPDIR` to `TEMP` and `TMP`, `HOME` to `USERPROFILE`, `PATH` (`SearchPath`), FIFO arguments (`replacingFIFOs`).
+  - The sandbox profile: `-D` parameters and literal paths in `subpath`, `literal` and `process-exec` rules (`SandboxProfile.windowsLocation`), and the `home` of a virtual environment's `pyvenv.cfg`.
+  - What reaches Win32 in `Sandbox.swift`, `ProcessLaunch.finalPath` and `Process.create` has already been through one of those.
+- **Outside FoundationCompat and Darwin**, the general layer takes path strings from apps in two places, both AppKit's: `NSWorkspace.selectFile(_:inFileViewerRootedAtPath:)` hands `fullPath` to `Platform.revealInFileManager`, and `NSWorkspace.icon(forFile:)` hands it to `Platform.makeFileIcon(forPath:)`, unconverted. They are for the AppKit package (below). Everything else there takes URLs, and reads them with Foundation's `.path`, which is Windows' form inside `Sources/`.
 
-## What it does not change
+### A child process is a Windows program
+
+Every argument and every environment value but `PATH`'s goes through `_wsuWin32Text` (2.8B): a path in the Mac form loses its first slash wherever it is in the string, by the rule above. A whole argument `/C:/…` becomes `C:/…`, as in 2.8; an embedded one does too: `--output=/C:/…`, `KEY=/C:/…`, a prompt that names a folder, a JSON configuration passed in one argument. That is how LAD's `--request` and `--output` arguments, its worker's script path, its `HOME`, `TMPDIR`, `MPLCONFIGDIR`, `XDG_CACHE_HOME` and `LAD_MODEL_OUTPUT`, the agents' `LAD_WORKSPACE`, Claude Code's `--mcp-config` (`{"mcpServers":{"lad":{"command":…,"args":[…agent_server.py,"--workspace",…]}}}`, whose `command` Node could not spawn in the Mac form) and its `--append-system-prompt` reach their programs. An inherited environment that holds such a value (the app set one in its own) is passed explicitly, converted.
+
+Such an occurrence cannot be a Windows path in any other reading, because `:` cannot appear in a file name; the condition on what comes before its `/` keeps URLs (`file:///C:/x`) and paths that merely contain `/C:` as a folder's name out. `sandbox-exec`'s `-D KEY=VALUE` parameters are read by the launcher itself (`SandboxProfile.windowsLocation`), and never reach the child.
+
+`PATH` keeps its own translation. An app that joins a `PATH` from URLs' paths, as LAD does for its agents (`executable.deletingLastPathComponent().path + ":" + …`), now joins `/C:/Users/me/.local/bin`, which the split on `:` cuts into `/C` and `/Users/me/.local/bin`; a slash and one letter followed by a piece that starts with a slash is put together again, as a one-letter piece already was. (`/c` alone is the POSIX form of drive C's root; a `PATH` that names that root and then a Mac location, `/c:/usr/bin`, is now read as the one path `C:/usr/bin`, which does not exist.)
+
+## LAD's agents (app-specific, in `Apps/LAD/Overlay/AgentMessages.swift`)
+
+What LAD writes to an agent's standard input, and the responses of its MCP endpoint for external agents, are JSON that the launcher does not see: Codex's app server gets `cwd` and `writableRoots` in `thread/start` and `turn/start`, the paths of `localImage` inputs, and the task's text, on its standard input (`CodexAppServerJob`); Claude Code gets the task's text in stream-json (`ClaudeCodeJob`); an external MCP client gets tool results over HTTP (`ExternalAgentServer`).
+
+LAD builds those messages in private functions of its own (`frame`) and writes them with a qualified `Darwin.write`, which no overlay reaches. The one call every one of them goes through is `JSONSerialization.data(withJSONObject:options:)`, which LAD also uses for its stored files, its workspace files and its worker's JSON. So the adapter pins that call, and changes only messages of an agent protocol, recognised by shape:
+
+- JSON-RPC as Codex's app server speaks it, without a version: a string `method` with no keys beside it but `id` and `params`, or exactly `id` and `result`, or exactly `id` and `error`;
+- Claude Code's stream-json input: `type` is `user`, `control_request` or `control_response`;
+- JSON-RPC 2.0 (MCP over HTTP): `jsonrpc` is `2.0`.
+
+In those, every string goes through `_wsuWin32Text` (`_wsuWindowsFormStrings`, FoundationCompat). LAD's other JSON has none of those shapes and is written as it was.
+
+The other direction is pinned too, on `JSONSerialization.jsonObject(with:options:)`, for the JSON-RPC shapes: a string that is, as a whole, an absolute Windows drive path is read in the Mac form (`_wsuMacFormPaths`). Codex reports the image an `imageView` item shows as `C:\…`, and LAD reads it through `CADAgentWorkspace`, which takes a path as absolute only if it starts with `/`; this was broken before 2.8 as well, since a Windows path never starts with `/`. An external agent hands back as tool arguments the paths it was given, now in Windows' form. Claude Code's events are not changed: LAD only shows the paths in them (`describeTool`).
+
+Both pins are `@_disfavoredOverload`, as the adapter's `AgentSearch.swift` is, so that LAD's tests, which see LAD's internal members through `@testable import`, keep Foundation's.
+
+## LAD's worker and agent server (app-specific, in `Apps/LAD/Runtime`)
+
+`Apps/LAD/Runtime/shims/lad_worker_paths.py`, installed by `sitecustomize.py` in LAD's worker (`worker.py` with `script.sb` beside it) and LAD's agent server (`agent_server.py` with `agent-tools.json` beside it), and nowhere else:
+
+- **In the worker, `__fspath__` and `__str__` keep `C:/…`**, which Python and every library the worker uses open (as before).
+- **The worker's own JSON is written in the Mac form**: `json.dumps` and `json.dump`, when called from the worker's own file, write a string value that is an absolute drive path (`C:/…`, `C:\…`) as `/C:/…`, and a UNC path as `//server/share/…`. That is `result.json` (`brepPath`, `stepPath`), `error.json` and the replies of `--serve`. A module the worker loads, and every other program, writes JSON as Python does. Keys and text that merely contains a path are left alone.
+- **Both processes read the Mac form** wherever Python takes a path: pathlib (`PureWindowsPath("/C:/x")` is `PureWindowsPath("C:/x")`, and `/C:` is the drive's root), `open` and `io.open`, and the `os` functions a program reaches a file with (`os.open`, `stat`, `lstat`, `listdir`, `scandir`, `mkdir`, `makedirs`, `remove`, `unlink`, `rmdir`, `rename`, `replace`, `chdir`, `access`, `utime`, `chmod`, and `os.path`'s `exists`, `lexists`, `isfile`, `isdir`, `islink`, `getsize`, `getmtime`, `abspath`, `realpath`). Only an argument that is, as a whole, in the Mac form is read differently; read the usual way, it could name nothing. The worker needs it in `--serve`, where the app hands it `{"request": …, "output": …}` on its standard input, and for a program an agent wrote that holds a path the app gave it (LAD's own sandbox test writes such a path into a program, `EngineServiceTests.sandboxProbe`); the agent server reads the paths of the images the app renders for an agent (`image_path`) from the app's JSON.
+- **The agent server's JSON goes both ways.** What it returns to the agent (its function `reply`, on standard output) is written in Windows' form: every string through the same rule as `_wsuWin32Text`, since the agent opens those paths with its own tools. What it passes the app (its function `call`, the request files of `.lad-tools`) gives a string value that is an absolute Windows drive path in the Mac form, as the worker's JSON does: an agent hands back the paths it was given, now in Windows' form, and LAD's `CADAgentWorkspace` takes a path as absolute only if it starts with `/`.
+
+Tested by `Apps/LAD/Runtime/tests/test_shims.py` (`WorkerPathTests`) on an installed runtime, and by LAD's engine tests and its Swift tests with the runtime installed.
+
+## What it does not change, and what it costs
 
 - Paths shown to the user: a full path reads `/C:/Users/me/…`, and one under the home directory still abbreviates to `~/…`. Accepted.
 - A path stored before this change, as `C:/…`, is still not taken by LAD's `hasPrefix("/")` checks. Such paths were already being dropped.
 - Code in `Sources/`, which is not an app module, sees Windows Foundation's form, as it does today.
+- **Paths an app writes into files for another program reach it in the Mac form.** The launcher sees arguments and environment; an adapter can convert what it can recognise. In LAD what remains is:
+  - the configuration of its fake agents in LAD's tests: base64 JSON inside a `#!/usr/bin/python3` script, read by the system's Python (`FakeCodex` and the like), which cannot open `/C:/…`. The real agents are not configured this way: they get their paths in arguments, environment and standard input, all converted;
+  - the files LAD stages in an agent's workspace with paths inside (`CodexFileContext`'s manifests, tool metadata), which an agent reads with its own tools. Their paths are mostly relative to the workspace; an absolute one is in the Mac form;
+  - native libraries the worker hands a Mac-form string to without going through Python's file functions.
+- A test of LAD's that checks the exact text an agent or a child received against `url.path` sees Windows' form where it expects the Mac form, because the other program is now given the form it can open. Seen: `ClaudeCodeJobTests.testTaskEnvironmentNeverUpdatesTheInstallationOrInheritsAnotherSession` (the `TMPDIR` the fake Claude received) and `CADAgentBridgeTests.testNativeBuildInspectMeasureRenderAndExportRoundTripThroughMCP` (the runtime's path in a tool result relayed by the agent server); both failed on `main` too, earlier. `CodexAppServerJobTests` on `writableRoots` and `CodexImageInputTests` on `localImage` paths check the same way, and fail before they get there.

@@ -157,7 +157,8 @@ final class DirectoryLookupTests: XCTestCase {
             XCTAssertEqual(manager.temporaryDirectory.path, URL(fileURLWithPath: spelled).path)
             XCTAssertEqual(manager._wsuTemporaryDirectory.path, URL(fileURLWithPath: real).path)
             XCTAssertTrue(manager._wsuTemporaryDirectory.hasDirectoryPath)
-            XCTAssertEqual(_wsuNSTemporaryDirectory(), real + "\\")
+            // In a Mac app's form, with the trailing slash a Mac's has (PathForm.swift).
+            XCTAssertEqual(_wsuNSTemporaryDirectory(), _wsuMacPath(real + "\\"))
             // Caches are the temporary directory on Windows.
             let caches = try XCTUnwrap(manager._wsuURLs(for: .cachesDirectory, in: .userDomainMask).first)
             XCTAssertEqual(caches.path, URL(fileURLWithPath: real).path)
@@ -195,7 +196,7 @@ final class DirectoryLookupTests: XCTestCase {
         let expected = URL(fileURLWithPath: _wsuCanonicalSpelling(ofPath: given)).path
         XCTAssertEqual(manager._wsuHomeDirectoryForCurrentUser.path, expected)
         XCTAssertEqual(URL(fileURLWithPath: _wsuNSHomeDirectory()).path, expected)
-        XCTAssertEqual(_wsuNSHomeDirectory(), _wsuCanonicalSpelling(ofPath: NSHomeDirectory()))
+        XCTAssertEqual(_wsuNSHomeDirectory(), _wsuMacPath(_wsuCanonicalSpelling(ofPath: NSHomeDirectory())))
         if (try? finalPath(given)).map({ URL(fileURLWithPath: $0).path }) == expected {
             XCTAssertEqual(manager._wsuHomeDirectoryForCurrentUser.path, try URL(fileURLWithPath: finalPath(given)).path)
         }

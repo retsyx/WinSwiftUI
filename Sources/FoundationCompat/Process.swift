@@ -191,10 +191,11 @@ open class Process: NSObject, @unchecked Sendable {
             }
         }
 
-        // Step 3.
+        // Step 3, and paths in a Mac app's form (`/C:/...`), which the child,
+        // a Windows program, is given without their first slash.
         let replaced = ProcessLaunch.replacingFIFOs(in: arguments)
         let commandLine = ProcessLaunch.commandLine(
-            program: program, arguments: resolution.leadingArguments + replaced.arguments)
+            program: program, arguments: ProcessLaunch.windowsArguments(resolution.leadingArguments + replaced.arguments))
         let directory = currentDirectoryURL.map { _wsuWindowsPath(ProcessLaunch.cString($0.path)).replacingOccurrences(of: "/", with: "\\") }
 
         // Step 5.
@@ -550,13 +551,16 @@ open class Process: NSObject, @unchecked Sendable {
 
     // MARK: Older spellings
 
+    // The paths these give are in a Mac app's form (PathForm.swift), as the
+    // pinned `URL.path` gives them.
+
     open var launchPath: String? {
-        get { executableURL?.path }
+        get { executableURL?._wsuPath }
         set { executableURL = newValue.map { URL(fileURLWithPath: $0) } }
     }
 
     open var currentDirectoryPath: String {
-        get { currentDirectoryURL?.path ?? FileManager.default.currentDirectoryPath }
+        get { currentDirectoryURL?._wsuPath ?? FileManager.default._wsuCurrentDirectoryPath }
         set { currentDirectoryURL = URL(fileURLWithPath: newValue) }
     }
 

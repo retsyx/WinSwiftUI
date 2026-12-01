@@ -31,7 +31,7 @@ import WinSDK
 /// separator if `path` had one. A relative path, a drive-relative one
 /// (`C:name`) and a `\\?\` or `\\.\` name are returned as they are.
 public func _wsuCanonicalSpelling(ofPath path: String) -> String {
-    let text = path.replacingOccurrences(of: "/", with: "\\")
+    let text = _wsuWin32Path(path).replacingOccurrences(of: "/", with: "\\")
     let root: String
     let rest: Substring
     if text.hasPrefix(#"\\"#) {
@@ -92,7 +92,7 @@ private func canonical(_ url: URL) -> URL {
 
 /// A path string from a lookup, in the disk's spelling, with Foundation's
 /// separators and its trailing separator kept as they were.
-private func canonical(_ path: String) -> String {
+internal func canonicalPathString(_ path: String) -> String {
     let spelled = _wsuCanonicalSpelling(ofPath: path)
     guard spelled != path else { return path }
     var result = path.contains("\\") || !path.contains("/") ? spelled : spelled.replacingOccurrences(of: "\\", with: "/")
@@ -101,14 +101,17 @@ private func canonical(_ path: String) -> String {
     return result
 }
 
-/// `NSTemporaryDirectory()`, in the disk's spelling.
+/// `NSTemporaryDirectory()`, in the disk's spelling and a Mac app's form,
+/// with the trailing slash a Mac's has: `/C:/Users/me/AppData/Local/Temp/`.
+/// See PathForm.swift.
 public func _wsuNSTemporaryDirectory() -> String {
-    canonical(NSTemporaryDirectory())
+    _wsuMacPath(canonicalPathString(NSTemporaryDirectory()))
 }
 
-/// `NSHomeDirectory()`, in the disk's spelling.
+/// `NSHomeDirectory()`, in the disk's spelling and a Mac app's form:
+/// `/C:/Users/me`. See PathForm.swift.
 public func _wsuNSHomeDirectory() -> String {
-    canonical(NSHomeDirectory())
+    _wsuMacPath(canonicalPathString(NSHomeDirectory()))
 }
 
 extension FileManager {
