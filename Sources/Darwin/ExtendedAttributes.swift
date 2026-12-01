@@ -269,12 +269,16 @@ private func keepsStreams(_ handle: HANDLE) -> Bool {
 }
 
 /// Opens an attribute's stream. A stream that is not there is `ENOATTR`.
+///
+/// The open does not follow a reparse point: the file's own handle already
+/// says whether a link was followed. Without that, a stream opened relative
+/// to a link's handle would be its target's (measured with a junction).
 private func openStream(
     _ file: AttributeFile, _ name: AttributeName, access: DWORD, disposition: Int32
 ) -> Result<HANDLE, NativeFailure> {
     switch Native.open(
         relativeTo: file.handle, name: name.relativeName, access: access, disposition: disposition,
-        options: Native.synchronous | FILE_NON_DIRECTORY_FILE)
+        options: Native.synchronous | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT)
     {
     case .success(let opened): return .success(opened.handle)
     case .failure(let failure): return .failure(NativeFailure(errorNumber: failure.errorNumber == ENOENT ? ENOATTR : failure.errorNumber))
@@ -350,8 +354,8 @@ private func writeAttribute(
     // On a Mac setting an attribute changes the file's status change time
     // and not its modification time. Times of all ones leave a time alone
     // for every later operation through this handle.
-    var unchanged = FILETIME(dwLowDateTime: DWORD.max, dwHighDateTime: DWORD.max)
-    _ = SetFileTime(stream, nil, &unchanged, &unchanged)
+    var accessed = FILETIME(dwLowDateTime: DWORD.max, dwHighDateTime: DWORD.max), modified = accessed
+    _ = SetFileTime(stream, nil, &accessed, &modified)
 
     var done = 0
     while done < size {
@@ -395,7 +399,7 @@ private func listAttributes(of file: AttributeFile, into buffer: UnsafeMutablePo
     guard size >= 0 else { return Int(fail(EINVAL)) }
     guard let names = attributeNames(of: file.handle) else { return -1 }
     let bytes = names.flatMap { Array($0.utf8) + [0] }
-    guard let buffer else { return bytes.count }
+    guard let buffer, !bytes.isEmpty else { return bytes.count }
     guard bytes.count <= size else { return Int(fail(ERANGE)) }
     bytes.withUnsafeBufferPointer { source in
         source.withMemoryRebound(to: CChar.self) { buffer.update(from: $0.baseAddress!, count: $0.count) }

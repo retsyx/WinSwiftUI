@@ -384,17 +384,7 @@ public func copyfile(
     return copied ? 0 : failWithLastError()
 }
 
-/// Reads an extended attribute of a file.
-///
-/// Windows files have no extended attributes in Darwin's sense, so no file
-/// has the attribute asked for: the call fails with `ENOATTR`.
-@discardableResult
-public func getxattr(
-    _ path: UnsafePointer<CChar>!, _ name: UnsafePointer<CChar>!, _ value: UnsafeMutableRawPointer!,
-    _ size: Int, _ position: UInt32, _ options: Int32
-) -> Int {
-    Int(fail(ENOATTR))
-}
+// Extended attributes are in ExtendedAttributes.swift.
 
 // MARK: Finding files
 

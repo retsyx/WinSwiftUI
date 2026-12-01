@@ -290,6 +290,21 @@ function Start-Test($worker, [string]$name, [int]$number) {
     }
 }
 
+# A test's output, read while a process it started may still be ending and
+# hold the redirected stream: ending a job's processes is not instantaneous.
+# Opened sharing reading, writing and deletion, which such a holder allows.
+function Read-Output([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    $stream = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+        ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+        $reader = New-Object IO.StreamReader($stream)
+        return $reader.ReadToEnd()
+    } finally {
+        $stream.Dispose()
+    }
+}
+
 function Complete-Test($worker, [bool]$timedOut) {
     $run = $worker.Running
     $worker.Running = $null
@@ -325,7 +340,7 @@ function Complete-Test($worker, [bool]$timedOut) {
         if (Test-Path -LiteralPath $run.Box) { Start-Sleep -Milliseconds 200 }
     }
 
-    $text = if (Test-Path -LiteralPath $run.Output) { [IO.File]::ReadAllText($run.Output) } else { '' }
+    $text = Read-Output $run.Output
     $record = [ordered]@{
         test = $run.Name; outcome = ''; seconds = $seconds; exitCode = $exitCode; message = ''
         member = ''; site = ''; wrotePreferences = $wrotePreferences; output = (Split-Path -Leaf $run.Output)
