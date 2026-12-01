@@ -68,6 +68,11 @@ struct ClickTracker
     int32_t count = 0;
 };
 ClickTracker g_clicks;
+/// How long after a click activated its window the click's press may come
+/// and still say so, in seconds. The press follows at once; the limit only
+/// keeps a click on the title bar, which brings no press, from marking a
+/// later one.
+constexpr double click_activation_window = 1.0;
 
 struct PointerInput
 {
@@ -78,6 +83,8 @@ struct PointerInput
     uint32_t modifiers = 0;
     WSUPointerDevice device = WSUPointerDeviceMouse;
     int32_t click_count = 0;
+    /// A press that activated its window.
+    bool activated_window = false;
     muxi::Pointer pointer{nullptr};
 };
 
@@ -88,9 +95,31 @@ bool in_window(Element const *element, Window const *window) noexcept
     return element && window && !window->closed && element_window(element) == window;
 }
 
+/// An event reaches an element's callbacks while it has them and is enabled,
+/// whether or not it counts for the hit test that found the target.
 bool deliverable(Element const *element) noexcept
 {
-    return element && element_takes_pointer_input(element) && element_effectively_enabled(element);
+    return element && element->has_input && element_effectively_enabled(element);
+}
+
+/// Whether the element tracks hover: it tracks the pointer and has an
+/// enter, exit or move callback.
+bool tracks_hover(Element const *element) noexcept
+{
+    if (!element->tracks_pointer || !element->has_input) return false;
+    auto const &i = element->input;
+    return i.pointer_entered || i.pointer_exited || i.pointer_moved;
+}
+
+bool counts_for(Element const *element, HitTest kind) noexcept
+{
+    switch (kind)
+    {
+    case HitTest::Press: return element_takes_pointer_input(element);
+    case HitTest::Hover: return element_takes_pointer_input(element) || tracks_hover(element);
+    case HitTest::Drop: return element->has_drop;
+    }
+    return false;
 }
 
 /// The element that handled the press, or the capturing one, left the
@@ -184,12 +213,12 @@ bool clip_contains(Element *element, WSUPoint p)
 }
 
 /// The headless platform's hit test: the deepest element of the subtree
-/// under a point (in the parent's coordinates) that takes pointer input,
+/// under a point (in the parent's coordinates) that counts for the test,
 /// children topmost first. Hidden, disabled and non-hit-testable elements
 /// are skipped with their subtrees, as are points outside an element's
 /// clip. Children outside their parent's frame are still hit. Bounds are
 /// half-open.
-Element *hit_test_in(Element *element, WSUPoint point, WSUSize root_size)
+Element *hit_test_in(Element *element, WSUPoint point, WSUSize root_size, HitTest kind)
 {
     if (element->hidden || !element->hit_testable || !element->enabled) return nullptr;
     WSUPoint local = point;
@@ -214,14 +243,16 @@ Element *hit_test_in(Element *element, WSUPoint point, WSUSize root_size)
     const WSUPoint shift = element_child_shift(element);
     const WSUPoint inside{local.x + shift.x, local.y + shift.y};
     for (auto it = element->children.rbegin(); it != element->children.rend(); ++it)
-        if (Element *hit = hit_test_in(*it, inside, size)) return hit;
-    return in_bounds && element_takes_pointer_input(element) ? element : nullptr;
+        if (Element *hit = hit_test_in(*it, inside, size, kind)) return hit;
+    return in_bounds && counts_for(element, kind) ? element : nullptr;
 }
 
-/// The element a pointer event at `point` (content coordinates) goes to.
-/// The bridge's own model decides, by the same rules as the headless
-/// platform, so the answer does not wait for WinUI's layout.
-Element *hit_test(Window *window, WSUPoint point)
+/// The element a pointer event at `point` (content coordinates) goes to:
+/// presses, releases, moves with a button held, scrolls and pinches by the
+/// press hit test; enters, exits and moves with no button held by the hover
+/// hit test. The bridge's own model decides, by the same rules as the
+/// headless platform, so the answer does not wait for WinUI's layout.
+Element *hit_test(Window *window, WSUPoint point, HitTest kind = HitTest::Press)
 {
     if (!window || window->closed || !window->root) return nullptr;
     // Popovers are above a sheet, which is above the root; while a sheet is
@@ -230,10 +261,11 @@ Element *hit_test(Window *window, WSUPoint point)
     WSUPoint origin{};
     WSUSize layer_size{};
     if (layer_at(window, point, &layer, &origin, &layer_size))
-        return layer ? hit_test_in(layer, {point.x - origin.x, point.y - origin.y}, layer_size) : nullptr;
+        return layer ? hit_test_in(layer, {point.x - origin.x, point.y - origin.y}, layer_size, kind) : nullptr;
     auto client = window->app_window.ClientSize();
     const double scale = window_scale(window);
-    return hit_test_in(window->root, point, {client.Width / scale, client.Height / scale - window_menu_bar_height(window)});
+    return hit_test_in(window->root, point, {client.Width / scale, client.Height / scale - window_menu_bar_height(window)},
+                       kind);
 }
 WSUPointerEvent make_event(Element const *element, PointerInput const &input)
 {
@@ -246,6 +278,7 @@ WSUPointerEvent make_event(Element const *element, PointerInput const &input)
     event.click_count = input.click_count;
     event.device = input.device;
     event.timestamp = monotonic_seconds();
+    event.activated_window = input.activated_window;
     return event;
 }
 
@@ -277,7 +310,8 @@ Element *deliver(Phase phase, Element *target, PointerInput const &input)
 // MARK: Hover
 
 /// Exits the tracking elements no longer under the pointer (innermost
-/// first), then enters the new ones (outermost first). Frozen while the
+/// first), then enters the new ones (outermost first): the hover hit test's
+/// target and its ancestors that track the pointer. Frozen while the
 /// pointer is captured.
 void update_hover(Window *window, bool leaving)
 {
@@ -285,8 +319,8 @@ void update_hover(Window *window, bool leaving)
     std::vector<Element *> chain;
     if (!leaving && window->has_pointer && !window->closed)
     {
-        for (Element *element = hit_test(window, window->pointer); element; element = element->parent)
-            if (element->tracks_pointer && deliverable(element)) chain.push_back(element);
+        for (Element *element = hit_test(window, window->pointer, HitTest::Hover); element; element = element->parent)
+            if (element->tracks_pointer && element_effectively_enabled(element)) chain.push_back(element);
     }
     for (auto element : chain) element->retain();
     std::vector<Element *> previous;
@@ -354,7 +388,7 @@ Element *pressed_control(Window *window, PointerInput const &input, bool from_xa
     if (input.button != WSUPointerButtonPrimary) return nullptr;
     Element *control = from_xaml ? xaml_handler : hit_test(window, input.point);
     while (control && !control->control) control = control->parent;
-    if (!control || !deliverable(control)) return nullptr;
+    if (!control || !element_effectively_enabled(control)) return nullptr;
     if (!from_xaml && (control->kind == WSUElementScroll || control->kind == WSUElementProgress)) return nullptr;
     return control;
 }
@@ -375,6 +409,12 @@ bool pointer_down(Window *window, PointerInput input, bool from_xaml = false, El
     g_press.buttons |= input.button;
     input.buttons |= input.button;
     count_click(window, input);
+    // The press that a click's activation of the window came with (B5).
+    // The window's activation was reported when the click activated it,
+    // before this press; a click on the title bar leaves no press.
+    input.activated_window = window->click_activation_time >= 0 &&
+                             monotonic_seconds() - window->click_activation_time < click_activation_window;
+    window->click_activation_time = -1;
     // A press outside every popover dismisses them, and goes nowhere.
     if (popovers_dismiss_for_press(window, input.point))
     {
@@ -421,7 +461,10 @@ bool pointer_moved(Window *window, PointerInput input)
     input.click_count = 0;
     if (g_press.by_control && g_press.window == window) return true;
     return dispatching([&] {
-        Element *target = g_press.capturer && g_press.window == window ? g_press.capturer : hit_test(window, input.point);
+        // With no button held a move follows hover; with one, the press.
+        Element *target = g_press.capturer && g_press.window == window
+                              ? g_press.capturer
+                              : hit_test(window, input.point, input.buttons ? HitTest::Press : HitTest::Hover);
         return deliver(Phase::Moved, target, input) != nullptr;
     });
 }
@@ -494,9 +537,9 @@ bool scrolled(Window *window, WSUPoint point, WSUScrollEvent event)
         Element *element = g_press.capturer && g_press.window == window ? g_press.capturer : hit_test(window, point);
         for (; element; element = element->parent)
         {
-            if (!deliverable(element)) continue;
+            if (!element_effectively_enabled(element)) continue;
             Ref<Element> keep(element);
-            if (element->input.scrolled)
+            if (element->has_input && element->input.scrolled)
             {
                 event.location = element_from_window(element, point);
                 if (element->input.scrolled(element->input.context, &event)) return true;
@@ -628,6 +671,26 @@ Element *key_target(Window *window)
     return window->root;
 }
 
+/// An unhandled context-menu key, or Shift+F10, shows the context menu of
+/// the key's target or of its nearest ancestor that has one, at that
+/// element's top-left corner (note 120). True when a menu was shown.
+bool show_context_menu_for_key(Window *window, Element *target, WSUKeyEvent const &event)
+{
+    const uint32_t modifiers = event.modifiers & ~uint32_t(WSUModifierCapsLock);
+    const bool menu_key = event.virtual_key == VK_APPS && modifiers == 0;
+    const bool shift_f10 = event.virtual_key == VK_F10 && modifiers == WSUModifierShift;
+    if (!menu_key && !shift_f10) return false;
+    for (Element *element = target; element; element = element->parent)
+    {
+        if (!element->context_menu) continue;
+        // In content coordinates, as a secondary release gives its point.
+        const WSUPoint corner = wsu_element_convert_to_window(to_handle<WSUElement>(element), {0, 0});
+        context_menu_after_release(window, element, corner);
+        return true;
+    }
+    return false;
+}
+
 /// After the key preview (the root's tunnelling PreviewKeyDown): the
 /// focused element's `key_down`, then its ancestors'.
 void on_key(Window *window, muxi::KeyRoutedEventArgs const &args, bool down)
@@ -659,8 +722,9 @@ void on_key(Window *window, muxi::KeyRoutedEventArgs const &args, bool down)
             return;
         }
     }
+    if (down && show_context_menu_for_key(window, target.get(), event)) args.Handled(true);
     // An unhandled Escape dismisses the front popover.
-    if (down && key == VK_ESCAPE && popover_dismiss_front(window)) args.Handled(true);
+    else if (down && key == VK_ESCAPE && popover_dismiss_front(window)) args.Handled(true);
 }
 
 void on_preview_key(Window *window, muxi::KeyRoutedEventArgs const &args, bool down)
@@ -738,23 +802,17 @@ void on_got_focus(Window *window, mux::RoutedEventArgs const &args)
 
 // MARK: Magnify
 
-void on_manipulation(Window *window, muxi::ManipulationDeltaRoutedEventArgs const &args)
+/// Delivers a pinch's step to `element` and up its ancestors until one
+/// handles it. `point` is in content coordinates.
+bool deliver_magnify(Element *element, WSUPoint point, double magnification, WSUGesturePhase phase)
 {
-    const double scale = args.Delta().Scale;
-    if (scale == 1.0) return;
-    Element *element = element_for_xaml(args.OriginalSource().try_as<mux::DependencyObject>());
-    WSUPoint point{args.Position().X, args.Position().Y};
-    if (auto container = args.Container())
-    {
-        auto p = container.TransformToVisual(window->root->host).TransformPoint(args.Position());
-        point = {p.X, p.Y};
-    }
     WSUMagnifyEvent event{};
     event.window_location = point;
-    event.magnification = scale - 1.0;
+    event.magnification = magnification;
     event.modifiers = modifiers_now();
     event.timestamp = monotonic_seconds();
-    const bool handled = dispatching([&] {
+    event.phase = phase;
+    return dispatching([&] {
         for (; element; element = element->parent)
         {
             if (!deliverable(element) || !element->input.magnified) continue;
@@ -764,7 +822,45 @@ void on_manipulation(Window *window, muxi::ManipulationDeltaRoutedEventArgs cons
         }
         return false;
     });
+}
+
+/// A touch pinch, from XAML's manipulation events (B3): its first change of
+/// scale is preceded by a step with the phase Began and no magnification;
+/// each change is Changed; the manipulation's end is Ended, with none.
+/// Manipulations that never change the scale report nothing.
+template <typename Args> WSUPoint manipulation_point(Window *window, Args const &args)
+{
+    WSUPoint point{args.Position().X, args.Position().Y};
+    if (auto container = args.Container())
+    {
+        auto p = container.TransformToVisual(window->root->host).TransformPoint(args.Position());
+        point = {p.X, p.Y};
+    }
+    return point;
+}
+
+void on_manipulation(Window *window, muxi::ManipulationDeltaRoutedEventArgs const &args)
+{
+    const double scale = args.Delta().Scale;
+    if (scale == 1.0) return;
+    Element *element = element_for_xaml(args.OriginalSource().try_as<mux::DependencyObject>());
+    const WSUPoint point = manipulation_point(window, args);
+    bool handled = false;
+    if (!window->pinching)
+    {
+        window->pinching = true;
+        handled = deliver_magnify(element, point, 0, WSUGesturePhaseBegan);
+    }
+    if (deliver_magnify(element, point, scale - 1.0, WSUGesturePhaseChanged)) handled = true;
     if (handled) args.Handled(true);
+}
+
+void on_manipulation_completed(Window *window, muxi::ManipulationCompletedRoutedEventArgs const &args)
+{
+    if (!window->pinching) return;
+    window->pinching = false;
+    Element *element = element_for_xaml(args.OriginalSource().try_as<mux::DependencyObject>());
+    if (deliver_magnify(element, manipulation_point(window, args), 0, WSUGesturePhaseEnded)) args.Handled(true);
 }
 
 } // namespace
@@ -777,12 +873,18 @@ bool element_takes_pointer_input(Element const *element) noexcept
     if (element->control) return true;
     if (element->context_menu) return true;
     if (!element->has_input) return false;
-    // As in the headless platform: an element whose callbacks are all NULL
-    // is transparent too.
+    // As in the headless platform (HeadlessElement.takesPresses): hover,
+    // key, modifier, focus and accessibility callbacks take no presses, and
+    // a move callback counts only on an element that does not track the
+    // pointer, whose moves are then the pressed ones.
     auto const &i = element->input;
-    return i.pointer_down || i.pointer_up || i.pointer_moved || i.pointer_entered || i.pointer_exited ||
-           i.pointer_canceled || i.scrolled || i.magnified || i.key_down || i.key_up || i.modifiers_changed ||
-           i.focus_changed || i.accessibility_activated;
+    return i.pointer_down || i.pointer_up || i.pointer_canceled || i.scrolled || i.magnified ||
+           (i.pointer_moved && !element->tracks_pointer);
+}
+
+Element *window_hit_test(Window *window, WSUPoint point, HitTest kind)
+{
+    return hit_test(window, point, kind);
 }
 
 bool element_can_take_focus(Element const *element) noexcept
@@ -844,6 +946,9 @@ void input_install(Window *window)
     root.ManipulationDelta([self](auto &&, muxi::ManipulationDeltaRoutedEventArgs const &args) {
         if (Window *w = window_of(self)) on_manipulation(w, args);
     });
+    root.ManipulationCompleted([self](auto &&, muxi::ManipulationCompletedRoutedEventArgs const &args) {
+        if (Window *w = window_of(self)) on_manipulation_completed(w, args);
+    });
     root.PreviewKeyDown([self](auto &&, muxi::KeyRoutedEventArgs const &args) {
         if (Window *w = window_of(self)) on_preview_key(w, args, true);
     });
@@ -890,6 +995,11 @@ bool input_wheel_event(Window *w, muxi::PointerRoutedEventArgs const &args)
         event.is_precise = point.PointerDeviceType() == mui::PointerDeviceType::Touchpad || (delta % WHEEL_DELTA) != 0;
         event.modifiers = key_modifiers(args.KeyModifiers());
         event.timestamp = monotonic_seconds();
+        // A wheel message has no gesture phase (B3), even when a precision
+        // touchpad sent it: WinUI gives content outside a scroll viewer the
+        // touchpad's scrolling only as wheel messages.
+        event.phase = WSUGesturePhaseNone;
+        event.momentum_phase = WSUGesturePhaseNone;
         return scrolled(w, where, event);
     }
 }
@@ -988,7 +1098,11 @@ extern "C" WSU_API void wsu_element_set_tracks_pointer(WSUElement handle, bool t
     WSU_UI_THREAD();
     auto element = from_handle<Element>(handle, __func__);
     if (!element) return;
-    element->tracks_pointer = tracks;
+    guarded_void(__func__, [&] {
+        element->tracks_pointer = tracks;
+        // A move callback takes presses only without tracking (A1).
+        element_update_hit_testing(element);
+    });
 }
 
 extern "C" WSU_API void wsu_element_capture_pointer(WSUElement handle)
@@ -1060,6 +1174,26 @@ extern "C" WSU_API WSUElement wsu_window_focused_element(WSUWindow handle)
     return to_handle<WSUElement>(window->focused);
 }
 
+extern "C" WSU_API void wsu_window_clear_focus(WSUWindow handle)
+{
+    WSU_UI_THREAD();
+    auto window = from_handle<Window>(handle, __func__);
+    if (!window) return;
+    if (window->closed)
+    {
+        set_error(E_ILLEGAL_STATE_CHANGE, "wsu_window_clear_focus: the window is closed");
+        return;
+    }
+    if (!window->focused) return;
+    guarded_void(__func__, [&] {
+        // As makeFirstResponder(nil): the element hears focus_changed(false)
+        // now, and WinUI's focus goes to the root, which takes the keys with
+        // nothing focused; a field's edit ends as it loses WinUI's focus.
+        move_focus(window, nullptr);
+        sync_xaml_focus(window);
+    });
+}
+
 // MARK: Testing
 
 /// Not part of the interface. Drives the bridge's pointer handling from a
@@ -1129,7 +1263,45 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_wheel(WSUWindow handle, W
         event.delta_y = delta_y;
         event.modifiers = modifiers_now();
         event.timestamp = monotonic_seconds();
+        // A wheel's notch is no gesture.
+        event.phase = WSUGesturePhaseNone;
+        event.momentum_phase = WSUGesturePhaseNone;
         scrolled(window, point, event);
         return 0;
+    });
+}
+
+/// Not part of the interface. A touch pinch's step over `point`, as XAML's
+/// manipulation events deliver it, without touching the screen: `action` 1
+/// is a change of scale by the factor `scale` (the pinch's first is preceded
+/// by its beginning), 2 the fingers lifting. The pinch starts from the
+/// element the press hit test finds there, where XAML's own hit test would
+/// find it.
+extern "C" __declspec(dllexport) WSUStatus wsu_testing_magnify(WSUWindow handle, WSUPoint point, double scale,
+                                                               int32_t action)
+{
+    WSU_UI_THREAD();
+    auto window = from_handle<Window>(handle, __func__);
+    if (!window || window->closed) return E_INVALIDARG;
+    return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        Element *element = hit_test(window, point);
+        switch (action)
+        {
+        case 1:
+            if (!window->pinching)
+            {
+                window->pinching = true;
+                deliver_magnify(element, point, 0, WSUGesturePhaseBegan);
+            }
+            deliver_magnify(element, point, scale - 1.0, WSUGesturePhaseChanged);
+            return 0;
+        case 2:
+            if (!window->pinching) return 0;
+            window->pinching = false;
+            deliver_magnify(element, point, 0, WSUGesturePhaseEnded);
+            return 0;
+        default:
+            return E_INVALIDARG;
+        }
     });
 }
