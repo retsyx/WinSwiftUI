@@ -28,6 +28,8 @@ swift test                       # its tests
 
 Parallel builds must each pass their own `--scratch-path`.
 
+In PowerShell, .NET file calls (`[IO.File]::WriteAllText`, `[IO.Directory]`, `New-Object IO.StreamWriter`) resolve a relative path against the process's directory, which is the main checkout, not against `Set-Location`. In a worktree, give them absolute paths.
+
 `swift test --filter` turns the filter into a list of every matching test on the command line, and Windows refuses a command line that long (the run ends with "The file name is invalid", error 206, and no test output). Filter by one test class (`--filter SwiftUITests.HostingTests`), not by a whole large suite, or run `swift test` unfiltered.
 
 ```powershell
