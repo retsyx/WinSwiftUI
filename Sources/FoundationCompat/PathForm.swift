@@ -142,13 +142,9 @@ extension Bundle {
         paths(forResourcesOfType: ext, inDirectory: subpath, forLocalization: localizationName).map(_wsuMacPath)
     }
 
-    public static func _wsuPath(forResource name: String?, ofType ext: String?, inDirectory bundlePath: String) -> String? {
-        path(forResource: name, ofType: ext, inDirectory: _wsuWindowsPath(bundlePath)).map(_wsuMacPath)
-    }
-
-    public static func _wsuPaths(forResourcesOfType ext: String?, inDirectory bundlePath: String) -> [String] {
-        paths(forResourcesOfType: ext, inDirectory: _wsuWindowsPath(bundlePath)).map(_wsuMacPath)
-    }
+    // The class methods `path(forResource:ofType:inDirectory:)` and
+    // `paths(forResourcesOfType:inDirectory:)` are not pinned: Windows
+    // Foundation's trap (measured), and a pin would only move the trap.
 }
 
 extension NSString {

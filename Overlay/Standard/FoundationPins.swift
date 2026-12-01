@@ -245,14 +245,6 @@ extension Bundle {
     func paths(forResourcesOfType ext: String?, inDirectory subpath: String?, forLocalization localizationName: String?) -> [String] {
         _wsuPaths(forResourcesOfType: ext, inDirectory: subpath, forLocalization: localizationName)
     }
-
-    static func path(forResource name: String?, ofType ext: String?, inDirectory bundlePath: String) -> String? {
-        _wsuPath(forResource: name, ofType: ext, inDirectory: bundlePath)
-    }
-
-    static func paths(forResourcesOfType ext: String?, inDirectory bundlePath: String) -> [String] {
-        _wsuPaths(forResourcesOfType: ext, inDirectory: bundlePath)
-    }
 }
 
 extension NSString {

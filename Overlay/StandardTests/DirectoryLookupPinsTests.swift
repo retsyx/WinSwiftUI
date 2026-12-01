@@ -55,7 +55,7 @@ final class DirectoryLookupPinsTests: XCTestCase {
         try with(["TMP": shouted(real), "TEMP": shouted(real)]) {
             let temporary = manager.temporaryDirectory
             XCTAssertEqual(temporary.path, real)
-            XCTAssertEqual(NSTemporaryDirectory(), real.replacingOccurrences(of: "/", with: "\\") + "\\")
+            XCTAssertEqual(NSTemporaryDirectory(), real + "/")
             // LAD's build folder: made in the temporary directory, then resolved, then compared as text.
             let scratch = temporary.appendingPathComponent("LAD-build-\(UUID().uuidString)", isDirectory: true)
             try manager.createDirectory(at: scratch, withIntermediateDirectories: false)
