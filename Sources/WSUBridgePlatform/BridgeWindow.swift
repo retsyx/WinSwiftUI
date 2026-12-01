@@ -98,6 +98,12 @@ public final class BridgeWindow: PlatformWindow {
         c.live_resize_changed = { context, resizing in
             WindowDispatch.notify(context) { $0.delegate?.window($0, didChangeLiveResize: resizing) }
         }
+        c.full_screen_changed = { context, fullScreen in
+            WindowDispatch.notify(context) { window in
+                window.isFullScreen = fullScreen
+                window.delegate?.window(window, didChangeFullScreen: fullScreen)
+            }
+        }
         guard let handle = bridge.wsu_window_create(style.rawValue, &c) else {
             fatalError("WinSwiftUI: the bridge could not make a window: \(bridgeLastError())")
         }
@@ -124,6 +130,7 @@ public final class BridgeWindow: PlatformWindow {
     private func didClose() {
         guard !isClosed else { return }
         isClosed = true
+        isFullScreen = false
         sheets.removeAll()
         delegate?.windowDidClose(self)
         platform.windowDidClose(self)
@@ -224,6 +231,16 @@ public final class BridgeWindow: PlatformWindow {
     public var isActive: Bool { bridge.wsu_window_is_active(handle) }
     public var isMinimized: Bool { bridge.wsu_window_is_minimized(handle) }
     public var isMaximized: Bool { bridge.wsu_window_is_maximized(handle) }
+
+    /// As the bridge last reported it (`full_screen_changed`): the seam has
+    /// no getter, and the bridge reports a change a call makes before the
+    /// call returns. A closed window is not in full screen.
+    public private(set) var isFullScreen = false
+
+    public func setFullScreen(_ fullScreen: Bool) {
+        guard !isClosed else { return }
+        bridge.wsu_window_set_full_screen(handle, fullScreen)
+    }
 
     private weak var ownerWindow: BridgeWindow?
 

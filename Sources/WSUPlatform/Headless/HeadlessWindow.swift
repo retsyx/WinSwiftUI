@@ -226,6 +226,9 @@ public final class HeadlessWindow: PlatformWindow {
         deactivate()
         isVisible = false
         isClosed = true
+        // Full screen ends with the window, unreported.
+        isFullScreen = false
+        frameBeforeFullScreen = nil
         if let focused = focusedHeadlessElement {
             focusedHeadlessElement = nil
             focusLost(by: focused)
@@ -1084,7 +1087,7 @@ public final class HeadlessWindow: PlatformWindow {
     /// is kept within `minimumContentSize` and `maximumContentSize`: a live
     /// resize (`didChangeLiveResize(true)`), the resize, and its end
     /// (`didChangeLiveResize(false)`). Returns false, changing nothing, when
-    /// the window is not resizable.
+    /// the window is not resizable or is in full screen.
     @discardableResult
     public func userResizes(to contentSize: CGSize) -> Bool {
         userResizes(through: [contentSize])
@@ -1095,7 +1098,7 @@ public final class HeadlessWindow: PlatformWindow {
     @discardableResult
     public func userResizes(through sizes: [CGSize]) -> Bool {
         requireUsable("HeadlessWindow.userResizes")
-        guard style.contains(.resizable) else { return false }
+        guard style.contains(.resizable), !isFullScreen else { return false }
         isInLiveResize = true
         delegate?.window(self, didChangeLiveResize: true)
         for size in sizes { self.contentSize = limited(size) }
@@ -1177,6 +1180,7 @@ public final class HeadlessWindow: PlatformWindow {
         if isActive { flags.append("active") }
         if isMinimized { flags.append("minimized") }
         if isMaximized { flags.append("maximized") }
+        if isFullScreen { flags.append("full-screen") }
         var lines = ["window \(HeadlessElement.quoted(title)) \(HeadlessGeometry.format(frame)) "
             + "content=\(HeadlessGeometry.format(contentSize))" + (flags.isEmpty ? "" : " " + flags.joined(separator: " "))]
         rootElement.appendDescription(to: &lines, depth: 1)
