@@ -206,10 +206,28 @@ package struct ThumbnailRequest: Sendable {
 package final class ImageDecoder {
     let factory: COMPointer<IWICImagingFactory>
     let decoder: COMPointer<IWICBitmapDecoder>
+    /// For PNG data, whether it has a pHYs chunk (see `statesResolution`).
+    private let pngHasResolution: Bool
 
-    private init(factory: COMPointer<IWICImagingFactory>, decoder: COMPointer<IWICBitmapDecoder>) {
+    private init(factory: COMPointer<IWICImagingFactory>, decoder: COMPointer<IWICBitmapDecoder>, pngHasResolution: Bool) {
         self.factory = factory
         self.decoder = decoder
+        self.pngHasResolution = pngHasResolution
+    }
+
+    /// Whether PNG bytes have a pHYs chunk before their image data.
+    private static func pngHasPhysicalSize(_ bytes: UnsafeRawBufferPointer) -> Bool {
+        guard bytes.count > 8, bytes[0] == 0x89, bytes[1] == 0x50 else { return false }
+        var offset = 8
+        while offset + 8 <= bytes.count {
+            let length = Int(bytes[offset]) << 24 | Int(bytes[offset + 1]) << 16 | Int(bytes[offset + 2]) << 8
+                | Int(bytes[offset + 3])
+            let type = String(decoding: bytes[(offset + 4)..<(offset + 8)], as: UTF8.self)
+            if type == "pHYs" { return true }
+            if type == "IDAT" || type == "IEND" || length < 0 { return false }
+            offset += 12 + length
+        }
+        return false
     }
 
     /// Calls `body` with a decoder for `data`. Throws a COMError whose result
@@ -232,7 +250,8 @@ package final class ImageDecoder {
                 factory.methods.CreateDecoderFromStream(factory.pointer, stream.raw.assumingMemoryBound(to: IStream.self),
                                                         nil, WICDecodeMetadataCacheOnDemand, $0)
             }
-            return try body(ImageDecoder(factory: factory, decoder: decoder))
+            return try body(ImageDecoder(factory: factory, decoder: decoder,
+                                         pngHasResolution: pngHasPhysicalSize(UnsafeRawBufferPointer(buffer))))
         }
     }
 
@@ -266,7 +285,7 @@ package final class ImageDecoder {
         let methods = frame.pointer.pointee.lpVtbl.pointee
         let (width, height) = try sourceSize(bitmapSource(frame))
         var dpiX: Double = 72, dpiY: Double = 72
-        _ = methods.GetResolution(frame.pointer, &dpiX, &dpiY)
+        if statesResolution(frame) { _ = methods.GetResolution(frame.pointer, &dpiX, &dpiY) }
         var format = GUID()
         try comCheck(methods.GetPixelFormat(frame.pointer, &format), "IWICBitmapFrameDecode::GetPixelFormat")
         let pixel = try pixelFormat(format, of: frame)
@@ -280,6 +299,23 @@ package final class ImageDecoder {
     private static func tidy(_ dpi: Double) -> Double {
         let whole = dpi.rounded()
         return abs(dpi - whole) < 0.05 ? whole : dpi
+    }
+
+    /// Whether the file states the frame's resolution. WIC reports 96 dots
+    /// an inch for a PNG without a pHYs chunk and for any GIF, where Apple's
+    /// ImageIO reports no resolution and AppKit takes 72. So those are 72
+    /// here (added by work package 5.2, for AppKit's sizes in points). Other
+    /// formats report what WIC reads.
+    private func statesResolution(_ frame: COMPointer<IWICBitmapFrameDecode>) -> Bool {
+        switch typeIdentifier {
+        case "com.compuserve.gif":
+            return false
+        case "public.png":
+            // WIC has no metadata block for pHYs: the chunk is looked for in the bytes.
+            return pngHasResolution
+        default:
+            return true
+        }
     }
 
     private func orientation(of frame: COMPointer<IWICBitmapFrameDecode>) -> Int? {
