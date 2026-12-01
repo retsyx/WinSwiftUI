@@ -301,15 +301,16 @@ final class MacEnvironmentTests: XCTestCase {
         let text = try runFixture("""
             import subprocess, sys, threading
             def scenario():
-                child = subprocess.run(['/usr/bin/wsu-test-tool', '-c', 'import sys; sys.stderr.write("child ran\\\\n")'],
-                                       capture_output=True, text=True, timeout=20)
+                # The marker is put together by the child, so that a traceback quoting its command does not hold it.
+                child = subprocess.run(['/usr/bin/wsu-test-tool', '-c', 'import sys; sys.stderr.write("child" + " ran\\\\n")'],
+                                       capture_output=True, text=True, timeout=10)
                 print(child.stderr.strip(), flush=True)
             sys.stdin.readline()
             threading.Thread(target=scenario).start()
             for line in sys.stdin:
                 pass
-            """, input: "go\n", close: false, until: "child ran")
-        XCTAssertTrue(text.contains("child ran"), text)
+            """, input: "go\n", close: false, until: "child ran", seconds: 20)
+        XCTAssertTrue(text.contains("child ran") && !text.contains("TimeoutExpired"), text)
     }
 
     func testAChildSharesTheInputOfAParentThatHasNotReadIt() throws {
