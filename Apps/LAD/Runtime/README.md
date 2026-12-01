@@ -4,6 +4,23 @@ LAD computes its geometry in a Python worker that runs CadQuery on OpenCascade. 
 
 Nothing downloaded is committed. The recipe is; the payload is built.
 
+## From a clean checkout to a LAD.exe that finds its runtime
+
+Each step is run by hand, in this order, from the checkout's root in PowerShell. Building LAD never downloads or builds the runtime: steps 4 and 5 are the only ones that touch it.
+
+```powershell
+git submodule update --init Apps/LAD/Upstream     # 1. LAD's sources (read only)
+. .\Scripts\env.ps1                               # 2. the Swift toolchain on PATH (installed once: winget install --id Swift.Toolchain -e)
+.\Bridge\build.ps1                                # 3a. the native bridge, for windows on screen (skip it to run headless)
+.\Scripts\build-lad.ps1                           # 3b. LAD.exe, with the bridge copied beside it
+.\Apps\LAD\Runtime\build-runtime.ps1              # 4. the payload: about 15 minutes, downloads about 400 MB, once
+.\Apps\LAD\Runtime\install-runtime.ps1 -Engine    # 5. payload and LAD's Engine beside LAD.exe, in Contents\Resources
+```
+
+Then run `Apps\LAD\.build\x86_64-unknown-windows-msvc\debug\LAD.exe`. The first design it builds makes LAD install the runtime under `%LOCALAPPDATA%\LAD\Runtimes\<identifier>`, which takes a few minutes (unpacking 1.1 GB and warming its bytecode); later starts reuse it. In a git worktree, which has no submodule, steps 3b, 4 and 5 take the main checkout's copy: `-Upstream <main>\Apps\LAD\Upstream\Sources\LAD` for `build-lad.ps1`, `-Upstream <main>\Apps\LAD\Upstream` for the other two.
+
+Until the launcher gives a Python child UTF-8 mode and starts the real interpreter inside the sandbox (work package 2.5B, "What the launcher must do" below), LAD's sandboxed builds fail at launch; its measurements and exports, which run outside the sandbox, do not.
+
 ## Building
 
 ```powershell

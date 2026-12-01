@@ -4,6 +4,12 @@
 #
 #   .\Scripts\run-lad-tests.ps1 [-Jobs <n>] [-TimeoutSeconds <n>] [-Filter <regex>]
 #                               [-ScratchPath <dir>] [-OutputPath <dir>] [-UpstreamRoot <dir>]
+#                               [-RuntimePayload <dir> [-InstalledRuntime <dir>]]
+#
+# With -RuntimePayload (and an installed copy, -InstalledRuntime), the tests
+# that build with LAD's real CAD worker find its runtime; see
+# Apps\LAD\Runtime\README.md. Those tests also need LAD_RUN_ENGINE_TESTS=1 in
+# the environment.
 #
 # Build the tests first with Scripts\test-lad.ps1. Results go to
 # Apps\LAD\test-results (ignored by git): results.jsonl with one record per
@@ -45,7 +51,18 @@ param(
     [string]$OutputPath,
     # LAD's checkout: the folder holding Engine, Sources and Tests. Defaults to
     # the one the lowered tests were made from.
-    [string]$UpstreamRoot
+    [string]$UpstreamRoot,
+    # LAD's CAD runtime, for the tests that build with the real worker. The
+    # folder holding a built payload's manifest.json and payload.tar.gz
+    # (Apps\LAD\Runtime\build\payload): LAD finds it as its bundled runtime in
+    # <LAD_ROOT>\CADRuntime.
+    [string]$RuntimePayload,
+    # That payload already installed, the folder LAD's installer named by the
+    # payload's identifier. Each test's own Application Support gets a
+    # junction to it, so that LAD finds it installed instead of unpacking a
+    # gigabyte and warming its bytecode in every test. The junction is removed
+    # before the test's folder is, and what it names is left as it was.
+    [string]$InstalledRuntime
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -179,6 +196,34 @@ New-Item -ItemType Directory -Force $runRoot | Out-Null
 $ladRoot = Join-Path $runRoot 'root'
 New-Item -ItemType Directory -Force $ladRoot | Out-Null
 Copy-Item -LiteralPath (Join-Path $UpstreamRoot 'Engine') -Destination (Join-Path $ladRoot 'Engine') -Recurse
+
+# The CAD runtime, when asked for: the payload where LAD looks for its bundled
+# one, and the installed copy that each test's junction will name.
+$runtimeIdentifier = $null
+if ($InstalledRuntime -and -not $RuntimePayload) { throw '-InstalledRuntime needs -RuntimePayload, the payload it was installed from' }
+if ($RuntimePayload) {
+    $manifestPath = Join-Path $RuntimePayload 'manifest.json'
+    $archive = Join-Path $RuntimePayload 'payload.tar.gz'
+    if (-not (Test-Path $manifestPath) -or -not (Test-Path $archive)) { throw "No built payload at $RuntimePayload" }
+    $runtimeIdentifier = (Get-Content -Raw $manifestPath | ConvertFrom-Json).identifier
+    $bundled = Join-Path $ladRoot 'CADRuntime'
+    New-Item -ItemType Directory -Force $bundled | Out-Null
+    Copy-Item -LiteralPath $manifestPath -Destination $bundled
+    # A hard link where the volumes allow, so that the archive is not copied.
+    try { New-Item -ItemType HardLink -Path (Join-Path $bundled 'payload.tar.gz') -Target $archive | Out-Null }
+    catch { Copy-Item -LiteralPath $archive -Destination $bundled }
+}
+if ($InstalledRuntime) {
+    $InstalledRuntime = (Resolve-Path -LiteralPath $InstalledRuntime).Path
+    if ((Split-Path -Leaf $InstalledRuntime) -ne $runtimeIdentifier) {
+        throw "$InstalledRuntime is not named by the payload's identifier, $runtimeIdentifier"
+    }
+    $ready = Join-Path $InstalledRuntime '.ready'
+    $manifestHash = (Get-Content -Raw (Join-Path $RuntimePayload 'manifest.json') | ConvertFrom-Json).sha256
+    if (-not (Test-Path $ready) -or (Get-Content -Raw $ready).Trim() -ne $manifestHash) {
+        throw "$InstalledRuntime is not a complete installation of the payload at $RuntimePayload"
+    }
+}
 if (Test-Path $OutputPath) { Remove-Item -Recurse -Force $OutputPath }
 $rawDir = Join-Path $OutputPath 'output'
 New-Item -ItemType Directory -Force $rawDir | Out-Null
@@ -205,6 +250,12 @@ function Start-Test($worker, [string]$name, [int]$number) {
     $box = Join-Path $runRoot "$number"
     foreach ($sub in '', 't', 'AppData\Local', 'AppData\Roaming', 'Documents', 'Desktop', 'Downloads') {
         New-Item -ItemType Directory -Force (Join-Path $box $sub) | Out-Null
+    }
+    if ($InstalledRuntime) {
+        # Where LAD installs its runtime: Application Support\LAD\Runtimes\<identifier>.
+        $runtimes = Join-Path $box 'AppData\Local\LAD\Runtimes'
+        New-Item -ItemType Directory -Force $runtimes | Out-Null
+        New-Item -ItemType Junction -Path (Join-Path $runtimes $runtimeIdentifier) -Target $InstalledRuntime | Out-Null
     }
     # Named after the test, and cut short where the whole path would pass
     # what cmd can redirect to; the record says which file is the test's.
@@ -252,7 +303,21 @@ function Complete-Test($worker, [bool]$timedOut) {
         $wrotePreferences = $true
         Remove-Item -LiteralPath $worker.Preferences -Force
     }
-    for ($attempt = 0; $attempt -lt 5 -and (Test-Path -LiteralPath $run.Box); $attempt++) {
+    if ($InstalledRuntime) {
+        # The link alone (removing a directory that is a junction removes the
+        # junction): the runtime it names is every test's.
+        $link = Join-Path $run.Box "AppData\Local\LAD\Runtimes\$runtimeIdentifier"
+        $item = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
+        if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            try { [IO.Directory]::Delete($link, $false) } catch { }
+        }
+        if (Test-Path -LiteralPath $link) {
+            # Never let the recursive removal below reach through it.
+            Write-Warning "could not remove the runtime junction $link; leaving $($run.Box)"
+            $run.Box = $null
+        }
+    }
+    for ($attempt = 0; $attempt -lt 5 -and $run.Box -and (Test-Path -LiteralPath $run.Box); $attempt++) {
         Remove-Tree $run.Box
         if (Test-Path -LiteralPath $run.Box) { Start-Sleep -Milliseconds 200 }
     }
