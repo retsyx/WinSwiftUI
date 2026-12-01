@@ -632,11 +632,13 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
     }
 
     open func setFill() {
+        if let (context, _) = NSGraphicsContext._drawingCG { return context.setFillColor(cgColor) }
         guard let (recorder, _) = NSGraphicsContext._recording else { return }
         recorder.state.fill = _platformColor
     }
 
     open func setStroke() {
+        if let (context, _) = NSGraphicsContext._drawingCG { return context.setStrokeColor(cgColor) }
         guard let (recorder, _) = NSGraphicsContext._recording else { return }
         recorder.state.stroke = _platformColor
     }

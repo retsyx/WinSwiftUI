@@ -54,6 +54,8 @@ let shims: [Shim] = [
     // UI frameworks.
     Shim(apple: "AppKit", dependencies: [
         "FoundationCompat", shim("ObjectiveC"), shim("CoreFoundation"), shim("CoreGraphics"),
+        // Bitmaps decode and encode through ImageIO.
+        shim("ImageIO"),
         shim("QuartzCore"), shim("UniformTypeIdentifiers"), "WSUPlatform", "ShimSupport",
     ]),
     Shim(apple: "SceneKit", dependencies: [

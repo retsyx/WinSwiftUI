@@ -2,6 +2,7 @@ import ShimSupport
 import WSUPlatform
 
 /// One representation of an image, such as a bitmap at a given resolution.
+/// `NSBitmapImageRep` (Images/NSBitmapImageRep.swift) is the one implemented.
 open class NSImageRep: NSObject {
     public struct HintKey: RawRepresentable, Hashable, Sendable {
         public var rawValue: String
@@ -30,72 +31,6 @@ open class NSImageRep: NSObject {
     }
 }
 
-/// An image representation that is a grid of pixels.
-open class NSBitmapImageRep: NSImageRep {
-    public enum FileType: UInt, Sendable {
-        case tiff = 0
-        case bmp = 1
-        case gif = 2
-        case jpeg = 3
-        case png = 4
-        case jpeg2000 = 5
-    }
-
-    public struct PropertyKey: RawRepresentable, Hashable, Sendable {
-        public var rawValue: String
-        public init(rawValue: String) { self.rawValue = rawValue }
-
-        public static let compressionFactor = PropertyKey(rawValue: "NSImageCompressionFactor")
-        public static let interlaced = PropertyKey(rawValue: "NSImageInterlaced")
-        public static let gamma = PropertyKey(rawValue: "NSImageGamma")
-    }
-
-    public struct Format: OptionSet, Sendable {
-        public let rawValue: UInt
-        public init(rawValue: UInt) { self.rawValue = rawValue }
-
-        public static let alphaFirst = Format(rawValue: 1 << 0)
-        public static let alphaNonpremultiplied = Format(rawValue: 1 << 1)
-        public static let floatingPointSamples = Format(rawValue: 1 << 2)
-        public static let sixteenBitLittleEndian = Format(rawValue: 1 << 8)
-        public static let thirtyTwoBitLittleEndian = Format(rawValue: 1 << 9)
-        public static let sixteenBitBigEndian = Format(rawValue: 1 << 10)
-        public static let thirtyTwoBitBigEndian = Format(rawValue: 1 << 11)
-    }
-
-    /// Decodes image data, or returns nil if it is not a readable bitmap.
-    public convenience init?(data: Data) { unimplemented() }
-
-    /// A bitmap that shares or copies the pixels of a `CGImage`.
-    public convenience init(cgImage: CGImage) { unimplemented() }
-
-    /// An empty bitmap with the given layout, or one that wraps `planes`.
-    public convenience init?(
-        bitmapDataPlanes planes: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?, pixelsWide width: Int,
-        pixelsHigh height: Int, bitsPerSample bps: Int, samplesPerPixel spp: Int, hasAlpha alpha: Bool,
-        isPlanar: Bool, colorSpaceName: NSColorSpaceName, bytesPerRow rBytes: Int, bitsPerPixel pBits: Int
-    ) {
-        unimplemented()
-    }
-
-    open var cgImage: CGImage? { unimplemented() }
-    open var bitmapData: UnsafeMutablePointer<UInt8>? { unimplemented() }
-    open var bitmapFormat: Format { unimplemented() }
-    open var bytesPerRow: Int { unimplemented() }
-    open var bitsPerPixel: Int { unimplemented() }
-    open var samplesPerPixel: Int { unimplemented() }
-    open var isPlanar: Bool { unimplemented() }
-    open var colorSpace: NSColorSpace { unimplemented() }
-    open var tiffRepresentation: Data? { unimplemented() }
-
-    /// The colour of one pixel; the origin is the top-left corner.
-    open func colorAt(x: Int, y: Int) -> NSColor? { unimplemented() }
-    open func setColor(_ color: NSColor, atX x: Int, y: Int) { unimplemented() }
-
-    /// The bitmap encoded in a file format.
-    open func representation(using storageType: FileType, properties: [PropertyKey: Any]) -> Data? { unimplemented() }
-}
-
 /// The name of a colour space, in the older API that names them.
 public struct NSColorSpaceName: RawRepresentable, Hashable, Sendable {
     public var rawValue: String
@@ -115,8 +50,12 @@ public struct NSColorSpaceName: RawRepresentable, Hashable, Sendable {
 /// An image: one or more representations of the same picture, with a size in
 /// points.
 ///
-/// An image made from a `CGImage` keeps it. Decoding image files and drawing
-/// need the platform's imaging services.
+/// What the picture is: bitmap representations (an image made from a
+/// `CGImage`, decoded from data through ImageIO, or drawn into with
+/// `lockFocus`), a drawing handler, or an image the platform made (a file's
+/// icon, a symbol, data ImageIO does not read). None of these needs the
+/// platform until the image is shown in a window; encoding, `cgImage` and
+/// drawing into a bitmap work without one.
 open class NSImage: NSObject, NSCopying, @unchecked Sendable {
     public typealias Name = String
 
@@ -126,13 +65,19 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
     }
 
     private var _size: NSSize
-    private var _cgImage: CGImage?
     private var _representations: [NSImageRep] = []
-    /// The platform's image: what the image was decoded into, or what its
-    /// `CGImage` became the first time it was drawn.
-    private var _platform: (any PlatformImage)?
+    /// An image the platform made: the picture, when the image has no
+    /// representations.
+    private var _platformSource: (any PlatformImage)?
+    /// The platform's copy of the representations, made the first time the
+    /// image is shown and dropped when they change. A write into a bitmap
+    /// representation's memory after that does not reach it, as AppKit's
+    /// cached images do not show such a write either.
+    private var _platformCache: (any PlatformImage)?
     /// Draws the image, for one made with a drawing handler.
-    private var _drawingHandler: (flipped: Bool, draw: (NSRect) -> Bool)?
+    var _drawingHandler: (flipped: Bool, draw: (NSRect) -> Bool)?
+    /// The bitmap and context `lockFocus` made, until `unlockFocus`.
+    private var _focus: (bitmap: NSBitmapImageRep, context: NSGraphicsContext)?
 
     // MARK: Creating images
 
@@ -145,23 +90,36 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
     public override convenience init() { self.init(size: .zero) }
 
     /// An image that shows `cgImage` at `size` points. A zero size means the
-    /// image's pixel size.
+    /// image's pixel size. Its representation is a bitmap of the image,
+    /// whose `cgImage` is `cgImage` itself until the bitmap is written to.
     public init(cgImage: CGImage, size: NSSize) {
         _size = size
-        _cgImage = cgImage
         super.init()
+        let bitmap = NSBitmapImageRep(cgImage: cgImage)
+        if size != .zero { bitmap.size = size }
+        _representations = [bitmap]
     }
 
     /// An image the platform made: a decoded file, a file's icon.
     init(_platformImage image: any PlatformImage) {
         _size = _onMain { image.size }
-        _platform = image
+        _platformSource = image
         super.init()
     }
 
     /// Decodes image data, or returns nil if it is not a readable image.
+    ///
+    /// ImageIO decodes it into bitmap representations: every image of a
+    /// TIFF or icon file, the first of any other. Data ImageIO does not read
+    /// goes to the platform, which may still show it.
     public convenience init?(data: Data) {
-        guard let image = _onMain({ Platform.current.makeImage(encoded: data) }) else { return nil }
+        let bitmaps = NSBitmapImageRep.imageReps(with: data)
+        if let first = bitmaps.first {
+            self.init(size: first.size)
+            _representations = bitmaps
+            return
+        }
+        guard !data.isEmpty, let image = _onMain({ Platform.current.makeImage(encoded: data) }) else { return nil }
         self.init(_platformImage: image)
     }
 
@@ -195,17 +153,17 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
 
     // MARK: Properties
 
+    /// The size in points: the size set, or else the first representation's.
     open var size: NSSize {
         get {
-            // An image made from a CGImage with no size is one point per pixel.
-            if _size == .zero, let _cgImage { return NSSize(width: _cgImage.width, height: _cgImage.height) }
+            if _size == .zero, let first = _representations.first { return first.size }
             return _size
         }
         set { _size = newValue }
     }
 
     open var isValid: Bool {
-        _cgImage != nil || _platform != nil || _drawingHandler != nil || !_representations.isEmpty
+        !_representations.isEmpty || _platformSource != nil || _drawingHandler != nil
     }
     open var isTemplate: Bool = false
     open var accessibilityDescription: String?
@@ -228,38 +186,133 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
 
     open func addRepresentation(_ imageRep: NSImageRep) {
         _representations.append(imageRep)
+        _platformCache = nil
     }
 
     open func addRepresentations(_ imageReps: [NSImageRep]) {
         _representations.append(contentsOf: imageReps)
+        _platformCache = nil
     }
 
     open func removeRepresentation(_ imageRep: NSImageRep) {
         _representations.removeAll { $0 === imageRep }
+        _platformCache = nil
     }
 
     // MARK: Pixels
 
-    /// A `CGImage` of the picture, suited to the proposed rectangle. An image
-    /// made from a `CGImage` returns that one.
+    /// The bitmap representation that best fills `pixels`: the smallest at
+    /// least that large, or else the largest. Nil when there is none.
+    private func _bestBitmap(for pixels: NSSize?) -> NSBitmapImageRep? {
+        let bitmaps = _representations.compactMap { $0 as? NSBitmapImageRep }
+        guard bitmaps.count > 1 else { return bitmaps.first }
+        let area: (NSBitmapImageRep) -> Int = { $0.pixelsWide * $0.pixelsHigh }
+        if let pixels {
+            let enough = bitmaps.filter { CGFloat($0.pixelsWide) >= pixels.width && CGFloat($0.pixelsHigh) >= pixels.height }
+            if let best = enough.min(by: { area($0) < area($1) }) { return best }
+        }
+        return bitmaps.max { area($0) < area($1) }
+    }
+
+    /// Pixels a point of the image's best bitmap, or 1 when it has none.
+    private var _resolution: CGFloat {
+        guard let bitmap = _bestBitmap(for: nil), bitmap.size.width > 0 else { return 1 }
+        return CGFloat(bitmap.pixelsWide) / bitmap.size.width
+    }
+
+    /// A `CGImage` of the picture, suited to the proposed rectangle (the
+    /// whole image when nil) in the reference context's pixels: the pixels
+    /// of the bitmap representation that best fills it, or the drawing
+    /// handler drawn at that size. An image made from a `CGImage` returns
+    /// that one while its bitmap is unchanged. Nil for an empty image.
     open func cgImage(forProposedRect proposedDestRect: UnsafeMutablePointer<NSRect>?, context referenceContext: NSGraphicsContext?, hints: [NSImageRep.HintKey: Any]?) -> CGImage? {
-        if let _cgImage { return _cgImage }
-        unimplemented()
+        let rect = proposedDestRect?.pointee ?? NSRect(origin: .zero, size: size)
+        let scale = referenceContext?._cgContext.map { context -> CGFloat in
+            let m = context.ctm
+            return abs(m.a * m.d - m.b * m.c).squareRoot()
+        } ?? 1
+        let pixels = NSSize(width: abs(rect.width) * scale, height: abs(rect.height) * scale)
+        if let bitmap = _bestBitmap(for: pixels) { return bitmap.cgImage }
+        if let other = _representations.first {
+            return other.cgImage(forProposedRect: proposedDestRect, context: referenceContext, hints: hints)
+        }
+        if _drawingHandler != nil {
+            guard size.width > 0, size.height > 0 else { return nil }
+            return _rendered(pixelsWide: max(1, Int(pixels.width.rounded(.up))),
+                             pixelsHigh: max(1, Int(pixels.height.rounded(.up)))).cgImage
+        }
+        if let platform = _platformSource {
+            guard let image = NSImage._cgImage(of: platform) else {
+                unimplemented("the pixels of an image the platform made without any (a symbol or icon of the headless platform)")
+            }
+            return image
+        }
+        return nil
     }
 
+    /// The picture drawn into a new bitmap of the given pixel size.
+    private func _rendered(pixelsWide: Int, pixelsHigh: Int) -> NSBitmapImageRep {
+        let bitmap = NSBitmapImageRep(_premultipliedWidth: pixelsWide, height: pixelsHigh)
+        bitmap.size = size
+        guard let context = bitmap._makeCGContext() else { preconditionFailure("NSImage: a premultiplied bitmap had no context") }
+        context.scaleBy(x: CGFloat(pixelsWide) / size.width, y: CGFloat(pixelsHigh) / size.height)
+        NSGraphicsContext._withCurrent(NSGraphicsContext(_bitmap: bitmap, context: context, flipped: false)) {
+            draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .sourceOver, fraction: 1,
+                 respectFlipped: true, hints: nil)
+        }
+        bitmap._concealMemory()
+        return bitmap
+    }
+
+    /// The pixels of an image the platform made, when it has them or can
+    /// give them as a PNG.
+    private static func _cgImage(of platform: any PlatformImage) -> CGImage? {
+        let (bitmap, png) = _onMain { () -> (PlatformBitmap?, Data?) in
+            let pixels = platform.pixels
+            return (pixels, pixels == nil ? platform.encoded(as: "public.png", quality: 1) : nil)
+        }
+        if let bitmap, let space = CGColorSpace(name: CGColorSpace.sRGB) {
+            // Premultiplied B, G, R, A, as the platform keeps pixels.
+            let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            return CGImage(width: bitmap.width, height: bitmap.height, bitsPerComponent: 8, bitsPerPixel: 32,
+                           bytesPerRow: bitmap.bytesPerRow, space: space, bitmapInfo: info,
+                           provider: CGDataProvider(bytes: bitmap.data), decode: nil, shouldInterpolate: true,
+                           intent: .defaultIntent)
+        }
+        return png.flatMap { _NSImageCoding.decode($0, allImages: false)?.first?.image }
+    }
+
+    /// The image as TIFF: every bitmap representation a page. An image
+    /// drawn by a handler is drawn into a bitmap at one pixel a point first;
+    /// one the platform made gives its pixels, or its own encoding when it
+    /// has none.
     open var tiffRepresentation: Data? {
-        guard let image = _platformImage() else { return nil }
-        return _onMain { image.encoded(as: "public.tiff", quality: 1) }
+        let bitmaps = _representations.compactMap { $0 as? NSBitmapImageRep }
+        if !bitmaps.isEmpty { return NSBitmapImageRep.tiffRepresentationOfImageReps(in: bitmaps) }
+        if _drawingHandler != nil {
+            guard size.width > 0, size.height > 0 else { return nil }
+            return _rendered(pixelsWide: max(1, Int(size.width.rounded(.up))),
+                             pixelsHigh: max(1, Int(size.height.rounded(.up)))).tiffRepresentation
+        }
+        guard let platform = _platformSource else { return nil }
+        if let image = NSImage._cgImage(of: platform) {
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            bitmap.size = size
+            return bitmap.tiffRepresentation
+        }
+        return _onMain { platform.encoded(as: "public.tiff", quality: 1) }
     }
 
-    /// The image as the platform draws it. A `CGImage` is handed over the
-    /// first time. Pixels of 8 bits a channel with premultiplied alpha, in
-    /// RGBA or BGRA order, are what the platform takes, and go as they are;
-    /// any other layout Core Graphics can read (grey, straight alpha, 16-bit
-    /// or float channels, other orders) is converted to premultiplied BGRA.
+    /// The image as the platform draws it: the platform's own image, or a
+    /// copy of the best bitmap made the first time. Pixels of 8 bits a
+    /// channel with premultiplied alpha, in RGBA or BGRA order, are what the
+    /// platform takes, and go as they are; any other layout Core Graphics
+    /// can read (grey, straight alpha, 16-bit or float channels, other
+    /// orders) is converted to premultiplied BGRA.
     func _platformImage() -> (any PlatformImage)? {
-        if let _platform { return _platform }
-        guard let cgImage = _cgImage else { return nil }
+        if let _platformSource { return _platformSource }
+        if let _platformCache { return _platformCache }
+        guard let cgImage = _bestBitmap(for: nil)?.cgImage else { return nil }
         var format: PixelFormat?
         if cgImage.bitsPerComponent == 8, cgImage.bitsPerPixel == 32 {
             switch (cgImage.alphaInfo, cgImage.byteOrderInfo) {
@@ -284,17 +337,18 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
         let (width, height) = (cgImage.width, cgImage.height)
         let platformFormat = format ?? .bgra8Premultiplied
         // One pixel per point: the size the image is drawn at is the caller's.
-        _platform = _onMain {
+        _platformCache = _onMain {
             Platform.current.makeImage(pixels: pixels as Data, width: width, height: height, bytesPerRow: bytesPerRow,
                                        format: platformFormat, scale: 1)
         }
-        return _platform
+        return _platformCache
     }
 
     // MARK: Drawing
     //
-    // These record into the current graphics context. With no context, or
-    // one that does not record, they draw nothing, as on macOS.
+    // These draw into the current graphics context: through Core Graphics
+    // in a bitmap context (Images/BitmapGraphicsContext.swift), by recording
+    // in a view's. With no context they draw nothing, as on macOS.
 
     /// Draws the whole image in `rect`, the right way up whether or not the
     /// context is flipped.
@@ -319,14 +373,23 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
 
     /// Draws the part of the image in `srcSpacePortionRect` (the whole image
     /// when that is the zero rectangle) scaled into `dstSpacePortionRect`.
-    /// Only source-over compositing is recorded; `copy` is treated as it.
+    /// Source-over and copy are implemented: in a bitmap context copy
+    /// replaces what is under the rectangle; a view's context records copy
+    /// as source-over.
     open func draw(in dstSpacePortionRect: NSRect, from srcSpacePortionRect: NSRect, operation op: NSCompositingOperation, fraction requestedAlpha: CGFloat, respectFlipped respectContextIsFlipped: Bool, hints: [NSImageRep.HintKey: Any]?) {
-        guard let (recorder, contextIsFlipped) = NSGraphicsContext._recording else { return }
+        guard let current = NSGraphicsContext.current else { return }
         guard op == .sourceOver || op == .copy else { unimplemented("drawing an image with this compositing operation") }
         let whole = NSRect(origin: .zero, size: size)
         let source = srcSpacePortionRect == .zero ? whole : srcSpacePortionRect
         let target = dstSpacePortionRect
         guard source.width > 0, source.height > 0, whole.width > 0, whole.height > 0 else { return }
+        if let context = current._cgContext {
+            _draw(in: context, isFlipped: current.isFlipped, target: target, source: source, operation: op,
+                  fraction: requestedAlpha, respectFlipped: respectContextIsFlipped, hints: hints)
+            return
+        }
+        guard let recorder = current._recorder else { return }
+        let contextIsFlipped = current.isFlipped
         // The image is upright when the context is unflipped, or when it is
         // flipped and the caller asked for that to be allowed for.
         let upright = !contextIsFlipped || respectContextIsFlipped
@@ -365,18 +428,73 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
             // Mirror the image about the horizontal midline of where it falls.
             recorder.append(.concatenate(_NSGeometry.uprightTransform(in: full)))
         }
+        let interpolation: ImageInterpolation
+        switch (hints?[.interpolation] as? NSImageInterpolation) ?? current.imageInterpolation {
+        case .none: interpolation = .none
+        case .medium, .high: interpolation = .high
+        case .default, .low: interpolation = .default
+        }
         recorder.appendUpright(in: full, contextIsFlipped: contextIsFlipped,
-                               .image(image, in: full, interpolation: .default, tint: nil))
+                               .image(image, in: full, interpolation: interpolation, tint: nil))
     }
 
-    open func lockFocus() { unimplemented() }
-    open func unlockFocus() { unimplemented() }
+    // MARK: Drawing into the image
+
+    /// Makes a new bitmap the current drawing destination, unflipped: the
+    /// image's size at its resolution (its best bitmap's pixels a point, or
+    /// one), with the image's picture so far drawn in it. Until
+    /// `unlockFocus()`, drawing goes into it through the current
+    /// `NSGraphicsContext`; then the bitmap becomes the image's only
+    /// representation.
+    open func lockFocus() { lockFocusFlipped(false) }
+
+    /// As `lockFocus()`, with the context flipped (its origin at the top
+    /// left, y down) when `flipped` is true.
+    open func lockFocusFlipped(_ flipped: Bool) {
+        guard _focus == nil else { unimplemented("NSImage.lockFocus() on an image that already has the focus") }
+        let size = self.size
+        precondition(size.width > 0 && size.height > 0, "NSImage.lockFocus(): the image's size is zero")
+        let scale = _resolution
+        let width = max(1, Int((size.width * scale).rounded(.up))), height = max(1, Int((size.height * scale).rounded(.up)))
+        let bitmap = NSBitmapImageRep(_premultipliedWidth: width, height: height)
+        bitmap.size = size
+        guard let context = bitmap._makeCGContext() else { preconditionFailure("NSImage: a premultiplied bitmap had no context") }
+        context.scaleBy(x: CGFloat(width) / size.width, y: CGFloat(height) / size.height)
+        if flipped {
+            context.translateBy(x: 0, y: size.height)
+            context.scaleBy(x: 1, y: -1)
+        }
+        let graphicsContext = NSGraphicsContext(_bitmap: bitmap, context: context, flipped: flipped)
+        if isValid {
+            NSGraphicsContext._withCurrent(graphicsContext) {
+                draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .sourceOver, fraction: 1,
+                     respectFlipped: true, hints: nil)
+            }
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = graphicsContext
+        _focus = (bitmap, graphicsContext)
+    }
+
+    /// Ends the drawing `lockFocus()` began: the context current before it
+    /// is current again, and the bitmap drawn into becomes the image.
+    open func unlockFocus() {
+        guard let focus = _focus else { preconditionFailure("NSImage.unlockFocus() without lockFocus()") }
+        _focus = nil
+        NSGraphicsContext.restoreGraphicsState()
+        focus.bitmap._concealMemory()
+        _representations = [focus.bitmap]
+        _platformSource = nil
+        _platformCache = nil
+        _drawingHandler = nil
+    }
 
     open func copy(with zone: NSZone? = nil) -> Any {
-        let copy = _cgImage.map { NSImage(cgImage: $0, size: _size) } ?? NSImage(size: _size)
-        copy._platform = _platform
-        copy._drawingHandler = _drawingHandler
+        let copy = NSImage(size: _size)
         copy._representations = _representations
+        copy._platformSource = _platformSource
+        copy._platformCache = _platformCache
+        copy._drawingHandler = _drawingHandler
         copy.isTemplate = isTemplate
         copy.accessibilityDescription = accessibilityDescription
         return copy

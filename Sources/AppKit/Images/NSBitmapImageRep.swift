@@ -185,6 +185,15 @@ open class NSBitmapImageRep: NSImageRep {
         }
     }
 
+    /// A cleared bitmap of 8-bit sRGB with premultiplied alpha last, the
+    /// layout AppKit draws into for an image's focus.
+    convenience init(_premultipliedWidth width: Int, height: Int) {
+        let layout = _NSBitmapLayout(width: width, height: height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                     isPlanar: false, bitsPerPixel: 32, bytesPerRow: width * 4, format: [], model: .rgb)
+        self.init(_layout: layout, colorSpace: .sRGB)
+        _allocate()
+    }
+
     /// The representations of the images in `data`: one for each image of a
     /// TIFF or icon file, one for the first image of any other format.
     /// Empty when the data is no image.
