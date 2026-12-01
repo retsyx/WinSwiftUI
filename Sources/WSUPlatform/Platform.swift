@@ -336,6 +336,15 @@ public protocol PlatformWindow: AnyObject {
     /// focused element hears `focusChanged(false)`, and keys go to the root
     /// as with nothing focused. Does nothing when nothing is focused.
     func clearFocus()
+    /// The element a press at `point`, in the window's content coordinates,
+    /// would reach: the target of the press hit test (stated at
+    /// `wsu_element_set_hit_testable`), through the window's popovers, its
+    /// sheet and its root as a press is; nil when nothing there takes
+    /// presses, or the window is closed. It changes nothing and calls no
+    /// handler; capture, and the popovers a press outside them would
+    /// dismiss, are not considered. For input that did not come from the
+    /// platform, so that it lands where a real press would.
+    func element(at point: CGPoint) -> (any PlatformElement)?
     /// Sees key presses before any element. Return true to consume the
     /// event. Used for menu shortcuts and event monitors.
     var keyPreview: (@MainActor (KeyEvent, _ isDown: Bool) -> Bool)? { get set }

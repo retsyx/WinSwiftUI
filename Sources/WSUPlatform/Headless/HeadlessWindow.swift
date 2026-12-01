@@ -466,6 +466,13 @@ public final class HeadlessWindow: PlatformWindow {
         topmostElement(at: point) { $0.takesPresses }
     }
 
+    /// The press hit test's target at `point`, as `hitTest` finds it; nil
+    /// once the window is closed. It changes nothing: no handler is called,
+    /// and capture, hover, focus and popovers stay as they are.
+    public func element(at point: CGPoint) -> (any PlatformElement)? {
+        isClosed ? nil : hitTest(point)
+    }
+
     /// The hover hit test: the element enters, exits and moves with no
     /// button held at `point` start from: the deepest element that takes
     /// presses or tracks hover, topmost first, through the same layers.

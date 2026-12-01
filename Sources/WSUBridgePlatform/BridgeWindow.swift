@@ -279,6 +279,15 @@ public final class BridgeWindow: PlatformWindow {
         bridge.wsu_window_clear_focus(handle)
     }
 
+    /// The handle is borrowed: an element the Swift side already has is that
+    /// same object, and one it has not seen gets an object of its own, which
+    /// takes a reference (`BridgeElement.object(for:)`). The window's root is
+    /// its root object.
+    public func element(at point: CGPoint) -> (any PlatformElement)? {
+        guard !isClosed, let element = bridge.wsu_window_element_at(handle, WSUPoint(point)) else { return nil }
+        return BridgeElement.object(for: element)
+    }
+
     private lazy var keyPreviewBox: CallbackBox<BridgeWindow> = {
         let box = CallbackBox<BridgeWindow>(self)
         lifetime.boxes.append(box)

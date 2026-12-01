@@ -292,6 +292,18 @@ Work package 1.2R2 made version 2 of the header from the notes of 3.14A to 3.14D
 | B14 synchronous render | `wsu_element_render_image` | `PlatformElement.renderImage(scale:)` | Drawn before returning, from the bridge's own record, running no callback; no swap-chain content; stock controls simplified. |
 | B15 a window's theme | `wsu_window_set_theme` | `PlatformWindow.theme` | It applies to the window's chrome (title bar, caption buttons, frame colour, menu bar) and is the default theme of its content, popovers, sheets and the alerts over it; `system` follows the application's theme, and a window with a theme of its own keeps it when the application's changes. A function, not a style bit or a creation option, since `NSWindow.appearance` and SwiftUI's `preferredColorScheme` change it at any time. |
 
+## Amendment to version 2: what a press at a point would reach (3.18C)
+
+The design for SwiftUI content seen from AppKit (`Docs/design/swiftui-seen-from-appkit.md`) needs a mouse event an app sends through AppKit (`NSApp.sendEvent`, `NSWindow.sendEvent`) to reach SwiftUI content in an `NSHostingView` as a real click would. Its proposal re-implemented the seam's hit-testing rules in Swift, over SwiftUI's nodes (its risk 3); the lead's ruling (its section 9) asks the platform instead.
+
+| Item | Header | Swift | Rule in brief |
+| --- | --- | --- | --- |
+| C1 the element at a point | `wsu_window_element_at(window, point)` | `PlatformWindow.element(at:)` | The target of the press hit test (A1) at a point in the window's content coordinates, through the window's layers as a press goes, or NULL. Borrowed. It calls nothing and changes nothing: capture and the dismissal of popovers by a press outside them are not considered. |
+
+- **One rule for real and synthetic presses.** The hit test is the one stated at `wsu_element_set_hit_testable`, so a press sent through AppKit lands where a real one would: there is no second implementation of the rules to drift from WinUI's. *Headless:* its own press hit test (`HeadlessWindow.hitTest`). *Bridge:* `window_hit_test(…, HitTest::Press)`, the hit test its pointer handling uses, over its own model.
+- **Borrowed.** The element belongs to the window's tree, which keeps it alive; the Swift platform over the bridge maps the handle to the element's Swift object, making one that takes its own reference for an element it has not seen (`BridgeElement.object(for:)`).
+- **An amendment, not version 3.** Version 2 landed the day this was ruled, and every build script copies the DLL it builds, so `WSU_BRIDGE_VERSION` stays 2. `BridgeTableTests` stays strict: a DLL without the function is refused by name.
+
 ## Not in this revision
 
 - **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it.
