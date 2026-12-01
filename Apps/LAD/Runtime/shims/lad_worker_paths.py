@@ -17,9 +17,11 @@ LAD's worker.py and for nothing else. Windows takes forward slashes in every
 file call, and so do the libraries the worker uses (LAD's engine tests pass
 this way), so the paths still open what they named.
 
-What is exempt: a path in a device namespace, \\\\.\\pipe\\name or \\\\?\\C:\\..., which
-Windows reads literally, backslashes included. The FIFO the app hands a
-prepared worker is such a name.
+What is exempt: a path in a device namespace, \\\\.\\pipe\\name or \\\\?\\C:\\..., keeps
+its backslashes. Windows documents \\\\?\\ names as passed on unparsed; the FIFO the
+app hands a prepared worker is a \\\\.\\pipe\\ name, and it stays the text the app
+gave. (On Windows 11 both spellings of a pipe name opened the same pipe, so for
+pipes this is a precaution.)
 
 What it does not do: os.path functions and os.getcwd() return what they always
 did. Only pathlib paths change, because those are what the worker reports.
@@ -30,8 +32,11 @@ path operations with and without them and requires the same answers:
 
   __str__, __fspath__   the two the worker's callers see
   _str_normcase         what equality, hashing and ordering compare: still the
-                        backslash form, whichever slashes a string was cached with
-  full_match            matches against the string with pathlib's own separator
+                        backslash form, whichever slashes a string was cached
+                        with. Without this, sorted() orders C:/a b before C:/a/b
+                        where pathlib orders it after (measured on 3.14.10).
+  full_match            matches against the string with pathlib's own separator.
+                        Without this, full_match("*") matches a whole path.
 """
 import pathlib
 import threading

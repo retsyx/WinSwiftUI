@@ -283,9 +283,13 @@ PATHLIB_BATTERY = textwrap.dedent(r"""
         record(s + " equal to the other spelling", lambda: [p == other, hash(p) == hash(other), p == W(s.upper())])
         record(s + " match", lambda: [p.match("*.gz"), p.match("Me\\*"), p.match("me/*.brep"), p.match("*")])
         record(s + " full_match", lambda: [p.full_match("C:/Users/**"), p.full_match("**/*.step"),
-                                           p.full_match("C:\\Users\\*\\*"), p.full_match("relative/a/*.txt"), p.full_match("**")])
-        record(s + " ordering", lambda: [p < W("C:/Users/Me/b"), p <= other, p > W("A:/")])
+                                           p.full_match("C:\\Users\\*\\*"), p.full_match("relative/a/*.txt"), p.full_match("**"),
+                                           p.full_match("**/me/*", case_sensitive=False), p.full_match("C:/Users/Me/*", case_sensitive=True),
+                                           p.full_match(W("//server/share/**")), p.full_match("*")])
+        record(s + " ordering", lambda: [p < W("C:/Users/Me/b"), p <= other, p > W("A:/"), p < W("C:/Users/Me b")])
     record("sorted", lambda: [x.as_posix() for x in sorted([W("C:/b"), W("C:\\a"), W("c:/A/x"), W("relative"), W("C:\\B\\y")])])
+    # A space and a hyphen come before the separator in the code table: parts, not text, decide the order.
+    record("sorted by parts", lambda: [x.as_posix() for x in sorted([W("C:/a-b"), W("C:/a/b"), W("C:\\a b"), W("C:/a.b/c")])])
     record("set", lambda: len({W("C:/a/b"), W("C:\\a\\b"), W("c:\\A\\B"), W("C:/a/c")}))
     record("dict key", lambda: {W("C:/a/b"): 1}.get(W("C:\\A\\b")))
 
