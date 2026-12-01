@@ -156,6 +156,7 @@ extension _ViewHost {
         if node.element !== element {
             // A view that left its window and came back has a new element.
             node.element = element
+            _ElementOwners.record(element, madeBy: node)
             node.committed = _CommittedState()
         }
         cursor.children.append(element)

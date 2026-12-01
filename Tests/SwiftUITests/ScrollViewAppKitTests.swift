@@ -587,6 +587,55 @@ final class ScrollViewAppKitTests: XCTestCase {
             by: { $0 === $1 }))
     }
 
+    private final class Presses {
+        var names: [String] = []
+    }
+
+    /// Sends a click at a point of the hosting view through the application,
+    /// as an app (LAD's tests) makes one.
+    private func click<Root: View>(at point: NSPoint, in shown: Shown<Root>) {
+        let location = shown.hosting.convert(point, to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: 0,
+                                           windowNumber: shown.window.windowNumber, context: nil, eventNumber: 1,
+                                           clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
+            NSApplication.shared.sendEvent(event)
+        }
+    }
+
+    /// AppKit's hit view in a scroll view is its document view, which sends
+    /// the click up the responder chain (clip view, scroll view) to the
+    /// hosting view, and that delivers it to the button the platform finds
+    /// there, wherever the content is scrolled to.
+    func testAClickSentThroughAppKitReachesAButtonInTheScrolledContent() throws {
+        _ = install()
+        let presses = Presses()
+        let shown = show(ScrollView {
+            VStack(spacing: 0) {
+                ForEach(0..<10, id: \.self) { index in
+                    Button("b\(index)") { presses.names.append("b\(index)") }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 60)
+                }
+            }
+        }.frame(width: 200, height: 100))
+        let scroll = try XCTUnwrap(shown.scrollViews.first)
+        // Row 0's label is centred at (200, 130) in the hosting view.
+        let point = NSPoint(x: 200, y: 130)
+        XCTAssertTrue(shown.window._hitView(at: shown.hosting.convert(point, to: nil)) === scroll.documentView)
+        click(at: point, in: shown)
+        XCTAssertEqual(presses.names, ["b0"])
+
+        // Scrolled by 300, row 5's label is there.
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 300))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        shown.layOut()
+        click(at: point, in: shown)
+        XCTAssertEqual(presses.names, ["b0", "b5"])
+        XCTAssertEqual(scroll.contentView.bounds.origin, NSPoint(x: 0, y: 300), "the click does not scroll")
+    }
+
     // MARK: Layout that scrolls
 
     private struct Anchored: View {
