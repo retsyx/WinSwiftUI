@@ -146,8 +146,9 @@ Task scenario_element_at()
     wsu_element_remove_from_parent(clipped);
 
     // A child outside its parent's frame is still hit.
-    WSUElement small = box(root, {220, 120, 20, 20});
-    WSUElement outside = box(small, {40, 0, 30, 20}, "outside", Presses);
+    // ("small" is a macro in the Windows headers.)
+    WSUElement little = box(root, {220, 120, 20, 20});
+    WSUElement outside = box(little, {40, 0, 30, 20}, "outside", Presses);
     answers(w, {270, 130}, outside, "a child outside its parent's frame");
 
     // A stock control takes presses with no callbacks of its own.
@@ -202,8 +203,9 @@ Task scenario_element_at()
     wsu_window_close(w);
     answers(w, {30, 30}, nullptr, "a closed window, nothing");
     wsu_release(w);
-    check(wsu_window_element_at(nullptr, {0, 0}) == nullptr && std::strstr(wsu_last_error_message(), "NULL") != nullptr,
-          "a NULL window is refused: %s", wsu_last_error_message());
+    const bool none = wsu_window_element_at(nullptr, {0, 0}) == nullptr;
+    const std::string error = wsu_last_error_message();
+    check(none && error.find("NULL") != std::string::npos, "a NULL window is refused: %s", error.c_str());
     g_listeners.clear();
     g_heard.clear();
 }
