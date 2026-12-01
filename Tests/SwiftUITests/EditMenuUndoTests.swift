@@ -75,8 +75,11 @@ final class EditMenuUndoTests: XCTestCase {
         settle(runtime, platform)
         XCTAssertEqual(Array(outline(edit).prefix(2)), ["Undo (off)", "Redo (off)"])
 
-        // Nothing to undo: the item is disabled, and Ctrl+Z is not the menu's.
-        XCTAssertFalse(keys.userPressesKey(0x5A, characters: "z", modifiers: [.control]))
+        // Nothing to undo: the item is disabled, and Ctrl+Z goes on to the
+        // focused editor, which has nothing of its own to undo either.
+        keys.userPressesKey(0x5A, characters: "z", modifiers: [.control])
+        XCTAssertEqual(text.string, "")
+        XCTAssertEqual(Array(outline(edit).prefix(2)), ["Undo (off)", "Redo (off)"])
 
         text.insertText("draft", replacementRange: NSRange(location: NSNotFound, length: 0))
         text.undoManager?.endUndoGrouping()
