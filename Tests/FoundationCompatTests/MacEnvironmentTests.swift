@@ -250,6 +250,78 @@ final class MacEnvironmentTests: XCTestCase {
         return ProcessLaunch.search("python", in: directories, isFile: ProcessLaunch.isFile)
     }
 
+    /// Runs a `#!/usr/bin/python3` fixture under the test table, writes
+    /// `input` to its standard input, closing it only if `close`, and gives
+    /// what it printed by the time it printed `until`, or by `seconds`.
+    private func runFixture(_ text: String, input: String, close: Bool, until marker: String, seconds: Double = 30) throws -> String {
+        guard let python = installedPython() else { throw XCTSkip("no Python is installed on this machine") }
+        let script = folder.appendingPathComponent("fixture-\(UUID().uuidString.prefix(4))")
+        try Data(("#!/usr/bin/python3\n" + text).utf8).write(to: script)
+        try FileManager.default._wsuSetAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        return try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/usr/bin/python3=\(python);/usr/bin/wsu-test-tool=\(python)") {
+            let process = FoundationCompat.Process()
+            process.executableURL = script
+            let inputPipe = Pipe(), output = Pipe()
+            process.standardInput = inputPipe
+            process.standardOutput = output
+            process.standardError = output
+            try process.run()
+            try inputPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+            if close { try inputPipe.fileHandleForWriting.close() }
+            // Read on a thread of its own, so that a fixture that hangs is ended at the deadline.
+            let collected = NSLock(), seen = DispatchSemaphore(value: 0)
+            var text = ""
+            Thread {
+                while true {
+                    let chunk = output.fileHandleForReading.availableData
+                    if chunk.isEmpty { break }
+                    collected.lock()
+                    text += String(decoding: chunk, as: UTF8.self)
+                    let done = text.contains(marker)
+                    collected.unlock()
+                    if done { seen.signal() }
+                }
+                seen.signal()
+            }.start()
+            let timedOut = seen.wait(timeout: .now() + seconds) == .timedOut
+            if !close { try? inputPipe.fileHandleForWriting.close() }
+            if timedOut, process.isRunning { process.terminate() }
+            process.waitUntilExit()
+            collected.lock()
+            defer { collected.unlock() }
+            XCTAssertFalse(timedOut, "the fixture did not print \(marker) within \(seconds) s: \(text)")
+            return text
+        }
+    }
+
+    func testAChildStartsWhileItsParentReadsItsOwnInput() throws {
+        // LAD's fake Codex: requests are read on the main thread, and a scenario
+        // runs in another, which starts a program while the main thread waits
+        // for the next request.
+        let text = try runFixture("""
+            import subprocess, sys, threading
+            def scenario():
+                child = subprocess.run(['/usr/bin/wsu-test-tool', '-c', 'import sys; sys.stderr.write("child ran\\\\n")'],
+                                       capture_output=True, text=True, timeout=20)
+                print(child.stderr.strip(), flush=True)
+            sys.stdin.readline()
+            threading.Thread(target=scenario).start()
+            for line in sys.stdin:
+                pass
+            """, input: "go\n", close: false, until: "child ran")
+        XCTAssertTrue(text.contains("child ran"), text)
+    }
+
+    func testAChildSharesTheInputOfAParentThatHasNotReadIt() throws {
+        let text = try runFixture("""
+            import subprocess
+            child = subprocess.run(['/usr/bin/wsu-test-tool', '-c', 'import sys; print(sys.stdin.read().strip())'],
+                                   stdout=subprocess.PIPE, text=True, timeout=20)
+            print('child read ' + child.stdout.strip(), flush=True)
+            """, input: "shared input\n", close: true, until: "child read")
+        XCTAssertTrue(text.contains("child read shared input"), text)
+    }
+
     func testAMappedPythonIsAMacsPython() throws {
         guard let python = installedPython() else { throw XCTSkip("no Python is installed on this machine") }
         let macFolder = "/" + folder.path

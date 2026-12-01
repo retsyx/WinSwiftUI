@@ -107,6 +107,17 @@ which it differs from Windows' Python. This makes them as on a Mac:
    directory reach it as the launcher gives a Windows program the app's: a
    path in a Mac app's form or in /tmp, whole or inside an argument, in
    Windows' form.
+4. A child and a pipe being read. On a Mac a child may share its parent's
+   standard input while a thread of the parent reads it. On Windows such a
+   pipe is synchronous, and a child that shares it cannot start until the
+   parent's read ends (measured: Git's sh and Python both stop at their start
+   for as long as the read waits), so a parent that serves requests on its
+   input and runs a program for one waits for it for ever. So once this
+   process has read its own standard input, and it is a pipe, a child that
+   would have shared it (stdin not given, stdout or stderr given) gets the
+   null device instead. Its own input is the parent's, read by the parent,
+   which on a Mac it would have had to race the parent for. A process that
+   has not read its standard input lets its children share it, as before.
 
 Nothing else changes. Then the next sitecustomize on sys.path runs, if there
 is one, as it would have without this one.
@@ -229,6 +240,50 @@ def _install_text():
                 pass
 
 
+class _WatchedInput(io.RawIOBase):
+    """Standard input, as it was, noting that it has been read (4.)."""
+
+    read_from = False
+
+    def __init__(self, raw):
+        super().__init__()
+        self._raw = raw
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        _WatchedInput.read_from = True
+        return self._raw.readinto(buffer)
+
+    def fileno(self):
+        return self._raw.fileno()
+
+    def isatty(self):
+        return self._raw.isatty()
+
+    def close(self):
+        try:
+            self._raw.close()
+        finally:
+            super().close()
+
+
+def _install_input():
+    """Standard input, if it is a pipe, read through _WatchedInput."""
+    stream = sys.stdin
+    try:
+        import _winapi
+        import msvcrt
+        raw = stream.buffer.raw
+        if _winapi.GetFileType(msvcrt.get_osfhandle(raw.fileno())) != 3:   # FILE_TYPE_PIPE
+            return
+    except (AttributeError, OSError, ValueError, ImportError):
+        return
+    sys.stdin = io.TextIOWrapper(io.BufferedReader(_WatchedInput(raw)), encoding=stream.encoding, errors=stream.errors,
+                                 line_buffering=stream.line_buffering)
+
+
 def _install_programs():
     table = {}
     for entry in os.environ.get("WSU_VIRTUAL_EXECUTABLES", "").split(";"):
@@ -269,6 +324,21 @@ def _install_programs():
 
     subprocess.Popen._execute_child = _execute_child
 
+    initialize = subprocess.Popen.__init__
+    construction = inspect.signature(initialize)
+
+    @functools.wraps(initialize)
+    def __init__(*args, **kwargs):
+        bound = construction.bind(*args, **kwargs)
+        values = bound.arguments
+        # The child would share this process's standard input (4.).
+        if (_WatchedInput.read_from and values.get("stdin") is None
+                and (values.get("stdout") is not None or values.get("stderr") is not None)):
+            values["stdin"] = subprocess.DEVNULL
+        initialize(*bound.args, **bound.kwargs)
+
+    subprocess.Popen.__init__ = __init__
+
 
 def _chain():
     """The next sitecustomize on sys.path, as Python would have run it without this one."""
@@ -286,6 +356,7 @@ def _chain():
 
 _install_paths()
 _install_text()
+_install_input()
 _install_programs()
 _chain()
 """#
