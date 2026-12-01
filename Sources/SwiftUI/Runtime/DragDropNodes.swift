@@ -33,8 +33,8 @@ import WSUUniformTypeIdentifiers
 ///
 /// The drag image is the preview, shown in a host of its own and rendered,
 /// or without a preview the view itself, rendered; nil (the platform's own
-/// image) when the platform does not render at once. The drag allows copying
-/// and moving.
+/// image) when the platform cannot render it. The drag allows copying and
+/// moving.
 @MainActor
 internal final class _DragNode<Preview: View>: _ModifierNode<_DragModifier<Preview>>, _EffectElementNode {
     /// How far, in points, a press moves before it becomes a drag.
@@ -96,16 +96,20 @@ internal final class _DragNode<Preview: View>: _ModifierNode<_DragModifier<Previ
         return element.beginDrag(items: items, preview: dragImage(of: element), allowed: [.copy, .move]) { _ in }
     }
 
-    /// The image the platform drags: the preview, or the view itself.
+    /// The image the platform drags: the preview, or the view itself, drawn
+    /// before the pointer handler returns (`renderImage`) at the scale of the
+    /// view's window. The preview is laid out at its ideal size in a host of
+    /// its own, which goes once it is drawn.
     private func dragImage(of element: any PlatformElement) -> (any PlatformImage)? {
         guard let platform = host?.elementPlatform else { return nil }
-        if Preview.self == EmptyView.self { return _renderNow(element, on: platform) }
+        let scale = element.window?.scale ?? 1
+        if Preview.self == EmptyView.self { return element.renderImage(scale: scale) }
         let preview = _PresentedHost(services: platform) {}
         preview.setContent(modifier.preview, environment: environment)
         preview.update()
         defer { preview.tearDown() }
         guard let root = preview.rootElement else { return nil }
-        return _renderNow(root, on: platform)
+        return root.renderImage(scale: scale)
     }
 
     override var debugName: String { "OnDrag" }
@@ -144,20 +148,6 @@ internal final class _DragLoads: @unchecked Sendable {
         isTaken = true
         return answered.allSatisfy { $0 } ? values : nil
     }
-}
-
-/// Renders `element` and returns the image, if the platform renders at once.
-@MainActor
-internal func _renderNow(_ element: any PlatformElement, on platform: any PlatformServices) -> (any PlatformImage)? {
-    final class Result { var bitmap: PlatformBitmap?; var isDone = false }
-    let result = Result()
-    element.render { bitmap in
-        result.bitmap = bitmap
-        result.isDone = true
-    }
-    guard result.isDone, let bitmap = result.bitmap else { return nil }
-    return platform.makeImage(pixels: bitmap.data, width: bitmap.width, height: bitmap.height,
-                              bytesPerRow: bitmap.bytesPerRow, format: .bgra8Premultiplied, scale: bitmap.scale)
 }
 
 // MARK: - Dropping in

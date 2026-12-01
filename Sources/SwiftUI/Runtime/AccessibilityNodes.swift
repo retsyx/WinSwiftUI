@@ -26,15 +26,19 @@ import WSUPlatform
 // - A container with no `accessibilityElement(children:)` is a group that
 //   keeps its children, as `.contain` makes it.
 // - `.combine` labels the container with its children's labels (and values)
-//   joined by ", ", and hides the children; `.ignore` hides them and leaves
-//   the label to the modifiers.
+//   joined by ", "; `.ignore` leaves the label to the modifiers. Either way
+//   the element stands for its children (`standsForChildren`), and
+//   assistive technology does not see them.
 // - Shapes, colours, dividers, canvases and decorative images are hidden
 //   until a label, value or hint is attached to them.
 // - Traits become roles where the platform has one: button, link, header,
-//   toggle, image and static text, in that order of precedence. The other
-//   traits (selected among them) have no counterpart and change nothing.
-// - The default action is the platform's default action. Other actions
-//   (named, escape, magic tap, delete, show menu) have no counterpart: each
+//   toggle, image and static text, in that order of precedence. Selected is
+//   the element's selected state. The other traits have no counterpart and
+//   change nothing.
+// - The default action is the platform's default action, and named actions
+//   are its custom actions, in the order they are written; of two with the
+//   same name, the outer one is kept, in the inner one's place. The other
+//   kinds (escape, magic tap, delete, show menu) have no counterpart: each
 //   kind prints one line, once, and is not offered.
 
 // MARK: - Properties
@@ -50,6 +54,8 @@ internal struct _AttachedAccessibility {
     var traitChanges: [(add: AccessibilityTraits, remove: AccessibilityTraits)] = []
     var children: AccessibilityChildBehavior?
     var defaultAction: (() -> Void)?
+    /// The named actions, in the order they are written.
+    var customActions: [(name: String, handler: () -> Void)] = []
 
     /// Applies a modifier's property over those applied so far, which are
     /// those of modifiers further in.
@@ -63,10 +69,30 @@ internal struct _AttachedAccessibility {
         case .addTraits(let traits): traitChanges.append((traits, []))
         case .removeTraits(let traits): traitChanges.append(([], traits))
         case .element(let behavior): children = behavior
-        case .action(let kind, let handler): if kind == .default { defaultAction = handler }
+        case .action(let kind, let handler):
+            switch kind._kind {
+            case .default:
+                defaultAction = handler
+            case .named(let text):
+                let name = text._plainString
+                if let index = customActions.firstIndex(where: { $0.name == name }) {
+                    customActions[index].handler = handler
+                } else {
+                    customActions.append((name, handler))
+                }
+            // Not offered; reported when the node took the modifier.
+            case .escape, .magicTap, .delete, .showMenu:
+                break
+            }
         // Stopped when the node took the modifier.
         case .sortPriority: break
         }
+    }
+
+    /// Runs the named action at `index` of `customActions`, if there is one.
+    func performCustomAction(at index: Int) {
+        guard customActions.indices.contains(index) else { return }
+        customActions[index].handler()
     }
 
     /// `base` with these properties applied.
@@ -77,15 +103,19 @@ internal struct _AttachedAccessibility {
         if let hint { result.hint = hint }
         if let identifier { result.identifier = identifier }
         var traits = _traits(of: result.role)
+        if result.isSelected { traits.insert(.isSelected) }
         for change in traitChanges {
             traits.formUnion(change.add)
             traits.subtract(change.remove)
         }
         result.role = _role(for: traits, otherwise: result.role)
+        result.isSelected = traits.contains(.isSelected)
         // Something hidden by default is shown once it is described.
         if result.isHidden && (label != nil || value != nil || hint != nil) { result.isHidden = false }
         if let isHidden { result.isHidden = isHidden }
         if defaultAction != nil { result.hasAction = true }
+        if !customActions.isEmpty { result.customActions = customActions.map(\.name) }
+        if children == .ignore || children == .combine { result.standsForChildren = true }
         return result
     }
 }
@@ -124,6 +154,7 @@ internal final class _AccessibilityNode: _ModifierNode<AccessibilityAttachmentMo
 
     private(set) var mode: Mode = .container
     private var activationIsInstalled = false
+    private var customActionsAreInstalled = false
 
     override func modifierDidChange(from previous: AccessibilityAttachmentModifier?) {
         switch modifier._property {
@@ -131,7 +162,7 @@ internal final class _AccessibilityNode: _ModifierNode<AccessibilityAttachmentMo
             // The platform orders accessibility elements as the element tree
             // orders them, and the tree is in drawing order.
             unimplemented("accessibilitySortPriority(_:)")
-        case .action(let kind, _) where kind != .default:
+        case .action(let kind, _):
             _reportUnofferedAction(kind)
         default:
             break
@@ -159,6 +190,7 @@ internal final class _AccessibilityNode: _ModifierNode<AccessibilityAttachmentMo
             element = nil
             committed = _CommittedState()
             activationIsInstalled = false
+            customActionsAreInstalled = false
         }
         mode = next
     }
@@ -203,6 +235,12 @@ internal final class _AccessibilityNode: _ModifierNode<AccessibilityAttachmentMo
             element.input.accessibilityActivated = { [weak self] in self?.chainAttached.defaultAction?() }
             activationIsInstalled = true
         }
+        if !attached.customActions.isEmpty, !customActionsAreInstalled {
+            element.input.accessibilityAction = { [weak self] index in
+                self?.chainAttached.performCustomAction(at: index)
+            }
+            customActionsAreInstalled = true
+        }
     }
 
     override var debugName: String { "Accessibility" }
@@ -215,20 +253,22 @@ extension AccessibilityAttachmentModifier {
 /// Kinds of action already reported as not offered.
 @MainActor private var _reportedActions: Set<String> = []
 
+/// Prints, once per kind, that an action of a kind the platform has no
+/// counterpart for is not offered. The default action and named actions are.
 @MainActor
 private func _reportUnofferedAction(_ kind: AccessibilityActionKind) {
     let name: String
     switch kind._kind {
-    case .default: return
+    case .default, .named: return
     case .escape: name = "escape"
     case .magicTap: name = "magic tap"
     case .delete: name = "delete"
     case .showMenu: name = "show menu"
-    case .named(let text): name = "\"\(text._plainString)\""
     }
     guard !_reportedActions.contains(name) else { return }
     _reportedActions.insert(name)
-    print("WinSwiftUI: the accessibility action \(name) is not offered: the platform has only a default action")
+    print("WinSwiftUI: the accessibility action \(name) is not offered: the platform has a default action "
+        + "and named ones only")
 }
 
 // MARK: - Leaves
@@ -270,15 +310,20 @@ extension _AccessibleLeaf {
     }
 
     /// Pushes the leaf's accessibility to its element when it differs from
-    /// what the element has, and installs the default action's handler the
-    /// first time there is one. The handler finds the current action when
-    /// assistive technology invokes it.
+    /// what the element has, and installs the default action's handler and
+    /// the named actions' the first time there is one. The handlers find the
+    /// current actions when assistive technology invokes them.
     func updateAccessibility(of element: any PlatformElement) {
         var accessibility = ownAccessibility
         if _isHiddenByAncestor(self) { accessibility.isHidden = true }
         if element.accessibility != accessibility { element.accessibility = accessibility }
         if accessibility.hasAction, element.input.accessibilityActivated == nil {
             element.input.accessibilityActivated = { [weak self] in self?.attachedAccessibility?.defaultAction?() }
+        }
+        if !accessibility.customActions.isEmpty, element.input.accessibilityAction == nil {
+            element.input.accessibilityAction = { [weak self] index in
+                self?.attachedAccessibility?.performCustomAction(at: index)
+            }
         }
     }
 }
@@ -318,18 +363,16 @@ internal func _soleAccessibleLeaf(under node: _ViewNode?) -> (any _AccessibleLea
     return nil
 }
 
-/// Whether an accessibility container above `node` stands for its content
-/// as one element (`.ignore` or `.combine`), which hides what is inside.
+/// Whether `node` is inside a control's label, which the control is named
+/// by (ControlLabels.swift), so that assistive technology does not read it
+/// on its own. An accessibility container that stands for its content
+/// (`.ignore` or `.combine`) hides what is inside it through the platform
+/// (`standsForChildren`), not here.
 @MainActor
 internal func _isHiddenByAncestor(_ node: _ViewNode) -> Bool {
     var current = node.parent
     while let ancestor = current {
-        // A control's label: the control is named by it (ControlLabels.swift).
         if ancestor is any _LabelOfControl { return true }
-        if let modifier = ancestor as? _AccessibilityNode, modifier.mode == .container {
-            let behavior = modifier.chainAttached.children
-            if behavior == .ignore || behavior == .combine { return true }
-        }
         current = ancestor.parent
     }
     return false

@@ -146,7 +146,12 @@ final class DragDropTests: XCTestCase {
         XCTAssertEqual(drag.types, [textType, thingType])
         XCTAssertEqual(drag.allowed, [.copy, .move])
         XCTAssertTrue(drag.source === source)
-        XCTAssertNil(drag.preview, "the headless platform renders nothing")
+        // Without a preview the drag image is the view itself, drawn at once.
+        let image = try XCTUnwrap(drag.preview as? HeadlessImage)
+        XCTAssertEqual(image.source, .elementRender(kind: "container"))
+        XCTAssertEqual(image.size, CGSize(width: 100, height: 72))
+        XCTAssertEqual(image.scale, stage.window.scale)
+        XCTAssertEqual(source.renderImageCount, 1)
 
         stage.window.userPointerMove(to: CGPoint(x: 260, y: 166))
         XCTAssertEqual(log.take(), [], "the provider is asked once")
@@ -196,8 +201,22 @@ final class DragDropTests: XCTestCase {
         stage.window.userPointerMove(to: CGPoint(x: 210, y: 150))
         let drag = try XCTUnwrap(stage.platform.activeDrag)
         XCTAssertEqual(drag.types, [textType, thingType])
-        XCTAssertNil(drag.preview, "the headless platform renders nothing")
+        // The preview, "preview" at its ideal size, drawn in a host of its own.
+        let image = try XCTUnwrap(drag.preview as? HeadlessImage)
+        XCTAssertEqual(image.source, .elementRender(kind: "container"))
+        XCTAssertEqual(image.size, CGSize(width: 70, height: 20))
+        XCTAssertEqual(drag.source?.renderImageCount, 0, "the view itself is not drawn")
         XCTAssertFalse(stage.texts.contains("preview"), "the preview is not part of the view")
+        drag.cancel()
+    }
+
+    func testADragImageIsDrawnAtTheWindowsScale() throws {
+        let stage = controlStage(PreviewDragHost())
+        stage.window.simulateScaleChange(to: 2)
+        stage.window.userPointerDown(at: CGPoint(x: 200, y: 150))
+        stage.window.userPointerMove(to: CGPoint(x: 210, y: 150))
+        let drag = try XCTUnwrap(stage.platform.activeDrag)
+        XCTAssertEqual((drag.preview as? HeadlessImage)?.scale, 2)
         drag.cancel()
     }
 

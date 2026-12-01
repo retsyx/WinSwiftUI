@@ -278,4 +278,36 @@ final class ButtonTests: XCTestCase {
         XCTAssertEqual(field.placeholder, "untouched")
         XCTAssertTrue(field.isPlain)
     }
+
+    // MARK: Hover over a button
+
+    func testAHoverViewInFrontOfAButtonLetsItsClicksThrough() throws {
+        let log = DataFlowLog()
+        // The button, 44 by 32, centred under a hover view 200 by 100.
+        let stage = controlStage(ZStack {
+            Button("Go") { log.add("go") }
+            Color.clear.frame(width: 200, height: 100).onHover { log.add("hover \($0)") }
+        })
+        let button = try stage.control(.button)
+        let hover = try XCTUnwrap(stage.root.children.last)
+        XCTAssertTrue(hover.tracksPointer)
+        XCTAssertFalse(hover.takesPresses, "a hover view takes no presses")
+        XCTAssertTrue(stage.window.hitTest(stage.centre(of: button)) === button)
+
+        stage.window.userPointerMove(to: stage.centre(of: button))
+        XCTAssertEqual(log.take(), ["hover true"])
+        stage.window.userClick(at: stage.centre(of: button))
+        XCTAssertEqual(log.take(), ["go"], "the click reaches the button behind the hover view")
+        stage.window.userPointerMove(to: CGPoint(x: 5, y: 5))
+        XCTAssertEqual(log.take(), ["hover false"])
+    }
+
+    func testAButtonWithHoverIsClickedAndHovered() throws {
+        let log = DataFlowLog()
+        let stage = controlStage(Button("Go") { log.add("go") }.onHover { log.add("hover \($0)") })
+        let button = try stage.control(.button)
+        stage.window.userPointerMove(to: stage.centre(of: button))
+        stage.window.userClick(at: stage.centre(of: button))
+        XCTAssertEqual(log.take(), ["hover true", "go"])
+    }
 }

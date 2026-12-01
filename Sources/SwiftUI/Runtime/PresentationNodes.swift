@@ -357,12 +357,21 @@ internal final class _SheetNode<Item, SheetContent: View>: _PresentingNode<_Shee
         shown.holder._hostedElement = nil
     }
 
-    /// The content is laid out at its new size, and an AppKit sheet's
-    /// window takes it. The platform's window has no way to resize a shown
-    /// sheet yet, so what is on screen keeps the size it was shown at; see
-    /// the report of work package 3.12.
+    /// The content is laid out at its new size, and the sheet on screen
+    /// takes it: the platform's sheet for a host in no view, the AppKit
+    /// sheet's window otherwise.
+    ///
+    /// AppKit does not yet pass a sheet window's new content size to the
+    /// platform's sheet (work package 3.17A adds that to `setContentSize`), so
+    /// the platform's sheet is resized here as well. The second resize to the
+    /// same size is harmless once AppKit does it; then this line can go.
     override func resize(_ presentation: _Presentation, root: any PlatformElement, to size: CGSize) {
-        appKitSheet?.sheet.setContentSize(size)
+        guard let shown = appKitSheet else {
+            presentation.window?.setSheetSize(size, for: root)
+            return
+        }
+        shown.sheet.setContentSize(size)
+        if let element = shown.holder._platformElement { window?.setSheetSize(size, for: element) }
     }
 
     override var debugName: String { "Sheet" }
@@ -511,8 +520,15 @@ internal struct _AlertFields: View {
 internal struct _AlertButton {
     var title: String
     var role: AlertButtonRole
+    var isEnabled = true
+    /// The key that chooses the button while the alert is up.
+    var shortcut: KeyShortcut?
     /// The button's node; nil for the "OK" of an alert with no actions.
     weak var source: (any _AlertActionSource)?
+
+    var platformButton: PlatformAlert.Button {
+        PlatformAlert.Button(title: title, role: role, isEnabled: isEnabled, shortcut: shortcut)
+    }
 }
 
 /// An alert while it is shown.
@@ -521,6 +537,8 @@ internal final class _ShownAlert {
     let buttons: [_AlertButton]
     /// The host of the alert's text fields, if it has any.
     var accessory: _PresentedHost?
+    /// The platform's alert, through which the node closes it.
+    var session: (any PlatformAlertSession)?
     private(set) var isEnded = false
 
     init(buttons: [_AlertButton]) {
@@ -553,12 +571,16 @@ internal final class _ShownAlert {
 /// were last given, so typing in one writes its binding as usual. The
 /// platform's alert keeps the accessory's size from when it was shown.
 ///
+/// A disabled button is shown disabled, and a button's keyboard shortcut is
+/// the key that chooses it while the alert is up, as `NSButton.keyEquivalent`
+/// is in an `NSAlert`; both as they were when the alert was shown, which the
+/// platform's alert keeps.
+///
 /// Choosing a button sets the binding to false and then runs the button's
 /// action, read from its node at that moment; a button that has become
-/// disabled, or left the tree, runs nothing. The platform cannot take back an
-/// alert it shows, so an alert whose binding is cleared by the app, or whose
-/// presenter leaves the tree, stays on screen until it is answered, and the
-/// answer then does nothing.
+/// disabled, or left the tree, runs nothing. An alert whose binding the app
+/// clears, or whose presenter leaves the tree, is closed with no button
+/// chosen (`PlatformAlertSession.dismiss`) and runs nothing.
 @MainActor
 internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_AlertModifier<Actions, Message>> {
     private(set) var actionsNode: _ViewNode?
@@ -610,10 +632,17 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
         reconcileIsPosted = false
         guard isMounted else { return }
         let wanted = modifier.isPresented.wrappedValue
-        if !wanted, let shown, shown.markEnded() {
-            self.shown = nil
-        }
+        if !wanted, let shown { close(shown) }
         if wanted, shown == nil { present() }
+    }
+
+    /// Closes a shown alert from here: the binding no longer holds it, or
+    /// the presenter is leaving. No button is chosen; the platform's answer
+    /// that follows finds the alert ended and runs nothing.
+    private func close(_ shown: _ShownAlert) {
+        guard shown.markEnded() else { return }
+        if self.shown === shown { self.shown = nil }
+        shown.session?.dismiss(button: -1)
     }
 
     /// The buttons and the text fields of the actions, in view order.
@@ -656,7 +685,8 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
             } else {
                 role = .default
             }
-            return _AlertButton(title: source.alertTitle, role: role, source: source)
+            return _AlertButton(title: source.alertTitle, role: role, isEnabled: source.isEnabled,
+                                shortcut: source.alertShortcut.flatMap(_platformShortcut), source: source)
         }
     }
 
@@ -680,19 +710,26 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
             shown.accessory = accessory
         }
         let alert = PlatformAlert(title: modifier.title._plainString, message: message,
-                                  buttons: buttons.map { PlatformAlert.Button(title: $0.title, role: $0.role) },
+                                  buttons: buttons.map(\.platformButton),
                                   accessory: shown.accessory?.rootElement,
                                   accessorySize: shown.accessory?.size ?? .zero)
         self.shown = shown
         // The completion keeps the shown alert until the platform answers,
         // since its accessory is on screen until then.
-        platform.showAlert(alert, in: host?.rootElement?.window) { [weak self] result in
+        let session = platform.presentAlert(alert, in: host?.rootElement?.window) { [weak self] result in
             if let self {
                 self.answered(shown, result)
             } else {
                 shown.accessory?.tearDown()
             }
         }
+        guard let session else {
+            // Not shown: the next pass that finds the binding set tries again.
+            if self.shown === shown { self.shown = nil }
+            shown.accessory?.tearDown()
+            return
+        }
+        shown.session = session
     }
 
     private func answered(_ shown: _ShownAlert, _ result: AlertResult) {
@@ -706,8 +743,8 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
     }
 
     override func willUnmount() {
-        guard let shown, shown.markEnded() else { return }
-        self.shown = nil
+        guard let shown, !shown.isEnded else { return }
+        close(shown)
         if modifier.isPresented.wrappedValue { modifier.isPresented.wrappedValue = false }
     }
 
