@@ -263,6 +263,40 @@ row("A", "a folder holding a file open by `FileHandle(forWritingTo:)`: `removeIt
     return "removed"
 }
 
+/// A child of the probe's own, Windows' `ping` waiting a second and a half,
+/// started with `directory` as its working directory and `log` as its standard error.
+func waitingChild(in directory: String, log: FileHandle?) throws -> Process {
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SystemRoot", default: #"C:\Windows"#] + #"\System32\PING.EXE"#)
+    child.arguments = ["-n", "3", "127.0.0.1"]
+    child.currentDirectoryURL = URL(fileURLWithPath: directory)
+    child.standardOutput = FileHandle.nullDevice
+    child.standardError = log ?? FileHandle.nullDevice
+    try child.run()
+    return child
+}
+row("A", "a folder that is a running child's working directory: `removeItem` of the folder") {
+    let directory = folder + "\\child-folder"
+    try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false)
+    let child = try waitingChild(in: directory, log: nil)
+    defer { child.waitUntilExit() }
+    Thread.sleep(forTimeInterval: 0.3)
+    try FileManager.default.removeItem(atPath: directory)
+    return "removed"
+}
+row("A", "a folder whose log a running child holds as its standard error (`FileHandle(forWritingTo:)`): `removeItem`") {
+    let directory = folder + "\\child-log-folder"
+    try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false)
+    try writeFile(directory + "\\stderr.log", "")
+    let log = try FileHandle(forWritingTo: URL(fileURLWithPath: directory + "\\stderr.log"))
+    let child = try waitingChild(in: folder, log: log)
+    try log.close()
+    defer { child.waitUntilExit() }
+    Thread.sleep(forTimeInterval: 0.3)
+    try FileManager.default.removeItem(atPath: directory)
+    return "removed"
+}
+
 // MARK: B. Replacing an item
 
 row("B", "`FileManager.replaceItemAt(_:withItemAt:)`, in a child process") {
