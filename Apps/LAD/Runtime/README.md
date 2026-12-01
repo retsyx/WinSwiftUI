@@ -48,7 +48,7 @@ LAD looks for its bundled payload in `<root>\CADRuntime`, where `<root>` is the 
 | `lock_wheels.py` | Writes the lock from PyPI's published digests. Run by a person when LAD's pins change; the build never runs it. |
 | `build-runtime.ps1`, `build_runtime.py` | The build. The header of `build_runtime.py` lists each requirement of LAD's installer and how the payload meets it. |
 | `audit_runtime.py` | The check that every native image's imports resolve inside the payload or in Windows itself. |
-| `shims\` | Three modules copied into the payload's site-packages. |
+| `shims\` | Four modules copied into the payload's site-packages. |
 | `install-runtime.ps1` | Puts the built payload where LAD.exe looks. |
 | `prove_runtime.py` | LAD's installer and worker launches, done by hand on the built payload. |
 | `probe_job_write_limit.py` | A measurement of what a job object can do about file size, for the sandbox's design. |
@@ -73,9 +73,10 @@ The manifest records the audit: the count of native images, where their imports 
 
 ## The shims
 
-LAD's worker and agent server are written for macOS. Three modules give this Python what they use. Each file's header is the full account; in short:
+LAD's worker and agent server are written for macOS. Four modules give this Python what they use. Each file's header is the full account; in short:
 
-- **`sitecustomize.py`** makes `python -m venv` create `<env>\bin` (LAD uses `venv/bin/python`), makes standard input, output and error UTF-8 (the app and the agents read them so), and lets `agent_server.py`, and nothing else, see the macOS names it uses.
+- **`sitecustomize.py`** makes `python -m venv` create `<env>\bin` (LAD uses `venv/bin/python`), makes standard input, output and error UTF-8 (the app and the agents read them so), lets `agent_server.py`, and nothing else, see the macOS names it uses, installs `lad_worker_paths` in LAD's worker, and writes stack dumps on a timer when asked (below).
+- **`lad_worker_paths.py`** makes `str()` and `os.fspath()` of a pathlib path use forward slashes, in LAD's worker only: the program run is a file named `worker.py` with LAD's `script.sb` beside it. The worker reports where it put its results (`brepPath`, `stepPath`) as `str((output / "model.brep").resolve())`, and LAD compares that, as text, with the path Foundation writes, `C:/…/model.brep`. Windows and the libraries the worker uses take forward slashes. Equality, hashing, ordering and `full_match` still work on pathlib's own string, and a device name (`\\.\pipe\…`, `\\?\…`) keeps its backslashes; `tests\test_shims.py` runs a battery of pathlib operations with and without the module and requires the same answers but for the separator.
 - **`lad_agent_posix.py`** implements those names: directory descriptors (`os.open(…, dir_fd=…)`, `O_DIRECTORY`, `O_NOFOLLOW`, `os.replace` and `os.unlink` with directory descriptors) and `select.kqueue` for a directory's changes and a process's exit. Windows can do all of this, so it is the real behaviour: a link planted in the workspace is refused, not followed.
 - **`resource.py`** gives `RLIMIT_FSIZE`, the worker's bound on the size of any file an agent-written program writes. Windows has no such limit, and this is the one place where the real behaviour is not available. The module keeps the limit and ends the process when a file it can see has passed it; it cannot refuse the write, and the program it bounds could stop it. The bound that cannot be evaded has to be set from outside the process, by the sandbox.
 
@@ -90,7 +91,9 @@ The shim's `Process` and the sandbox (work package 2.5) start these programs. Fo
 5. Pass a FIFO argument as the Windows pipe name. The worker opens it like a file.
 6. Bound the size of what the worker writes, and end the worker with the app. The worker's own two mechanisms for these (a file size limit, and noticing that its parent has gone) do not exist on Windows.
 
-One thing no payload can supply: the worker reports `brepPath` as Windows Python writes a path, `C:\…\model.brep`, and LAD compares it for equality with Foundation's `C:/…/model.brep`.
+Items 3 and 4 are work package 2.5B's. Until they are on `main`, LAD's sandboxed launches of the worker (every build) fail; `prove_runtime.py` sets them by hand.
+
+The paths the worker reports agree with LAD's own in every other respect without help: LAD resolves each build folder with `realpath` before it gives it to the worker, and the worker's `Path.resolve()` asks Windows for the same final path (long names, real case, upper-case drive letter, links followed). The general layer's directory lookups (`FileManager.temporaryDirectory`, `urls(for:in:)` and the rest; `Sources/FoundationCompat/DirectoryLookups.swift`) return the file system's own spelling too, so a path LAD derives from them and one it resolved agree as they do on a Mac.
 
 ## Checking a built payload
 
@@ -107,3 +110,18 @@ $runtime = (Get-ChildItem $env:LOCALAPPDATA\Temp\lad-rt\cpython-*\python\bin\pyt
 # LAD's own engine tests, from a copy of LAD's Engine, Scripts and Examples folders:
 $env:PYTHONUTF8 = '1'; & $runtime -m unittest discover -s Engine/tests -v
 ```
+
+LAD's Swift tests that build with the real worker, with that installed runtime (`-InstalledRuntime`) and the payload it came from (`-RuntimePayload`). Each test finds the runtime already installed in its own Application Support, through a junction the runner makes and removes:
+
+```powershell
+.\Scripts\test-lad.ps1                       # build LAD's tests
+$env:LAD_RUN_ENGINE_TESTS = '1'
+$env:WSU_VIRTUAL_EXECUTABLES = '/bin/sh=C:\Program Files\Git\bin\sh.exe;/usr/bin/python3=C:\Program Files\Python312\python.exe'
+.\Scripts\run-lad-tests.ps1 -Filter '^LADTests\.(EngineServiceTests|CADRuntimeManagerTests)/' `
+    -RuntimePayload Apps\LAD\Runtime\build\payload `
+    -InstalledRuntime (Get-ChildItem $env:LOCALAPPDATA\Temp\lad-rt\cpython-* -Directory).FullName
+```
+
+### A Python process that hangs
+
+With `LAD_RUNTIME_DUMP_STACKS_AFTER=<seconds>` in its environment, every Python of this runtime writes the stacks of all its threads to standard error each time that many seconds pass, until it exits (`faulthandler.dump_traceback_later(..., repeat=True)`, set up by `sitecustomize`). Nothing sets it by default. It reaches a process only through its environment: set it in the shell that runs LAD's engine tests (`$env:LAD_RUNTIME_DUMP_STACKS_AFTER = '120'`) and it reaches the test runner and every child a test starts with the inherited environment; a child given an explicit environment, as LAD gives its worker, does not see it unless that environment names it. Where standard error goes nowhere (a `pythonw` process), nothing is written.
