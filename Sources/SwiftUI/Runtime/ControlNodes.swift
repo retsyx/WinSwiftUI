@@ -520,6 +520,13 @@ extension Toggle {
     @MainActor func _makeNode() -> _ViewNode { _ToggleNode<Label>() }
 }
 
+/// A toggle's AppKit stand-in covers the toggle with its label, as a check
+/// box's `NSButton` includes its title. A menu's item has none. See
+/// Runtime/StandIns.swift.
+extension _ToggleNode: _ControlStandInNode {
+    var standInFrame: CGRect? { isMenuItem ? nil : layoutBounds }
+}
+
 /// What a built-in toggle style shows. A check box (macOS's default) has its
 /// label after it; a switch has its label before it, as macOS lays them out.
 /// Clicking the label toggles as clicking the control does. The button style
@@ -588,6 +595,18 @@ internal final class _SliderNode<Label: View, ValueLabel: View>: _ForwardingNode
 
 extension Slider {
     @MainActor func _makeNode() -> _ViewNode { _SliderNode<Label, ValueLabel>() }
+}
+
+/// A slider seen without its labels' types.
+@MainActor
+internal protocol _AnySliderNode: _ViewNode {}
+
+/// A slider's AppKit stand-in covers the track only, the stock slider, as an
+/// `NSSlider` has no label. See Runtime/StandIns.swift.
+extension _SliderNode: _ControlStandInNode, _AnySliderNode {
+    var standInFrame: CGRect? {
+        _controlPart(of: self) { ($0 as? _ControlLeafNode)?.leaf?.kind == .slider }?.frame
+    }
 }
 
 // MARK: - ProgressView
@@ -975,4 +994,21 @@ internal struct _PickerRow: View, _PrimitiveView {
 
 extension Picker {
     @MainActor func _makeNode() -> _ViewNode { _PickerNode<Label, SelectionValue, Content>() }
+}
+
+/// A picker's AppKit stand-in covers the control without the picker's
+/// label, as AppKit's pop-up button, segmented control or matrix of radio
+/// buttons would: the drop-down or the segments, or the radio buttons with
+/// their options' titles. A menu's item has none. See Runtime/StandIns.swift.
+extension _PickerNode: _ControlStandInNode {
+    var standInFrame: CGRect? {
+        guard !isMenuItem, let display else { return nil }
+        switch kind {
+        case .menu, .segmented:
+            return _controlPart(of: display) { $0 is _ControlLeafNode }?.frame
+        case .inline:
+            let rows = _controlParts(of: display) { $0.viewType == _PickerRow.self }.compactMap(\.layoutBounds)
+            return rows.dropFirst().reduce(rows.first) { $0?.union($1) }
+        }
+    }
 }

@@ -118,8 +118,9 @@ final class AppKitEventTests: XCTestCase {
         let log = EventsLog()
         let shown = host(Button("Go") { log.add("go") }.buttonStyle(.plain))
         let point = center(of: try text("Go", in: shown.platformWindow))
-        XCTAssertTrue(shown.window.contentView?.hitTest(shown.hosting.convert(point, to: nil)) === shown.hosting,
-                      "AppKit's hit view is the hosting view")
+        let hit = shown.window.contentView?.hitTest(shown.hosting.convert(point, to: nil))
+        XCTAssertTrue(hit is any _StandInView && hit?.superview === shown.hosting,
+                      "AppKit's hit view is the button's stand-in, which passes the click up to the hosting view")
         send(.leftMouseDown, at: point, in: shown)
         XCTAssertEqual(log.entries, [], "a button acts on the release")
         XCTAssertNil(shown.platformWindow.capturedElement, "the press's capture never reached the platform")

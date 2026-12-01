@@ -72,14 +72,18 @@ internal func _appKitContainer(of node: _ViewNode) -> (view: NSView, origin: CGP
     return (owner, .zero)
 }
 
-/// The AppKit views of one container met during a commit, in drawing order.
+/// The AppKit views of one container met during a commit, in drawing order:
+/// representables' views, scroll views and controls' stand-ins.
 @MainActor
 internal final class _HostedViewOrder {
     let container: NSView
+    /// The container's top-left corner in the host's coordinates.
+    let origin: CGPoint
     private(set) var views: [NSView] = []
 
-    init(container: NSView) {
+    init(container: NSView, origin: CGPoint) {
         self.container = container
+        self.origin = origin
     }
 
     func append(_ view: NSView) {
@@ -88,9 +92,14 @@ internal final class _HostedViewOrder {
 
     /// Gives the container's subviews that were met the order they were met
     /// in, back to front. Subviews that were not met (an app's own, say) keep
-    /// their places, and nothing moves when the order is already right.
+    /// their places, and nothing moves when the order is already right. A
+    /// control's stand-in that was not met stands for nothing shown here any
+    /// longer, and goes.
     func apply() {
         let met = Set(views.lazy.filter { $0.superview === self.container }.map(ObjectIdentifier.init))
+        for case let standIn as any _StandInView in container.subviews where !met.contains(ObjectIdentifier(standIn)) {
+            _StandIns.remove(standIn)
+        }
         guard !met.isEmpty else { return }
         let subviews = container.subviews
         let current = subviews.filter { met.contains(ObjectIdentifier($0)) }

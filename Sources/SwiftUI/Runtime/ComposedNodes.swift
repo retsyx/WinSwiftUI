@@ -112,6 +112,10 @@ internal final class _DisclosureGroupNode<Label: View, Content: View>: _Forwardi
     private var group: DisclosureGroup<Label, Content>?
     private var ownExpansion = false
 
+    // The group stands for itself in its container's drawing order, so that
+    // the commit step meets it and gives its indicator a stand-in.
+    override var isStructural: Bool { false }
+
     var isExpanded: Bool { group?._isExpanded?.wrappedValue ?? ownExpansion }
 
     override func update(_ view: any View) {
@@ -152,6 +156,16 @@ internal final class _DisclosureGroupNode<Label: View, Content: View>: _Forwardi
 
 extension DisclosureGroup {
     @MainActor func _makeNode() -> _ViewNode { _DisclosureGroupNode<Label, Content>() }
+}
+
+/// A disclosure group's AppKit stand-in covers its indicator, the image
+/// before the label, which a Mac shows as a disclosure button. The label and
+/// the content are not the group's: controls in them have their own. See
+/// Runtime/StandIns.swift.
+extension _DisclosureGroupNode: _ControlStandInNode {
+    var standInFrame: CGRect? {
+        child.flatMap { _controlPart(of: $0) { $0 is _ImageNode } }?.frame
+    }
 }
 
 // MARK: - ContentUnavailableView

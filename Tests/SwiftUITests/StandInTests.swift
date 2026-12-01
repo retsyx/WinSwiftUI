@@ -1,0 +1,647 @@
+import WSUPlatform
+import XCTest
+
+@testable import WSUAppKit
+@testable import WSUSwiftUI
+
+// One AppKit stand-in view per SwiftUI control in a hosting view (the design
+// "SwiftUI content seen from AppKit", section 4.2; Runtime/StandIns.swift),
+// on the headless platform.
+//
+// With the factors set below and a 10-point font, a character is 10 points
+// wide and a line 20 high; a regular stock control is 32 high. Windows have
+// 400 by 300 points of content, which is the hosting view's own coordinate
+// space (flipped, at the window's content origin).
+
+/// What happened, in order.
+@MainActor
+private final class StandInLog {
+    var entries: [String] = []
+    func add(_ entry: String) { entries.append(entry) }
+}
+
+/// A view a representable makes.
+private final class StandInProbeView: NSView {}
+
+private struct StandInProbe: NSViewRepresentable {
+    func makeNSView(context: Context) -> StandInProbeView { StandInProbeView(frame: .zero) }
+    func updateNSView(_ nsView: StandInProbeView, context: Context) {}
+}
+
+@MainActor
+private func descendants(of view: NSView) -> [NSView] {
+    [view] + view.subviews.flatMap { descendants(of: $0) }
+}
+
+@MainActor
+final class StandInTests: XCTestCase {
+    private var platform: HeadlessPlatform!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        let application = NSApplication.shared
+        application._resetRuntimeState()
+        application.delegate = nil
+        platform = HeadlessPlatform()
+        platform.characterWidthFactor = 1
+        platform.lineHeightFactor = 2
+        Platform.install(platform)
+    }
+
+    @MainActor
+    private struct Shown<Root: View> {
+        let window: NSWindow
+        let hosting: NSHostingView<Root>
+        let platformWindow: HeadlessWindow
+
+        var host: _ViewHost { hosting._core.host }
+
+        func layOut() { hosting.layoutSubtreeIfNeeded() }
+
+        /// Every stand-in among the hosting view's descendants, in tree order.
+        var standIns: [NSView] { descendants(of: hosting).filter { $0 is any _StandInView } }
+
+        /// The stand-in of the control whose label's text is `title`.
+        func standIn(_ title: String, file: StaticString = #filePath, line: UInt = #line) throws -> NSView {
+            try XCTUnwrap(standIns.first { _textTitle(of: ($0 as? any _StandInView)?.control) == title },
+                          "no stand-in for \(title)", file: file, line: line)
+        }
+
+        /// A view's frame in the hosting view's coordinates.
+        func frame(of view: NSView) -> NSRect { hosting.convert(view.bounds, from: view) }
+
+        /// The centre of a view, in the hosting view's coordinates.
+        func centre(of view: NSView) -> NSPoint {
+            let frame = frame(of: view)
+            return NSPoint(x: frame.midX, y: frame.midY)
+        }
+
+        /// An element's frame in the window's content coordinates, which are
+        /// the hosting view's.
+        func frame(of element: HeadlessElement) -> CGRect {
+            CGRect(origin: element.convertToWindow(.zero), size: element.frame.size)
+        }
+
+        func text(_ string: String, file: StaticString = #filePath, line: UInt = #line) throws -> HeadlessElement {
+            try XCTUnwrap(platformWindow.firstElement { ($0 as? HeadlessTextElement)?.string == string },
+                          "no text \(string)", file: file, line: line)
+        }
+
+        func control(_ kind: ControlKind, file: StaticString = #filePath, line: UInt = #line) throws -> HeadlessControl {
+            try XCTUnwrap(platformWindow.firstElement { ($0 as? HeadlessControl)?.controlKind == kind } as? HeadlessControl,
+                          "no \(kind)", file: file, line: line)
+        }
+
+        /// What AppKit's hit testing finds at a point of the hosting view.
+        func hitView(at point: NSPoint) -> NSView? { window._hitView(at: hosting.convert(point, to: nil)) }
+
+        /// Sends a mouse event through the application, as LAD's tests do.
+        func send(_ type: NSEvent.EventType, at point: NSPoint) {
+            let event = NSEvent.mouseEvent(with: type, location: hosting.convert(point, to: nil), modifierFlags: [],
+                                           timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                           eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
+            NSApplication.shared.sendEvent(event)
+        }
+
+        func click(at point: NSPoint) {
+            send(.leftMouseDown, at: point)
+            send(.leftMouseUp, at: point)
+        }
+    }
+
+    /// A shown key window whose content view hosts `view`, after one pass.
+    private func show<V: View>(_ view: V) -> Shown<some View> {
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 200, width: 400, height: 300),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let hosting = NSHostingView(rootView: view.font(.system(size: 10)))
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        hosting.layoutSubtreeIfNeeded()
+        return Shown(window: window, hosting: hosting, platformWindow: window._platformWindow as! HeadlessWindow)
+    }
+
+    // MARK: The rule
+
+    /// One stand-in per control, of every kind the runtime shows; none for
+    /// text, images, shapes, colours, backgrounds, rows, fields or progress.
+    func testOneStandInPerControlAndNoneForAnythingElse() throws {
+        let shown = show(VStack(spacing: 0) {
+            Text("text")
+            Image(systemName: "cube")
+            Rectangle().frame(width: 10, height: 10)
+            Color.red.frame(width: 10, height: 10)
+            TextField("field", text: .constant(""))
+            ProgressView()
+            HStack { Text("row") }.background(Color.gray)
+            Button("plain") {}.buttonStyle(.plain)
+            Button("default") {}
+            Button("borderless") {}.buttonStyle(.borderless)
+            Button("link") {}.buttonStyle(.link)
+            Button("prominent") {}.buttonStyle(.borderedProminent)
+            Toggle("check", isOn: .constant(true))
+            Toggle("switch", isOn: .constant(true)).toggleStyle(.switch)
+            Toggle("press", isOn: .constant(true)).toggleStyle(.button)
+            Slider(value: .constant(0.5))
+            Picker("menu", selection: .constant(1)) { Text("one").tag(1); Text("two").tag(2) }
+            Picker("segments", selection: .constant(1)) { Text("one").tag(1); Text("two").tag(2) }
+                .pickerStyle(.segmented)
+            Picker("radios", selection: .constant(1)) { Text("one").tag(1); Text("two").tag(2) }
+                .pickerStyle(.radioGroup)
+            Menu("actions") { Button("item") {} }
+            DisclosureGroup("group") { Text("inside") }
+        })
+        let standIns = shown.standIns
+        XCTAssertEqual(standIns.map { ($0 as? any _StandInView)?.control?.debugName ?? "?" },
+                       ["Button", "Button", "Button", "Button", "Button", "Toggle", "Toggle", "Toggle", "Slider",
+                        "Picker", "Picker", "Picker", "Menu", "DisclosureGroup"])
+        // Nothing else is an AppKit view: the content's other views are layers.
+        XCTAssertEqual(descendants(of: shown.hosting).count, 1 + standIns.count)
+        XCTAssertTrue(standIns.allSatisfy { $0.superview === shown.hosting && $0.subviews.isEmpty })
+        // The borderless and link buttons are NSButtons; the rest plain views.
+        let buttons = standIns.compactMap { $0 as? NSButton }
+        XCTAssertEqual(buttons.map(\.title), ["borderless", "link"])
+        XCTAssertTrue(buttons.allSatisfy { $0 is _ButtonStandIn })
+        XCTAssertEqual(standIns.filter { $0 is _ControlStandIn }.count, 12)
+    }
+
+    /// LAD's revision rows (`ProjectRevisionPickerViewTests`): a checkmark,
+    /// a name button as wide as it can be and a pencil button, on a selected
+    /// background, in a lazy stack in a scroll view. Exactly two leaves per
+    /// row, the first more than twice as wide as the second.
+    func testARowOfTwoButtonsHasExactlyTwoLeaves() throws {
+        let shown = show(ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(0..<3, id: \.self) { index in
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark").frame(width: 14).opacity(index == 1 ? 1 : 0)
+                        Button {} label: {
+                            Text("Version \(index)").frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        Button {} label: { Image(systemName: "pencil").frame(width: 22, height: 26) }
+                            .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(index == 1 ? Color.gray : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                    .contentShape(Rectangle())
+                }
+            }
+            .padding(6)
+        }.frame(width: 300, height: 200))
+        let scroll = try XCTUnwrap(descendants(of: shown.hosting).compactMap { $0 as? NSScrollView }.first)
+        let document = try XCTUnwrap(scroll.documentView)
+        let leaves: [NSRect] = descendants(of: document)
+            .filter { $0.subviews.isEmpty && !$0.isHiddenOrHasHiddenAncestor }
+            .map { shown.frame(of: $0) }
+        var rows: [[NSRect]] = []
+        for frame in leaves.sorted(by: { $0.midY < $1.midY }) {
+            if let index = rows.firstIndex(where: { abs($0[0].midY - frame.midY) < 1 }) {
+                rows[index].append(frame)
+            } else {
+                rows.append([frame])
+            }
+        }
+        rows = rows.map { row in row.sorted { $0.midX < $1.midX } }
+        XCTAssertEqual(rows.count, 3)
+        for row in rows {
+            XCTAssertEqual(row.count, 2)
+            XCTAssertGreaterThan(row[0].width, row[1].width * 2)
+            XCTAssertEqual(row[1].size, NSSize(width: 22, height: 26))
+        }
+    }
+
+    // MARK: Frames
+
+    /// A button's whole frame, label included and after its offset; a check
+    /// box with its label; a slider's track and not its label.
+    func testAStandInCoversWhatAppKitsControlWould() throws {
+        let shown = show(VStack(spacing: 10) {
+            Button("Go") {}.buttonStyle(.plain)
+            Button("Save") {}
+            Toggle("Check", isOn: .constant(true))
+            Slider(value: .constant(0.5)) { Text("Size") }.frame(width: 300)
+            Button("Moved") {}.buttonStyle(.plain).offset(x: 30, y: 5)
+        })
+        XCTAssertEqual(shown.frame(of: try shown.standIn("Go")), shown.frame(of: try shown.text("Go")))
+        XCTAssertEqual(shown.frame(of: try shown.standIn("Save")), shown.frame(of: try shown.control(.button)))
+        let checkBox = shown.frame(of: try shown.control(.checkBox))
+        let toggle = shown.frame(of: try shown.standIn("Check"))
+        XCTAssertEqual(toggle, checkBox.union(shown.frame(of: try shown.text("Check"))))
+        XCTAssertGreaterThan(toggle.width, checkBox.width)
+        let slider = try XCTUnwrap(shown.standIns.first { ($0 as? any _StandInView)?.control is any _AnySliderNode })
+        let track = shown.frame(of: try shown.control(.slider))
+        XCTAssertEqual(shown.frame(of: slider), track)
+        XCTAssertGreaterThan(track.minX, shown.frame(of: try shown.text("Size")).maxX, "the label is not the slider's")
+        XCTAssertEqual(track.height, 32)
+        // The offset moves the button, and its stand-in with it.
+        let moved = shown.frame(of: try shown.standIn("Moved"))
+        XCTAssertEqual(moved, shown.frame(of: try shown.text("Moved")))
+        let unmoved = try XCTUnwrap(shown.host.layoutNodes(of: _OffsetNode.self).first?.layoutBounds)
+        XCTAssertEqual(moved.origin, NSPoint(x: unmoved.minX + 30, y: unmoved.minY + 5))
+    }
+
+    /// A disclosure group's indicator has a stand-in at the indicator; the
+    /// label and content have their own controls' stand-ins only.
+    func testADisclosureGroupsIndicatorHasAStandIn() throws {
+        let expanded = ControlCapture<Bool>()
+        struct Group: View {
+            @State var isExpanded = false
+            let capture: ControlCapture<Bool>
+            var body: some View {
+                capture.binding = $isExpanded
+                return DisclosureGroup(isExpanded: $isExpanded) {
+                    Button("Inside") {}.buttonStyle(.plain)
+                } label: {
+                    Text("Folder")
+                }
+            }
+        }
+        let shown = show(Group(capture: expanded))
+        let indicator = try XCTUnwrap(shown.host.layoutNodes(of: _ImageNode.self).first)
+        XCTAssertEqual(shown.standIns.count, 1)
+        XCTAssertEqual(shown.frame(of: try XCTUnwrap(shown.standIns.first)), indicator.frame)
+        XCTAssertGreaterThan(indicator.frame.width, 0)
+
+        expanded.binding?.wrappedValue = true
+        shown.layOut()
+        XCTAssertEqual(shown.standIns.count, 2)
+        XCTAssertEqual(shown.frame(of: try shown.standIn("Inside")), shown.frame(of: try shown.text("Inside")))
+    }
+
+    /// A radio-group picker is one control: one stand-in over its radio
+    /// buttons and their titles, without the picker's label. A menu picker's
+    /// covers the drop-down.
+    func testAPickersStandInCoversItsChoices() throws {
+        let shown = show(VStack {
+            Picker("Size", selection: .constant(1)) { Text("Small").tag(1); Text("Large").tag(2) }
+                .pickerStyle(.radioGroup)
+            Picker("Kind", selection: .constant(1)) { Text("One").tag(1); Text("Two").tag(2) }
+        })
+        let pickers = shown.standIns
+        XCTAssertEqual(pickers.count, 2)
+        let radios = shown.platformWindow.rootElement.subtree.compactMap { $0 as? HeadlessControl }
+            .filter { $0.controlKind == .radioButton }
+        XCTAssertEqual(radios.count, 2)
+        let choices = shown.frame(of: radios[0]).union(shown.frame(of: radios[1]))
+            .union(shown.frame(of: try shown.text("Small"))).union(shown.frame(of: try shown.text("Large")))
+        XCTAssertEqual(shown.frame(of: pickers[0]), choices)
+        XCTAssertGreaterThan(choices.minX, shown.frame(of: try shown.text("Size")).maxX)
+        XCTAssertEqual(shown.frame(of: pickers[1]), shown.frame(of: try shown.control(.picker)))
+    }
+
+    /// Inside a scroll view a stand-in is a subview of the document view,
+    /// whose frame in the document stays as the content scrolls, and moves
+    /// when layout moves the control.
+    func testStandInsFollowScrollingAndLayout() throws {
+        let width = ControlCapture<CGFloat>()
+        struct Rows: View {
+            @State var width: CGFloat = 200
+            let capture: ControlCapture<CGFloat>
+            var body: some View {
+                capture.binding = $width
+                return ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(0..<10, id: \.self) { index in
+                            Button("b\(index)") {}.buttonStyle(.plain)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 60)
+                        }
+                    }
+                }
+                .frame(width: width, height: 100)
+            }
+        }
+        let shown = show(Rows(capture: width))
+        let scroll = try XCTUnwrap(descendants(of: shown.hosting).compactMap { $0 as? NSScrollView }.first)
+        let document = try XCTUnwrap(scroll.documentView)
+        let rows = shown.standIns
+        XCTAssertEqual(rows.count, 10)
+        XCTAssertTrue(rows.allSatisfy { $0.superview === document })
+        // Each label is 20 by 20, centred in its 200 by 60 row.
+        XCTAssertEqual(rows.map(\.frame), (0..<10).map { NSRect(x: 90, y: CGFloat($0) * 60 + 20, width: 20, height: 20) })
+        // The scroll view is at (100, 100) in the hosting view.
+        XCTAssertEqual(shown.frame(of: rows[5]), NSRect(x: 190, y: 420, width: 20, height: 20))
+
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 300))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        shown.layOut()
+        XCTAssertEqual(rows.map(\.frame), (0..<10).map { NSRect(x: 90, y: CGFloat($0) * 60 + 20, width: 20, height: 20) },
+                       "scrolling moves no stand-in in its document")
+        XCTAssertEqual(shown.frame(of: rows[5]), NSRect(x: 190, y: 120, width: 20, height: 20))
+        XCTAssertEqual(shown.frame(of: rows[5]), shown.frame(of: try shown.text("b5")))
+
+        width.binding?.wrappedValue = 300
+        shown.layOut()
+        XCTAssertEqual(shown.standIns.map { $0 === rows[shown.standIns.firstIndex(of: $0)!] }, Array(repeating: true, count: 10),
+                       "the same stand-ins")
+        XCTAssertEqual(rows.map(\.frame), (0..<10).map { NSRect(x: 140, y: CGFloat($0) * 60 + 20, width: 20, height: 20) })
+        XCTAssertEqual(shown.frame(of: rows[5]), shown.frame(of: try shown.text("b5")))
+    }
+
+    // MARK: Order
+
+    /// Stand-ins are kept among their container's views in drawing order,
+    /// representables' views included, so that AppKit's hit testing finds
+    /// what SwiftUI draws in front.
+    func testStandInsAreInDrawingOrder() throws {
+        let order = ControlCapture<Bool>()
+        struct Stack: View {
+            @State var reversed = false
+            let capture: ControlCapture<Bool>
+            var body: some View {
+                capture.binding = $reversed
+                return ZStack {
+                    Button("Back") {}.buttonStyle(.plain).frame(width: 60, height: 40).zIndex(reversed ? 2 : 0)
+                    StandInProbe().frame(width: 40, height: 40).zIndex(1)
+                    Button("Front") {}.buttonStyle(.plain).frame(width: 60, height: 40).zIndex(reversed ? 0 : 2)
+                }
+            }
+        }
+        let shown = show(Stack(capture: order))
+        let back = try shown.standIn("Back"), front = try shown.standIn("Front")
+        let probe = try XCTUnwrap(shown.hosting.subviews.first { $0 is StandInProbeView })
+        XCTAssertTrue(shown.hosting.subviews.elementsEqual([back, probe, front], by: ===))
+        // The buttons' labels overlap at the centre; the one in front is hit.
+        XCTAssertTrue(shown.hitView(at: NSPoint(x: 200, y: 150)) === front)
+
+        order.binding?.wrappedValue = true
+        shown.layOut()
+        XCTAssertTrue(shown.hosting.subviews.elementsEqual([front, probe, back], by: ===))
+        XCTAssertTrue(shown.hitView(at: NSPoint(x: 200, y: 150)) === back)
+    }
+
+    // MARK: Hit testing
+
+    /// A hidden control's stand-in is hidden; one under `allowsHitTesting(false)`
+    /// is shown and takes no hits; a disabled one is still hit.
+    func testHiddenAndNonHitTestableContentAndADisabledControl() throws {
+        let shown = show(VStack(spacing: 10) {
+            Button("Shown") {}.buttonStyle(.plain)
+            Button("Hidden") {}.buttonStyle(.plain).hidden()
+            VStack { Button("Inner") {}.buttonStyle(.plain) }.hidden()
+            Button("Through") {}.buttonStyle(.plain).allowsHitTesting(false)
+            VStack { Toggle("Under", isOn: .constant(true)) }.allowsHitTesting(false)
+            Button("Off") {}.buttonStyle(.plain).disabled(true)
+        })
+        let shownButton = try shown.standIn("Shown")
+        XCTAssertFalse(shownButton.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(shown.hitView(at: shown.centre(of: shownButton)) === shownButton)
+        XCTAssertTrue(shownButton.hitTest(shownButton.superview!.convert(shown.centre(of: shownButton), from: shown.hosting))
+                      === shownButton)
+
+        for title in ["Hidden", "Inner"] {
+            let standIn = try shown.standIn(title)
+            XCTAssertTrue(standIn.isHidden, title)
+            XCTAssertTrue(shown.hitView(at: shown.centre(of: standIn)) === shown.hosting, title)
+        }
+        for title in ["Through", "Under"] {
+            let standIn = try shown.standIn(title)
+            XCTAssertFalse(standIn.isHiddenOrHasHiddenAncestor, title)
+            XCTAssertNil(standIn.hitTest(standIn.superview!.convert(shown.centre(of: standIn), from: shown.hosting)), title)
+            XCTAssertTrue(shown.hitView(at: shown.centre(of: standIn)) === shown.hosting, title)
+        }
+        let off = try shown.standIn("Off")
+        XCTAssertTrue(shown.hitView(at: shown.centre(of: off)) === off, "a disabled control's stand-in is hit")
+    }
+
+    // MARK: NSButton
+
+    /// A borderless or link button's stand-in is an `NSButton` whose title is
+    /// the label's text and whose `performClick` performs the button, not
+    /// while it is disabled.
+    func testABorderlessOrLinkButtonsStandInIsAnNSButton() throws {
+        let log = StandInLog()
+        let enabled = ControlCapture<Bool>()
+        struct Buttons: View {
+            @State var isEnabled = true
+            @State var name = "Save New"
+            let log: StandInLog
+            let capture: ControlCapture<Bool>
+            var body: some View {
+                capture.binding = $isEnabled
+                return HStack {
+                    Button { log.add("save") } label: {
+                        Label(name, systemImage: "square.and.arrow.down").frame(height: 30)
+                    }
+                    .disabled(!isEnabled)
+                    Button("Learn more") { log.add("learn") }.buttonStyle(.link)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        let shown = show(Buttons(log: log, capture: enabled))
+        let buttons = descendants(of: shown.hosting).compactMap { $0 as? NSButton }
+        XCTAssertEqual(buttons.map(\.title), ["Save New", "Learn more"])
+        let save = buttons[0], learn = buttons[1]
+        XCTAssertTrue(save.isEnabled)
+        save.performClick(nil)
+        learn.performClick(nil)
+        XCTAssertEqual(log.entries, ["save", "learn"])
+
+        enabled.binding?.wrappedValue = false
+        shown.layOut()
+        XCTAssertFalse(save.isEnabled)
+        save.performClick(nil)
+        XCTAssertEqual(log.entries, ["save", "learn"], "a disabled button does nothing")
+        XCTAssertTrue(shown.hitView(at: shown.centre(of: save)) === save, "and is still hit")
+        XCTAssertEqual(shown.frame(of: save), shown.frame(of: try shown.control(.button)))
+    }
+
+    /// What a stand-in is not: an element, a first responder, an
+    /// accessibility element, or a poster of frame notifications.
+    func testAStandInIsLight() throws {
+        let shown = show(HStack {
+            Button("Plain") {}.buttonStyle(.plain)
+            Button("Borderless") {}.buttonStyle(.borderless)
+        })
+        let elements = shown.platformWindow.rootElement.subtree.count
+        for standIn in shown.standIns {
+            XCTAssertNil(standIn._platformElement)
+            XCTAssertFalse(standIn.acceptsFirstResponder)
+            XCTAssertFalse(standIn.canBecomeKeyView)
+            XCTAssertFalse(standIn.isAccessibilityElement())
+            XCTAssertFalse(standIn.postsFrameChangedNotifications)
+        }
+        // The platform's tree is what the content shows, and no more: the
+        // root, the hosting view's element, the content's container, a
+        // pressable and its text, a stock button and its label's container
+        // and text.
+        XCTAssertEqual(elements, 8, shown.platformWindow.describe())
+        // A click on a stand-in leaves the first responder alone.
+        let before = shown.window.firstResponder
+        shown.click(at: shown.centre(of: try shown.standIn("Plain")))
+        XCTAssertTrue(shown.window.firstResponder === before)
+    }
+
+    // MARK: Clicks
+
+    /// A click sent through `NSApp.sendEvent` at a stand-in's centre reaches
+    /// AppKit's hit view, the stand-in, which passes it up the responder
+    /// chain to the hosting view, which performs the control.
+    func testAClickAtAStandInsCentrePerformsItsControl() throws {
+        let log = StandInLog()
+        let isOn = ControlBox(false), value = ControlBox(0.0)
+        let shown = show(VStack(spacing: 10) {
+            Button("Plain") { log.add("plain") }.buttonStyle(.plain)
+            Button("System") { log.add("system") }
+            Button("Borderless") { log.add("borderless") }.buttonStyle(.borderless)
+            Toggle("Check", isOn: Binding(get: { isOn.value }, set: { isOn.value = $0 }))
+            Slider(value: Binding(get: { value.value }, set: { value.value = $0 })).frame(width: 300)
+        })
+        for title in ["Plain", "System", "Borderless"] {
+            let standIn = try shown.standIn(title)
+            XCTAssertTrue(shown.hitView(at: shown.centre(of: standIn)) === standIn, title)
+            shown.click(at: shown.centre(of: standIn))
+        }
+        XCTAssertEqual(log.entries, ["plain", "system", "borderless"])
+        shown.click(at: shown.centre(of: try shown.standIn("Check")))
+        XCTAssertTrue(isOn.value)
+
+        // A press three quarters along the knob's travel: the knob is as wide
+        // as the track is high.
+        let track = shown.frame(of: try XCTUnwrap(shown.standIns.last))
+        let point = NSPoint(x: track.minX + track.height / 2 + (track.width - track.height) * 0.75, y: track.midY)
+        XCTAssertTrue(shown.hitView(at: point) === shown.standIns.last)
+        shown.click(at: point)
+        XCTAssertEqual(value.value, 0.75, accuracy: 1e-9)
+    }
+
+    /// Inside a scrolled `NSScrollView` the stand-in is AppKit's hit view;
+    /// the click goes up through the document, clip and scroll views to the
+    /// hosting view, and reaches the row shown there.
+    func testAClickAtAStandInsCentreInAScrolledScrollViewPerformsItsControl() throws {
+        let log = StandInLog()
+        let shown = show(ScrollView {
+            VStack(spacing: 0) {
+                ForEach(0..<10, id: \.self) { index in
+                    Button("b\(index)") { log.add("b\(index)") }.buttonStyle(.plain)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 60)
+                }
+            }
+        }.frame(width: 200, height: 100))
+        let scroll = try XCTUnwrap(descendants(of: shown.hosting).compactMap { $0 as? NSScrollView }.first)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 300))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        shown.layOut()
+        let row = try shown.standIn("b5")
+        let point = shown.centre(of: row)
+        XCTAssertEqual(point, NSPoint(x: 200, y: 130))
+        XCTAssertTrue(shown.hitView(at: point) === row)
+        // A stand-in scrolled out of the viewport is not hit there.
+        XCTAssertFalse(shown.hitView(at: shown.centre(of: try shown.standIn("b0"))) === (try shown.standIn("b0")))
+        shown.click(at: point)
+        XCTAssertEqual(log.entries, ["b5"])
+        XCTAssertEqual(scroll.contentView.bounds.origin, NSPoint(x: 0, y: 300), "the click does not scroll")
+    }
+
+    // MARK: Lifetime
+
+    /// A stand-in comes and goes with its control.
+    func testAStandInComesAndGoesWithItsControl() throws {
+        let showsButton = ControlCapture<Bool>()
+        struct Optional: View {
+            @State var shows = true
+            let capture: ControlCapture<Bool>
+            var body: some View {
+                capture.binding = $shows
+                return VStack {
+                    Text("Title")
+                    if shows { Button("Gone") {}.buttonStyle(.plain) }
+                    Button("Stays") {}.buttonStyle(.plain)
+                }
+            }
+        }
+        let shown = show(Optional(capture: showsButton))
+        let stays = try shown.standIn("Stays")
+        XCTAssertEqual(shown.standIns.count, 2)
+        showsButton.binding?.wrappedValue = false
+        shown.layOut()
+        XCTAssertTrue(shown.standIns.elementsEqual([stays], by: ===))
+        XCTAssertEqual(shown.hosting.subviews.count, 1)
+        showsButton.binding?.wrappedValue = true
+        shown.layOut()
+        XCTAssertEqual(shown.standIns.count, 2)
+        XCTAssertTrue(try shown.standIn("Stays") === stays)
+        XCTAssertTrue(shown.hosting.subviews.last === stays, "in drawing order")
+    }
+
+    /// A host in no view has no stand-ins; when an owner view arrives they
+    /// are made in it, and when it goes they go.
+    func testAHostWithoutAnOwnerViewHasNone() throws {
+        let host = _ViewHost(services: platform)
+        var environment = EnvironmentValues()
+        environment.font = .system(size: 10)
+        host.environment = environment
+        let root = platform.makeContainer() as! HeadlessElement
+        host.rootElement = root
+        host.size = CGSize(width: 400, height: 300)
+        host.setRoot(VStack {
+            Button("One") {}.buttonStyle(.plain)
+            ScrollView { Button("Two") {}.buttonStyle(.plain) }.frame(height: 50)
+        })
+        host.update()
+        XCTAssertEqual(host.layoutNodes(of: (any _ControlStandInNode).self).count, 2)
+        XCTAssertTrue(host.layoutNodes(of: (any _ControlStandInNode).self).allSatisfy { _StandIns.existing(for: $0) == nil })
+
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 200, width: 400, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let owner = _PresentedContentView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        window.contentView = owner
+        window.makeKeyAndOrderFront(nil)
+        owner._hostedElement = root
+        host.ownerView = owner
+        host.update()
+        let all = descendants(of: owner).filter { $0 is any _StandInView }
+        XCTAssertEqual(all.count, 2)
+        let scroll = try XCTUnwrap(owner.subviews.compactMap { $0 as? NSScrollView }.first)
+        XCTAssertTrue(all[0].superview === owner)
+        XCTAssertTrue(all[1].superview === scroll.documentView)
+
+        host.ownerView = nil
+        host.update()
+        XCTAssertTrue(all.allSatisfy { $0.superview == nil })
+        XCTAssertTrue(descendants(of: owner).allSatisfy { !($0 is any _StandInView) })
+        XCTAssertTrue(host.layoutNodes(of: (any _ControlStandInNode).self).allSatisfy { _StandIns.existing(for: $0) == nil })
+    }
+
+    /// The motion slider of LAD's `AssemblyMotionSliderInteractionTests`: a
+    /// mini slider across a padded pane, found as the only view wider than
+    /// three quarters of the hosting view and lower than 30 points, and
+    /// dragged by events sent through the application.
+    func testAMiniSliderAcrossAPaneIsTheOnlyWideLowView() throws {
+        let value = ControlBox(0.0)
+        let shown = show(VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("MOTION")
+                Spacer()
+                Button("Reset") {}.buttonStyle(.plain)
+            }
+            HStack(spacing: 4) {
+                Text("Wheel")
+                Spacer(minLength: 4)
+                TextField("Wheel", text: .constant("0")).frame(width: 64)
+            }
+            Slider(value: Binding(get: { value.value }, set: { value.value = $0 }), in: -180...180)
+                .controlSize(.mini)
+        }.padding(16))
+        let host = shown.hosting
+        let frames = descendants(of: host).dropFirst().map { $0.convert($0.bounds, to: nil) }
+            .filter { $0.width > host.bounds.width * 0.75 && $0.height < 30 }
+        XCTAssertEqual(frames.count, 1)
+        let track = try XCTUnwrap(frames.first)
+        XCTAssertEqual(track.height, 20, "the headless platform's mini slider")
+        XCTAssertEqual(track.width, 368)
+        // LAD's drag: from the middle of the knob's travel past its end.
+        let radius = track.height / 2
+        func point(_ fraction: Double) -> NSPoint {
+            host.convert(NSPoint(x: track.minX + radius + (track.width - 2 * radius) * fraction, y: track.midY), from: nil)
+        }
+        shown.send(.leftMouseDown, at: point(0.5))
+        XCTAssertEqual(value.value, 0, accuracy: 1e-9)
+        for step in 1...10 { shown.send(.leftMouseDragged, at: point(0.5 + 0.9 * Double(step) / 10)) }
+        shown.send(.leftMouseUp, at: point(1.4))
+        XCTAssertEqual(value.value, 180, accuracy: 1e-9)
+    }
+}

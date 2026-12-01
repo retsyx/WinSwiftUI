@@ -120,6 +120,19 @@ extension Button {
     @MainActor func _makeNode() -> _ViewNode { _ButtonNode<Label>() }
 }
 
+/// A button's AppKit stand-in covers the whole button, its label included,
+/// where layout put it (after any offset): where a click presses it. A
+/// button in the borderless or link style is an `NSButton`, as on every macOS
+/// release. A menu's item has none. See Runtime/StandIns.swift.
+extension _ButtonNode: _ControlStandInNode {
+    var standInFrame: CGRect? { isMenuItem ? nil : layoutBounds }
+
+    var standInIsButton: Bool {
+        let style = environment._buttonStyle
+        return style is BorderlessButtonStyle || style is LinkButtonStyle
+    }
+}
+
 extension ButtonStyleConfiguration.Label {
     @MainActor func _makeNode() -> _ViewNode {
         _ContentNode { ($0 as? ButtonStyleConfiguration.Label)?._content }
