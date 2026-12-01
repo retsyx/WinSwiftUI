@@ -533,14 +533,18 @@ template <typename Next> LRESULT window_message(Window *window, UINT message, WP
     case WM_SYSCOMMAND:
         // In full screen the user cannot minimize, maximize, restore, move
         // or resize the window: from the taskbar, the keyboard, or a drag of
-        // a drag region (wsu_window_begin_drag posts SC_MOVE).
+        // a drag region (wsu_window_begin_drag posts SC_MOVE). A window the
+        // system minimized all the same (it has ways of its own) can still
+        // be restored.
         if (window->full_screen)
         {
             switch (wparam & 0xFFF0)
             {
+            case SC_RESTORE:
+                if (IsIconic(window->hwnd)) break;
+                return 0;
             case SC_MINIMIZE:
             case SC_MAXIMIZE:
-            case SC_RESTORE:
             case SC_MOVE:
             case SC_SIZE:
                 return 0;
@@ -679,7 +683,8 @@ void install_events(Window *window)
 
 /// Puts the window in full screen: WinUI's full-screen presenter, over the
 /// monitor most of the window is on. The overlapped presenter (with its
-/// state), the style and the placement are kept to give back.
+/// state, maximized or not), the style and the visible frame are kept to
+/// give back.
 void enter_full_screen(Window *window)
 {
     auto overlapped = presenter(window);
