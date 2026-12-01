@@ -1874,6 +1874,9 @@ Task scenario_color_panel();
 Task scenario_file_icons();
 Task scenario_drag_and_drop();
 Task scenario_drawing_v2();
+Task scenario_controls_v2();
+Task scenario_fields_v2();
+Task scenario_text_v2();
 } // namespace bridge_tests
 
 namespace {
@@ -1920,6 +1923,9 @@ const Scenario scenarios[] = {
     {"file-icons", scenario_file_icons},
     {"drag-and-drop", scenario_drag_and_drop},
     {"drawing-2", scenario_drawing_v2},
+    {"controls-2", scenario_controls_v2},
+    {"fields-2", scenario_fields_v2},
+    {"text-2", scenario_text_v2},
     {"errors", scenario_errors},
 };
 
