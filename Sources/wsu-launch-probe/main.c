@@ -23,8 +23,8 @@
 //   --read-next <path> the same, with the path as an argument of its own
 //   --reg-write=<key>  set a value under a key of the current user's registry
 //   --reg-read=<key>   read that value back
-//
-// %NAME% in an operation is replaced by the probe's own environment variable.
+//   --hklm-read=<key>  open a key of the machine's registry to read it
+//   --load=<path>      load a library, as the loader does for a program
 //   --write=<path>     create a file and write to it
 //   --list=<path>      list a directory
 //   --connect=<port>   open a TCP connection to 127.0.0.1:<port>
@@ -33,6 +33,8 @@
 //   --wait-file=<path> wait until a file exists
 //   --sleep=<ms>       sleep
 //   --exit=<code>      exit with the code
+//
+// %NAME% in an operation is replaced by the probe's own environment variable.
 
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
