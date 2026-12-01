@@ -1,4 +1,5 @@
 import Foundation
+import WinSDK
 import WSUDarwin
 import XCTest
 

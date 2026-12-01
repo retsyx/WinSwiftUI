@@ -271,10 +271,14 @@ extension NSString {
 // members here, and every pin above that takes a path. Windows Foundation
 // alone reads `/tmp/x` as `\tmp\x` at the root of the current drive. See
 // Docs/path-form.md, "A Mac's /tmp", and FoundationCompat/TemporaryFolder.swift.
+//
+// A pin takes Foundation's member's place only if its type is the same, and
+// Windows Foundation declares three of the initialisers with a `__shared`
+// parameter, so their pins do too.
 
 extension Data {
     /// The contents of a file.
-    init(contentsOf url: URL, options: Data.ReadingOptions = []) throws {
+    init(contentsOf url: __shared URL, options: Data.ReadingOptions = []) throws {
         try self.init(_wsuContentsOf: url, options: options)
     }
 
@@ -286,12 +290,12 @@ extension Data {
 
 extension String {
     /// The text of a file.
-    init(contentsOf url: URL, encoding enc: String.Encoding) throws {
+    init(contentsOf url: __shared URL, encoding enc: String.Encoding) throws {
         try self.init(_wsuContentsOf: url, encoding: enc)
     }
 
     /// The text of a file.
-    init(contentsOfFile path: String, encoding enc: String.Encoding) throws {
+    init(contentsOfFile path: __shared String, encoding enc: String.Encoding) throws {
         try self.init(_wsuContentsOfFile: path, encoding: enc)
     }
 
