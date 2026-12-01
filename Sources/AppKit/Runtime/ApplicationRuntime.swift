@@ -261,7 +261,6 @@ extension NSApplication {
         _eventsSinceUpdate = false
         _currentEvent = nil
         _occlusionState = []
-        NSWindow._forgetPlatformMetrics()
         NSCursor._reset()
     }
 }

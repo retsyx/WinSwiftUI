@@ -39,14 +39,16 @@ enum _NSGeometry {
     // MARK: Windows
 
     /// A point in a platform window's content coordinates, in AppKit's window
-    /// coordinates. The title bar is above the content area, so the content
-    /// area's bottom-left corner is the window's origin.
-    static func windowPoint(fromContent point: CGPoint, contentHeight: CGFloat) -> NSPoint {
-        NSPoint(x: point.x, y: contentHeight - point.y)
+    /// coordinates. AppKit's are the frame's, from its bottom-left corner;
+    /// `contentArea` is where the content area is in them
+    /// (`NSWindow._contentArea`): inside the border, below the title bar and
+    /// the menu bar.
+    static func windowPoint(fromContent point: CGPoint, contentArea: NSRect) -> NSPoint {
+        NSPoint(x: contentArea.minX + point.x, y: contentArea.maxY - point.y)
     }
 
-    static func contentPoint(fromWindow point: NSPoint, contentHeight: CGFloat) -> CGPoint {
-        CGPoint(x: point.x, y: contentHeight - point.y)
+    static func contentPoint(fromWindow point: NSPoint, contentArea: NSRect) -> CGPoint {
+        CGPoint(x: point.x - contentArea.minX, y: contentArea.maxY - point.y)
     }
 
     // MARK: Views

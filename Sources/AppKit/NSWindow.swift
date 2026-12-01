@@ -166,19 +166,25 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     // MARK: Creating a window
 
     /// Creates the window and, with it, its platform window. The platform
-    /// window is made at once whatever `defer` says: the height of the title
-    /// bar, which the frame depends on, is the platform window's to tell.
+    /// window is made at once whatever `defer` says: what surrounds the
+    /// content area (title bar, menu bar, border), which the frame depends
+    /// on, is the platform window's to tell.
     public init(contentRect: NSRect, styleMask style: StyleMask, backing backingStoreType: BackingStoreType, defer flag: Bool) {
         let platformWindow = Platform.current.makeWindow(style: NSWindow._platformStyle(style))
-        NSWindow._titlebarHeights[NSWindow._platformStyle(style).rawValue] = CGFloat(platformWindow.titleBarHeight)
         _platformWindow = platformWindow
         styleMask = style
         backingType = backingStoreType
-        _frame = NSWindow.frameRect(forContentRect: contentRect, styleMask: style)
+        // Replaced below, once the window's menu bar is known.
+        _frame = contentRect
         NSWindow._lastWindowNumber += 1
         windowNumber = NSWindow._lastWindowNumber
         super.init()
         _bridge.window = self
+        // `contentRect` is the content area's. The menu bar is part of the
+        // frame around it, so it is given to the platform window first, and
+        // the frame is the content rectangle grown by the insets it then has.
+        _setPlatformMenuBar(on: platformWindow)
+        _frame = NSWindow._frameRect(forContentRect: contentRect, insets: platformWindow.contentInsets)
         _frameView.frame = NSRect(origin: .zero, size: _frame.size)
         _frameView.nextResponder = self
         _configurePlatformWindow()
@@ -231,56 +237,80 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         return result
     }
 
-    /// Title bar heights the platform has reported, by platform style.
-    static var _titlebarHeights: [UInt32: CGFloat] = [:]
+    /// Whether a window of a style, of a panel class or not, shows the main
+    /// menu: a titled window that is not a panel. A borderless window has no
+    /// place for a menu bar.
+    static func _showsMainMenu(_ style: StyleMask, isPanel: Bool) -> Bool {
+        style.contains(.titled) && !isPanel
+    }
 
-    static func _forgetPlatformMetrics() { _titlebarHeights = [:] }
+    /// A content rectangle grown by a window's insets into its frame. AppKit
+    /// measures from the bottom left, so the bottom inset moves the origin
+    /// and the top one only adds height.
+    static func _frameRect(forContentRect rect: NSRect, insets: PlatformInsets) -> NSRect {
+        NSRect(x: rect.minX - CGFloat(insets.leading), y: rect.minY - CGFloat(insets.bottom),
+               width: rect.width + CGFloat(insets.leading + insets.trailing),
+               height: rect.height + CGFloat(insets.top + insets.bottom))
+    }
 
-    /// The height of the title bar the platform draws above the content of a
-    /// window with a style. The platform tells this of a window, not of a
-    /// style, so a style no window has had yet is measured by making a window
-    /// with it and closing it again.
-    private static func _chromeHeight(_ style: StyleMask) -> CGFloat {
-        guard style.contains(.titled) else { return 0 }
-        let platformStyle = _platformStyle(style)
-        if let known = _titlebarHeights[platformStyle.rawValue] { return known }
-        let probe = Platform.current.makeWindow(style: platformStyle)
-        let height = CGFloat(probe.titleBarHeight)
-        probe.close()
-        _titlebarHeights[platformStyle.rawValue] = height
-        return height
+    /// A frame shrunk by a window's insets to its content rectangle.
+    static func _contentRect(forFrameRect rect: NSRect, insets: PlatformInsets) -> NSRect {
+        NSRect(x: rect.minX + CGFloat(insets.leading), y: rect.minY + CGFloat(insets.bottom),
+               width: max(0, rect.width - CGFloat(insets.leading + insets.trailing)),
+               height: max(0, rect.height - CGFloat(insets.top + insets.bottom)))
+    }
+
+    /// The insets of a window of a style made from this class, as the
+    /// platform gives them.
+    ///
+    /// Apple's class methods know of no menu bar, since macOS shows none in a
+    /// window. Here a window's menu bar is inside its frame, so these count
+    /// the one a window of this class and style would show: the main menu,
+    /// when the application has one (see `_showsMainMenu`). A menu bar of a
+    /// window's own (`_menuBar`) belongs to no style and is not counted; the
+    /// instance methods count it.
+    class func _styleInsets(_ style: StyleMask) -> PlatformInsets {
+        let hasMenuBar = NSApplication.shared.mainMenu != nil && _showsMainMenu(style, isPanel: self is NSPanel.Type)
+        return Platform.current.windowContentInsets(for: _platformStyle(style), hasMenuBar: hasMenuBar)
     }
 
     open class func frameRect(forContentRect cRect: NSRect, styleMask style: StyleMask) -> NSRect {
-        NSRect(x: cRect.minX, y: cRect.minY, width: cRect.width, height: cRect.height + _chromeHeight(style))
+        _frameRect(forContentRect: cRect, insets: _styleInsets(style))
     }
 
     open class func contentRect(forFrameRect fRect: NSRect, styleMask style: StyleMask) -> NSRect {
-        NSRect(x: fRect.minX, y: fRect.minY, width: fRect.width, height: max(0, fRect.height - _chromeHeight(style)))
+        _contentRect(forFrameRect: fRect, insets: _styleInsets(style))
     }
 
-    /// The height of this window's title bar: its platform window's, or for a
-    /// closed window its style's.
-    var _titlebarHeight: CGFloat {
-        if let platformWindow = _platformWindow { return CGFloat(platformWindow.titleBarHeight) }
-        return NSWindow._chromeHeight(styleMask)
+    /// The distances from the window's frame in to its content area: the
+    /// title bar, the menu bar it shows, and the border. Its platform
+    /// window's, or for a closed window those of its style with the menu bar
+    /// it would show.
+    var _contentInsets: PlatformInsets {
+        if let platformWindow = _platformWindow { return platformWindow.contentInsets }
+        let hasMenuBar = (NSApplication.shared.mainMenu != nil && _showsMainMenu) || _menuBar != nil
+        return Platform.current.windowContentInsets(for: NSWindow._platformStyle(styleMask), hasMenuBar: hasMenuBar)
     }
 
     open func frameRect(forContentRect contentRect: NSRect) -> NSRect {
-        NSRect(x: contentRect.minX, y: contentRect.minY, width: contentRect.width,
-               height: contentRect.height + _titlebarHeight)
+        NSWindow._frameRect(forContentRect: contentRect, insets: _contentInsets)
     }
 
     open func contentRect(forFrameRect frameRect: NSRect) -> NSRect {
-        NSRect(x: frameRect.minX, y: frameRect.minY, width: frameRect.width,
-               height: max(0, frameRect.height - _titlebarHeight))
+        NSWindow._contentRect(forFrameRect: frameRect, insets: _contentInsets)
+    }
+
+    /// The platform's content area in window coordinates: where the content
+    /// view is, and what the platform window's root element shows. It starts
+    /// at the left and bottom insets, under the title bar and menu bar.
+    var _contentArea: NSRect {
+        NSWindow._contentRect(forFrameRect: NSRect(origin: .zero, size: _frame.size), insets: _contentInsets)
     }
 
     /// The part of the window that the title bar does not cover, in window
-    /// coordinates.
-    open var contentLayoutRect: NSRect {
-        NSRect(origin: .zero, size: contentRect(forFrameRect: _frame).size)
-    }
+    /// coordinates: the content area, below the title bar and the menu bar
+    /// and inside the border.
+    open var contentLayoutRect: NSRect { _contentArea }
 
     // MARK: Configuration
 
@@ -394,7 +424,7 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
             _contentView?.removeFromSuperview()
             _contentView = newValue
             guard let newValue else { return }
-            newValue.frame = contentLayoutRect
+            newValue.frame = _contentArea
             newValue.autoresizingMask = [.width, .height]
             _frameView.addSubview(newValue, positioned: .below, relativeTo: nil)
         }
@@ -521,6 +551,11 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     open var backingScaleFactor: CGFloat { _backingScaleFactor }
 
+    /// Window coordinates are the frame's, from its bottom-left corner, as
+    /// AppKit's are; the content area sits in them at the window's insets
+    /// (`_contentArea`). So converting to and from the screen is an offset by
+    /// the frame's origin, and the title bar, the menu bar and the border
+    /// are accounted for where content coordinates become window ones.
     open func convertToScreen(_ rect: NSRect) -> NSRect {
         rect.offsetBy(dx: _frame.minX, dy: _frame.minY)
     }
@@ -982,10 +1017,11 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
 /// The root view of a window. Its coordinates are the window's, and its
 /// element is the platform window's root, which fills the content area: the
-/// title bar's strip at the top of the frame is outside it.
+/// title bar and menu bar at the top of the frame, and the border, are
+/// outside it.
 final class _NSWindowFrameView: NSView {
     override var _elementSpace: _NSGeometry.ViewSpace {
-        let content = window?.contentLayoutRect ?? bounds
+        let content = window?._contentArea ?? bounds
         return _NSGeometry.ViewSpace(bounds: content, elementSize: content.size, isFlipped: false)
     }
 }
