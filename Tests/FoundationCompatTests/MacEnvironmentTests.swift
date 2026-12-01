@@ -9,20 +9,27 @@ import XCTest
 /// Python"). The pins themselves, as app code sees them, are checked in
 /// Overlay/StandardTests/TemporaryFolderPinsTests.swift.
 ///
-/// Everything is made in folders of the test's own: its folder, and folders
-/// with names of its own in the user's temporary folder, which `/tmp` names.
-/// The environment variables a test sets are its own process's, put back.
+/// Everything is made in a folder of the test's own, which is also the
+/// process's temporary folder (`TMP`) while the test runs, so that `/tmp`
+/// and the Mac Python's site folder are inside it, and removed with it. The
+/// environment variables a test sets are its own process's, put back.
 final class MacEnvironmentTests: XCTestCase {
     private var folder: URL!
     private var madeInTemporaryFolder: [String] = []
-    /// The user's temporary folder, as the conversion writes it: `C:/Users/me/AppData/Local/Temp`.
-    private let temporary = _wsuMacTemporaryFolder()
+    private var originalTMP: String?
+    /// The temporary folder, the test's own, as the conversion writes it: `C:/Users/me/AppData/Local/Temp/WSU…`.
+    private var temporary: String { _wsuMacTemporaryFolder() }
 
     override func setUpWithError() throws {
         folder = try Probe.makeFolder("MacEnvironment")
+        originalTMP = ProcessInfo.processInfo.environment["TMP"]
+        XCTAssertTrue(SetEnvironmentVariableW(Array("TMP".utf16) + [0], Array(Probe.windows(folder).utf16) + [0]))
+        XCTAssertTrue(temporary.hasSuffix("/" + folder.lastPathComponent), temporary)
     }
 
     override func tearDownWithError() throws {
+        _ = originalTMP.map { SetEnvironmentVariableW(Array("TMP".utf16) + [0], Array($0.utf16) + [0]) }
+            ?? SetEnvironmentVariableW(Array("TMP".utf16) + [0], nil)
         for path in madeInTemporaryFolder { try? FileManager.default.removeItem(atPath: path) }
         try? FileManager.default.removeItem(at: folder)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "the test's folder could not be removed")
@@ -325,15 +332,18 @@ final class MacEnvironmentTests: XCTestCase {
 
     func testAMappedPythonIsAMacsPython() throws {
         guard let python = installedPython() else { throw XCTSkip("no Python is installed on this machine") }
-        let macFolder = "/" + folder.path
+        // A folder of the fixture's own, so that what it lists is its own.
+        let work = folder.appendingPathComponent("work")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
+        let macFolder = "/" + work.path
         let tmpName = temporaryName("MacPython")
         // A user's own sitecustomize, which must still run after the shim's.
         let userSite = folder.appendingPathComponent("user-site")
         try FileManager.default.createDirectory(at: userSite, withIntermediateDirectories: false)
-        try Data("open(r'\(Probe.windows(folder))\\user-site.txt', 'w').write('ran\\n')\n".utf8)
+        try Data("open(r'\(Probe.windows(work))\\user-site.txt', 'w').write('ran\\n')\n".utf8)
             .write(to: userSite.appendingPathComponent("sitecustomize.py"))
         // A fixture as LAD's are: a #!/usr/bin/python3 script with Mac paths in its own text.
-        let script = folder.appendingPathComponent("fixture")
+        let script = work.appendingPathComponent("fixture")
         try Data("""
             #!/usr/bin/python3
             import json, os, pathlib, subprocess, sys
@@ -375,17 +385,17 @@ final class MacEnvironmentTests: XCTestCase {
             let report = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(lines[0].utf8)) as? [String: Any], text)
             XCTAssertEqual(report["absolute"] as? Bool, true)
             XCTAssertEqual(report["exists"] as? Bool, true)
-            XCTAssertEqual(report["listed"] as? [String], ["fixture", "path.txt", "text.txt", "user-site", "user-site.txt"])
+            XCTAssertEqual(report["listed"] as? [String], ["fixture", "path.txt", "text.txt", "user-site.txt"])
             XCTAssertEqual(report["stat"] as? Int, 4)
             XCTAssertEqual(report["read"] as? String, "a\nb\n")
             XCTAssertEqual(report["cwd"] as? Bool, true, "nothing else changes: os.getcwd() is Windows'")
             let tmpFolder = _wsuMacTemporaryFolder(forText: true)
-            XCTAssertEqual(lines.count > 1 ? lines[1] : "", "\(folder.path)/x|--out=\(tmpFolder)/z|a/tmp/b",
+            XCTAssertEqual(lines.count > 1 ? lines[1] : "", "\(work.path)/x|--out=\(tmpFolder)/z|a/tmp/b",
                            "a mapped program, given Windows' form")
-            XCTAssertEqual(FileManager.default.contents(atPath: folder.path + "/text.txt"), Data("a\nb\n".utf8))
-            XCTAssertEqual(FileManager.default.contents(atPath: folder.path + "/path.txt"), Data("c\n".utf8))
+            XCTAssertEqual(FileManager.default.contents(atPath: work.path + "/text.txt"), Data("a\nb\n".utf8))
+            XCTAssertEqual(FileManager.default.contents(atPath: work.path + "/path.txt"), Data("c\n".utf8))
             XCTAssertEqual(FileManager.default.contents(atPath: temporary + "/" + tmpName), Data("tmp\n".utf8))
-            XCTAssertEqual(FileManager.default.contents(atPath: folder.path + "/user-site.txt"), Data("ran\n".utf8),
+            XCTAssertEqual(FileManager.default.contents(atPath: work.path + "/user-site.txt"), Data("ran\n".utf8),
                            "the user's own sitecustomize ran")
         }
     }
