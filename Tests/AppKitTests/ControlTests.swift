@@ -266,7 +266,7 @@ final class ControlTests: XCTestCase {
             XCTAssertTrue(window.makeFirstResponder(nil))
             XCTAssertEqual(recorder.log, [])
             XCTAssertNil(field.currentEditor())
-            XCTAssertTrue(window.headless.rootElement.isFocused)
+            XCTAssertNil(window.headless.focusedElement, "with the window first responder, nothing has the focus")
         }
     }
 
