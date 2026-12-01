@@ -7,11 +7,13 @@ import WSUPlatform
 // A hosting view owns a `_ViewHost` and shows its content through an element
 // of its own, which AppKit keeps inside the view's element
 // (`NSView._hostedElement`). A representable's AppKit view is a subview of
-// the hosting view, as on macOS, so that `superview`, `hitTest`, coordinate
-// conversion and the responder chain are AppKit's own. Its element, though,
-// is placed by the commit step among SwiftUI's elements, at the node's place
-// in the drawing order, so that SwiftUI content can be drawn above and below
-// it and an effect around it applies to it.
+// its AppKit container (see AppKitContainers.swift): the hosting view, or the
+// document view of the `ScrollView` it is in, as on macOS, so that
+// `superview`, `enclosingScrollView`, `hitTest`, coordinate conversion and the
+// responder chain are AppKit's own. Its element, though, is placed by the
+// commit step among SwiftUI's elements, at the node's place in the drawing
+// order, so that SwiftUI content can be drawn above and below it and an
+// effect around it applies to it.
 
 // MARK: - The host's side
 
@@ -32,20 +34,31 @@ extension _ViewHost {
     }
 }
 
-/// A node that shows an AppKit view: a representable's.
+/// A node that shows an AppKit view: a representable's, or a scroll view's
+/// `NSScrollView`.
 @MainActor
 internal protocol _HostedViewNode: _ViewNode {
-    /// The AppKit view, once made.
+    /// The AppKit view, once made, while the node shows it.
     var hostedView: NSView? { get }
+
+    /// Puts the view in its AppKit container. The host calls it on every
+    /// such node, parents first, when its owner view changes. Safe to call
+    /// again.
+    func attachHostedView()
 }
 
 extension _HostedViewNode {
-    /// Makes the view a subview of the host's view, with its element left
-    /// for the commit step to place. Safe to call again.
     func attachHostedView() {
-        guard let view = hostedView, let owner = host?.ownerView else { return }
-        if view.superview !== owner {
-            owner.addSubview(view)
+        attachToAppKitContainer()
+    }
+
+    /// Makes the view a subview of its AppKit container, with its element
+    /// left for the commit step to place. Safe to call again. In a host that
+    /// is in no view the view stays where it is.
+    func attachToAppKitContainer() {
+        guard let view = hostedView, let container = _appKitContainer(of: self)?.view else { return }
+        if view.superview !== container {
+            container.addSubview(view)
         }
         // Removing a view from its superview hands its element back to
         // AppKit, so this is said again after every move.
@@ -348,8 +361,11 @@ internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _Hos
 
     override func place(at origin: CGPoint, size: CGSize) {
         super.place(at: origin, size: size)
-        // The hosting view is flipped, so the host's coordinates are its own.
-        let frame = NSRect(origin: origin, size: size)
+        // The view's container is flipped, so its coordinates are the host's
+        // moved to its origin: a hosting view's are the host's own, and a
+        // document view's follow the scrolled document.
+        let container = _appKitContainer(of: self)?.origin ?? .zero
+        let frame = NSRect(x: origin.x - container.x, y: origin.y - container.y, width: size.width, height: size.height)
         if let nsView, nsView.frame != frame { nsView.frame = frame }
     }
 

@@ -65,22 +65,41 @@ internal struct _CommitCursor {
     let parent: any PlatformElement
     /// The parent's top-left corner in the host's coordinates.
     let origin: CGPoint
+    /// The AppKit views met so far whose container is the current one
+    /// (the owner view, or a scroll view's document view), back to front.
+    /// Nil in a host that is in no view.
+    let views: _HostedViewOrder?
     /// The children gathered so far, back to front.
     var children: [any PlatformElement] = []
+
+    init(parent: any PlatformElement, origin: CGPoint, views: _HostedViewOrder?) {
+        self.parent = parent
+        self.origin = origin
+        self.views = views
+    }
 }
 
 extension _ViewHost {
-    /// Makes the element tree under `rootElement` agree with the node tree.
-    /// Runs at the end of `update()`, when the tree has settled.
+    /// Makes the element tree under `rootElement` agree with the node tree,
+    /// and the owner view's subviews follow the drawing order. Runs at the
+    /// end of `update()`, when the tree has settled.
     internal func commit() {
         guard let rootElement else { return }
-        var cursor = _CommitCursor(parent: rootElement, origin: .zero)
+        let views = ownerView.map(_HostedViewOrder.init(container:))
+        var cursor = _CommitCursor(parent: rootElement, origin: .zero, views: views)
         commit(root, into: &cursor)
         _arrange(cursor.children, in: rootElement, replacing: &committedRootChildren)
+        views?.apply()
     }
 
     private func commit(_ node: _ViewNode, into cursor: inout _CommitCursor) {
-        if let hosted = node as? any _HostedViewNode {
+        if let container = node as? any _AppKitContainerNode {
+            // Shown as an AppKit view now, or else as an element node.
+            if container.showsAppKitView {
+                commit(container, into: &cursor)
+                return
+            }
+        } else if let hosted = node as? any _HostedViewNode {
             commit(hosted, into: &cursor)
             return
         }
@@ -106,7 +125,8 @@ extension _ViewHost {
         owner.updateElement(element, size: frame.size)
 
         if owner.elementHoldsContent {
-            var inner = _CommitCursor(parent: element, origin: owner.elementContentOrigin ?? frame.origin)
+            var inner = _CommitCursor(parent: element, origin: owner.elementContentOrigin ?? frame.origin,
+                                      views: cursor.views)
             for child in node.drawingChildren { commit(child, into: &inner) }
             _arrange(inner.children, in: element, replacing: &node.committed.children)
         } else {
@@ -118,18 +138,25 @@ extension _ViewHost {
 }
 
 extension _ViewHost {
-    /// Places the element of a representable's AppKit view. The element is
-    /// AppKit's: it exists while the view is in a window, and AppKit keeps
-    /// what is inside it. The commit step only puts it in its place among
-    /// SwiftUI's elements and gives it its frame.
+    /// Places the element of a representable's AppKit view, or a scroll
+    /// view's `NSScrollView`. The element is AppKit's: it exists while the
+    /// view is in a window, and AppKit keeps what is inside it. The commit
+    /// step only puts it in its place among SwiftUI's elements and gives it
+    /// its frame, and notes the view's place among its container's subviews.
     fileprivate func commit(_ node: any _HostedViewNode, into cursor: inout _CommitCursor) {
-        guard let element = node.hostedView?._platformElement else {
+        guard let view = node.hostedView else {
+            node.element = nil
+            return
+        }
+        cursor.views?.append(view)
+        guard let element = view._platformElement else {
             node.element = nil
             return
         }
         if node.element !== element {
             // A view that left its window and came back has a new element.
             node.element = element
+            _ElementOwners.record(element, madeBy: node)
             node.committed = _CommittedState()
         }
         cursor.children.append(element)
@@ -138,6 +165,22 @@ extension _ViewHost {
             element.frame = local
             node.committed.frame = local
         }
+    }
+
+    /// Commits a node shown as an AppKit view that holds SwiftUI content (a
+    /// scroll view's `NSScrollView`): the view as a representable's, then
+    /// the content into the element AppKit keeps inside the view, from the
+    /// inside's top-left corner, with the views inside the content kept in
+    /// drawing order among the inside's subviews. The content's elements
+    /// are there whether or not the view is in a window yet.
+    fileprivate func commit(_ node: any _AppKitContainerNode, into cursor: inout _CommitCursor) {
+        commit(node as any _HostedViewNode, into: &cursor)
+        guard let element = node.contentContainerElement else { return }
+        let views = node.contentContainerView.map(_HostedViewOrder.init(container:))
+        var inner = _CommitCursor(parent: element, origin: node.contentContainerOrigin, views: views)
+        for child in node.drawingChildren { commit(child, into: &inner) }
+        _arrange(inner.children, in: element, replacing: &node.committedContentChildren)
+        views?.apply()
     }
 }
 
