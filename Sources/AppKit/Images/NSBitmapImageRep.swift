@@ -224,8 +224,9 @@ open class NSBitmapImageRep: NSImageRep {
         _source = nil
         if let conversion {
             image.copyPixels(to: UnsafeMutableRawPointer(_planes[0]), stride: _layout.bytesPerRow, layout: conversion)
-        } else if let bytes = image.dataProvider?.storage {
-            // Held as it is: the same layout, row for row.
+        } else if let bytes = image.dataProvider?.storage, !bytes.isEmpty {
+            // Held as it is: the same layout, row for row. Bytes the image's
+            // provider lacks stay zero, as Core Graphics reads them.
             let count = min(bytes.count, _layout.bytesPerPlane)
             bytes.withUnsafeBytes { _planes[0].update(from: $0.bindMemory(to: UInt8.self).baseAddress!, count: count) }
         }

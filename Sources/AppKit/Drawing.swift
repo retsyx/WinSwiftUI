@@ -433,8 +433,9 @@ open class NSBezierPath: NSObject, NSCopying {
 
     // MARK: Drawing
     //
-    // These record into the current graphics context. With no context, or
-    // one that does not record, they draw nothing, as on macOS.
+    // These draw into the current graphics context: through Core Graphics in
+    // a bitmap context, by recording in a view's. With no context they draw
+    // nothing, as on macOS.
 
     open func stroke() {
         if let (context, _) = NSGraphicsContext._drawingCG {
@@ -494,7 +495,8 @@ open class NSBezierPath: NSObject, NSCopying {
 /// A destination for drawing, with a stack of saved graphics states.
 ///
 /// The context a view draws in records the platform's draw commands for the
-/// view's canvas. It has no Core Graphics context behind it.
+/// view's canvas; it has no Core Graphics context behind it. A context made
+/// over a `CGContext` or a bitmap draws through Core Graphics.
 open class NSGraphicsContext: NSObject {
     public init(cgContext graphicsPort: CGContext, flipped initialFlippedState: Bool) {
         _cgContext = graphicsPort

@@ -1,4 +1,5 @@
 @testable import WSUAppKit
+import WSUPlatform
 import XCTest
 
 // AppKit's bitmaps: NSBitmapImageRep's layouts, pixels, encodings and memory
@@ -112,6 +113,21 @@ final class BitmapTests: XCTestCase {
         XCTAssertEqual(image.size.width, 2, accuracy: 0.01)
         XCTAssertEqual(image.representations.count, 1)
         XCTAssertNil(NSBitmapImageRep(data: Data([1, 2, 3, 4])))
+    }
+
+    func testAFileThatStatesNoResolutionIsSeventyTwoPixelsAnInch() throws {
+        // The headless platform writes PNGs with no resolution chunk.
+        var png = Data()
+        try onMainActor {
+            let image = try XCTUnwrap(HeadlessPlatform().makeImage(
+                pixels: Data(repeating: 255, count: 4 * 6 * 4), width: 4, height: 6, bytesPerRow: 16,
+                format: .rgba8Premultiplied, scale: 1))
+            png = try XCTUnwrap(image.encoded(as: "public.png", quality: 1))
+        }
+        let decoded = try XCTUnwrap(NSBitmapImageRep(data: png))
+        XCTAssertEqual(decoded.pixelsWide, 4)
+        XCTAssertEqual(decoded.size, NSSize(width: 4, height: 6))
+        XCTAssertEqual(try XCTUnwrap(NSImage(data: png)).size, NSSize(width: 4, height: 6))
     }
 
     // MARK: Layouts
