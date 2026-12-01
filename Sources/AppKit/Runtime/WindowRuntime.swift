@@ -60,10 +60,12 @@ extension NSWindow {
     // MARK: Setting up a platform window
 
     /// The smallest content size the platform is asked to keep: the larger
-    /// of `contentMinSize` and what `minSize` leaves under the title bar.
+    /// of `contentMinSize` and what `minSize`, a frame size, leaves inside
+    /// the window's insets.
     var _minimumContentSize: CGSize {
-        CGSize(width: max(contentMinSize.width, minSize.width),
-               height: max(contentMinSize.height, minSize.height - _titlebarHeight))
+        let insets = _contentInsets
+        return CGSize(width: max(contentMinSize.width, minSize.width - CGFloat(insets.leading + insets.trailing)),
+                      height: max(contentMinSize.height, minSize.height - CGFloat(insets.top + insets.bottom)))
     }
 
     /// Gives the platform window everything the window already is, and takes
@@ -74,6 +76,8 @@ extension NSWindow {
         platformWindow.delegate = _bridge
         _isApplyingFrame = true
         platformWindow.title = title
+        // The menu bar before the frame: the frame is measured around it.
+        _setPlatformMenuBar(on: platformWindow)
         platformWindow.minimumContentSize = _minimumContentSize
         platformWindow.frame = _NSGeometry.platformScreenRect(_frame, primary: primary)
         _isApplyingFrame = false
@@ -92,7 +96,6 @@ extension NSWindow {
         _willMiniaturizeAnnounced = false
         _installInput(on: platformWindow)
         NSCursor._apply(to: platformWindow.root)
-        _installMainMenu()
         _frameView._adoptRootElement(platformWindow.root)
     }
 
@@ -137,22 +140,19 @@ extension NSWindow {
     }
 
     /// Puts the title bar's views along the top of the frame and the content
-    /// view under the title bar.
+    /// view in the content area.
     func _layoutChrome() {
         let height = _NSTitlebarContainerView.height
         if let container = _titlebarContainer {
             container.frame = NSRect(x: 0, y: _frame.height - height, width: _frame.width, height: height)
             container.titlebarView.frame = NSRect(x: 0, y: 0, width: _frame.width, height: height)
         }
-        contentView?.frame = contentLayoutRect
+        contentView?.frame = _contentArea
     }
 
-    /// The style changed, and with it perhaps the title bar.
+    /// The style changed, and with it perhaps the title bar and whether the
+    /// window shows the main menu.
     func _chromeDidChange() {
-        if let platformWindow = _platformWindow {
-            NSWindow._titlebarHeights[NSWindow._platformStyle(styleMask).rawValue] = CGFloat(platformWindow.titleBarHeight)
-            platformWindow.minimumContentSize = _minimumContentSize
-        }
         if styleMask.contains(.titled) {
             _installTitlebar()
         } else if let container = _titlebarContainer {
@@ -160,6 +160,19 @@ extension NSWindow {
             _titlebarContainer = nil
             _titlebarButtons = [:]
         }
+        if let platformWindow = _platformWindow { _setPlatformMenuBar(on: platformWindow) }
+        _contentAreaDidChange()
+    }
+
+    /// What surrounds the content area changed: the style, or the menu bar.
+    /// The platform keeps the content size and moves the frame's bottom edge,
+    /// or for a maximized window keeps the frame and resizes the content; it
+    /// reports only a resize of the content, and that perhaps later. The new
+    /// frame holds once the change is made, so it is read again here, and
+    /// the content view is placed in the new content area even where the
+    /// frame did not change.
+    func _contentAreaDidChange() {
+        _platformWindow?.minimumContentSize = _minimumContentSize
         _syncFrameFromPlatform()
         _layoutChrome()
         _frameView._syncSubviewElementFrames()
@@ -169,10 +182,18 @@ extension NSWindow {
 
     /// Takes the platform window's frame as the window's. Called when the
     /// platform reports a move or a resize.
+    ///
+    /// The content area can change inside a frame that does not, as when a
+    /// maximized window's menu bar comes or goes, so the content view is
+    /// placed again whenever it is not where the content area now is.
     func _syncFrameFromPlatform() {
         guard !_isApplyingFrame, let platformWindow = _platformWindow else { return }
         let primary = _NSGeometry.primaryScreenFrame(Platform.current.screens)
         _recordFrame(_NSGeometry.appKitScreenRect(platformWindow.frame, primary: primary), fromPlatform: true)
+        if let contentView, contentView.frame != _contentArea {
+            _layoutChrome()
+            _frameView._syncSubviewElementFrames()
+        }
     }
 
     // MARK: Showing and hiding

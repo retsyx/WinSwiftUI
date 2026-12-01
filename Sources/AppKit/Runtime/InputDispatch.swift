@@ -67,8 +67,6 @@ extension NSWindow {
         platformWindow.keyPreview = { event, isDown in box.value.window?._previewKey(event, isDown: isDown) ?? false }
     }
 
-    private var _contentHeight: CGFloat { contentLayoutRect.height }
-
     // MARK: Making events
 
     private func _event(_ type: NSEvent.EventType, at location: NSPoint, modifiers: Modifiers, timestamp: Double,
@@ -85,7 +83,7 @@ extension NSWindow {
     }
 
     private func _note(_ location: CGPoint, _ modifiers: Modifiers) -> NSPoint {
-        let point = _NSGeometry.windowPoint(fromContent: location, contentHeight: _contentHeight)
+        let point = _NSGeometry.windowPoint(fromContent: location, contentArea: _contentArea)
         _input.pointerLocation = point
         _input.lastLocation = point
         _input.modifiers = modifiers

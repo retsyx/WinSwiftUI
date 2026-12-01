@@ -132,7 +132,7 @@ extension NSView {
         handlers.dropped = { _, location, _ in
             guard let view = box.value.view, let window = view.window, let element = view._element else { return false }
             return window._dragDropped(at: _NSGeometry.windowPoint(fromContent: element.convertToWindow(location),
-                                                                   contentHeight: window.contentLayoutRect.height))
+                                                                   contentArea: window._contentArea))
         }
         handlers.ended = { box.value.view?.window?._dragEnded() }
         element.dropHandlers = handlers
@@ -143,7 +143,7 @@ extension NSView {
     private func _dragMoved(_ session: any PlatformDragSession, at location: CGPoint, allowed: DragOperations) -> DragOperations {
         guard let window, let element = _element else { return [] }
         let point = _NSGeometry.windowPoint(fromContent: element.convertToWindow(location),
-                                            contentHeight: window.contentLayoutRect.height)
+                                            contentArea: window._contentArea)
         return window._dragMoved(session, over: self, at: point, allowed: allowed)
     }
 }
