@@ -114,6 +114,9 @@ import WSUPlatform
     /// Windows that are ordered in. AppKit keeps a window alive while it is
     /// on screen or in the Dock, whoever else holds it.
     var _orderedInWindows: [NSWindow] = []
+    /// The windows `hide(_:)` took off the screen, kept alive until
+    /// `unhide(_:)` shows them again.
+    var _hiddenWindows: [NSWindow] = []
     weak var _keyWindow: NSWindow?
     weak var _mainWindow: NSWindow?
     /// Whether the platform was started for this application, by `run()` or
@@ -352,8 +355,58 @@ import WSUPlatform
 
     open func activate() { activate(ignoringOtherApps: false) }
     open func deactivate() { unimplemented() }
-    open func hide(_ sender: Any?) { unimplemented() }
-    open func unhide(_ sender: Any?) { unimplemented() }
+
+    // MARK: Hiding
+
+    /// Hides every window of the application, and the next application in
+    /// line is activated, telling the delegate and observers before
+    /// ("will hide") and after ("did hide"). Does nothing while hidden.
+    ///
+    /// Windows has no Dock and no hidden state for an application: each
+    /// window that is on screen (or minimized) is hidden, so the
+    /// application's taskbar buttons go, and the platform activates another
+    /// application when the active window goes. The windows are kept, alive
+    /// and remembered, until `unhide(_:)` shows them again; meanwhile they
+    /// are not visible.
+    open func hide(_ sender: Any?) {
+        guard !_isHidden else { return }
+        _announce(NSApplication.willHideNotification) { $0.applicationWillHide($1) }
+        _isHidden = true
+        let shown = _orderedInWindows
+        _hiddenWindows = shown
+        for window in shown {
+            window._platformWindow?.hide()
+            window._syncVisibility()
+        }
+        _announce(NSApplication.didHideNotification) { $0.applicationDidHide($1) }
+    }
+
+    /// Shows the windows that hiding took off the screen, then activates
+    /// the application (`activate(ignoringOtherApps:)`), whether or not it
+    /// was hidden: Apple's "makes the receiver active".
+    open func unhide(_ sender: Any?) {
+        unhideWithoutActivation()
+        activate(ignoringOtherApps: false)
+    }
+
+    /// Shows again the windows that `hide(_:)` hid, minimized ones as
+    /// minimized, without activating any, telling the delegate and
+    /// observers before ("will unhide") and after ("did unhide"). Does
+    /// nothing, and tells nobody, when the application is not hidden.
+    open func unhideWithoutActivation() {
+        guard _isHidden else { return }
+        _announce(NSApplication.willUnhideNotification) { $0.applicationWillUnhide($1) }
+        _isHidden = false
+        let hidden = _hiddenWindows
+        _hiddenWindows = []
+        for window in hidden {
+            guard let platformWindow = window._platformWindow else { continue }
+            platformWindow.show(activating: false)
+            window._syncVisibility()
+        }
+        _announce(NSApplication.didUnhideNotification) { $0.applicationDidUnhide($1) }
+    }
+
     open func hideOtherApplications(_ sender: Any?) { unimplemented() }
     open func unhideAllApplications(_ sender: Any?) { unimplemented() }
 

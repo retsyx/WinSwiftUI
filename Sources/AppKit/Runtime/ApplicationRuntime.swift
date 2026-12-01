@@ -339,6 +339,8 @@ extension NSApplication {
         for window in windows { window._abandonPlatformWindow() }
         _windows = []
         _orderedInWindows = []
+        _hiddenWindows = []
+        _isHidden = false
         _keyWindow = nil
         _mainWindow = nil
         _isActive = false

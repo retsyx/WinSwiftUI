@@ -723,8 +723,11 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         if _shouldClose() { close() }
     }
 
+    /// A window in full screen is not miniaturized: it leaves full screen
+    /// first on a Mac, where its minimize button is disabled meanwhile.
     open func miniaturize(_ sender: Any?) {
-        guard let platformWindow = _platformWindow, !platformWindow.isMinimized else { return }
+        guard let platformWindow = _platformWindow, !platformWindow.isMinimized,
+              !styleMask.contains(.fullScreen) else { return }
         _announceWillMiniaturize()
         platformWindow.minimize()
         _platformDidChangeMinimized(platformWindow.isMinimized)
@@ -749,7 +752,7 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     /// allows, which on Windows is the maximized state. The delegate may
     /// refuse with `windowShouldZoom(_:toFrame:)`.
     open func zoom(_ sender: Any?) {
-        guard let platformWindow = _platformWindow else { return }
+        guard let platformWindow = _platformWindow, !styleMask.contains(.fullScreen) else { return }
         if !platformWindow.isMaximized, let delegate {
             let available = (screen ?? NSScreen.main)?.visibleFrame ?? _frame
             let standard = delegate.windowWillUseStandardFrame(self, defaultFrame: available)
@@ -769,7 +772,13 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         zoom(sender)
     }
 
-    open func toggleFullScreen(_ sender: Any?) { unimplemented() }
+    /// Takes the window into full screen, or out of it. See
+    /// Runtime/FullScreen.swift for what full screen is on Windows and the
+    /// order in which the delegate and observers hear of it.
+    open func toggleFullScreen(_ sender: Any?) {
+        if styleMask.contains(.fullScreen) { _exitFullScreen() } else { _enterFullScreen() }
+    }
+
     open func print(_ sender: Any?) { unimplemented() }
 
     /// Starts moving the window with the pointer, as a drag in the title bar does.
@@ -813,6 +822,23 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
                 view = current.superview
             }
         }
+    }
+
+    // MARK: Undo
+
+    /// The undo manager the window made for itself, once it has.
+    var _ownUndoManager: UndoManager?
+
+    /// The window's undo manager: the delegate's
+    /// (`windowWillReturnUndoManager(_:)`), asked each time until it gives
+    /// none, whereupon the window makes one of its own and never asks again,
+    /// as Apple documents. Views find it along the responder chain.
+    open override var undoManager: UndoManager? {
+        if let own = _ownUndoManager { return own }
+        if let supplied = delegate?.windowWillReturnUndoManager(self) { return supplied }
+        let own = UndoManager()
+        _ownUndoManager = own
+        return own
     }
 
     /// The responder that receives key events and untargeted actions first.
@@ -1038,6 +1064,8 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     var _platformWindow: (any PlatformWindow)?
     let _bridge = _NSWindowPlatformDelegate()
     var _isApplyingFrame = false
+    /// `toggleFullScreen(_:)` is asking the platform: "will" is announced.
+    var _fullScreenRequested = false
     var _willCloseAnnounced = false
     var _willMiniaturizeAnnounced = false
     var _platformReportsVisible = true

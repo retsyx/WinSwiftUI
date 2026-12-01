@@ -136,6 +136,9 @@ extension NSTextDelegate {
         textContainer = container
         super.init(frame: frameRect)
         container._textView = self
+        // A text view starts no smaller than it was made: as it grows and
+        // shrinks with its text, the frame it was given is its least.
+        minSize = frameRect.size
     }
 
     /// A text view that displays `container`, which the caller has connected
@@ -145,6 +148,7 @@ extension NSTextDelegate {
         textContainer = container
         super.init(frame: frameRect)
         container?._textView = self
+        minSize = frameRect.size
     }
 
     public required init?(coder: NSCoder) { unimplemented() }
@@ -170,6 +174,14 @@ extension NSTextDelegate {
     open var textContainer: NSTextContainer?
     open var layoutManager: NSLayoutManager? { textContainer?.layoutManager }
     open var textStorage: NSTextStorage? { _storage }
+
+    /// The undo manager the view registers its edits with and that Undo
+    /// acts on while it is first responder: the delegate's
+    /// (`undoManager(for:)`), or else the responder chain's, the window's.
+    open override var undoManager: UndoManager? {
+        if let manager = delegate?.undoManager(for: self) { return manager }
+        return super.undoManager
+    }
 
     /// The text. Setting it is not an edit: the delegate is not told.
     open override var string: String {
@@ -228,6 +240,7 @@ extension NSTextDelegate {
         if let field = _editorField, let first = new.first, field.selection != first { field.selection = first }
         guard new != _selectedRanges else { return }
         _selectedRanges = new
+        _selectionMovedForUndo(to: new)
         let notification = Notification(name: NSTextView.didChangeSelectionNotification, object: self)
         delegate?.textViewDidChangeSelection(notification)
         NotificationCenter.default.post(notification)
@@ -270,10 +283,19 @@ extension NSTextDelegate {
     /// location is `NSNotFound`, the selection: the delegate may refuse the
     /// change and is told of it, and the insertion point ends up after the
     /// new text. A view that is not editable beeps.
+    ///
+    /// With marked text, as `NSTextInputClient` has it: a replacement range
+    /// whose location is `NSNotFound` replaces the marked text, which is
+    /// then committed as this text; any other range commits the marked text
+    /// first. A view that allows undo registers the edit
+    /// (Controls/TextUndo.swift).
     open func insertText(_ string: Any, replacementRange: NSRange) {
         let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? "\(string)"
+        if hasMarkedText(), replacementRange.location != NSNotFound { unmarkText() }
+        let replacesMarkedText = hasMarkedText()
         let length = _storage.length
-        let requested = replacementRange.location == NSNotFound ? selectedRange() : replacementRange
+        let requested = replacementRange.location != NSNotFound ? replacementRange
+            : replacesMarkedText ? _markedRange : selectedRange()
         let location = min(max(0, requested.location), length)
         let range = NSRange(location: location, length: min(max(0, requested.length), length - location))
         guard isEditable else {
@@ -281,6 +303,12 @@ extension NSTextDelegate {
             return
         }
         guard _beginEditingIfNeeded(), shouldChangeText(in: range, replacementString: text) else { return }
+        // Marked text was never registered for undo: the edit replaces what
+        // was there before the composition began.
+        let replaced = replacesMarkedText ? (_markingOriginal ?? "") : (_storage.string as NSString).substring(with: range)
+        if replacesMarkedText { _clearMarking() }
+        _isEditingText = true
+        defer { _isEditingText = false }
         _storage.replaceCharacters(in: range, with: text)
         _restyleStorage()
         if let field = _editorField {
@@ -288,8 +316,10 @@ extension NSTextDelegate {
             field.selection = range
             field.insert(text)
         }
+        _registerUndo(location: range.location, replaced: replaced, newLength: (text as NSString).length)
         didChangeText()
         setSelectedRange(NSRange(location: range.location + (text as NSString).length, length: 0))
+        _textDidChangeSize()
     }
 
     /// Typing a key that types text, as `interpretKeyEvents(_:)` sends it.
@@ -297,18 +327,110 @@ extension NSTextDelegate {
         insertText(insertString, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
-    /// Whether an input method has uncommitted text in the view. Never:
-    /// the platform's editor composes text itself and hands over only what
-    /// is committed.
-    open func hasMarkedText() -> Bool { false }
-    open func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
-    /// There is never marked text to commit (see `hasMarkedText()`).
-    open func unmarkText() {}
+    // MARK: Marked text
+    //
+    // Text an input method is still composing, as `NSTextInputClient` has
+    // it. The platform's editor composes text itself and hands over only
+    // what is committed, so marked text comes only from these calls, made by
+    // app code and tests. It is in the text storage and reaches the editor
+    // as text; the next `setMarkedText` or `insertText` replaces it, and
+    // `unmarkText()` commits it. Its attributes (`markedTextAttributes`)
+    // are not shown: the editor shows one font and colour.
 
-    /// Replaces `replacementRange`, or the marked text or selection when its
-    /// location is `NSNotFound`, with text that an input method is still
-    /// composing. `selectedRange` is relative to the start of the new text.
-    open func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) { unimplemented() }
+    /// Whether the view has marked text.
+    open func hasMarkedText() -> Bool { _markedRange.location != NSNotFound }
+
+    /// The marked text's range, or a range whose location is `NSNotFound`.
+    open func markedRange() -> NSRange { _markedRange }
+
+    /// Commits the marked text: it stays, is no longer marked, and is one
+    /// edit for undo, of the text that was there before the composition
+    /// began. Without marked text, nothing happens.
+    open func unmarkText() {
+        guard hasMarkedText() else { return }
+        let committed = _markedRange
+        let original = _markingOriginal ?? ""
+        _clearMarking()
+        _registerUndo(location: committed.location, replaced: original, newLength: committed.length)
+    }
+
+    /// Replaces the marked text, or the selection when there is none, with
+    /// text an input method is still composing, which becomes the marked
+    /// text (empty text leaves none: the composition was removed); the
+    /// selection is `selectedRange`, from the start of the new text. The
+    /// delegate may refuse the change and is told of it, as for typing.
+    ///
+    /// Apple's protocol says `replacementRange` is "computed from the
+    /// beginning of the marked text"; here, as in Apple's text view, a range
+    /// whose location is not `NSNotFound` is a range of the whole text. A
+    /// range other than the marked text's commits the marked text first.
+    /// Marking registers nothing for undo; committing does.
+    open func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? "\(string)"
+        let length = _storage.length
+        var range = replacementRange.location != NSNotFound ? replacementRange
+            : hasMarkedText() ? _markedRange : self.selectedRange()
+        range.location = min(max(0, range.location), length)
+        range.length = min(max(0, range.length), length - range.location)
+        if hasMarkedText(), range != _markedRange { unmarkText() }
+        guard isEditable else {
+            NSSound.beep()
+            return
+        }
+        guard _beginEditingIfNeeded(), shouldChangeText(in: range, replacementString: text) else { return }
+        if !hasMarkedText() {
+            // A composition begins: the typing before it is undone apart.
+            _breakTypingUndo()
+            _markingOriginal = (_storage.string as NSString).substring(with: range)
+        }
+        _isEditingText = true
+        defer { _isEditingText = false }
+        _storage.replaceCharacters(in: range, with: text)
+        _restyleStorage()
+        if let field = _editorField, field.text != _storage.string { field.text = _storage.string }
+        let newLength = (text as NSString).length
+        if newLength > 0 {
+            _markedRange = NSRange(location: range.location, length: newLength)
+        } else {
+            // Nothing is composed any more: what it replaced is gone, which
+            // is an edit if there was something.
+            let original = _markingOriginal ?? ""
+            _clearMarking()
+            if !original.isEmpty { _registerUndo(location: range.location, replaced: original, newLength: 0) }
+        }
+        didChangeText()
+        let caret = min(max(0, selectedRange.location), newLength)
+        setSelectedRange(NSRange(location: range.location + caret, length: min(max(0, selectedRange.length), newLength - caret)))
+        _textDidChangeSize()
+    }
+
+    /// Puts back what the marked text replaced, which is no longer marked,
+    /// registering nothing: Escape during a composition, as an input method
+    /// cancels it.
+    func _discardMarkedText() {
+        guard hasMarkedText() else { return }
+        let range = _markedRange
+        let original = _markingOriginal ?? ""
+        _clearMarking()
+        _isEditingText = true
+        defer { _isEditingText = false }
+        _storage.replaceCharacters(in: range, with: original)
+        _restyleStorage()
+        if let field = _editorField, field.text != _storage.string { field.text = _storage.string }
+        didChangeText()
+        setSelectedRange(NSRange(location: range.location + (original as NSString).length, length: 0))
+        _textDidChangeSize()
+    }
+
+    /// Forgets the marked text, which stays as plain text.
+    func _clearMarking() {
+        _markedRange = NSRange(location: NSNotFound, length: 0)
+        _markingOriginal = nil
+    }
+
+    var _markedRange = NSRange(location: NSNotFound, length: 0)
+    /// The text the composition replaced, for undo when it is committed.
+    var _markingOriginal: String?
 
     open func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
         guard isEditable else { return false }
@@ -322,7 +444,17 @@ extension NSTextDelegate {
         NotificationCenter.default.post(notification)
     }
 
-    open func breakUndoCoalescing() { unimplemented() }
+    /// Typing from now on is undone apart from the typing before it.
+    open func breakUndoCoalescing() { _breakTypingUndo() }
+
+    // Undo state (Controls/TextUndo.swift).
+    var _typingUndo: _NSTextTypingUndo?
+    /// The name the edit being made is undone under; nil for typing.
+    var _undoActionName: String?
+    /// The view is making an edit, whose selection change is part of it.
+    var _isEditingText = false
+    /// The view is registering with its undo manager.
+    var _isRegisteringUndo = false
 
     open var allowsUndo: Bool = false
     open var isAutomaticQuoteSubstitutionEnabled: Bool = false
@@ -415,15 +547,15 @@ extension NSTextDelegate {
     }
 
     open override func paste(_ sender: Any?) {
-        _ = readSelection(from: .general)
+        _withUndoActionName("Paste") { _ = readSelection(from: .general) }
     }
 
     open func pasteAsPlainText(_ sender: Any?) {
-        _ = readSelection(from: .general, type: .string)
+        _withUndoActionName("Paste") { _ = readSelection(from: .general, type: .string) }
     }
 
     open func pasteAsRichText(_ sender: Any?) {
-        _ = readSelection(from: .general, type: .rtf)
+        _withUndoActionName("Paste") { _ = readSelection(from: .general, type: .rtf) }
     }
 
     /// Copies the selected text to the general pasteboard. A secure
@@ -436,13 +568,13 @@ extension NSTextDelegate {
     open override func cut(_ sender: Any?) {
         guard selectedRange().length > 0, isEditable else { return }
         copy(sender)
-        delete(sender)
+        _withUndoActionName("Cut") { delete(sender) }
     }
 
-    /// Deletes the selected text, as typing would.
+    /// Deletes the selected text, as typing would, undone as "Delete".
     open override func delete(_ sender: Any?) {
         guard selectedRange().length > 0 else { return }
-        insertText("", replacementRange: selectedRange())
+        _withUndoActionName("Delete") { insertText("", replacementRange: selectedRange()) }
     }
 
     /// Whether the editor works on a secure field's text.
@@ -640,9 +772,12 @@ extension NSTextDelegate {
     /// The text changed other than by the user: the editor shows it, the
     /// selection stays within it, and nobody is told.
     func _textDidChangeByProgram() {
+        _clearMarking()
+        _breakTypingUndo()
         _restyleStorage()
         if let field = _editorField, field.text != _storage.string { field.text = _storage.string }
         setSelectedRange(selectedRange())
+        _textDidChangeSize()
     }
 
     // MARK: The user's edits
@@ -706,6 +841,9 @@ extension NSTextDelegate {
     /// the fact, so the change is found by comparing, offered to the
     /// delegate, and undone in the editor if the delegate refuses it.
     func _userChangedText(_ text: String) {
+        // The user typed over a composition made through the API: it is
+        // committed first.
+        unmarkText()
         let old = _storage.string
         guard text != old else { return }
         let change = _NSTextChange(from: old, to: text)
@@ -713,10 +851,16 @@ extension NSTextDelegate {
             _restoreEditor()
             return
         }
+        let replaced = (old as NSString).substring(with: change.range)
+        _isEditingText = true
+        defer { _isEditingText = false }
         _storage.replaceCharacters(in: change.range, with: change.replacement)
         _restyleStorage()
+        _registerUndo(location: change.range.location, replaced: replaced,
+                      newLength: (change.replacement as NSString).length)
         didChangeText()
         if let field = _editorField { _userSelected(field.selection) }
+        _textDidChangeSize()
     }
 
     /// Shows the storage's text and selection in the editor again.
@@ -767,7 +911,23 @@ extension NSTextDelegate {
         return taken
     }
 
+    /// With marked text, the keys an input method takes while it composes
+    /// mean what they mean to one, since none composes here: Return and
+    /// Enter commit the marked text, Escape removes it, and any other key
+    /// commits it and is then interpreted.
     open override func keyDown(with event: NSEvent) {
+        if hasMarkedText() {
+            switch event.keyCode {
+            case _NSKey.returnKey, _NSKey.keypadEnter:
+                unmarkText()
+                return
+            case _NSKey.escape:
+                _discardMarkedText()
+                return
+            default:
+                unmarkText()
+            }
+        }
         interpretKeyEvents([event])
     }
 
@@ -1015,6 +1175,13 @@ extension NSTextDelegate {
     /// Whether the view is a scroll view's document view, whose scrolling
     /// is the platform's editor's own: such a view is always the size of
     /// the clip view.
+    ///
+    /// On a Mac the document view grows with its text, taller than the
+    /// clip view, and the clip view scrolls over it. Here the platform's
+    /// editor is the document view's element and scrolls its own text, so
+    /// the view stays the visible area's size: on the axes it resizes on,
+    /// its `minSize` is the clip view's size, which AppKit gives it too (an
+    /// empty text view fills its scroll view), and it never needs more.
     var _isScrollViewDocument: Bool {
         guard let clip = superview as? NSClipView else { return false }
         return clip.documentView === self
@@ -1036,14 +1203,29 @@ extension NSTextDelegate {
     }
 
     /// Makes the view as large as its text, plus the inset on both sides,
-    /// along the axes it may resize on, within `minSize` and `maxSize`. A
-    /// scroll view's document view stays the size of its clip view, since
-    /// the editor scrolls its text itself.
+    /// along the axes it may resize on, within `minSize` and `maxSize`; a
+    /// view that resizes on neither axis keeps its size. A scroll view's
+    /// document view stays the size of its clip view, since the editor
+    /// scrolls its text itself (see `_isScrollViewDocument`).
     open override func sizeToFit() {
         if _isScrollViewDocument, let clip = superview as? NSClipView {
             clip._fitTextDocument()
             return
         }
+        _fitToText()
+    }
+
+    /// The text changed. As AppKit lays a text view out, one that resizes
+    /// on an axis grows and shrinks with its text on it, within `minSize`
+    /// and `maxSize`, as `sizeToFit()` sizes it. Field editors take their
+    /// field's size, and a scroll view's document view the clip view's.
+    func _textDidChangeSize() {
+        guard !_isScrollViewDocument, !isFieldEditor, isVerticallyResizable || isHorizontallyResizable else { return }
+        _fitToText()
+    }
+
+    /// What `sizeToFit()` does for a view that is not a document view.
+    func _fitToText() {
         var size = frame.size
         if isHorizontallyResizable {
             size.width = min(max(_contentWidth() + 2 * textContainerInset.width, minSize.width), maxSize.width)

@@ -159,10 +159,15 @@ extension NSClipView {
     // MARK: A text document
 
     /// A text view document is kept exactly as large as the clip view, at
-    /// the visible area: its editor scrolls the text inside it.
+    /// the visible area: its editor scrolls the text inside it. On each axis
+    /// it resizes on, its least size is the clip view's (see
+    /// `NSTextView._isScrollViewDocument`).
     func _fitTextDocument() {
         guard let text = documentView as? NSTextView else { return }
         let frame = NSRect(origin: bounds.origin, size: bounds.size)
+        let least = NSSize(width: text.isHorizontallyResizable ? bounds.width : text.minSize.width,
+                           height: text.isVerticallyResizable ? bounds.height : text.minSize.height)
+        if text.minSize != least { text.minSize = least }
         if text.frame != frame { text.frame = frame }
     }
 }
