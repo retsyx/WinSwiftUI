@@ -404,6 +404,71 @@ class WorkerPathTests(unittest.TestCase):
             self.assertEqual(written[device + " str"], unchanged[device + " str"])
             self.assertEqual(written[device + " fspath"], device)
 
+    def test_the_workers_own_json_gives_a_drive_path_in_the_apps_form(self):
+        # result.json and the replies as the worker writes them, and the same through a module it loads.
+        writes = textwrap.dedent(r"""
+            import json, pathlib, sys
+            sys.path.insert(0, str(pathlib.Path(sys.argv[0]).parent))
+            import helper
+            value = {"brepPath": str(pathlib.Path(r"C:\Users\Me\model.brep")), "stepPath": r"C:\Users\Me\model.step",
+                     "unc": r"\\server\share\x.step", "pipe": r"\\.\pipe\lad-start-1", "device": r"\\?\C:\x",
+                     "relative": "model.brep", "mixed": ["D:/x", {"deep": "e:\\y"}], "text": "see C:/x", "drive": "C:",
+                     "posix": "/usr/bin", "mac": "/C:/already", "C:/key": 1, "number": 2}
+            with open(sys.argv[1], "w") as stream:
+                json.dump(value, stream)
+            print(json.dumps(value))
+            print(helper.write(value))
+        """)
+        worker = worker_program(self.folder, writes)
+        (worker.parent / "helper.py").write_text("import json\ndef write(value):\n    return json.dumps(value)\n")
+        lines = self.run_python(worker, self.folder / "dumped.json").splitlines()
+        written, through_helper = json.loads(lines[0]), json.loads(lines[1])
+        self.assertEqual(json.loads((self.folder / "dumped.json").read_text()), written)
+        self.assertEqual(written, {
+            "brepPath": "/C:/Users/Me/model.brep", "stepPath": "/C:/Users/Me/model.step", "unc": "//server/share/x.step",
+            "pipe": r"\\.\pipe\lad-start-1", "device": r"\\?\C:\x", "relative": "model.brep",
+            "mixed": ["/D:/x", {"deep": "/e:/y"}], "text": "see C:/x", "drive": "C:", "posix": "/usr/bin",
+            "mac": "/C:/already", "C:/key": 1, "number": 2})
+        # What another module writes, even inside the worker, is as Python writes it.
+        self.assertEqual(through_helper["brepPath"], "C:/Users/Me/model.brep")
+        self.assertEqual(through_helper["stepPath"], r"C:\Users\Me\model.step")
+        # Any other program writes JSON as Python does.
+        plain = self.folder / "plain.py"
+        plain.write_text(writes.replace("import helper", "helper = None").replace("print(helper.write(value))", ""))
+        self.assertEqual(json.loads(self.run_python(plain, self.folder / "plain.json").splitlines()[0])["stepPath"],
+                         r"C:\Users\Me\model.step")
+
+    def test_the_worker_and_the_agent_server_read_the_apps_form(self):
+        (self.folder / "request.json").write_text("{}")
+        reads = textwrap.dedent(r"""
+            import json, os, pathlib, sys
+            message = json.loads(sys.stdin.read())
+            output = pathlib.Path(message["output"])
+            # Printed as lines: the worker's own JSON would write the paths in the app's form.
+            print("\n".join(map(str, [output, (output / "request.json").is_file(), pathlib.Path("/C:"),
+                                       pathlib.PureWindowsPath("C:/a") / "/D:/b", pathlib.Path("/usr/bin"),
+                                       pathlib.Path(r"/C:\x\y"), pathlib.Path(message["output"]) == pathlib.Path(str(output))])))
+        """)
+        mac = "/" + self.folder.as_posix()
+        message = json.dumps({"output": mac})
+        worker = worker_program(self.folder, reads)
+        tools = self.folder / "tools"
+        tools.mkdir()
+        (tools / "agent-tools.json").write_text("[]")
+        agent_server = tools / "agent_server.py"
+        agent_server.write_text(reads)
+        # The worker writes its paths with forward slashes; the agent server as Python does.
+        expected_worker = [self.folder.as_posix(), "True", "C:/", "D:/b", "/usr/bin", "C:/x/y", "True"]
+        expected_agent = [str(self.folder), "True", "C:\\", "D:\\b", "\\usr\\bin", "C:\\x\\y", "True"]
+        for program, expected in ((worker, expected_worker), (agent_server, expected_agent)):
+            with self.subTest(program=program.name):
+                self.assertEqual(self.run_python(program, input=message).splitlines(), expected)
+        # Any other program reads it as Python does: a folder called C: at the root of the current drive.
+        other = self.folder / "other.py"
+        other.write_text(reads)
+        seen = self.run_python(other, input=message).splitlines()
+        self.assertEqual(seen[:2], [mac.replace("/", "\\"), "False"])
+
     def test_a_named_pipe_is_opened_by_its_own_name(self):
         name = rf"\\.\pipe\lad-worker-paths-{os.getpid()}"
         # A byte pipe (PIPE_TYPE_BYTE is 0), as LAD's FIFO becomes.

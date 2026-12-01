@@ -30,12 +30,17 @@ library.
        a directory descriptor or one of those flags, both of which Windows
        Python refuses. Every call it accepts today is passed on untouched.
 
-4. In LAD's worker, a path's string is written as Foundation writes it.
+4. In LAD's worker, a path is written as the app writes it.
    The app compares the paths the worker reports with its own, as text, and
-   Foundation writes C:/Users/... where Python writes C:\\Users\\... . When the
-   program being run is LAD's Engine/worker.py (a file of that name with LAD's
-   script.sb beside it), lad_worker_paths makes str() and os.fspath() of a
-   pathlib path use forward slashes. No other process is touched.
+   writes /C:/Users/... (a Mac app's form) where Python writes C:\\Users\\... .
+   When the program being run is LAD's Engine/worker.py (a file of that name
+   with LAD's script.sb beside it), lad_worker_paths makes str() and
+   os.fspath() of a pathlib path use forward slashes, makes the worker's own
+   JSON give a drive path in the app's form, /C:/..., and makes pathlib read
+   that form, in which the app hands the worker paths inside JSON. LAD's agent
+   server (Engine/agent_server.py, with agent-tools.json beside it) reads the
+   paths of the images the app renders for it from the app's JSON, and gets
+   the reading alone. No other process is touched.
 
 5. On request, a process says where it is stuck.
    With LAD_RUNTIME_DUMP_STACKS_AFTER=<seconds> in the environment, every
@@ -103,11 +108,15 @@ for _function, _original in ((open, _open), (replace, _replace), (unlink, _unlin
 os.open, os.replace, os.unlink = open, replace, unlink
 del open, replace, unlink
 
-# 4. Foundation's form of a path, in LAD's worker. sys.argv[0] is the program as it was named on the command line.
+# 4. The app's form of a path, in LAD's worker and agent server. sys.argv[0] is the program as it was named on the command line.
 _program = sys.argv[0] if getattr(sys, "argv", None) else ""
-if os.path.basename(_program) == "worker.py" and os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(_program)), "script.sb")):
+_beside = os.path.dirname(os.path.abspath(_program)) if _program else ""
+if os.path.basename(_program) == "worker.py" and os.path.isfile(os.path.join(_beside, "script.sb")):
     import lad_worker_paths
-    lad_worker_paths.install()
+    lad_worker_paths.install(_program)
+elif os.path.basename(_program) == "agent_server.py" and os.path.isfile(os.path.join(_beside, "agent-tools.json")):
+    import lad_worker_paths
+    lad_worker_paths.install_reading()
 
 # 5. Stacks on a timer, when asked.
 _seconds = os.environ.get("LAD_RUNTIME_DUMP_STACKS_AFTER", "")

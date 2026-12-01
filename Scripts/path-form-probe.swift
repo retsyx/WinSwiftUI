@@ -11,21 +11,32 @@
 // inside it, and removes it at the end. Each row runs in a child process of
 // the probe itself, so that a member that traps is recorded as a trap and the
 // rest still run. The output is the Markdown table that the design quotes,
-// with the probe's folder written `…` and the user's name `me`.
+// with the probe's folder written `…`, the folder of its executable `<exe>`
+// and the user's name `me`.
 
 import Foundation
 
 // MARK: Showing results
 
+/// The folder the probe's executable is in, as a pattern in any separator and case.
+let executableFolder: String = {
+    let folder = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().path
+    return NSRegularExpression.escapedPattern(for: folder.replacingOccurrences(of: "\\", with: "/"))
+        .replacingOccurrences(of: "/", with: #"[\\/]"#)
+}()
+
 func show(_ text: String) -> String {
     var text = text
     let patterns = [
+        ("(?i)" + executableFolder.dropFirst(0), "<exe>"),
         (#"(?i)Users[\\/][^\\/]+[\\/]AppData[\\/]Local[\\/]Temp[\\/]wsu-path-probe-[0-9]+"#, "…"),
         (#"(?i)Users%5C[^%]+%5CAppData%5CLocal%5CTemp%5Cwsu-path-probe-[0-9]+"#, "…"),
         (#"(?i)(Users[\\/])[^\\/]+"#, "$1me"),
+        (#"^wsu-path-probe-[0-9]+$"#, "…"),
+        ("^" + NSRegularExpression.escapedPattern(for: NSUserName()) + "$", "me"),
     ]
     for (pattern, template) in patterns {
-        let expression = try! NSRegularExpression(pattern: pattern)
+        let expression = try! NSRegularExpression(pattern: String(pattern))
         text = expression.stringByReplacingMatches(
             in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
     }
@@ -43,7 +54,10 @@ func describe(_ value: Any?) -> String {
     case let text as String: return quoted(text)
     case let flag as Bool: return flag ? "true" : "false"
     case let url as URL: return "URL " + quoted(url.absoluteString)
-    case let list as [String]: return "[" + list.map { quoted($0) }.joined(separator: ", ") + "]"
+    case let list as [String]:
+        // A long list of a path's components is shown by its first four.
+        let shown = list.count > 6 ? Array(list.prefix(4)) + ["…"] : list
+        return "[" + shown.map { $0 == "…" ? "…" : quoted($0) }.joined(separator: ", ") + "]"
     case let error as Error:
         let ns = error as NSError
         return "throws \(ns.domain) \(ns.code)"
@@ -90,6 +104,17 @@ let manager = FileManager.default
 
 /// The root in the Windows form, whichever form a row was given: to check what a call did.
 func plain(_ root: String) -> String { root.hasPrefix("/") ? String(root.dropFirst()) : root }
+
+/// Makes a junction, which needs no privilege (a symbolic link does), in the probe's own folder.
+func junction(_ link: String, to target: String) -> Bool {
+    let maker = Process()
+    maker.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ComSpec"] ?? "C:\\Windows\\System32\\cmd.exe")
+    maker.arguments = ["/c", "mklink", "/J", link.replacingOccurrences(of: "/", with: "\\"), target.replacingOccurrences(of: "/", with: "\\")]
+    maker.standardOutput = FileHandle.nullDevice
+    do { try maker.run() } catch { return false }
+    maker.waitUntilExit()
+    return maker.terminationStatus == 0
+}
 
 let takingRows: [TakingRow] = [
     // FileManager, reading.
@@ -170,7 +195,7 @@ let takingRows: [TakingRow] = [
         attempt {
             try Data("r".utf8).write(to: URL(fileURLWithPath: root + "/work/\(tag)-r"))
             try manager.removeItem(atPath: root + "/work/\(tag)-r")
-            return manager.fileExists(atPath: plain(root) + "/work/\(tag)-r")
+            return manager.fileExists(atPath: plain(root) + "/work/\(tag)-r") ? "still there" : "removed"
         }
     },
     TakingRow(name: "`replaceItemAt(_:withItemAt:)`") { root, tag in
@@ -196,18 +221,17 @@ let takingRows: [TakingRow] = [
             return true
         }
     },
-    TakingRow(name: "`destinationOfSymbolicLink(atPath:)`, a junction made by `mklink /J`") { root, tag in
-        // A junction needs no privilege; a symbolic link does. Made in the probe's own folder.
-        let link = plain(root) + "/work/\(tag)-junction"
-        let target = plain(root) + "/dir"
-        let maker = Process()
-        maker.executableURL = URL(fileURLWithPath: (ProcessInfo.processInfo.environment["ComSpec"] ?? "C:\\Windows\\System32\\cmd.exe"))
-        maker.arguments = ["/c", "mklink", "/J", link.replacingOccurrences(of: "/", with: "\\"),
-                           target.replacingOccurrences(of: "/", with: "\\")]
-        maker.standardOutput = FileHandle.nullDevice
-        do { try maker.run() } catch { return "cannot make a junction" }
-        maker.waitUntilExit()
+    TakingRow(name: "`destinationOfSymbolicLink(atPath:)`, a junction to `dir`") { root, tag in
+        guard junction(plain(root) + "/work/\(tag)-junction", to: plain(root) + "/dir") else { return "cannot make a junction" }
         return attempt { try manager.destinationOfSymbolicLink(atPath: root + "/work/\(tag)-junction") }
+    },
+    TakingRow(name: "`URL.resolvingSymlinksInPath()` through a junction to `dir`, `path`") { root, tag in
+        guard junction(plain(root) + "/work/\(tag)-through", to: plain(root) + "/dir") else { return "cannot make a junction" }
+        return quoted(URL(fileURLWithPath: root + "/work/\(tag)-through/sub").resolvingSymlinksInPath().path)
+    },
+    TakingRow(name: "`NSString.resolvingSymlinksInPath` through a junction to `dir`") { root, tag in
+        guard junction(plain(root) + "/work/\(tag)-across", to: plain(root) + "/dir") else { return "cannot make a junction" }
+        return quoted(((root + "/work/\(tag)-across/sub") as NSString).resolvingSymlinksInPath)
     },
     TakingRow(name: "`changeCurrentDirectoryPath(_:)`, then `currentDirectoryPath`") { root, _ in
         let changed = manager.changeCurrentDirectoryPath(root + "/dir")
@@ -413,7 +437,14 @@ let givingRows: [GivingRow] = [
     GivingRow(name: "`NSString(\"/C:\").isAbsolutePath`, `\"/usr\"`, `\"C:\"`, `\"C:x\"`") { _ in
         ["/C:", "/usr", "C:", "C:x"].map { "\(($0 as NSString).isAbsolutePath)" }.joined(separator: ", ")
     },
-    GivingRow(name: "`NSString(\"~\").expandingTildeInPath`") { _ in quoted(("~/x" as NSString).expandingTildeInPath) },
+    GivingRow(name: "`NSString(\"~/x\").expandingTildeInPath`") { _ in quoted(("~/x" as NSString).expandingTildeInPath) },
+    GivingRow(name: "`NSString(\"/C:/Users\").deletingLastPathComponent`, twice") { _ in
+        let once = ("/C:/Users" as NSString).deletingLastPathComponent
+        return quoted(once) + ", " + quoted((once as NSString).deletingLastPathComponent)
+    },
+    GivingRow(name: "`fileExists(atPath: \"/C:\")`, `\"/C:/\"`, `\"C:\"`") { _ in
+        ["/C:", "/C:/", "C:"].map { "\(manager.fileExists(atPath: $0))" }.joined(separator: ", ")
+    },
 ]
 
 // MARK: Running
@@ -422,7 +453,8 @@ func runRow(_ name: String, root: String) -> String {
     if let row = takingRows.first(where: { $0.name == name }) {
         let windows = row.body(root, "w")
         let mac = row.body("/" + root, "m")
-        return "| \(row.name) | \(windows) | \(mac) |"
+        let macBackslashes = row.body("/" + root.replacingOccurrences(of: "/", with: "\\"), "b")
+        return "| \(row.name) | \(windows) | \(mac) | \(macBackslashes) |"
     }
     if let row = givingRows.first(where: { $0.name == name }) {
         return "| \(row.name) | \(row.body(root)) |"
@@ -452,15 +484,15 @@ func child(_ name: String) -> String {
     process.waitUntilExit()
     let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     if process.terminationStatus != 0 || text.isEmpty {
-        return "| \(name) | traps (exit \(String(UInt32(bitPattern: process.terminationStatus), radix: 16))) | |"
+        return "| \(name) | traps (exit \(String(UInt32(bitPattern: process.terminationStatus), radix: 16))) | | |"
     }
     return text
 }
 
 print("Root: " + show(root))
 print("")
-print("| Takes a path | Given `C:/…` | Given `/C:/…` |")
-print("| --- | --- | --- |")
+print(#"| Takes a path | Given `C:/…` | Given `/C:/…` | Given `/C:\…` |"#)
+print("| --- | --- | --- | --- |")
 for row in takingRows { print(child(row.name)) }
 print("")
 print("| Gives a path | Gives |")

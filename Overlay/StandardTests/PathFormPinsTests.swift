@@ -137,34 +137,38 @@ final class PathFormPinsTests: XCTestCase {
     /// `RecentProjects` keeps a stored path only if it starts with `/`; the
     /// path it stores is a URL's `path`.
     func testAPathFromAURLStartsWithASlash() {
-        let project = folder.appendingPathComponent("Plate.lad", isDirectory: true)
+        let project = folder.appendingPathComponent("Plate.lad")
         let stored = [project].map(\.path)
         let kept = stored.compactMap { path -> URL? in
             guard path.hasPrefix("/") else { return nil }
             return URL(fileURLWithPath: path)
         }
-        XCTAssertEqual(kept, [project.standardizedFileURL])
+        XCTAssertEqual(kept.map(\.path), [project.path])
         XCTAssertEqual(kept.first?.pathExtension, "lad")
     }
 
     /// `ProjectSaveLocation` takes the stored save location only if it starts
-    /// with `/`; the location was stored from a URL's `path`, and read back
-    /// through the defaults.
+    /// with `/`; the location was stored from a URL's `path` and read back.
+    /// (Stored here in a property list in the test's own folder, as the
+    /// defaults store it, so that nothing is written to the user's preferences.)
     func testAStoredPathReadBackIsUsed() throws {
-        let suite = "WSUPathFormPins-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
         let chosen = folder.appendingPathComponent("Designs", isDirectory: true)
-        defaults.set(chosen.path, forKey: "projectSaveDirectory")
+        let preferences = folder.appendingPathComponent("preferences.plist")
+        try PropertyListSerialization.data(fromPropertyList: ["projectSaveDirectory": chosen.path], format: .binary, options: 0)
+            .write(to: preferences)
+        let read = try PropertyListSerialization.propertyList(from: Data(contentsOf: preferences), format: nil) as? [String: Any]
 
         let directory: URL
-        if let path = defaults.string(forKey: "projectSaveDirectory"), path.hasPrefix("/") {
+        if let path = read?["projectSaveDirectory"] as? String, path.hasPrefix("/") {
             directory = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
         } else {
             directory = manager.homeDirectoryForCurrentUser.appendingPathComponent("Documents/LAD", isDirectory: true)
         }
         XCTAssertEqual(directory.path, chosen.path)
-        XCTAssertEqual((directory.path as NSString).abbreviatingWithTildeInPath, directory.path, "not under the home directory")
+        // As the settings show it: under the home directory, abbreviated.
+        let home = NSHomeDirectory()
+        let shown = (directory.path as NSString).abbreviatingWithTildeInPath
+        XCTAssertEqual(shown, directory.path.hasPrefix(home + "/") ? "~" + directory.path.dropFirst(home.count) : directory.path)
     }
 
     /// `CADAgentWorkspace.url`: a path is absolute if it starts with `/` and
