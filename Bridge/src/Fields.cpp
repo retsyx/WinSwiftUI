@@ -356,6 +356,92 @@ std::wstring field_text(ControlState const &state)
     return current_text(state);
 }
 
+bool field_text_insets(ControlState const &state, WSUInsets &insets) noexcept
+{
+    if (!state.has_text_insets) return false;
+    insets = state.text_insets;
+    return true;
+}
+
+namespace {
+
+/// The size of one line of `text` in the field's font, as a text block
+/// measures it. The font is the twin's, whose style applies in any case.
+WSUSize measure_line(ControlState &s, std::wstring const &text)
+{
+    auto block = make_text_block();
+    auto control = control_twin(s).view.as<muxc::Control>();
+    block.FontFamily(control.FontFamily());
+    block.FontSize(control.FontSize());
+    block.FontWeight(control.FontWeight());
+    block.FontStyle(control.FontStyle());
+    block.TextWrapping(mux::TextWrapping::NoWrap);
+    // An empty line is as tall as a line of text.
+    block.Text(text.empty() ? std::wstring(L"\x200B") : text);
+    block.Measure({INFINITY, INFINITY});
+    return {text.empty() ? 0.0 : block.DesiredSize().Width, block.DesiredSize().Height};
+}
+
+/// The rectangle of the line holding the character at `index`, as the text
+/// box lays its text out now: in the coordinates of its text, from its
+/// first line's top-left. The text box gives rectangles of characters; a
+/// line is the run of characters around `index` whose rectangles share its
+/// top.
+WSURect text_box_line_rect(ControlState &s, int32_t index)
+{
+    auto box = s.text_box;
+    const std::wstring text = current_text(s);
+    const int32_t count = static_cast<int32_t>(text.size());
+    if (count == 0)
+    {
+        const WSUSize line = measure_line(s, {});
+        return {0, 0, 0, line.height};
+    }
+    index = std::clamp(index, 0, count);
+    auto rect = [&](int32_t i, bool trailing) { return box.GetRectFromCharacterIndex(i, trailing); };
+    const auto first = rect(0, false);
+    // The first line's top, and the left of the text area, where a line of
+    // leading-aligned text starts.
+    const double top0 = first.Y;
+    const double left0 = 0;
+    if (index == count)
+    {
+        // The end of the text: on the last line, which is empty after a final
+        // line break.
+        const auto last = rect(count - 1, true);
+        if (text.back() == L'\n')
+        {
+            double x = 0;
+            if (s.alignment != WSUTextAlignmentLeading)
+            {
+                // An empty line sits where the alignment puts nothing.
+                auto viewer = find_named(box, L"ContentElement").try_as<muxc::ScrollViewer>();
+                const double width = viewer ? viewer.ViewportWidth() : 0;
+                x = s.alignment == WSUTextAlignmentCenter ? width / 2 : width;
+            }
+            return {x, last.Y + last.Height - top0, 0, last.Height};
+        }
+        index = count - 1;
+    }
+    const auto at = rect(index, false);
+    // The line's characters: back to the line's start, on to its end (a
+    // line break ends its line and is not part of its text).
+    int32_t start = index;
+    while (start > 0 && text[static_cast<size_t>(start) - 1] != L'\n' && rect(start - 1, false).Y == at.Y) --start;
+    int32_t end = index;
+    while (end < count && text[static_cast<size_t>(end)] != L'\n' && rect(end, false).Y == at.Y) ++end;
+    if (end == start)
+    {
+        // An empty line: only its break.
+        return {at.X - left0, at.Y - top0, 0, at.Height};
+    }
+    const auto from = rect(start, false), to = rect(end - 1, true);
+    const double x0 = std::min(from.X, to.X), x1 = std::max(from.X, to.X);
+    return {x0 - left0, at.Y - top0, x1 - x0, at.Height};
+}
+
+} // namespace
+
 void field_sync_twin(ControlState &t, ControlState const &s)
 {
     const bool same_color = t.text_color.red == s.text_color.red && t.text_color.green == s.text_color.green &&
@@ -612,7 +698,9 @@ extern "C" WSU_API double wsu_field_content_height(WSUElement handle, double wid
         block.FontSize(control.FontSize());
         block.FontWeight(control.FontWeight());
         block.FontStyle(control.FontStyle());
-        block.TextWrapping(mux::TextWrapping::Wrap);
+        // Wrapped at the width, unless an editor's wrapping is off.
+        block.TextWrapping(s->kind == WSUElementTextEditor && !s->wraps ? mux::TextWrapping::NoWrap
+                                                                         : mux::TextWrapping::Wrap);
         std::wstring text = current_text(*s);
         if (text.empty() || text.back() == L'\n') text.push_back(L'​');
         block.Text(text);
@@ -641,5 +729,116 @@ extern "C" WSU_API void wsu_field_scroll_selection_to_visible(WSUElement handle)
         if (rect.X < x) x = rect.X;
         else if (rect.X + 1 > x + viewer.ViewportWidth()) x = rect.X + 1 - viewer.ViewportWidth();
         viewer.ChangeView(wf::IReference<double>(x), wf::IReference<double>(y), nullptr, true);
+    });
+}
+
+extern "C" WSU_API void wsu_field_set_wraps(WSUElement handle, bool wraps)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        // A single-line field ignores it.
+        if (s->kind != WSUElementTextEditor || s->wraps == wraps) return;
+        s->wraps = wraps;
+        s->look++;
+        apply_wrapping(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_field_set_text_insets(WSUElement handle, const WSUInsets *insets)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    if (insets && (!(insets->top >= 0) || !(insets->leading >= 0) || !(insets->bottom >= 0) || !(insets->trailing >= 0) ||
+                   !std::isfinite(insets->top + insets->leading + insets->bottom + insets->trailing)))
+    {
+        set_error(E_INVALIDARG, "wsu_field_set_text_insets: the insets must be finite and not negative");
+        return;
+    }
+    guarded_void(__func__, [&] {
+        s->has_text_insets = insets != nullptr;
+        s->text_insets = insets ? *insets : WSUInsets{};
+        s->look++;
+        apply_padding(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_field_set_scrollers(WSUElement handle, bool horizontal, bool vertical)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        s->shows_horizontal_scroller = horizontal;
+        s->shows_vertical_scroller = vertical;
+        apply_wrapping(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_field_scroll_range_to_visible(WSUElement handle, int32_t location, int32_t length)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        // A field and a secure field keep their insertion point in view themselves.
+        if (s->kind != WSUElementTextEditor || !s->text_box) return;
+        auto viewer = find_named(s->text_box, L"ContentElement").try_as<muxc::ScrollViewer>();
+        if (!viewer) return;
+        const int32_t count = static_cast<int32_t>(s->text_box.Text().size());
+        if (count == 0) return;
+        const int32_t start = std::clamp(location, 0, count);
+        const int32_t end = std::clamp(start + std::max(0, length), start, count);
+        // The range's first character, and the trailing edge of its last.
+        const auto first = s->text_box.GetRectFromCharacterIndex(std::min(start, count - 1), start >= count);
+        const auto last = end > start ? s->text_box.GetRectFromCharacterIndex(end - 1, true) : first;
+        const double top = std::min(first.Y, last.Y), bottom = std::max(first.Y + first.Height, last.Y + last.Height);
+        const double left = std::min(first.X, last.X), right = std::max(first.X, last.X) + 1;
+        // The least scrolling that shows the range; a range larger than the
+        // editor shows its start.
+        auto least = [](double offset, double low, double high, double viewport, double start_edge) {
+            if (high - low > viewport) return start_edge;
+            if (low < offset) return low;
+            if (high > offset + viewport) return high - viewport;
+            return offset;
+        };
+        const double y = least(viewer.VerticalOffset(), top, bottom, viewer.ViewportHeight(), first.Y);
+        const double x = least(viewer.HorizontalOffset(), left, right, viewer.ViewportWidth(), first.X);
+        viewer.ChangeView(wf::IReference<double>(std::max(0.0, x)), wf::IReference<double>(std::max(0.0, y)), nullptr, true);
+    });
+}
+
+extern "C" WSU_API WSURect wsu_field_line_rect(WSUElement handle, int32_t index)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s) return {};
+    return guarded(__func__, WSURect{}, [&]() -> WSURect {
+        if (s->text_box) return text_box_line_rect(*s, index);
+        // A secure field's one line, as it shows it: a bullet per character.
+        const std::wstring text = current_text(*s);
+        const WSUSize line = measure_line(*s, std::wstring(text.size(), L'\x25CF'));
+        return {0, 0, line.width, line.height};
+    });
+}
+
+/// Not part of the interface. How far an editor's own scroller is scrolled,
+/// for the tests: `wsu_field_scroll_range_to_visible` moves it.
+extern "C" __declspec(dllexport) WSUStatus wsu_testing_field_offset(WSUElement handle, WSUPoint *offset)
+{
+    WSU_UI_THREAD();
+    auto s = field_of(handle, __func__);
+    if (!s || !offset) return E_INVALIDARG;
+    return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        auto viewer = s->text_box ? find_named(s->text_box, L"ContentElement").try_as<muxc::ScrollViewer>() : nullptr;
+        if (!viewer)
+        {
+            set_error(E_NOT_VALID_STATE, "wsu_testing_field_offset: the field has no scroller of its own");
+            return E_NOT_VALID_STATE;
+        }
+        *offset = {viewer.HorizontalOffset(), viewer.VerticalOffset()};
+        return 0;
     });
 }
