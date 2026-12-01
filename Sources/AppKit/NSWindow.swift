@@ -1099,9 +1099,12 @@ final class _NSTitlebarContainerView: NSView {
     let titlebarView = _NSTitlebarView(frame: .zero)
 
     override var _ownsPlatformElement: Bool { false }
-    /// The title bar is the platform's: pointer events over it never reach
-    /// these views.
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    // A hit test from the frame view finds the buttons where they are, as
+    // AppKit's does (code checks that its title bar buttons stay clickable
+    // where it moved them). The platform's pointer input never reaches
+    // them: Windows handles presses on its own title bar and caption
+    // buttons, and the window dispatches the rest from its content view
+    // (`NSWindow._hitView(at:)`), which these views are not in.
 
     static func makeButton(_ type: NSWindow.ButtonType, index: Int) -> NSButton {
         let button = _NSTitlebarButton(frame: NSRect(x: 7 + CGFloat(index) * 20, y: (height - 16) / 2, width: 14, height: 16))

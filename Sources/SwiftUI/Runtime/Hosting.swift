@@ -115,6 +115,9 @@ internal final class _HostingCore {
         self.view = view
     }
 
+    /// Whether the content has been shown in the view.
+    var hasRootElement: Bool { rootElement != nil }
+
     /// The host, made on first use.
     private(set) lazy var host: _ViewHost = {
         let host = _ViewHost(services: Platform.current)

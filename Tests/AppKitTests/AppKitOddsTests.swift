@@ -718,6 +718,48 @@ final class TextViewSizeTests: XCTestCase {
     }
 }
 
+final class TitlebarAndEventWindowTests: XCTestCase {
+    /// LAD's header test: the frame view's hit test finds a title bar button
+    /// where the app moved it, as AppKit's does, while the platform's input,
+    /// dispatched from the content view, never reaches it.
+    func testTheFrameViewsHitTestFindsTheTitlebarButtons() {
+        onMainActor {
+            installHeadlessPlatform()
+            let window = makeShownWindow(style: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
+            let frameView = try! XCTUnwrap(window.contentView?.superview)
+            let close = try! XCTUnwrap(window.standardWindowButton(.closeButton))
+            let container = try! XCTUnwrap(close.superview?.superview)
+            XCTAssertTrue(container.superview === frameView)
+            container.frame = NSRect(x: 0, y: frameView.bounds.maxY - 52, width: frameView.bounds.width, height: 52)
+            close.setFrameOrigin(NSPoint(x: 18, y: 18))
+            let center = close.superview!.convert(NSPoint(x: close.frame.midX, y: close.frame.midY), to: frameView)
+            let hit = frameView.hitTest(center)
+            XCTAssertTrue(hit === close || hit?.isDescendant(of: close) == true)
+            XCTAssertFalse(window._hitView(at: center) === close, "the window dispatches from its content view")
+        }
+    }
+
+    /// LAD's outside-click test: an event made with a window number belongs
+    /// to that window.
+    func testAnEventMadeWithAWindowNumberHasThatWindow() {
+        onMainActor {
+            installHeadlessPlatform()
+            let window = NSWindow(contentRect: rect(0, 0, 600, 400), styleMask: [.borderless], backing: .buffered, defer: false)
+            let event = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 500, y: 60), modifierFlags: [],
+                                           timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                           eventNumber: 1, clickCount: 1, pressure: 1)
+            XCTAssertTrue(event?.window === window)
+            let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                       windowNumber: window.windowNumber, context: nil, characters: "a",
+                                       charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0)
+            XCTAssertTrue(key?.window === window)
+            let none = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                          windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
+            XCTAssertNil(none?.window)
+        }
+    }
+}
+
 extension UndoManager {
     /// Closes the group the run loop would close at the end of the event.
     func endUndoGroupingIfOpen() {

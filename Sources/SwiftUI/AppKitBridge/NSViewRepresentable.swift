@@ -205,6 +205,15 @@ open class NSHostingView<Content: View>: NSView {
         return _core.performKeyShortcut(key)
     }
 
+    /// Escape, interpreted by an AppKit view inside the content and sent up
+    /// the responder chain: the exit command (`onExitCommand`) of the view
+    /// that holds the first responder, or of the focused view, runs; with
+    /// none, the command goes on up the chain (Runtime/ExitCommands.swift).
+    open override func cancelOperation(_ sender: Any?) {
+        if _core.performExitCommand(from: window?.firstResponder) { return }
+        super.cancelOperation(sender)
+    }
+
     open override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsLayout = true
