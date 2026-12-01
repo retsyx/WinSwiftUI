@@ -1,3 +1,4 @@
+import FoundationCompat
 import ShimSupport
 import WSUPlatform
 
@@ -384,7 +385,8 @@ extension NSTextDelegate {
             text = pboard.string(forType: .string)
         case .fileURL:
             let urls = pboard.readObjects(forClasses: [NSURL.self], options: nil)?.compactMap { $0 as? URL } ?? []
-            text = urls.isEmpty ? nil : urls.map { $0.isFileURL ? $0.path : $0.absoluteString }.joined(separator: "\n")
+            // A file's path as app code sees one, in a Mac app's form (Docs/path-form.md).
+            text = urls.isEmpty ? nil : urls.map { $0.isFileURL ? $0._wsuPath : $0.absoluteString }.joined(separator: "\n")
         case .rtf, .rtfd, .html:
             unimplemented("reading rich text into a text view")
         default:

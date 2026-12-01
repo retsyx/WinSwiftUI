@@ -77,6 +77,20 @@ final class TextViewTests: XCTestCase {
         return (window, text, editor, recorder, catcher)
     }
 
+    func testADroppedFileIsInsertedAsTheAppSeesItsPath() {
+        onMainActor {
+            installHeadlessPlatform()
+            let (_, text, _, _, _) = makeTextView()
+            text.string = ""
+            let pasteboard = NSPasteboard.withUniqueName()
+            pasteboard.clearContents()
+            pasteboard.writeObjects([URL(fileURLWithPath: "C:/designs/bracket.lad") as NSURL])
+            XCTAssertTrue(text.readSelection(from: pasteboard, type: .fileURL))
+            // A Mac inserts `/...`; app code here sees a path as `/C:/...` (Docs/path-form.md).
+            XCTAssertEqual(text.string, "/C:/designs/bracket.lad")
+        }
+    }
+
     func testTheEditorShowsTheTextView() {
         onMainActor {
             installHeadlessPlatform()

@@ -163,6 +163,15 @@ final class ApplicationRuntimeTests: XCTestCase {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: "C:/designs/bracket.lad")])
             XCTAssertEqual(platform.revealedPaths.count, 1)
 
+            // App code names files in a Mac app's form; the platform is given Windows'.
+            XCTAssertTrue(NSWorkspace.shared.selectFile("/C:/designs/bracket.lad", inFileViewerRootedAtPath: ""))
+            XCTAssertEqual(platform.revealedPaths.last, "C:/designs/bracket.lad")
+            let icon = NSWorkspace.shared.icon(forFile: "/C:/designs/bracket.lad")
+            guard case .fileIcon(let iconPath)? = (icon._platformImage() as? HeadlessImage)?.source else {
+                return XCTFail("the icon is the platform's file icon")
+            }
+            XCTAssertEqual(iconPath, "C:/designs/bracket.lad")
+
             // The appearance is the system's until one is set.
             XCTAssertEqual(NSApp.effectiveAppearance.name, .aqua)
             var changes = 0

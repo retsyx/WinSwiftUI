@@ -1,3 +1,4 @@
+import FoundationCompat
 import ShimSupport
 import WSUPlatform
 
@@ -534,15 +535,17 @@ open class NSWorkspace: NSObject {
     @discardableResult
     open func selectFile(_ fullPath: String?, inFileViewerRootedAtPath rootFullPath: String) -> Bool {
         _onMain {
-            if let fullPath { return Platform.current.revealInFileManager(fullPath) }
-            return Platform.current.open(URL(fileURLWithPath: rootFullPath))
+            // App code passes paths in a Mac app's form (`/C:/...`); the
+            // platform takes Windows' (Docs/path-form.md).
+            if let fullPath { return Platform.current.revealInFileManager(_wsuWin32Path(fullPath)) }
+            return Platform.current.open(URL(fileURLWithPath: _wsuWin32Path(rootFullPath)))
         }
     }
 
     /// The icon the system shows for a file, at the 32 points of an AppKit
     /// file icon.
     open func icon(forFile fullPath: String) -> NSImage {
-        guard let icon = _onMain({ Platform.current.makeFileIcon(forPath: fullPath, pointSize: 32) }) else {
+        guard let icon = _onMain({ Platform.current.makeFileIcon(forPath: _wsuWin32Path(fullPath), pointSize: 32) }) else {
             unimplemented("an icon for a file the platform has none for")
         }
         return NSImage(_platformImage: icon)
