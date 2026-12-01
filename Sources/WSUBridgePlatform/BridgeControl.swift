@@ -273,12 +273,12 @@ public final class BridgeField: BridgeControl, PlatformField {
 
     private var storedWrapsLines = false
 
-    /// An editor wraps by default; a single-line field does not, and
-    /// ignores the setting.
+    /// An editor wraps by default; a single-line field does not, and its
+    /// layout ignores the setting, which reads back as set.
     public var wrapsLines: Bool {
         get { storedWrapsLines }
         set {
-            guard controlKind == .textEditor, newValue != storedWrapsLines else { return }
+            guard newValue != storedWrapsLines else { return }
             storedWrapsLines = newValue
             bridge.wsu_field_set_wraps(handle, newValue)
         }

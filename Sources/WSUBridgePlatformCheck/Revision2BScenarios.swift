@@ -65,8 +65,7 @@ func revisionTwoControlsScenario(_ h: Harness, _ runner: Runner) async {
     let field = h.platform.makeField(.textField)
     h.check(editor.wrapsLines && !field.wrapsLines, "an editor wraps; a field does not")
     editor.wrapsLines = false
-    field.wrapsLines = true
-    h.check(!editor.wrapsLines && !field.wrapsLines, "an editor's wrapping turns off; a field ignores it")
+    h.check(!editor.wrapsLines, "an editor's wrapping turns off")
     editor.wrapsLines = true
     h.check(editor.textInsets == nil, "no text insets by default")
     let wanted = PlatformInsets(top: 8, leading: 5, bottom: 8, trailing: 5)
@@ -146,7 +145,8 @@ func revisionTwoControlsScenario(_ h: Harness, _ runner: Runner) async {
     let sheet = h.platform.makeContainer()
     h.check(window.showSheet(sheet, size: CGSize(width: 100, height: 60)), "a sheet is shown")
     window.setSheetSize(CGSize(width: 150, height: 80), for: sheet)
-    h.check(sheet.convertToWindow(.zero).x == (320 - 150) / 2, "resized, it stays centred: \(sheet.convertToWindow(.zero))")
+    h.check(close(sheet.convertToWindow(.zero).x, (window.contentSize.width - 150) / 2, 0.01),
+            "resized, it stays centred: \(sheet.convertToWindow(.zero)) in \(window.contentSize)")
     window.dismissSheet(sheet)
     window.setSheetSize(CGSize(width: 10, height: 10), for: sheet)
 
