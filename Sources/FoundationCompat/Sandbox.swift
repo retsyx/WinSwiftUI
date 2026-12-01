@@ -301,11 +301,6 @@ internal enum Sandbox {
 
     private static var plainForComparison = false
 
-    // TEMPORARY: measurement only, to be removed before committing.
-    nonisolated(unsafe) static var temporaryMeasurementCapabilities: [SecurityIdentifier] =
-        ProcessInfo.processInfo.environment["WSU_TEMP_MEASURE_REGISTRYREAD"] == nil ? [] : [SecurityIdentifier(
-            authority: 15, subAuthorities: [3, 1024, 1_065_365_936, 1_281_604_716, 3_511_738_428, 1_654_721_687, 432_734_479, 3_232_135_806, 4_053_264_122, 3_456_934_681])]
-
     /// Whether launches use a plain AppContainer, which entries naming ALL
     /// APPLICATION PACKAGES let in, instead of a less-privileged one.
     ///
@@ -601,7 +596,7 @@ internal enum Sandbox {
         /// The capabilities of the child's token: this launch's own, and the
         /// network's if the profile allows the network.
         var capabilities: [SecurityIdentifier] {
-            var result = [launch] + Sandbox.temporaryMeasurementCapabilities  // TEMPORARY: measurement only, to be removed
+            var result = [launch]
             if policy.allowsNetwork {
                 // internetClient, internetClientServer, privateNetworkClientServer.
                 result += [1, 2, 3].map { SecurityIdentifier(authority: 15, subAuthorities: [3, $0]) }
