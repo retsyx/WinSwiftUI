@@ -188,6 +188,27 @@ $before = Get-WatchedEntries
 $runRoot = Join-Path ([IO.Path]::GetTempPath()) ("wl-" + [Guid]::NewGuid().ToString('N').Substring(0, 4))
 New-Item -ItemType Directory -Force $runRoot | Out-Null
 
+# A Mac's shell finds python3 on its PATH, and LAD's test scenarios call it by
+# that bare name from the shell that /bin/sh is mapped to (Git's sh), which
+# finds no python3 on Windows. When the environment maps /usr/bin/python3 to a
+# Windows Python (WSU_VIRTUAL_EXECUTABLES), the run gets a folder of its own,
+# first on every test's PATH, holding a python3 that runs that Python. Git's
+# sh runs a file that begins with #! as a script. The Python it starts
+# inherits the environment of whoever ran the shell, so the Mac's Python that
+# a mapped launch gets (its site folder on PYTHONPATH) reaches it too.
+$runBin = $null
+$mappedPython = @($env:WSU_VIRTUAL_EXECUTABLES -split ';' | ForEach-Object {
+    $pair = $_ -split '=', 2
+    if ($pair.Count -eq 2 -and $pair[0].Trim() -eq '/usr/bin/python3' -and $pair[1].Trim()) { $pair[1].Trim() }
+}) | Select-Object -First 1
+if ($mappedPython) {
+    $runBin = Join-Path $runRoot 'bin'
+    New-Item -ItemType Directory -Force $runBin | Out-Null
+    $script = "#!/bin/sh`n# python3 as a Mac's shell finds it: the Python this test run maps /usr/bin/python3 to.`n" +
+        "exec '$($mappedPython -replace '\\', '/')' `"`$@`"`n"
+    [IO.File]::WriteAllText((Join-Path $runBin 'python3'), $script, (New-Object Text.UTF8Encoding($false)))
+}
+
 # LAD reads its engine scripts and tool catalogue from <root>\Engine, where the
 # root is the working directory unless LAD_ROOT names another. Under
 # `swift test` the working directory is LAD's checkout. Here it is the test's
@@ -273,7 +294,8 @@ function Start-Test($worker, [string]$name, [int]$number) {
     $psi.CreateNoWindow = $true
     $psi.WorkingDirectory = $box
     $environment = @{
-        Path = $childPath; TEMP = (Join-Path $box 't'); TMP = (Join-Path $box 't'); TMPDIR = (Join-Path $box 't')
+        Path = if ($runBin) { "$runBin;$childPath" } else { $childPath }
+        TEMP = (Join-Path $box 't'); TMP = (Join-Path $box 't'); TMPDIR = (Join-Path $box 't')
         USERPROFILE = $box; HOME = $box; CFFIXED_USER_HOME = $box; LAD_ROOT = $ladRoot
         APPDATA = (Join-Path $box 'AppData\Roaming'); LOCALAPPDATA = (Join-Path $box 'AppData\Local')
         # The tests show windows and ask for screens; they get the platform
@@ -287,6 +309,21 @@ function Start-Test($worker, [string]$name, [int]$number) {
     $worker.Running = [pscustomobject]@{
         Name = $name; Process = $process; Job = $job; Box = $box; Output = $outFile
         Started = [DateTime]::UtcNow; HadPreferences = (Test-Path -LiteralPath $worker.Preferences)
+    }
+}
+
+# A test's output, read while a process it started may still be ending and
+# hold the redirected stream: ending a job's processes is not instantaneous.
+# Opened sharing reading, writing and deletion, which such a holder allows.
+function Read-Output([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    $stream = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+        ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+        $reader = New-Object IO.StreamReader($stream)
+        return $reader.ReadToEnd()
+    } finally {
+        $stream.Dispose()
     }
 }
 
@@ -325,7 +362,7 @@ function Complete-Test($worker, [bool]$timedOut) {
         if (Test-Path -LiteralPath $run.Box) { Start-Sleep -Milliseconds 200 }
     }
 
-    $text = if (Test-Path -LiteralPath $run.Output) { [IO.File]::ReadAllText($run.Output) } else { '' }
+    $text = Read-Output $run.Output
     $record = [ordered]@{
         test = $run.Name; outcome = ''; seconds = $seconds; exitCode = $exitCode; message = ''
         member = ''; site = ''; wrotePreferences = $wrotePreferences; output = (Split-Path -Leaf $run.Output)

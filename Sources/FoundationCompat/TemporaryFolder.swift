@@ -148,35 +148,9 @@ extension FileManager {
     }
 }
 
-extension FileHandle {
-    // Foundation's initialisers of the same names without `_wsu`, for a path
-    // or URL in a Mac's `/tmp` too. Not Apple API: the standard overlay pins
-    // each to the one here.
-
-    public convenience init?(_wsuForReadingAtPath path: String) {
-        self.init(forReadingAtPath: _wsuFileSystemPath(path))
-    }
-
-    public convenience init?(_wsuForWritingAtPath path: String) {
-        self.init(forWritingAtPath: _wsuFileSystemPath(path))
-    }
-
-    public convenience init?(_wsuForUpdatingAtPath path: String) {
-        self.init(forUpdatingAtPath: _wsuFileSystemPath(path))
-    }
-
-    public convenience init(_wsuForReadingFrom url: URL) throws {
-        try self.init(forReadingFrom: _wsuFileSystemURL(url))
-    }
-
-    public convenience init(_wsuForWritingTo url: URL) throws {
-        try self.init(forWritingTo: _wsuFileSystemURL(url))
-    }
-
-    public convenience init(_wsuForUpdating url: URL) throws {
-        try self.init(forUpdating: _wsuFileSystemURL(url))
-    }
-}
+// `FileHandle`'s six initialisers by path and URL take a path in a Mac's
+// `/tmp` too, and open the file so that it can be removed and renamed while
+// open: FileHandleOpening.swift.
 
 extension URL {
     /// `resourceValues(forKeys:)`, for a URL in a Mac's `/tmp` too.

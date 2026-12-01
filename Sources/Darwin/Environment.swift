@@ -2,8 +2,8 @@ import CRT
 import ShimSupport
 import WinSDK
 
-// The process environment, extended attributes that are set, and the BSD file
-// flags. This file is self-contained: it uses nothing internal to the module.
+// The process environment and the BSD file flags. This file is
+// self-contained: it uses nothing internal to the module.
 
 // MARK: Environment
 
@@ -65,16 +65,7 @@ private func validEnvironmentName(_ name: UnsafePointer<CChar>) -> String? {
     return key.isEmpty || key.contains("=") ? nil : key
 }
 
-// MARK: Extended attributes
-
-/// Sets an extended attribute of a file.
-@discardableResult
-public func setxattr(
-    _ path: UnsafePointer<CChar>!, _ name: UnsafePointer<CChar>!, _ value: UnsafeRawPointer!,
-    _ size: Int, _ position: UInt32, _ options: Int32
-) -> Int32 {
-    unimplemented()
-}
+// Extended attributes are in ExtendedAttributes.swift.
 
 // MARK: File flags (`st_flags`)
 

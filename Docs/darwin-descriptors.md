@@ -48,6 +48,7 @@ Members of `FileHandle` are pinned in the standard overlay and forward to Founda
 - **`FileHandle(fileDescriptor:closeOnDealloc: false)`** gives the file handle a duplicate of its own, on the same open file, and the table keeps its handle. Foundation's own `false` cannot be used, because it closes the handle it was given.
 - **A borrowed descriptor is never handed over.** A file handle made over a `Pipe`'s descriptor, or over 0, 1 or 2, gets a duplicate whatever `closeOnDealloc` says. Otherwise `FileHandle(fileDescriptor: 1, closeOnDealloc: true)` would close the process's standard output at once.
 - **`close()` and `closeFile()`** close the file handle and then tell the table, so that a descriptor borrowed from it, and a lock held through that descriptor, end at once.
+- **The six initialisers by path and URL** (`FileHandle(forReadingAtPath:)`, `(forWritingTo:)` and the rest) open the file through `open`, which shares deletion, and the file handle takes it over from the descriptor, which then goes. A file the app holds can so be removed and renamed, as on a Mac; Windows Foundation's path initialisers do not share deletion. Docs/mac-file-semantics.md, "A file held open" (work package 2.10).
 
 In the first two cases there is one handle on the file and one owner of it. A pipe therefore closes when its owner closes it, and the other end sees end-of-file.
 
@@ -87,7 +88,7 @@ A pipe's writing end reports no room both when it is full and when a reader is w
 
 **`copyfile`.** Data copies, with `COPYFILE_CLONE` (never replaces an existing destination; the system clones blocks where the volume can), `COPYFILE_DATA`, `COPYFILE_ALL`, `COPYFILE_EXCL` and `COPYFILE_NOFOLLOW_SRC`. Anything else fails with `ENOTSUP`. The copy takes its access control list from the folder it is made in.
 
-**`getxattr`.** Windows has no extended attributes in Darwin's sense. It fails with `ENOATTR`.
+**`getxattr`, `setxattr`, `removexattr`, `listxattr` and their `f` forms.** An extended attribute is a named data stream of the file or directory, opened relative to the file's handle, with Darwin's flags, errors and size semantics. Setting one leaves the modification time. Names are compared without case, as NTFS compares stream names. Docs/mac-file-semantics.md, "Extended attributes" (work package 2.10).
 
 **`kill`.** Signal 0 tests whether the process exists. `SIGKILL` and `SIGTERM` both end it at once, with an exit code that Foundation's `Process` reads back as that signal. Other signals fail with `EINVAL`. A process ID is the Windows process ID. Process groups are not supported (`ENOTSUP`).
 

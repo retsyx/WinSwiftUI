@@ -9,8 +9,10 @@ import XCTest
 /// It needs what this package does not have: the runtime as LAD's installer
 /// leaves it (work package 2.7; `Apps/LAD/Runtime/README.md`), and LAD's
 /// engine. Set `WSU_LAD_RUNTIME` to the installed runtime, the folder that
-/// holds `venv` and `python`, and `WSU_LAD_UPSTREAM` to LAD's checkout, whose
-/// `Engine` folder is copied and never written. Without them the tests skip.
+/// holds `venv` and `python`, and `WSU_LAD_UPSTREAM` to LAD's sources,
+/// `Sources/LAD` in its checkout, as the LAD scripts and the other tests read
+/// it; the checkout's `Engine` folder is copied and never written. Without
+/// them the tests skip.
 ///
 /// The runtime's folder is granted to the test's AppContainer for reading, as
 /// LAD's would be; it should be a folder made for the test, and removed after.
@@ -112,11 +114,17 @@ final class LADWorker {
     init() throws {
         let environment = ProcessInfo.processInfo.environment
         guard Sandbox.isAvailable else { throw XCTSkip("this Windows has no AppContainers") }
-        guard let runtime = environment["WSU_LAD_RUNTIME"], let upstream = environment["WSU_LAD_UPSTREAM"] else {
-            throw XCTSkip("WSU_LAD_RUNTIME and WSU_LAD_UPSTREAM name LAD's installed runtime and LAD's checkout")
+        guard let runtime = environment["WSU_LAD_RUNTIME"], let sources = environment["WSU_LAD_UPSTREAM"] else {
+            throw XCTSkip("WSU_LAD_RUNTIME and WSU_LAD_UPSTREAM name LAD's installed runtime and LAD's Sources/LAD")
         }
         self.runtime = URL(fileURLWithPath: runtime)
-        self.upstream = URL(fileURLWithPath: upstream)
+        // The checkout is two folders above its Sources/LAD.
+        self.upstream = URL(fileURLWithPath: sources).deletingLastPathComponent().deletingLastPathComponent()
+        guard FileManager.default.fileExists(atPath: upstream.appendingPathComponent("Engine/worker.py").path) else {
+            throw NSError(domain: "LADWorkerSandboxTests", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "WSU_LAD_UPSTREAM is \(sources), which is not LAD's Sources/LAD: there is no Engine/worker.py two folders above it",
+            ])
+        }
         guard FileManager.default.fileExists(atPath: self.runtime.appendingPathComponent("venv/pyvenv.cfg").path) else {
             throw XCTSkip("\(runtime) is not a runtime LAD's installer made: it has no venv\\pyvenv.cfg")
         }
