@@ -116,6 +116,45 @@ extension FileManager {
     }
 }
 
+extension FileManager {
+    // Directory lookups. Windows Foundation spells these as the environment
+    // variables they come from do (an 8.3 name, another case, a lower-case
+    // drive letter); a Mac gives the file system's own spelling, and Mac code
+    // compares them as text with paths that went through `realpath`. These
+    // return each directory as its folders list it, links not followed. See
+    // FoundationCompat/DirectoryLookups.swift.
+
+    /// The temporary directory for the current user.
+    var temporaryDirectory: URL { _wsuTemporaryDirectory }
+
+    /// The home directory for the current user.
+    var homeDirectoryForCurrentUser: URL { _wsuHomeDirectoryForCurrentUser }
+
+    /// The home directory for the named user.
+    func homeDirectory(forUser userName: String) -> URL? {
+        _wsuHomeDirectory(forUser: userName)
+    }
+
+    /// The URLs for the directory in the domains.
+    func urls(for directory: FileManager.SearchPathDirectory, in domainMask: FileManager.SearchPathDomainMask) -> [URL] {
+        _wsuURLs(for: directory, in: domainMask)
+    }
+
+    /// The URL for the directory in the domain, created if asked.
+    func url(
+        for directory: FileManager.SearchPathDirectory, in domain: FileManager.SearchPathDomainMask,
+        appropriateFor url: URL?, create shouldCreate: Bool
+    ) throws -> URL {
+        try _wsuURL(for: directory, in: domain, appropriateFor: url, create: shouldCreate)
+    }
+}
+
+/// The temporary directory for the current user, in the file system's spelling.
+func NSTemporaryDirectory() -> String { _wsuNSTemporaryDirectory() }
+
+/// The home directory for the current user, in the file system's spelling.
+func NSHomeDirectory() -> String { _wsuNSHomeDirectory() }
+
 extension ProcessInfo {
     /// The environment, with `PATH` in POSIX form: entries separated by
     /// `:`, each written `/c/Users/...`. A Mac app splits it on colons.
