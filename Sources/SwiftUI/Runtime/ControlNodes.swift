@@ -394,7 +394,7 @@ internal final class _PressableNode: _ViewNode, _EffectElementNode {
             guard let self, self.isEnabled, self.action != nil, event.button == .primary else { return false }
             self.isTracking = true
             self.setPressed(true)
-            element?.capturePointer()
+            _capturePointer(element)
             return true
         }
         input.pointerMoved = { [weak self] event in
@@ -407,7 +407,7 @@ internal final class _PressableNode: _ViewNode, _EffectElementNode {
             self.isTracking = false
             let inside = self.bounds.contains(event.location)
             self.setPressed(false)
-            element?.releasePointer()
+            _releasePointer(element)
             if inside, self.isEnabled { self.action?() }
             return true
         }

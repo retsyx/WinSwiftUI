@@ -35,6 +35,13 @@ import WSUUniformTypeIdentifiers
 /// or without a preview the view itself, rendered; nil (the platform's own
 /// image) when the platform cannot render it. The drag allows copying and
 /// moving.
+///
+/// A press sent through AppKit (`NSApp.sendEvent`, `NSWindow.sendEvent`)
+/// reaches this view as a real one would (Runtime/AppKitEvents.swift), but
+/// its moves never start a drag: the platform's drag is a system loop that
+/// takes the real pointer, which no button holds. Passing the threshold then
+/// traps, naming "a drag started by events sent through AppKit", before the
+/// provider is asked for anything.
 @MainActor
 internal final class _DragNode<Preview: View>: _ModifierNode<_DragModifier<Preview>>, _EffectElementNode {
     /// How far, in points, a press moves before it becomes a drag.
@@ -83,6 +90,10 @@ internal final class _DragNode<Preview: View>: _ModifierNode<_DragModifier<Previ
 
     /// Asks the provider for its data and starts the drag. Returns whether it started.
     private func beginDrag(from element: any PlatformElement) -> Bool {
+        if _AppKitMouseDispatcher.isDispatching {
+            _AppKitMouseDispatcher.refuse("a drag started by events sent through AppKit")
+            return false
+        }
         let provider = modifier.data()
         var types: [String] = []
         for type in provider.registeredTypeIdentifiers where !types.contains(type) { types.append(type) }

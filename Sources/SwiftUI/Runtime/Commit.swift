@@ -113,6 +113,7 @@ extension _ViewHost {
         } else {
             element = owner.makeElement(elementPlatform)
             node.element = element
+            _ElementOwners.record(element, madeBy: node)
         }
         cursor.children.append(element)
 

@@ -1198,6 +1198,21 @@ extern "C" WSU_API void wsu_window_clear_focus(WSUWindow handle)
     });
 }
 
+extern "C" WSU_API WSUElement wsu_window_element_at(WSUWindow handle, WSUPoint point)
+{
+    WSU_UI_THREAD();
+    auto window = from_handle<Window>(handle, __func__);
+    if (!window || window->closed) return nullptr;
+    // The hit test a real press takes (`pointer_down`), over the bridge's own
+    // model and through the window's layers. It reads the tree and calls
+    // nothing: capture and the popovers' dismissal are a press's, not the
+    // hit test's.
+    return guarded(__func__, WSUElement{nullptr}, [&] {
+        Element *element = window_hit_test(window, point, HitTest::Press);
+        return element ? to_handle<WSUElement>(element) : nullptr;
+    });
+}
+
 // MARK: Testing
 
 /// Not part of the interface. Drives the bridge's pointer handling from a
