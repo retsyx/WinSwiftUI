@@ -4,18 +4,26 @@ import Foundation
 /// recorded, its delegate is called as the real window's would be, and a
 /// test drives its input through the `user…` methods.
 ///
-/// Geometry: the frame is the content area with a title bar of
-/// `titleBarHeight` above it and no side or bottom border. `titleBarHeight`
-/// is the platform's `titleBarHeight` for a titled window, and zero when the
-/// style lacks `.titled` or has `.borderless` or `.fullSizeContent`. The
-/// root element's frame always fills the content area.
+/// Geometry: the frame is the content area grown by `contentInsets`: a
+/// title area of `titleBarHeight` above it (the platform's `titleBarHeight`
+/// for a titled window that is neither borderless nor full-size-content,
+/// plus the platform's `menuBarHeight` while the window has a menu bar), and
+/// the platform's `windowBorderWidth` at the sides and bottom (none for a
+/// borderless window). Setting a menu bar grows the frame and keeps the
+/// content size; on a maximized window the content shrinks instead, and the
+/// resize is reported. The root element's frame always fills the content
+/// area.
 ///
 /// Delegate calls are made synchronously, for programmatic changes as well
 /// as the user's, whenever the state they report changes: a frame change
 /// reports the move before the resize; activation reports the old active
-/// window's loss before the new one's gain. Only one window is active at a
-/// time, and when the active window is hidden, minimized or closed no other
-/// window becomes active.
+/// window's loss before the new one's gain, with the application's change
+/// between them when there is one. Only one window is active at a time, and
+/// when the active window is hidden, minimized or closed no other window
+/// becomes active. A window that stops being active dismisses its popovers.
+///
+/// The minimum and maximum content sizes limit the user's resizing and
+/// maximizing only; sizes set through the protocol are applied as given.
 @MainActor
 public final class HeadlessWindow: PlatformWindow {
     public unowned let platform: HeadlessPlatform
@@ -28,6 +36,9 @@ public final class HeadlessWindow: PlatformWindow {
     private var origin: CGPoint
     private var size: CGSize
     public var minimumContentSize: CGSize = .zero
+    public var maximumContentSize = CGSize(width: CGFloat.infinity, height: .infinity)
+    /// The user is resizing the window by its border.
+    public private(set) var isInLiveResize = false
     public private(set) var scale: Double
 
     public private(set) var isVisible = false
@@ -45,6 +56,13 @@ public final class HeadlessWindow: PlatformWindow {
         didSet {
             (oldValue as? HeadlessMenu)?.menuBarUseCount -= 1
             (menuBar as? HeadlessMenu)?.menuBarUseCount += 1
+            // The frame grows or shrinks by the bar, since it is derived from
+            // the content size; a maximized window keeps its frame instead.
+            let change = (menuBar != nil ? 1.0 : 0) - (oldValue != nil ? 1.0 : 0)
+            if change != 0, isMaximized, platform.menuBarHeight > 0 {
+                setGeometry(origin: origin, size: CGSize(width: Double(size.width),
+                                                         height: max(0, Double(size.height) - change * platform.menuBarHeight)))
+            }
         }
     }
     public var dragRegions: [CGRect] = []
@@ -95,17 +113,27 @@ public final class HeadlessWindow: PlatformWindow {
 
     // MARK: Geometry
 
-    public var titleBarHeight: Double {
-        style.contains(.titled) && !style.contains(.borderless) && !style.contains(.fullSizeContent)
-            ? platform.titleBarHeight : 0
+    /// The title area: `contentInsets.top`.
+    public var titleBarHeight: Double { contentInsets.top }
+
+    /// The platform's insets for the window's style, with its menu bar if it has one.
+    public var contentInsets: PlatformInsets {
+        platform.windowContentInsets(for: style, hasMenuBar: menuBar != nil)
     }
 
     public var frame: CGRect {
-        get { CGRect(x: origin.x, y: origin.y, width: size.width, height: size.height + titleBarHeight) }
+        get {
+            let insets = contentInsets
+            return CGRect(x: Double(origin.x), y: Double(origin.y),
+                          width: Double(size.width) + insets.leading + insets.trailing,
+                          height: Double(size.height) + insets.top + insets.bottom)
+        }
         set {
             let standard = newValue.standardized
+            let insets = contentInsets
             setGeometry(origin: standard.origin,
-                        size: CGSize(width: standard.width, height: max(0, Double(standard.height) - titleBarHeight)))
+                        size: CGSize(width: max(0, Double(standard.width) - insets.leading - insets.trailing),
+                                     height: max(0, Double(standard.height) - insets.top - insets.bottom)))
         }
     }
 
@@ -116,7 +144,17 @@ public final class HeadlessWindow: PlatformWindow {
 
     /// The top-left of the content area in screen coordinates.
     public var contentOriginOnScreen: CGPoint {
-        CGPoint(x: origin.x, y: origin.y + titleBarHeight)
+        let insets = contentInsets
+        return CGPoint(x: Double(origin.x) + insets.leading, y: Double(origin.y) + insets.top)
+    }
+
+    /// A content size kept within the minimum and maximum, for the user's resizing.
+    private func limited(_ size: CGSize) -> CGSize {
+        func limit(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
+            max(low, high >= low ? min(value, high) : value)
+        }
+        return CGSize(width: limit(size.width, minimumContentSize.width, maximumContentSize.width),
+                      height: limit(size.height, minimumContentSize.height, maximumContentSize.height))
     }
 
     private func setGeometry(origin newOrigin: CGPoint, size newSize: CGSize) {
@@ -196,7 +234,8 @@ public final class HeadlessWindow: PlatformWindow {
         }
     }
 
-    /// Maximizing sets the frame to the primary screen's work area;
+    /// Maximizing sets the frame to the primary screen's work area, or as
+    /// much of it, from its top-left, as the maximum content size allows;
     /// toggling again restores the earlier frame.
     public func toggleMaximize() {
         if isMinimized { setMinimized(false) }
@@ -206,7 +245,15 @@ public final class HeadlessWindow: PlatformWindow {
             frameBeforeMaximizing = frame
             isMaximized = true
             let screen = platform.screens.first(where: \.isPrimary) ?? platform.screens.first
-            if let screen { frame = screen.workArea }
+            if let screen {
+                let insets = contentInsets
+                let area = screen.workArea
+                let content = CGSize(width: max(0, Double(area.width) - insets.leading - insets.trailing),
+                                     height: max(0, Double(area.height) - insets.top - insets.bottom))
+                setGeometry(origin: area.origin,
+                            size: CGSize(width: min(content.width, maximumContentSize.width),
+                                         height: min(content.height, maximumContentSize.height)))
+            }
         }
     }
 
@@ -224,16 +271,17 @@ public final class HeadlessWindow: PlatformWindow {
 
     func activate() {
         guard !isActive else { return }
-        let previous = platform.activeWindow
-        platform.activeWindow = self
-        if let previous { previous.delegate?.window(previous, didChangeActivation: false) }
-        delegate?.window(self, didChangeActivation: true)
+        platform.moveActivation(to: self)
     }
 
     private func deactivate() {
         guard isActive else { return }
-        platform.activeWindow = nil
-        delegate?.window(self, didChangeActivation: false)
+        platform.moveActivation(to: nil)
+    }
+
+    /// The window stopped being active: its popovers close (note 124).
+    func dismissPopoversOnDeactivation() {
+        dismissPopovers()
     }
 
     public var owner: (any PlatformWindow)? {
@@ -284,6 +332,14 @@ public final class HeadlessWindow: PlatformWindow {
         revalidateInteraction()
     }
 
+    /// Records the new size; the sheet stays at the top, centred. Does
+    /// nothing when the content is not this window's sheet.
+    public func setSheetSize(_ size: CGSize, for content: any PlatformElement) {
+        guard let sheet = sheets.last(where: { $0.isShown && $0.content === content }) else { return }
+        sheet.size = size
+        sheet.sizes.append(size)
+    }
+
     private func endSheet(_ sheet: HeadlessSheetPresentation) {
         sheet.isShown = false
         sheet.content.hostWindow = nil
@@ -303,6 +359,12 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     // MARK: Focus
+
+    /// Focuses nothing: the focused element hears `focusChanged(false)`, and
+    /// a field's open edit session ends.
+    public func clearFocus() {
+        moveFocus(to: nil)
+    }
 
     func moveFocus(to element: HeadlessElement?) {
         guard focusedHeadlessElement !== element else { return }
@@ -389,12 +451,21 @@ public final class HeadlessWindow: PlatformWindow {
 
     // MARK: Hit testing
 
-    /// The element a pointer event at `point` (in content coordinates) goes
-    /// to: the deepest element that takes pointer input, topmost first.
-    /// Popovers are above sheets, which are above the root; while a sheet is
-    /// shown, points outside it reach nothing.
+    /// The press hit test: the element a press, release, move with a button
+    /// held, scroll or pinch at `point` (in content coordinates) goes to,
+    /// unless an element captures the pointer: the deepest element that
+    /// takes presses, topmost first. Popovers are above sheets, which are
+    /// above the root; while a sheet is shown, points outside it reach
+    /// nothing.
     public func hitTest(_ point: CGPoint) -> HeadlessElement? {
-        topmostElement(at: point) { $0.takesPointerInput }
+        topmostElement(at: point) { $0.takesPresses }
+    }
+
+    /// The hover hit test: the element enters, exits and moves with no
+    /// button held at `point` start from: the deepest element that takes
+    /// presses or tracks hover, topmost first, through the same layers.
+    public func hoverTarget(at point: CGPoint) -> HeadlessElement? {
+        topmostElement(at: point) { $0.takesPresses || $0.tracksHover }
     }
 
     /// The drop target at `point`: the same hit testing, among elements with
@@ -437,10 +508,11 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     /// The user presses a pointer button at a point in content coordinates.
-    /// An inactive window is activated first, as a click does. A press
-    /// outside every shown popover dismisses them and is consumed. The event
-    /// goes to the capturing element or, failing that, the hit-tested one,
-    /// and then up its ancestors until one handles it. Returns whether one did.
+    /// An inactive window is activated first, as a click does, and the press
+    /// says so (`activatedWindow`). A press outside every shown popover
+    /// dismisses them and is consumed. The event goes to the capturing
+    /// element or, failing that, the press hit test's target, and then up
+    /// its ancestors until one handles it. Returns whether one did.
     @discardableResult
     public func userPointerDown(at point: CGPoint, button: PointerButtons = .primary,
                                 device: PointerDevice = .mouse) -> Bool {
@@ -448,7 +520,8 @@ public final class HeadlessWindow: PlatformWindow {
         precondition(button.rawValue != 0 && button.rawValue & (button.rawValue - 1) == 0,
                      "HeadlessWindow.userPointerDown: press one button at a time")
         precondition(platform.activeDrag == nil, "HeadlessWindow.userPointerDown: a drag is in progress")
-        if !isActive { activate() }
+        let activating = !isActive
+        if activating { activate() }
         pointerArrives(at: point)
         platform.currentPointerButtons.insert(button)
         // A new press of the button: no release of an earlier one is awaited.
@@ -465,7 +538,8 @@ public final class HeadlessWindow: PlatformWindow {
         pressedButtons.insert(button)
         let event = PointerEvent(location: point, windowLocation: point, button: button,
                                  buttons: platform.currentPointerButtons, modifiers: platform.currentModifiers,
-                                 clickCount: clickCount, device: device, timestamp: platform.now)
+                                 clickCount: clickCount, device: device, timestamp: platform.now,
+                                 activatedWindow: activating)
         let handler = dispatchingPointer { () -> HeadlessElement? in
             let handler = deliver(event, phase: .down, from: capturedElement ?? hitTest(point))
             if let handler { pressHandler = handler }
@@ -476,10 +550,11 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     /// The user moves the pointer to a point in content coordinates. Pointer
-    /// tracking elements are exited and entered first. The move goes to the
-    /// capturing or hit-tested element and its ancestors; with no button held
-    /// only elements that track the pointer receive it. During a drag the
-    /// move moves the drag instead.
+    /// tracking elements are exited and entered first. With a button held,
+    /// the move goes to the capturing element or the press hit test's
+    /// target, and up its ancestors; with none, to the hover hit test's
+    /// target and up its ancestors, reaching only elements that track the
+    /// pointer. During a drag the move moves the drag instead.
     @discardableResult
     public func userPointerMove(to point: CGPoint, device: PointerDevice = .mouse) -> Bool {
         requireUsable("HeadlessWindow.userPointerMove")
@@ -492,7 +567,8 @@ public final class HeadlessWindow: PlatformWindow {
         let event = PointerEvent(location: point, windowLocation: point, button: [],
                                  buttons: platform.currentPointerButtons, modifiers: platform.currentModifiers,
                                  clickCount: 0, device: device, timestamp: platform.now)
-        return dispatchingPointer { deliver(event, phase: .moved, from: capturedElement ?? hitTest(point)) != nil }
+        let target = capturedElement ?? (event.buttons.isEmpty ? hoverTarget(at: point) : hitTest(point))
+        return dispatchingPointer { deliver(event, phase: .moved, from: target) != nil }
     }
 
     /// The user releases a pointer button. The release goes where a press
@@ -581,13 +657,16 @@ public final class HeadlessWindow: PlatformWindow {
     /// The user scrolls a wheel or touchpad over a point. The event goes to
     /// the capturing or hit-tested element and its ancestors; a scroll
     /// element on the way that its handler leaves it to scrolls itself if it
-    /// can, which handles the event.
+    /// can, which handles the event. A wheel's notch has no phases; give
+    /// them for a touchpad's gesture, or use `userScrollGesture`.
     @discardableResult
-    public func userScroll(at point: CGPoint, delta: CGSize, isPrecise: Bool = false) -> Bool {
+    public func userScroll(at point: CGPoint, delta: CGSize, isPrecise: Bool = false, phase: GesturePhase = .none,
+                           momentumPhase: GesturePhase = .none) -> Bool {
         requireUsable("HeadlessWindow.userScroll")
         pointerArrives(at: point)
         let event = ScrollEvent(location: point, windowLocation: point, delta: delta, isPrecise: isPrecise,
-                                modifiers: platform.currentModifiers, timestamp: platform.now)
+                                modifiers: platform.currentModifiers, timestamp: platform.now, phase: phase,
+                                momentumPhase: momentumPhase)
         return dispatchingPointer { () -> Bool in
             var element = capturedElement ?? hitTest(point)
             while let current = element {
@@ -603,9 +682,31 @@ public final class HeadlessWindow: PlatformWindow {
         }
     }
 
-    /// The user pinches by `magnification` (0.05 is 5% larger) over a point.
+    /// A touchpad scroll gesture over a point, precise throughout: a
+    /// `.began` event with no delta, a `.changed` event for each of
+    /// `deltas`, an `.ended` event with no delta; then, if there are
+    /// `momentumDeltas`, momentum events with `phase` `.none`: `.began` with
+    /// the first, `.changed` with the rest, and `.ended` with no delta.
+    /// Returns whether any event was handled.
     @discardableResult
-    public func userMagnify(at point: CGPoint, by magnification: Double) -> Bool {
+    public func userScrollGesture(at point: CGPoint, deltas: [CGSize], momentumDeltas: [CGSize] = []) -> Bool {
+        var handled = userScroll(at: point, delta: .zero, isPrecise: true, phase: .began)
+        for delta in deltas { handled = userScroll(at: point, delta: delta, isPrecise: true, phase: .changed) || handled }
+        handled = userScroll(at: point, delta: .zero, isPrecise: true, phase: .ended) || handled
+        for (index, delta) in momentumDeltas.enumerated() {
+            handled = userScroll(at: point, delta: delta, isPrecise: true,
+                                 momentumPhase: index == 0 ? .began : .changed) || handled
+        }
+        if !momentumDeltas.isEmpty {
+            handled = userScroll(at: point, delta: .zero, isPrecise: true, momentumPhase: .ended) || handled
+        }
+        return handled
+    }
+
+    /// The user pinches by `magnification` (0.05 is 5% larger) over a point.
+    /// A pinch is a gesture: give its phase, or use `userPinch`.
+    @discardableResult
+    public func userMagnify(at point: CGPoint, by magnification: Double, phase: GesturePhase = .none) -> Bool {
         requireUsable("HeadlessWindow.userMagnify")
         pointerArrives(at: point)
         return dispatchingPointer { () -> Bool in
@@ -613,7 +714,8 @@ public final class HeadlessWindow: PlatformWindow {
             while let current = element {
                 if let handler = current.input.magnified, let local = current.convertFromWindow(point) {
                     if handler(MagnifyEvent(location: local, windowLocation: point, magnification: magnification,
-                                            modifiers: platform.currentModifiers, timestamp: platform.now)) {
+                                            modifiers: platform.currentModifiers, timestamp: platform.now,
+                                            phase: phase)) {
                         return true
                     }
                 }
@@ -621,6 +723,15 @@ public final class HeadlessWindow: PlatformWindow {
             }
             return false
         }
+    }
+
+    /// A pinch over a point: `.began` with no magnification, `.changed`
+    /// for each step, `.ended` with none. Returns whether any event was handled.
+    @discardableResult
+    public func userPinch(at point: CGPoint, steps: [Double]) -> Bool {
+        var handled = userMagnify(at: point, by: 0, phase: .began)
+        for step in steps { handled = userMagnify(at: point, by: step, phase: .changed) || handled }
+        return userMagnify(at: point, by: 0, phase: .ended) || handled
     }
 
     /// A press, release, scroll or pinch somewhere the pointer was not: it
@@ -652,8 +763,9 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     /// Sends a pointer event to `target` and up its ancestors until handled.
-    /// Returns the element that handled it: its handler returned true, or
-    /// it is a control that consumed the event.
+    /// Returns the element that handled it: it is a control that consumed
+    /// the event (a control's own handling comes first, note 79), or its
+    /// handler returned true.
     private func deliver(_ event: PointerEvent, phase: PointerPhase, from target: HeadlessElement?)
         -> HeadlessElement? {
         var element = target
@@ -667,10 +779,10 @@ public final class HeadlessWindow: PlatformWindow {
             if let local = current.convertFromWindow(event.windowLocation) {
                 var copy = event
                 copy.location = local
-                if let handler, handler(copy) { return current }
                 if let control = current as? HeadlessControl, control.builtInPointer(copy, phase: phase) {
                     return current
                 }
+                if let handler, handler(copy) { return current }
             }
             element = current.parent
         }
@@ -684,13 +796,14 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     /// Exits the tracking elements no longer under the pointer (deepest
-    /// first) and enters the new ones (outermost first). Nothing changes
-    /// while the pointer is captured.
+    /// first) and enters the new ones (outermost first): the hover hit
+    /// test's target and its ancestors that track the pointer. Nothing
+    /// changes while the pointer is captured.
     private func updateHover(leaving: Bool = false) {
         guard capturedElement == nil else { return }
         var chain: [HeadlessElement] = []
         if !leaving, let point = pointerLocation {
-            var element = hitTest(point)
+            var element = hoverTarget(at: point)
             while let current = element {
                 if current.tracksPointer { chain.append(current) }
                 element = current.parent
@@ -739,7 +852,9 @@ public final class HeadlessWindow: PlatformWindow {
     /// it, they close again and the key goes on), then to the focused
     /// element (a control's own handling first, then its `keyDown`) and up
     /// its ancestors. An unhandled Tab moves focus to the next focusable element
-    /// in tree order (Shift+Tab: the previous), and an unhandled Escape
+    /// in tree order (Shift+Tab: the previous); an unhandled context-menu key
+    /// or Shift+F10 shows the context menu of the key's target or its nearest
+    /// ancestor with one, at that element's top-left; an unhandled Escape
     /// dismisses the front popover. Returns whether something handled it.
     @discardableResult
     public func userKeyDown(_ event: KeyEvent) -> Bool {
@@ -756,6 +871,18 @@ public final class HeadlessWindow: PlatformWindow {
         if event.virtualKey == VirtualKey.tab {
             let shortcutModifiers = event.modifiers.intersection([.control, .alt, .windows])
             if shortcutModifiers.isEmpty { return moveFocusInTabOrder(backward: event.modifiers.contains(.shift)) }
+        }
+        let modifiers = event.modifiers.subtracting(.capsLock)
+        if (event.virtualKey == VirtualKey.contextMenu && modifiers.isEmpty)
+            || (event.virtualKey == VirtualKey.f10 && modifiers == .shift) {
+            var element: HeadlessElement? = target
+            while let current = element {
+                if let menu = current.contextMenu {
+                    menu.popUp(at: .zero, in: current)
+                    return true
+                }
+                element = current.parent
+            }
         }
         if event.virtualKey == VirtualKey.escape, let popover = popovers.last {
             platform.dismiss(popover)
@@ -874,15 +1001,27 @@ public final class HeadlessWindow: PlatformWindow {
         return true
     }
 
-    /// The user resizes the content area, which is kept at least
-    /// `minimumContentSize`. Returns false, changing nothing, when the
-    /// window is not resizable.
+    /// The user drags the window's border to resize the content area, which
+    /// is kept within `minimumContentSize` and `maximumContentSize`: a live
+    /// resize (`didChangeLiveResize(true)`), the resize, and its end
+    /// (`didChangeLiveResize(false)`). Returns false, changing nothing, when
+    /// the window is not resizable.
     @discardableResult
     public func userResizes(to contentSize: CGSize) -> Bool {
+        userResizes(through: [contentSize])
+    }
+
+    /// One live resize through several sizes in turn, each kept within the
+    /// minimum and maximum; only those that change the size are reported.
+    @discardableResult
+    public func userResizes(through sizes: [CGSize]) -> Bool {
         requireUsable("HeadlessWindow.userResizes")
         guard style.contains(.resizable) else { return false }
-        self.contentSize = CGSize(width: max(contentSize.width, minimumContentSize.width),
-                                  height: max(contentSize.height, minimumContentSize.height))
+        isInLiveResize = true
+        delegate?.window(self, didChangeLiveResize: true)
+        for size in sizes { self.contentSize = limited(size) }
+        isInLiveResize = false
+        delegate?.window(self, didChangeLiveResize: false)
         return true
     }
 

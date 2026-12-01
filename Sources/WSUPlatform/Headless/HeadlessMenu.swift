@@ -16,6 +16,10 @@ import Foundation
 /// further and the menus stay open, as they would for a user who sees the
 /// item disabled; `userDismisses()` closes them. To let `willOpen` enable
 /// an item before it is chosen, open the menu first with `userOpens()`.
+///
+/// Separators and section headers (separators with a title) cannot be
+/// chosen and have no tag to be found by. `dismiss()` closes the menu as
+/// `userDismisses()` does, calling `closed` at once.
 @MainActor
 public final class HeadlessMenu: PlatformMenu {
     public var title: String
@@ -122,6 +126,15 @@ public final class HeadlessMenu: PlatformMenu {
         close()
     }
 
+    /// How many times the app called `dismiss()`.
+    public private(set) var dismissCount = 0
+
+    /// The app closes the menu, as `userDismisses()` does.
+    public func dismiss() {
+        dismissCount += 1
+        userDismisses()
+    }
+
     /// Chooses the item with the tag in this menu or one of its submenus.
     /// Returns whether it was chosen. Stops when there is no such item.
     @discardableResult
@@ -160,12 +173,12 @@ public final class HeadlessMenu: PlatformMenu {
         return nil
     }
 
-    /// The first enabled item, depth first, whose shortcut is `shortcut`,
-    /// with the menus leading to it.
+    /// The first item, depth first, whose shortcut is `shortcut`, enabled or
+    /// not (its menus' `willOpen` may change that), with the menus leading to it.
     func path(toShortcut shortcut: KeyShortcut, depth: Int = 0) -> ([HeadlessMenu], UInt64)? {
         guard depth < 64 else { return nil }
         for item in items where !item.isSeparator {
-            if item.isEnabled, let itemShortcut = item.shortcut,
+            if let itemShortcut = item.shortcut,
                itemShortcut.virtualKey == shortcut.virtualKey,
                itemShortcut.modifiers.subtracting(.capsLock) == shortcut.modifiers {
                 return ([self], item.tag)
@@ -189,12 +202,17 @@ public final class HeadlessMenu: PlatformMenu {
         guard depth < 64 else { return }
         let indent = String(repeating: "  ", count: depth)
         for item in items {
+            if item.isSectionHeader {
+                lines.append(indent + "## " + HeadlessElement.quoted(item.title))
+                continue
+            }
             if item.isSeparator {
                 lines.append(indent + "---")
                 continue
             }
             var parts = ["\(item.tag)", HeadlessElement.quoted(item.title)]
             if !item.isEnabled { parts.append("disabled") }
+            if item.isDestructive { parts.append("destructive") }
             if item.state != .off { parts.append("state=\(item.state)") }
             if item.isToggle { parts.append("toggle") }
             if let shortcut = item.shortcut {

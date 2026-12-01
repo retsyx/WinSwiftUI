@@ -75,7 +75,7 @@ enum Convert {
             case .colorWell: return WSUElementColorWell
             case .stepper: return WSUElementStepper
             // Version 2 of the header; the bridge platform takes them up in its own package.
-            case .radioButton, .toggleButton: unimplemented("ControlKind.\(control) over the bridge")
+            case .radioButton, .toggleButton: unimplemented("ControlKind.radioButton and .toggleButton over the bridge")
             }
         }
     }

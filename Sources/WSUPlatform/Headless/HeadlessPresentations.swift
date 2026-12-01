@@ -3,10 +3,19 @@ import Foundation
 // MARK: Clipboard
 
 /// An in-memory clipboard.
+///
+/// Items of the types "org.nspasteboard.TransientType" and
+/// "org.nspasteboard.ConcealedType" are markers, as the header says: they
+/// are kept in `items` (a test can see the contents were marked) but are not
+/// among the types, and carry no data.
 @MainActor
 public final class HeadlessClipboard: PlatformClipboard {
     public private(set) var items: [DataItem] = []
     public private(set) var changeCount: UInt64 = 0
+
+    /// The nspasteboard.org types that mark contents to keep out of
+    /// clipboard history; not listed among the types.
+    public static let markerTypes: Set<String> = ["org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType"]
 
     init() {}
 
@@ -15,20 +24,28 @@ public final class HeadlessClipboard: PlatformClipboard {
         changeCount += 1
     }
 
-    /// The types on the clipboard, without repeats, in order.
+    /// The types on the clipboard, without repeats, in order, without the markers.
     public var types: [String] {
         var seen: [String] = []
-        for item in items where !seen.contains(item.type) { seen.append(item.type) }
+        for item in items where !seen.contains(item.type) && !Self.markerTypes.contains(item.type) {
+            seen.append(item.type)
+        }
         return seen
     }
 
-    public func hasType(_ type: String) -> Bool {
-        items.contains { $0.type == type }
+    /// Whether a marker type was among the items set.
+    public func isMarked(_ markerType: String) -> Bool {
+        items.contains { $0.type == markerType }
     }
 
-    /// The first item of the type.
+    public func hasType(_ type: String) -> Bool {
+        !Self.markerTypes.contains(type) && items.contains { $0.type == type }
+    }
+
+    /// The first item of the type; nil for a marker.
     public func data(forType type: String) -> Data? {
-        items.first { $0.type == type }?.data
+        guard !Self.markerTypes.contains(type) else { return nil }
+        return items.first { $0.type == type }?.data
     }
 
     /// The "public.utf8-plain-text" item as a string.
@@ -45,15 +62,18 @@ public final class HeadlessClipboard: PlatformClipboard {
 // MARK: Alerts and file dialogs
 
 /// An alert as it was presented. A non-modal one waits for the test to
-/// answer it with `respond`.
+/// answer it with `respond` or `userPressesKey`, or for the app to dismiss
+/// it (`dismiss(button:)`, which calls the completion at once).
 @MainActor
-public final class HeadlessAlertPresentation {
+public final class HeadlessAlertPresentation: PlatformAlertSession {
     public let alert: PlatformAlert
     public let window: (any PlatformWindow)?
     /// Shown by `runModalAlert` and answered from the queue.
     public let isModal: Bool
     public internal(set) var result: AlertResult?
     public var isAnswered: Bool { result != nil }
+    /// The app closed it with `dismiss(button:)`.
+    public private(set) var wasDismissedByApp = false
     private let completion: (@MainActor (AlertResult) -> Void)?
 
     init(alert: PlatformAlert, window: (any PlatformWindow)?, isModal: Bool,
@@ -64,15 +84,50 @@ public final class HeadlessAlertPresentation {
         self.completion = completion
     }
 
-    /// The user chooses the button at `button` and closes the alert.
+    /// The app closes the alert: the completion gets `button` (-1 for none)
+    /// and the suppression check box's starting state. Does nothing once
+    /// the alert is answered.
+    public func dismiss(button: Int) {
+        guard result == nil else { return }
+        wasDismissedByApp = true
+        finish(AlertResult(button: button, isSuppressed: alert.isSuppressionChecked))
+    }
+
+    private func finish(_ answer: AlertResult) {
+        result = answer
+        completion?(answer)
+    }
+
+    /// The user chooses the button at `button` and closes the alert. A
+    /// disabled button cannot be chosen.
     public func respond(button: Int, suppressed: Bool = false) {
         precondition(!isModal, "HeadlessAlertPresentation.respond: a modal alert is answered from the queue")
         precondition(result == nil, "HeadlessAlertPresentation.respond: the alert \"\(alert.title)\" was already answered")
         precondition(alert.buttons.indices.contains(button),
                      "HeadlessAlertPresentation.respond: the alert \"\(alert.title)\" has no button \(button)")
-        let answer = AlertResult(button: button, isSuppressed: suppressed)
-        result = answer
-        completion?(answer)
+        precondition(alert.buttons[button].isEnabled,
+                     "HeadlessAlertPresentation.respond: the button \"\(alert.buttons[button].title)\" is disabled")
+        finish(AlertResult(button: button, isSuppressed: suppressed))
+    }
+
+    /// The user presses a key while the alert is up: the enabled button
+    /// whose shortcut it is, or else Enter for the first default button and
+    /// Escape for the first cancel button, if enabled, is chosen, with the
+    /// suppression check box at its starting state. Returns whether a button
+    /// was chosen.
+    @discardableResult
+    public func userPressesKey(_ virtualKey: UInt32, modifiers: Modifiers = []) -> Bool {
+        precondition(!isModal, "HeadlessAlertPresentation.userPressesKey: a modal alert is answered from the queue")
+        guard result == nil else { return false }
+        let pressed = KeyShortcut(virtualKey: virtualKey, modifiers: modifiers.subtracting(.capsLock))
+        var index = alert.buttons.firstIndex { $0.shortcut == pressed }
+        if index == nil, pressed.modifiers.isEmpty {
+            if virtualKey == VirtualKey.enter { index = alert.buttons.firstIndex { $0.role == .default } }
+            if virtualKey == VirtualKey.escape { index = alert.buttons.firstIndex { $0.role == .cancel } }
+        }
+        guard let index, alert.buttons[index].isEnabled else { return false }
+        finish(AlertResult(button: index, isSuppressed: alert.isSuppressionChecked))
+        return true
     }
 
     /// The user chooses the button with the title.
@@ -106,13 +161,16 @@ public final class HeadlessFileDialogPresentation {
 public final class HeadlessSheetPresentation {
     public unowned let window: HeadlessWindow
     public let content: HeadlessElement
-    public let size: CGSize
+    public internal(set) var size: CGSize
+    /// Every size it had, starting with the first.
+    public internal(set) var sizes: [CGSize]
     public internal(set) var isShown = true
 
     init(window: HeadlessWindow, content: HeadlessElement, size: CGSize) {
         self.window = window
         self.content = content
         self.size = size
+        sizes = [size]
     }
 
     /// The sheet's area in the window's content coordinates.
@@ -125,8 +183,10 @@ public final class HeadlessSheetPresentation {
 /// A popover as it was presented. It sits against the preferred edge of
 /// the anchor rectangle, centred along it, with no arrow, margin or flipping:
 /// below it for `.bottom`, above for `.top`, left of it for `.leading`,
-/// right of it for `.trailing`. Pressing outside it, an unhandled Escape, or
-/// `userDismisses()` dismisses it.
+/// right of it for `.trailing`; then it moves inside the window's content
+/// area if it would leave it (to its top-left when it is larger). Pressing
+/// outside it, an unhandled Escape, `userDismisses()`, or its window being
+/// deactivated, hidden, minimized or closed dismisses it.
 @MainActor
 public final class HeadlessPopoverPresentation {
     public let content: HeadlessElement
@@ -161,12 +221,18 @@ public final class HeadlessPopoverPresentation {
         let minX = corners.map(\.x).min() ?? 0, maxX = corners.map(\.x).max() ?? 0
         let minY = corners.map(\.y).min() ?? 0, maxY = corners.map(\.y).max() ?? 0
         let w = size.width, h = size.height
+        var frame: CGRect
         switch preferredEdge {
-        case .bottom: return CGRect(x: (minX + maxX) / 2 - w / 2, y: maxY, width: w, height: h)
-        case .top: return CGRect(x: (minX + maxX) / 2 - w / 2, y: minY - h, width: w, height: h)
-        case .leading: return CGRect(x: minX - w, y: (minY + maxY) / 2 - h / 2, width: w, height: h)
-        case .trailing: return CGRect(x: maxX, y: (minY + maxY) / 2 - h / 2, width: w, height: h)
+        case .bottom: frame = CGRect(x: (minX + maxX) / 2 - w / 2, y: maxY, width: w, height: h)
+        case .top: frame = CGRect(x: (minX + maxX) / 2 - w / 2, y: minY - h, width: w, height: h)
+        case .leading: frame = CGRect(x: minX - w, y: (minY + maxY) / 2 - h / 2, width: w, height: h)
+        case .trailing: frame = CGRect(x: maxX, y: (minY + maxY) / 2 - h / 2, width: w, height: h)
         }
+        if let content = window?.contentSize {
+            frame.origin.x = max(0, min(frame.origin.x, content.width - w))
+            frame.origin.y = max(0, min(frame.origin.y, content.height - h))
+        }
+        return frame
     }
 
     /// Light dismissal: the user clicks elsewhere. Calls `dismissed`.
