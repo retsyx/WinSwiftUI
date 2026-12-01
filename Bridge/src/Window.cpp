@@ -378,6 +378,21 @@ template <typename Next> LRESULT window_message(Window *window, UINT message, WP
         apply_size_limits(window, reinterpret_cast<MINMAXINFO *>(lparam));
         return result;
     }
+    case WM_WINDOWPOSCHANGING: {
+        // A size the bridge sets is applied as given: WinUI and Windows keep
+        // a window at least as large as its caption needs, which a call may
+        // go below (A2).
+        if (window->sizing_by_call <= 0) break;
+        auto position = reinterpret_cast<WINDOWPOS *>(lparam);
+        const WINDOWPOS asked = *position;
+        const LRESULT result = next();
+        if (!(asked.flags & SWP_NOSIZE))
+        {
+            position->cx = asked.cx;
+            position->cy = asked.cy;
+        }
+        return result;
+    }
     case WM_ENTERSIZEMOVE:
         // A move or a resize by the user's drag begins; it is a live resize
         // once it sizes the window (B4).
@@ -513,7 +528,15 @@ void install_events(Window *window)
         if (window->closed) return;
         auto &callbacks = window->callbacks;
         if (args.DidSizeChange()) layers_window_resized(window);
-        if (args.DidSizeChange() && callbacks.resized) callbacks.resized(callbacks.context, content_size(window));
+        if (args.DidSizeChange())
+        {
+            // Only a change of the content area's size is reported: a menu
+            // bar that grows the frame keeps it (A2).
+            const WSUSize size = content_size(window);
+            const bool changed = size.width != window->reported_size.width || size.height != window->reported_size.height;
+            window->reported_size = size;
+            if (changed && callbacks.resized) callbacks.resized(callbacks.context, size);
+        }
         if (args.DidPositionChange() && callbacks.moved)
         {
             const WSURect frame = window_visible_frame(window);
@@ -631,13 +654,16 @@ extern "C" WSU_API WSUWindow wsu_window_create(uint32_t style, const WSUWindowCa
         window->root->window = window;
         window->xaml.Content(window->root->host);
 
+        // Before the style, whose frame change the subclass must see (a
+        // borderless window's client area is all of it).
+        SetWindowSubclass(window->hwnd, window_subclass, subclass_id, reinterpret_cast<DWORD_PTR>(window));
         apply_style(window, style);
         apply_title(window);
         apply_window_theme(window);
         install_events(window);
         input_install(window);
         drop_install(window);
-        SetWindowSubclass(window->hwnd, window_subclass, subclass_id, reinterpret_cast<DWORD_PTR>(window));
+        window->reported_size = content_size(window);
         // The application's icon, present and later (B13).
         application_icon_apply(window);
 
@@ -778,8 +804,12 @@ extern "C" WSU_API WSUInsets wsu_window_style_content_insets(uint32_t style, boo
             MONITORINFO primary{sizeof primary};
             GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &primary);
             probe.app_window.Move({primary.rcWork.left, primary.rcWork.top});
+            // With the bridge's handling of its frame (a borderless window's
+            // client area is all of it), as a window of the style has.
+            SetWindowSubclass(probe.hwnd, window_subclass, subclass_id, reinterpret_cast<DWORD_PTR>(&probe));
             apply_style(&probe, style & known);
             const WSUInsets insets = content_insets(&probe);
+            RemoveWindowSubclass(probe.hwnd, window_subclass, subclass_id);
             g_last_insets.erase(&probe);
             probe.xaml.Close();
             found = measured.emplace(key, insets).first;

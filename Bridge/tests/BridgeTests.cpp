@@ -923,7 +923,9 @@ Task scenario_windows()
     wsu_window_set_content_size(window, {100, 50});
     co_await NextTurn{};
     size = wsu_window_content_size(window);
-    check(size.width >= 199 && size.height >= 99, "the minimum content size holds: %.1f x %.1f", size.width, size.height);
+    // Version 2: the minimum limits the user's resizing, not a call's.
+    check(std::abs(size.width - 100) < 1 && std::abs(size.height - 50) < 1,
+          "a size set by a call below the minimum is applied as given: %.1f x %.1f", size.width, size.height);
     wsu_window_set_content_size(window, {320, 200});
 
     WSUElement root = wsu_window_root(window);
@@ -1873,6 +1875,18 @@ Task scenario_file_dialogs();
 Task scenario_color_panel();
 Task scenario_file_icons();
 Task scenario_drag_and_drop();
+// WindowRevisionTests.cpp (3.16A)
+Task scenario_hit_tests();
+Task scenario_window_geometry();
+Task scenario_live_resize();
+Task scenario_activation();
+Task scenario_clear_focus();
+Task scenario_context_menu_key();
+Task scenario_gesture_phases();
+Task scenario_window_theme();
+Task scenario_app_icon();
+Task scenario_window_callbacks();
+void application_active_changed(void *context, bool active);
 } // namespace bridge_tests
 
 namespace {
@@ -1918,6 +1932,16 @@ const Scenario scenarios[] = {
     {"color-panel", scenario_color_panel},
     {"file-icons", scenario_file_icons},
     {"drag-and-drop", scenario_drag_and_drop},
+    {"hit-tests", scenario_hit_tests},
+    {"window-geometry", scenario_window_geometry},
+    {"live-resize", scenario_live_resize},
+    {"activation", scenario_activation},
+    {"clear-focus", scenario_clear_focus},
+    {"context-menu-key", scenario_context_menu_key},
+    {"gesture-phases", scenario_gesture_phases},
+    {"window-theme", scenario_window_theme},
+    {"app-icon", scenario_app_icon},
+    {"window-callbacks", scenario_window_callbacks},
     {"errors", scenario_errors},
 };
 
@@ -2038,6 +2062,7 @@ int main(int argc, char **argv)
             for (int32_t i = 0; i < count; ++i) g_opened_urls.push_back(urls[i]);
         };
         callbacks.reopen = [](void *) { g_reopen_calls++; };
+        callbacks.active_changed = application_active_changed;
         // Posted before the loop runs: it must run after `launched`.
         wsu_post([](void *) { g_launch_order += g_launch_order.empty() ? "early post" : ",early post"; }, nullptr);
         callbacks.appearance_changed = [](void *) { g_appearance_changes++; };

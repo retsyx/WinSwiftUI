@@ -206,6 +206,8 @@ struct Window : Object
     WSUSize min_content{};
     /// Infinity on an axis is no limit.
     WSUSize max_content{INFINITY, INFINITY};
+    /// The content size `resized` last reported (or the first one).
+    WSUSize reported_size{};
     Window *owner = nullptr;
     std::vector<Window *> owned;
     bool (*key_preview)(void *, const WSUKeyEvent *, bool) = nullptr;
