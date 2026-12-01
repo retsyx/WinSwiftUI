@@ -46,8 +46,10 @@ final class DirectoryLookupPinsTests: XCTestCase {
     }
 
     /// The folder's path written as Windows writes it, in upper case: a spelling that is not the disk's.
+    /// The variables it goes into are read by Windows, so it is in Windows' form, not the Mac form
+    /// `path` gives in an app (Docs/path-form.md).
     private func shouted(_ path: String) -> String {
-        path.replacingOccurrences(of: "/", with: "\\").uppercased()
+        _wsuWin32Path(path).replacingOccurrences(of: "/", with: "\\").uppercased()
     }
 
     func testABuildFolderUnderTheTemporaryDirectoryStillStartsWithIt() throws {
