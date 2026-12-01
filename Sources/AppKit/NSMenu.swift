@@ -179,7 +179,7 @@ import WSUPlatform
     /// `autoenablesItems` is true. See `_validate(_:)` for how.
     open func update() {
         guard autoenablesItems else { return }
-        for item in _items where !item.isSeparatorItem {
+        for item in _items where !item.isSeparatorItem && !item.isSectionHeader {
             let enabled = _validate(item)
             if item.isEnabled != enabled { item.isEnabled = enabled }
         }
@@ -197,12 +197,23 @@ import WSUPlatform
         NotificationCenter.default.post(name: NSMenu.didSendActionNotification, object: self, userInfo: userInfo)
     }
 
-    /// Closes the menu if it is open. With nothing open there is nothing to
-    /// cancel. The platform cannot close a menu it shows, so cancelling an
-    /// open one stops.
+    /// Dismisses the menu and ends the menu tracking it is part of: the
+    /// outermost open menu is closed, with every submenu open in it, and
+    /// nothing is chosen. The delegates hear `menuDidClose` as the menus
+    /// close, innermost first, when the platform reports it (now or on a
+    /// later turn of the loop). With the menu not open there is nothing to
+    /// cancel.
     open func cancelTracking() {
         guard _isOpen else { return }
-        unimplemented("closing an open menu from code: the platform has no call for it")
+        let root = _NSMenuTracking.root ?? self
+        _NSMenuTracking.pendingChoice = nil
+        (root._platformMenu ?? _platformMenu)?.dismiss()
+    }
+
+    /// As `cancelTracking()`: the platform's menus close without animating
+    /// or not as the platform does.
+    open func cancelTrackingWithoutAnimation() {
+        cancelTracking()
     }
 
     /// Performs the action of the enabled item, in this menu or a submenu,
@@ -258,9 +269,22 @@ extension NSMenuDelegate {
         return item
     }
 
+    /// A heading over the items that follow it: its title is shown, and it
+    /// cannot be chosen.
+    open class func sectionHeader(title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item._isSectionHeader = true
+        item.isEnabled = false
+        return item
+    }
+
     private var _isSeparator = false
+    private var _isSectionHeader = false
 
     open var isSeparatorItem: Bool { _isSeparator }
+
+    /// Whether the item is a section header (`sectionHeader(title:)`).
+    open var isSectionHeader: Bool { _isSectionHeader }
 
     /// The item's tag in the platform's menus. Unique in the process, so
     /// that an item can be found by it in any menu or submenu.

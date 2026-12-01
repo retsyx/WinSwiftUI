@@ -482,6 +482,7 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         if newFrame.size != old.size {
             _frameView.frame = NSRect(origin: .zero, size: newFrame.size)
             _layoutChrome()
+            _sheetContentDidResize()
             _announce(NSWindow.didResizeNotification) { $0.windowDidResize($1) }
         }
         if moved {
