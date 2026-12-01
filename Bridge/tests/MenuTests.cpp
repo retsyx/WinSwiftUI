@@ -389,7 +389,11 @@ Task scenario_menus()
     check(keys == "File.open,File.chosen(5),File.closed", "a shortcut chooses its item: %s", keys.c_str());
     co_await press_with_control(input, 'P');
     keys = take_log();
-    check(keys == "root.key(80)", "a disabled item's shortcut does nothing; the key goes on: %s", keys.c_str());
+    // Version 2 (note 116): a disabled item's shortcut matches; its menus
+    // hear will_open, which leaves it disabled, so it is not chosen and the
+    // key goes on.
+    check(keys == "File.open,File.closed,root.key(80)",
+          "a disabled item's shortcut opens its menus, chooses nothing, and the key goes on: %s", keys.c_str());
     file->on_open = [menu = file->menu] {
         WSUMenuItem disabled = item("Save", 5, false);
         disabled.shortcut_key = 'S';
