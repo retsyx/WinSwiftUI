@@ -21,6 +21,8 @@ public final class HeadlessImage: PlatformImage {
         case symbol(name: String, weight: Int)
         case fileIcon(path: String)
         case canvasSnapshot(commandCount: Int)
+        /// `renderImage` of an element of the kind ("container", "control.button").
+        case elementRender(kind: String)
     }
 
     public let source: Source
@@ -68,6 +70,7 @@ public final class HeadlessImage: PlatformImage {
         case .symbol(let name, _): kind = "symbol(\(name))"
         case .fileIcon(let path): kind = "file-icon(\(path))"
         case .canvasSnapshot: kind = "snapshot"
+        case .elementRender(let elementKind): kind = "render(\(elementKind))"
         }
         return kind + size + (isTemplate ? " template" : "")
     }

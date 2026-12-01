@@ -78,8 +78,13 @@ final class HitTestingTests: XCTestCase {
         let child = f.target("child", rect(60, 60, 10, 10), in: cover)
         XCTAssertTrue(f.window.hitTest(point(25, 25)) === a, "the plain container covering a lets the pointer through")
         XCTAssertTrue(f.window.hitTest(point(65, 65)) === child, "but its children still take input")
+        // Seam version 2 (A1): only press handlers make an element take presses.
         cover.input.keyDown = { _ in false }
-        XCTAssertTrue(f.window.hitTest(point(25, 25)) === cover, "any input handler makes it opaque")
+        cover.input.focusChanged = { _ in }
+        cover.input.accessibilityActivated = {}
+        XCTAssertTrue(f.window.hitTest(point(25, 25)) === a, "key, focus and accessibility handlers do not")
+        cover.input.pointerDown = { _ in false }
+        XCTAssertTrue(f.window.hitTest(point(25, 25)) === cover, "a press handler makes it opaque")
     }
 
     func testControlsScrollElementsAndContextMenusAreOpaqueWithoutHandlers() {

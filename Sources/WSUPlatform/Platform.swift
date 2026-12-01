@@ -84,11 +84,19 @@ public protocol PlatformApplicationDelegate: AnyObject {
     /// instance was told (see `ApplicationOptions.singleInstanceKey`). The
     /// app does what a macOS app does when its Dock icon is clicked.
     func applicationDidReopen()
+    /// The app became active (true) or stopped being active (false). The
+    /// app is active while one of its windows is the active window. Becoming
+    /// active is reported before the window's activation; stopping, after
+    /// its deactivation. Moving activation between the app's own windows
+    /// reports nothing.
+    func applicationDidChangeActive(_ isActive: Bool)
 }
 
 extension PlatformApplicationDelegate {
     /// A delegate that does not care is not required to say so.
     public func applicationDidReopen() {}
+    /// A delegate that does not care is not required to say so.
+    public func applicationDidChangeActive(_ isActive: Bool) {}
 }
 
 // MARK: Images, clipboard, menus
@@ -135,6 +143,7 @@ public struct MenuItem {
     public var title: String
     public var isSeparator: Bool
     public var isEnabled: Bool
+    /// Where the platform has no mixed mark, a mixed item shows as off.
     public var state: MenuItemState
     /// Shows the state as a check mark that the user can toggle.
     public var isToggle: Bool
@@ -144,10 +153,17 @@ public struct MenuItem {
     /// Passed back to the menu's `chosen` handler.
     public var tag: UInt64
     public var tooltip: String?
+    /// The title is drawn in the system's critical colour, as a SwiftUI
+    /// `Button` of the destructive role is in a menu.
+    public var isDestructive: Bool
+    /// A heading over the items that follow (`NSMenuItem.sectionHeader`, a
+    /// SwiftUI menu's `Section`): its title is shown, it cannot be chosen,
+    /// and its other fields are ignored. Make one with `sectionHeader(_:)`.
+    public var isSectionHeader: Bool { isSeparator && !title.isEmpty }
 
     public init(title: String, tag: UInt64, isEnabled: Bool = true, state: MenuItemState = .off, isToggle: Bool = false,
                 shortcut: KeyShortcut? = nil, image: (any PlatformImage)? = nil, submenu: (any PlatformMenu)? = nil,
-                tooltip: String? = nil) {
+                tooltip: String? = nil, isDestructive: Bool = false) {
         self.title = title
         self.isSeparator = false
         self.isEnabled = isEnabled
@@ -158,10 +174,20 @@ public struct MenuItem {
         self.submenu = submenu
         self.tag = tag
         self.tooltip = tooltip
+        self.isDestructive = isDestructive
     }
 
     public static var separator: MenuItem {
         var item = MenuItem(title: "", tag: 0)
+        item.isSeparator = true
+        return item
+    }
+
+    /// A section header: a separator with a title, as the bridge's header
+    /// represents one.
+    public static func sectionHeader(_ title: String) -> MenuItem {
+        precondition(!title.isEmpty, "MenuItem.sectionHeader: a section header has a title")
+        var item = MenuItem(title: title, tag: 0)
         item.isSeparator = true
         return item
     }
@@ -170,10 +196,13 @@ public struct MenuItem {
 /// A menu: the items of a menu bar, of one of its menus, or of a context menu.
 @MainActor
 public protocol PlatformMenu: AnyObject {
+    /// It can change at any time, open or not.
     var title: String { get set }
     var items: [MenuItem] { get set }
     /// Changes one item in place, found by tag.
     func updateItem(tag: UInt64, to item: MenuItem)
+    /// The handlers can be replaced or cleared at any time; once cleared,
+    /// none is called again.
     var chosen: (@MainActor (UInt64) -> Void)? { get set }
     /// The menu is about to open: the moment to refresh enabled and checked states.
     var willOpen: (@MainActor () -> Void)? { get set }
@@ -184,6 +213,11 @@ public protocol PlatformMenu: AnyObject {
     /// still running the UI loop. Returns whether an item was chosen. For
     /// `NSMenu.popUp(positioning:at:in:)`, which waits.
     func popUpModal(at location: CGPoint, in element: any PlatformElement) -> Bool
+    /// Closes the menu if it is open, with its open submenus, as
+    /// `NSMenu.cancelTracking()` does. Nothing is chosen; `closed` is called
+    /// for each menu that closes, innermost first, before this returns or
+    /// later. Does nothing when the menu is not open.
+    func dismiss()
 }
 
 // MARK: Windows
@@ -217,24 +251,52 @@ public protocol PlatformWindowDelegate: AnyObject {
     func window(_ window: any PlatformWindow, didChangeMinimized isMinimized: Bool)
     /// The window became fully hidden behind others (false), or visible again.
     func window(_ window: any PlatformWindow, didChangeOcclusion isVisible: Bool)
+    /// The user started (true) or finished (false) resizing the window by
+    /// its border, as AppKit's live resize. The resizes of the drag come
+    /// between the two.
+    func window(_ window: any PlatformWindow, didChangeLiveResize isResizing: Bool)
+}
+
+extension PlatformWindowDelegate {
+    /// A delegate that does not care is not required to say so.
+    public func window(_ window: any PlatformWindow, didChangeLiveResize isResizing: Bool) {}
 }
 
 @MainActor
 public protocol PlatformWindow: AnyObject {
-    /// Held weakly.
+    /// Held weakly. Setting nil stops every delegate call at once.
     var delegate: (any PlatformWindowDelegate)? { get set }
     /// The element that fills the window's content area.
     var root: any PlatformElement { get }
     var title: String { get set }
     var style: WindowStyle { get set }
-    /// The window's outer frame in screen coordinates, in points.
+    /// The window's own theme, as `NSWindow.appearance` gives one: it applies
+    /// to the window's chrome (title bar, caption buttons, frame, menu bar)
+    /// and is the default theme of its content, its popovers and sheets.
+    /// `.system`, the default, follows the application's theme; a window
+    /// with a theme of its own keeps it when the application's changes.
+    var theme: PlatformTheme { get set }
+    /// The window's outer frame in screen coordinates, in points: the
+    /// content size plus `contentInsets`.
     var frame: CGRect { get set }
     var contentSize: CGSize { get set }
+    /// The smallest content size the user can resize the window to. It
+    /// limits the user's resizing only: sizes set by calls are applied as
+    /// given, and setting it resizes nothing.
     var minimumContentSize: CGSize { get set }
-    /// The height of the title area above the content, in points: zero for a
-    /// window without a title bar, and for a borderless or
-    /// full-size-content window.
+    /// The largest content size the user can resize the window to, as
+    /// `NSWindow.contentMaxSize`; infinite on an axis for no limit, the
+    /// default. As the minimum, it limits the user's resizing only.
+    var maximumContentSize: CGSize { get set }
+    /// The height of the title area above the content, in points: the title
+    /// bar (none without `.titled`, or with `.borderless` or
+    /// `.fullSizeContent`) and the menu bar when the window has one. It is
+    /// `contentInsets.top`.
     var titleBarHeight: Double { get }
+    /// The distances from the frame in to the content area: `top` is the
+    /// title area, the others the border. The content area's top-left on
+    /// screen is the frame's origin plus (`leading`, `top`).
+    var contentInsets: PlatformInsets { get }
     /// Pixels per point on the window's screen.
     var scale: Double { get }
 
@@ -256,7 +318,10 @@ public protocol PlatformWindow: AnyObject {
     var owner: (any PlatformWindow)? { get set }
     var isAlwaysOnTop: Bool { get set }
     var opacity: Double { get set }
-    /// The menu bar shown at the top of the window.
+    /// The menu bar shown in the window, between the title bar and the
+    /// content area. Adding it grows the frame and keeps the content size
+    /// (a maximized window's content shrinks instead); removing it does the
+    /// reverse.
     var menuBar: (any PlatformMenu)? { get set }
     /// With full-size content: the regions that drag the window, in content
     /// coordinates. Everything else in the title area stays interactive.
@@ -267,6 +332,10 @@ public protocol PlatformWindow: AnyObject {
     func beginDrag()
 
     var focusedElement: (any PlatformElement)? { get }
+    /// Focuses no element, as `NSWindow.makeFirstResponder(nil)` does: the
+    /// focused element hears `focusChanged(false)`, and keys go to the root
+    /// as with nothing focused. Does nothing when nothing is focused.
+    func clearFocus()
     /// Sees key presses before any element. Return true to consume the
     /// event. Used for menu shortcuts and event monitors.
     var keyPreview: (@MainActor (KeyEvent, _ isDown: Bool) -> Bool)? { get set }
@@ -275,6 +344,9 @@ public protocol PlatformWindow: AnyObject {
     /// of the window is blocked until it is dismissed.
     func showSheet(_ content: any PlatformElement, size: CGSize) -> Bool
     func dismissSheet(_ content: any PlatformElement)
+    /// Resizes a shown sheet, which stays at the top of the content area,
+    /// centred across it. Does nothing when the content is not this window's sheet.
+    func setSheetSize(_ size: CGSize, for content: any PlatformElement)
 }
 
 // MARK: Dialogs
@@ -282,14 +354,25 @@ public protocol PlatformWindow: AnyObject {
 public enum AlertStyle: Int32, Sendable { case informational, warning, critical }
 public enum AlertButtonRole: Int32, Sendable { case `default`, cancel, destructive }
 
+/// An alert. Its buttons follow Windows' order (see `WSUAlert`): the first
+/// button with the default role is the default one, which Enter chooses;
+/// Escape chooses the first cancel button. Alerts are shown one at a time.
 public struct PlatformAlert {
     public struct Button: Sendable {
         public var title: String
         public var role: AlertButtonRole
+        /// A disabled button is dimmed and cannot be chosen, by a click or a key.
+        public var isEnabled: Bool
+        /// While the alert is up, this key chooses the button if it is
+        /// enabled, as `NSButton.keyEquivalent` does in an `NSAlert`.
+        public var shortcut: KeyShortcut?
 
-        public init(title: String, role: AlertButtonRole = .default) {
+        public init(title: String, role: AlertButtonRole = .default, isEnabled: Bool = true,
+                    shortcut: KeyShortcut? = nil) {
             self.title = title
             self.role = role
+            self.isEnabled = isEnabled
+            self.shortcut = shortcut
         }
     }
 
@@ -299,20 +382,39 @@ public struct PlatformAlert {
     public var buttons: [Button]
     /// A check box under the message, such as "Don't ask again".
     public var suppressionTitle: String?
-    /// Extra content between the message and the buttons.
+    /// Whether the suppression check box starts checked.
+    public var isSuppressionChecked: Bool
+    /// Extra content between the message and the buttons. It is for stock
+    /// controls: the input handlers of the elements in it are not called.
     public var accessory: (any PlatformElement)?
     public var accessorySize: CGSize
+    /// The title of the alert's own window, where it has one, and the name
+    /// assistive technology reads for it. Nil for the app's display name.
+    public var windowTitle: String?
 
     public init(style: AlertStyle = .informational, title: String, message: String = "", buttons: [Button],
-                suppressionTitle: String? = nil, accessory: (any PlatformElement)? = nil, accessorySize: CGSize = .zero) {
+                suppressionTitle: String? = nil, accessory: (any PlatformElement)? = nil, accessorySize: CGSize = .zero,
+                isSuppressionChecked: Bool = false, windowTitle: String? = nil) {
         self.style = style
         self.title = title
         self.message = message
         self.buttons = buttons
         self.suppressionTitle = suppressionTitle
+        self.isSuppressionChecked = isSuppressionChecked
         self.accessory = accessory
         self.accessorySize = accessorySize
+        self.windowTitle = windowTitle
     }
+}
+
+/// An alert shown without waiting, which the app can close.
+@MainActor
+public protocol PlatformAlertSession: AnyObject {
+    /// Closes the alert from code, as `NSWindow.endSheet(_:returnCode:)` on
+    /// an alert's window does: the completion gets `button` (-1 for no
+    /// button) and the suppression check box's state as it is, before this
+    /// returns or later. Does nothing when the alert has already closed.
+    func dismiss(button: Int)
 }
 
 public struct AlertResult: Equatable, Sendable {
@@ -395,6 +497,12 @@ public protocol PlatformServices: AnyObject {
     /// Asks the app to quit, consulting the delegate unless `force`.
     func terminate(force: Bool)
     func setTheme(_ theme: PlatformTheme)
+    /// The app's icon, as `NSApp.applicationIconImage`: shown by the taskbar
+    /// for its windows and in their title bars. Nil for the executable's own.
+    var applicationIcon: (any PlatformImage)? { get set }
+    /// A short label over the app's taskbar button, as `NSDockTile.badgeLabel`.
+    /// Nil or empty for none.
+    var badgeLabel: String? { get set }
     /// Runs `work` on the UI thread soon. Callable from any thread.
     nonisolated func post(_ work: @escaping @MainActor @Sendable () -> Void)
 
@@ -417,6 +525,10 @@ public protocol PlatformServices: AnyObject {
     // MARK: Making things
 
     func makeWindow(style: WindowStyle) -> any PlatformWindow
+    /// The insets a window of `style` would have, with or without a menu
+    /// bar, for frame arithmetic before there is a window
+    /// (`NSWindow.frameRect(forContentRect:styleMask:)`).
+    func windowContentInsets(for style: WindowStyle, hasMenuBar: Bool) -> PlatformInsets
     func makeContainer() -> any PlatformElement
     func makeText() -> any PlatformTextElement
     func makeShape() -> any PlatformShapeElement
@@ -439,6 +551,14 @@ public protocol PlatformServices: AnyObject {
     /// The distances from the top of the text, laid out as `measureText`
     /// lays it out, down to the baselines of its first and last lines.
     func textBaselines(_ runs: [TextRun], options: TextLayoutOptions, proposed: CGSize) -> (first: Double, last: Double)
+    /// The rectangle of the line that holds the character at `index` (UTF-16
+    /// units), in the text laid out as `measureText` lays it out, for
+    /// `NSLayoutManager.lineFragmentUsedRect`. (0, 0) is the top-left of the
+    /// laid-out text, as wide as a finite proposed width or else its widest
+    /// line; `y` and `height` are the line's, `x` and `width` its text's. An
+    /// index at the end is on the last line; one past the lines kept, on the
+    /// last kept.
+    func textLineRect(_ runs: [TextRun], options: TextLayoutOptions, proposed: CGSize, index: Int) -> CGRect
     func metrics(for font: FontDescription) -> FontMetrics
 
     // MARK: Images
@@ -458,7 +578,12 @@ public protocol PlatformServices: AnyObject {
     // MARK: Popovers, alerts and dialogs
 
     /// Shows `content` in a light-dismiss popup pointing at `anchorRect` in
-    /// `anchor`'s coordinates. `dismissed` is called however it closes.
+    /// `anchor`'s coordinates: against the preferred edge, centred along it,
+    /// and moved inside the window's content area if it would leave it.
+    /// `dismissed` is called once, however it closes: a press outside every
+    /// popover, an unhandled Escape, `dismissPopover`, or its window being
+    /// deactivated, hidden, minimized or closed. When a call closes it,
+    /// `dismissed` may come before the call returns or later.
     func showPopover(_ content: any PlatformElement, size: CGSize, anchor: any PlatformElement, anchorRect: CGRect,
                      preferredEdge: PopoverEdge, dismissed: @escaping @MainActor () -> Void) -> Bool
     func dismissPopover(_ content: any PlatformElement)
@@ -467,6 +592,10 @@ public protocol PlatformServices: AnyObject {
     /// Shows an alert over `window`, or app-wide when it is nil. Returns at once.
     func showAlert(_ alert: PlatformAlert, in window: (any PlatformWindow)?,
                    completion: @escaping @MainActor (AlertResult) -> Void)
+    /// As `showAlert`, and returns the alert, through which the app can close
+    /// it; nil when it could not be shown.
+    func presentAlert(_ alert: PlatformAlert, in window: (any PlatformWindow)?,
+                      completion: @escaping @MainActor (AlertResult) -> Void) -> (any PlatformAlertSession)?
     /// As `showAlert`, but does not return until a button is chosen, while
     /// still running the UI loop. For `NSAlert.runModal()`.
     func runModalAlert(_ alert: PlatformAlert, in window: (any PlatformWindow)?) -> AlertResult

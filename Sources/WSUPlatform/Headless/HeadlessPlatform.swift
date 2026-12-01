@@ -10,17 +10,21 @@ import Foundation
 /// controls, fields, menus, presentations and drag sessions.
 ///
 /// Changes made through the protocols call no handler, with the exceptions
-/// the protocols' comments state or imply: `focus()` calls `focusChanged`; a
-/// focused element that is hidden, disabled, made unfocusable or taken out of
-/// its window loses focus (`focusChanged(false)`, and a field's open edit
-/// session ends); a press whose handling or capturing element is hidden,
-/// disabled or taken out of its window, or whose window is hidden,
-/// minimized or closed, is cancelled (`pointerCanceled`, see
-/// `InputHandlers`); a scroll element's `setOffset` and `setAxes` call
-/// `offsetChanged` when the offset moves; showing a menu calls its
-/// `willOpen`; dismissing a popover calls its `dismissed`; and window changes
-/// are reported to the window's delegate. Only the simulated user calls the
-/// other handlers.
+/// the protocols' comments state or imply: `focus()` and `clearFocus()` call
+/// `focusChanged`; a focused element that is hidden, disabled, made
+/// unfocusable or taken out of its window loses focus (`focusChanged(false)`,
+/// and a field's open edit session ends); a press whose handling or
+/// capturing element is hidden, disabled or taken out of its window, or
+/// whose window is hidden, minimized or closed, is cancelled
+/// (`pointerCanceled`, see `InputHandlers`); a scroll element's `setOffset`
+/// and `setAxes` call `offsetChanged` when the offset moves; showing a menu
+/// calls its `willOpen`, and dismissing one its `closed`; dismissing a
+/// popover, or deactivating its window, calls its `dismissed`; dismissing an
+/// alert calls its completion; window changes are reported to the window's
+/// delegate, and activation changes to the application's. Where the seam
+/// lets a call's report come during the call or later, the headless platform
+/// makes it during the call. Only the simulated user calls the other
+/// handlers.
 @MainActor
 public final class HeadlessPlatform: PlatformServices {
     public init() {}
@@ -33,6 +37,13 @@ public final class HeadlessPlatform: PlatformServices {
     public var lineHeightFactor: Double = 1.2
     /// The title bar height of a titled window, in points.
     public var titleBarHeight: Double = 32
+    /// The height of a window's menu bar, in points, which sits between the
+    /// title bar and the content area as the bridge puts it. Zero, the
+    /// default, keeps frames as they were before menu bars took room.
+    public var menuBarHeight: Double = 0
+    /// The width of the border at a window's sides and bottom, in points
+    /// (none for a borderless window). Zero by default.
+    public var windowBorderWidth: Double = 0
     /// The content size of a new window.
     public var defaultContentSize = CGSize(width: 800, height: 600)
     /// The longest time from one press to the next that still counts toward
@@ -138,6 +149,35 @@ public final class HeadlessPlatform: PlatformServices {
 
     public func setTheme(_ theme: PlatformTheme) {
         self.theme = theme
+    }
+
+    /// As set.
+    public var applicationIcon: (any PlatformImage)?
+    /// As set; empty is kept as given.
+    public var badgeLabel: String?
+
+    /// The app is active: one of its windows is the active window.
+    public var isApplicationActive: Bool { activeWindow != nil }
+
+    /// Activation moves from `previous` (or none) to `next` (or none): the
+    /// old window's loss, the app's change if there is one, the new
+    /// window's gain, in the order the seam states.
+    func moveActivation(to next: HeadlessWindow?) {
+        let previous = activeWindow
+        guard previous !== next else { return }
+        activeWindow = next
+        if let previous {
+            previous.dismissPopoversOnDeactivation()
+            previous.delegate?.window(previous, didChangeActivation: false)
+        }
+        if previous == nil || next == nil { delegate?.applicationDidChangeActive(next != nil) }
+        if let next { next.delegate?.window(next, didChangeActivation: true) }
+    }
+
+    /// The user switches to another app: the active window is deactivated,
+    /// its popovers dismissed, and the app stops being active.
+    public func userSwitchesToAnotherApplication() {
+        moveActivation(to: nil)
     }
 
     /// Runs on the main queue soon, in order. `runPostedWork()` runs what is
@@ -255,6 +295,17 @@ public final class HeadlessPlatform: PlatformServices {
         return window
     }
 
+    /// The top is `titleBarHeight` for a titled window that is neither
+    /// borderless nor full-size-content, plus `menuBarHeight` with a menu
+    /// bar; the sides and bottom are `windowBorderWidth`, except for a
+    /// borderless window.
+    public func windowContentInsets(for style: WindowStyle, hasMenuBar: Bool) -> PlatformInsets {
+        let titled = style.contains(.titled) && !style.contains(.borderless) && !style.contains(.fullSizeContent)
+        let border = style.contains(.borderless) ? 0 : windowBorderWidth
+        return PlatformInsets(top: (titled ? titleBarHeight : 0) + (hasMenuBar ? menuBarHeight : 0),
+                              leading: border, bottom: border, trailing: border)
+    }
+
     public func makeContainer() -> any PlatformElement {
         HeadlessElement(platform: self, kind: .container)
     }
@@ -331,6 +382,14 @@ public final class HeadlessPlatform: PlatformServices {
     /// descent 1/4, leading 0, cap height 1/2, x-height 3/8.
     public func metrics(for font: FontDescription) -> FontMetrics {
         textLayout.metrics(for: font)
+    }
+
+    /// The lines are those of `measureText`: line `i` is at the sum of the
+    /// heights of the lines before it plus `lineSpacing × i`, as high as it
+    /// is, and as wide as its characters; aligned within the proposed width
+    /// when that is finite, or else within the widest line.
+    public func textLineRect(_ runs: [TextRun], options: TextLayoutOptions, proposed: CGSize, index: Int) -> CGRect {
+        textLayout.lineRect(runs, options: options, proposed: proposed, index: index)
     }
 
     // MARK: Images
@@ -437,7 +496,16 @@ public final class HeadlessPlatform: PlatformServices {
 
     public func showAlert(_ alert: PlatformAlert, in window: (any PlatformWindow)?,
                           completion: @escaping @MainActor (AlertResult) -> Void) {
-        alerts.append(HeadlessAlertPresentation(alert: alert, window: window, isModal: false, completion: completion))
+        _ = presentAlert(alert, in: window, completion: completion)
+    }
+
+    /// Records the alert, which waits for the test to answer it, and returns
+    /// its presentation, through which the app can dismiss it.
+    public func presentAlert(_ alert: PlatformAlert, in window: (any PlatformWindow)?,
+                             completion: @escaping @MainActor (AlertResult) -> Void) -> (any PlatformAlertSession)? {
+        let presentation = HeadlessAlertPresentation(alert: alert, window: window, isModal: false, completion: completion)
+        alerts.append(presentation)
+        return presentation
     }
 
     /// Queues the answer to the next `runModalAlert`.

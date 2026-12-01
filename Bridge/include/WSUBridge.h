@@ -1,12 +1,51 @@
 // WSUBridge.h: the interface between the Swift shim modules and the native
 // Windows bridge (a C++/WinRT DLL hosting WinUI 3 and Direct3D 11).
 //
-// Status: version 1. Version 0 was written from the findings of spike 3.1
+// Status: version 2. Version 0 was written from the findings of spike 3.1
 // (Docs/winui-bridge-spike.md) and implemented in part by work package 3.3.
 // Version 1 rules on the questions that implementation raised
 // (Bridge/INTERFACE-NOTES.md; the rulings are in Bridge/INTERFACE-RULINGS.md)
 // and adds what the Swift face of the seam (Sources/WSUPlatform) had gained
 // since. Change it deliberately, and the Swift face with it.
+//
+// Version 2 (work package 1.2R2) rules on notes 79 to 140 and adds what the
+// AppKit and SwiftUI packages reported missing. What changed since 1:
+// * Rules. What takes a press: hover, key, focus and accessibility
+//   callbacks no longer make an element stop presses, and hover has a hit
+//   test of its own (at `wsu_element_set_hit_testable`). A window's content
+//   area sits inside its frame by insets that include the menu bar
+//   (`wsu_window_content_insets`). A control's own handling of the primary
+//   button comes before the element's pointer callbacks (note 79). Popovers
+//   close when their window is deactivated (note 124). A field's line breaks
+//   read back as "\n" (note 87), and a selection never splits a surrogate
+//   pair (note 88). The context-menu key and Shift+F10 show a context menu
+//   (note 120). A menu shortcut's item is checked for being enabled after
+//   `will_open` (at `WSUInputCallbacks`). An app's own drag needs a held
+//   button (note 133).
+// * Additions. Gesture phases on scroll and magnify events; live resize and
+//   a maximum content size; the press that activated its window;
+//   `wsu_window_clear_focus`; radio buttons, toggle buttons, a check box's
+//   mixed state, disabled picker items, a control's content insets; a
+//   field's line wrapping, text insets, scroll bars, a range scrolled into
+//   view and a line's rectangle, and the same rectangle for laid-out text;
+//   clipping truncation; destructive menu items, section headers, menu
+//   titles, `wsu_menu_dismiss`, and replaceable window and menu callbacks;
+//   a window's own theme (`wsu_window_set_theme`);
+//   alerts the app can dismiss, with disabled buttons, button shortcuts, a
+//   starting suppression state and a window title; resizable sheets; the
+//   selected state, custom actions and child-combining of accessibility;
+//   the application's icon, badge and activation; a synchronous render of
+//   an element to an image; and `wsu_bridge_version`.
+//
+// Compatibility. From version 2 on, a struct that is passed as an array
+// (`WSUMenuItem`, `WSUAlertButton`, `WSUTextRun`, ...) or by value keeps its
+// size, so that arrays keep their stride; a struct passed singly by pointer
+// grows only at its end, and a field added there is zero for "as before".
+// A DLL built from an earlier header therefore reads a later caller's
+// structs correctly, ignoring what it does not know. The reverse is not so:
+// an event struct a version 1 DLL passes ends before the fields version 2
+// added, so a caller reads them only from a DLL whose `wsu_bridge_version`
+// is at least the version that added them.
 //
 // Shape of the interface
 // ----------------------
@@ -60,6 +99,9 @@ extern "C" {
 
 // MARK: Basic types
 
+/// The version of this header.
+#define WSU_BRIDGE_VERSION 2
+
 typedef int32_t WSUStatus;
 
 typedef struct WSUWindowRef *WSUWindow;
@@ -85,6 +127,9 @@ WSU_API void wsu_retain(void *handle);
 /// next bridge call on the thread. Success does not clear it: it describes
 /// the last failure however long ago, so check a call's result first.
 WSU_API const char *wsu_last_error_message(void);
+/// Any thread. The `WSU_BRIDGE_VERSION` of the header the DLL was built
+/// from. A DLL that does not export this function implements version 1.
+WSU_API int32_t wsu_bridge_version(void);
 
 // MARK: Application and run loop
 
@@ -96,7 +141,9 @@ typedef enum WSUTheme {
 
 typedef struct WSUApplicationCallbacks {
     void *context;
-    /// WinUI is up; windows may be created from here on.
+    /// WinUI is up; windows may be created, and text and controls measured,
+    /// from here on. It comes once the bridge's measuring host is live (note
+    /// 137), at most two seconds after the loop starts.
     void (*launched)(void *context);
     /// The user or the system asked the app to quit. Return false to refuse.
     bool (*should_terminate)(void *context);
@@ -121,6 +168,15 @@ typedef struct WSUApplicationCallbacks {
     /// nothing to open. The shim does what a macOS app does when its Dock
     /// icon is clicked: brings a window forward, or opens one. May be NULL.
     void (*reopen)(void *context);
+    /// Since version 2. The app became active or stopped being active. The
+    /// app is active while one of its windows is the active window: it
+    /// becomes active when one of them is activated while none was, and
+    /// stops when activation leaves its windows (to another app's window, or
+    /// to none). Moving activation between the app's own windows calls
+    /// nothing. Becoming active is reported before the window's
+    /// `activation_changed(true)`; stopping, after its
+    /// `activation_changed(false)`. May be NULL.
+    void (*active_changed)(void *context, bool is_active);
 } WSUApplicationCallbacks;
 
 typedef struct WSUApplicationOptions {
@@ -145,8 +201,20 @@ WSU_API WSUStatus wsu_application_run(const WSUApplicationOptions *options,
                                       const WSUApplicationCallbacks *callbacks);
 /// Asks the app to quit, consulting `should_terminate` unless `force`.
 WSU_API void wsu_application_terminate(bool force);
-/// Changes the theme of every window's content and title bar.
+/// Changes the theme of every window's content and title bar, except those
+/// of windows with a theme of their own (`wsu_window_set_theme`).
 WSU_API void wsu_application_set_theme(WSUTheme theme);
+/// The app's icon, as `NSApp.applicationIconImage` sets it: shown by the
+/// taskbar for the app's windows, present and later, and in their title
+/// bars. NULL goes back to the executable's own icon. The bridge takes a
+/// reference to the image; it is scaled to each size the system asks for.
+WSU_API void wsu_application_set_icon(WSUImage image);
+/// A short label shown over the app's taskbar button, as
+/// `NSDockTile.badgeLabel` shows one over its Dock icon: drawn by the bridge
+/// as a small overlay icon (a filled circle holding the label) on each of the
+/// app's taskbar buttons. NULL or "" removes it. A label too long for the
+/// overlay is cut to fit.
+WSU_API void wsu_application_set_badge(const char *label);
 
 /// Runs `function(context)` on the UI thread soon. Any thread.
 WSU_API void wsu_post(void (*function)(void *context), void *context);
@@ -269,6 +337,12 @@ typedef struct WSUWindowCallbacks {
     /// for minimizing and hiding. Being covered by other windows is not
     /// detected.
     void (*occlusion_changed)(void *context, bool is_visible);
+    /// Since version 2. The user started (true) or finished (false)
+    /// resizing the window by its border, as AppKit's live resize: the
+    /// `resized` calls of the drag come between the two. Moving the window,
+    /// maximizing and restoring are not live resizes, nor is a size set by a
+    /// call. May be NULL.
+    void (*live_resize_changed)(void *context, bool is_resizing);
 } WSUWindowCallbacks;
 
 /// Creates a hidden window. Its content is a root element created with it.
@@ -277,24 +351,68 @@ typedef struct WSUWindowCallbacks {
 /// "the window is closed" until the handle is released; a closed window
 /// cannot be shown again.
 WSU_API WSUWindow wsu_window_create(uint32_t style, const WSUWindowCallbacks *callbacks);
+/// Since version 2. Replaces the callbacks given to `wsu_window_create`.
+/// NULL removes them: from the moment this returns, none of the old
+/// callbacks is called again, including any the bridge had already queued,
+/// so the shim may free their context. A closed window's callbacks can be
+/// replaced or removed too.
+WSU_API void wsu_window_set_callbacks(WSUWindow window, const WSUWindowCallbacks *callbacks);
 /// The element that fills the window's content area. Borrowed; do not
 /// release. It always fills the content area: `wsu_element_set_frame` on it
 /// fails.
 WSU_API WSUElement wsu_window_root(WSUWindow window);
 WSU_API void wsu_window_set_title(WSUWindow window, const char *title);
 WSU_API void wsu_window_set_style(WSUWindow window, uint32_t style);
+/// Since version 2. The window's own theme, as `NSWindow.appearance` (and
+/// SwiftUI's `preferredColorScheme` on a scene's window) gives one. It
+/// applies to the window's chrome (its title bar with the caption buttons,
+/// its frame's colour, and the menu bar in it) and is the default theme of
+/// its content, as the root's requested theme. `WSUThemeSystem`, the
+/// default, follows the application's theme (`wsu_application_set_theme`,
+/// or the system's when that is System too); a window with a theme of its
+/// own keeps it when the application's changes. Popovers and sheets in the
+/// window take its theme; an alert shown over it does too.
+WSU_API void wsu_window_set_theme(WSUWindow window, WSUTheme theme);
 /// The frame of the window as the user sees it, in screen coordinates, in
 /// points. The invisible border Windows adds around a window for resizing is
 /// not part of it.
+///
+/// The content area sits inside the frame by `wsu_window_content_insets`:
+/// the frame is the content size plus the insets, and the content area's
+/// top-left on screen is the frame's origin plus (`leading`, `top`). Above
+/// the content area are, from the top, the title bar (unless the style has
+/// none, or extends the content under it) and the menu bar, when the window
+/// has one; the borders are at the sides and the bottom.
 WSU_API WSURect wsu_window_frame(WSUWindow window);
 WSU_API void wsu_window_set_frame(WSUWindow window, WSURect frame);
 WSU_API WSUSize wsu_window_content_size(WSUWindow window);
 WSU_API void wsu_window_set_content_size(WSUWindow window, WSUSize size);
+/// The smallest content size the user can resize the window to. Like the
+/// maximum, it limits the user's resizing (by the border, and maximizing):
+/// a size or frame set by a call is applied as given, and setting a limit
+/// does not resize the window. Zero on an axis is no limit.
 WSU_API void wsu_window_set_min_content_size(WSUWindow window, WSUSize size);
-/// The height of the title area above the content, in points: zero for a
-/// window without a title bar, and for a borderless or full-size-content
-/// window.
+/// Since version 2. The largest content size the user can resize the window
+/// to, as `NSWindow.contentMaxSize`; see the minimum. Infinity on an axis is
+/// no limit, which is the default. A maximized window fills the work area
+/// only as far as the maximum allows, from the work area's top-left.
+WSU_API void wsu_window_set_max_content_size(WSUWindow window, WSUSize size);
+/// The height of the title area above the content, in points: the title
+/// bar, unless the style has none or is borderless or extends the content
+/// under it, and the menu bar when the window has one. It is
+/// `wsu_window_content_insets(window).top`.
 WSU_API double wsu_window_title_bar_height(WSUWindow window);
+/// Since version 2. The distances from the window's frame in to its content
+/// area, in points (see `wsu_window_frame`): `top` is the title area, as
+/// `wsu_window_title_bar_height`; `leading`, `trailing` and `bottom` are the
+/// visible border at the sides and the bottom (zero for a borderless
+/// window). Valid for a hidden window, whose border is inferred from its
+/// style until a window of that style and scale has been shown (note 68).
+WSU_API WSUInsets wsu_window_content_insets(WSUWindow window);
+/// Since version 2. The insets a window of `style` would have on the primary
+/// screen, with or without a menu bar, for the shim's arithmetic before it
+/// has a window (`NSWindow.frameRect(forContentRect:styleMask:)`).
+WSU_API WSUInsets wsu_window_style_content_insets(uint32_t style, bool has_menu_bar);
 WSU_API double wsu_window_scale(WSUWindow window);
 WSU_API void wsu_window_show(WSUWindow window, bool activate);
 WSU_API void wsu_window_hide(WSUWindow window);
@@ -312,7 +430,16 @@ WSU_API void wsu_window_set_owner(WSUWindow window, WSUWindow owner);
 WSU_API void wsu_window_set_always_on_top(WSUWindow window, bool on_top);
 /// The opacity of the whole window. It does not appear in `wsu_element_render`.
 WSU_API void wsu_window_set_opacity(WSUWindow window, double opacity);
-/// The menu bar shown at the top of the window. NULL removes it.
+/// The menu bar shown in the window, between the title bar and the content
+/// area. NULL removes it. Adding it grows the frame by its height and
+/// removing it shrinks the frame, so that the content size stays and no
+/// `resized` is called; a maximized window cannot grow, so its content
+/// shrinks instead, and `resized` is called. Either way the new frame and
+/// insets are in effect when the call returns: no callback reports a frame
+/// that only grew, so a shim that keeps its own copy of the frame reads it
+/// again then. The content size, the content
+/// insets, the minimum and maximum content sizes, the drag region and the
+/// root's render all leave the menu bar out.
 WSU_API void wsu_window_set_menu_bar(WSUWindow window, WSUMenu menu);
 /// With full-size content: the region that drags the window, in content
 /// coordinates. Everything else in the title area stays interactive.
@@ -353,6 +480,16 @@ typedef enum WSUElementKind {
     WSUElementProgress,
     WSUElementColorWell,
     WSUElementStepper,
+    /// Since version 2. A radio button: on (1) or off (0). The user's click
+    /// or Space turns it on, never off. It is not grouped: turning one on
+    /// turns no other off, which is the shim's job (WinUI's RadioButton gets
+    /// a group of its own).
+    WSUElementRadioButton,
+    /// Since version 2. A button that stays pressed while on (1), for a
+    /// toggle shown as a button (WinUI's ToggleButton). A click, Space or
+    /// Enter flips it and calls `value_changed`, not `activated`. Title,
+    /// image, size and prominence apply as to a button.
+    WSUElementToggleButton,
 } WSUElementKind;
 
 WSU_API WSUElement wsu_element_create(WSUElementKind kind);
@@ -374,19 +511,40 @@ WSU_API void wsu_element_set_clip(WSUElement element, WSUPath path);
 /// Whether the element takes pointer input. When false, input passes to
 /// whatever is behind it.
 ///
-/// Hit testing, here and in the headless platform alike: the target is the
-/// deepest element under the pointer, topmost child first. A hidden,
-/// disabled or non-hit-testable element is skipped with everything inside
-/// it. A container, text, shape or image with no input callbacks is
-/// transparent to the pointer; a control, a scroll element and an element
-/// with a context menu are not. Children outside their parent's frame are
-/// still hit, except inside a scroll element. A point outside an element's
-/// clip misses the element and everything inside it. A shape is hit over its
-/// whole frame, not only over its path.
+/// Hit testing, here and in the headless platform alike. There are two hit
+/// tests over the same tree; each finds the deepest element under the
+/// pointer that counts for it, topmost child first, and skips a hidden,
+/// disabled or non-hit-testable element with everything inside it, and an
+/// element whose clip the point is outside, with everything inside it.
+/// Children outside their parent's frame are still hit, except inside a
+/// scroll element. A shape is hit over its whole frame, not only over its
+/// path.
+///
+/// * The press hit test finds where presses, releases, moves with a button
+///   held, scrolls and pinches go (unless an element captures the pointer).
+///   An element counts when it takes presses: it is a control or a scroll
+///   element, has a context menu, or has a `pointer_down`, `pointer_up`,
+///   `pointer_canceled`, `scrolled` or `magnified` callback, or a
+///   `pointer_moved` callback while it does not track the pointer. Every
+///   other element is transparent to presses, whatever other callbacks it
+///   has: hover (`pointer_entered`, `pointer_exited`, and `pointer_moved`
+///   on an element that tracks the pointer), keys, modifiers, focus and
+///   accessibility do not make an element take presses. So a view that only
+///   tracks hover does not block clicks on what is behind it.
+/// * The hover hit test finds where enters, exits and moves with no button
+///   held go. An element counts when it takes presses, or tracks hover: it
+///   tracks the pointer (`wsu_element_set_tracks_pointer`) and has a
+///   `pointer_entered`, `pointer_exited` or `pointer_moved` callback. The
+///   hovered elements are the target of the hover hit test and those of its
+///   ancestors that track the pointer; enters and exits follow that path by
+///   the order stated at `WSUInputCallbacks`.
+///
+/// An event goes to the target, then up its ancestors until one handles it,
+/// whether or not they count for the hit test.
 ///
 /// A cursor and a tooltip do not depend on input callbacks: an element that
 /// has either shows it over its frame, and stays transparent to the routing
-/// of events unless it has callbacks too.
+/// of events unless it counts for a hit test by the rules above.
 WSU_API void wsu_element_set_hit_testable(WSUElement element, bool hit_testable);
 /// A disabled element takes no input, and neither does anything inside it;
 /// it leaves the tab order. A disabled control is dimmed. Dimming anything
@@ -407,6 +565,22 @@ WSU_API void wsu_element_set_background(WSUElement element, WSUColor color);
 WSU_API WSUPoint wsu_element_convert_to_window(WSUElement element, WSUPoint point);
 /// The window showing the element, or NULL. Borrowed.
 WSU_API WSUWindow wsu_element_window(WSUElement element);
+/// Since version 2. Draws the element and its children into a new image
+/// before returning, for a drag's preview, which must exist inside the
+/// pointer callback that starts the drag (`wsu_element_render` answers on a
+/// later frame). The image is the element's frame in its own coordinates,
+/// without its own transform, at `scale` pixels per point; an element in no
+/// window can be drawn. NULL with a message on failure.
+///
+/// The bridge draws it from its own record of the elements, as it draws a
+/// canvas (Direct2D on its own device), without running the UI loop, so no
+/// callback runs meanwhile. Cost: proportional to what is drawn, on the UI
+/// thread; for a list row of text and an image, around a millisecond. It
+/// cannot capture swap-chain content (left transparent), and draws a stock
+/// control in a simplified form (its frame, title, image and value in the
+/// theme's colours), since WinUI draws its controls only on a later frame.
+/// Window opacity is not applied.
+WSU_API WSUImage wsu_element_render_image(WSUElement element, double scale);
 
 // MARK: Accessibility
 
@@ -451,6 +625,21 @@ typedef struct WSUAccessibility {
     /// exposed read-only through the RangeValue pattern.
     bool has_range;
     double range_value, range_minimum, range_maximum;
+    /// Since version 2. Selected, as a list row, a tab or a segment is:
+    /// exposed through the SelectionItem pattern.
+    bool is_selected;
+    /// Since version 2. Named actions beyond the default one, in order, as
+    /// `accessibilityCustomActions` lists them; assistive technology invokes
+    /// one by its index (`accessibility_action`). NULL with a count of 0
+    /// for none.
+    const char *const *action_names;
+    int32_t action_count;
+    /// Since version 2. The element stands for everything inside it:
+    /// assistive technology sees it as one element, with its own label and
+    /// value, and does not see the elements inside it (SwiftUI's
+    /// `accessibilityElement(children: .ignore)` and `.combine`, whose
+    /// combined label is the shim's to make).
+    bool stands_for_children;
 } WSUAccessibility;
 // An element with role None and no label stays out of the control view; its
 // children are presented as its parent's.
@@ -500,7 +689,25 @@ typedef struct WSUPointerEvent {
     WSUPointerDevice device;
     /// Seconds on a monotonic clock.
     double timestamp;
+    /// Since version 2. On a press: true when the press activated its window
+    /// (the window was not active when the button went down), for AppKit's
+    /// `acceptsFirstMouse`. The window's `activation_changed(true)` comes
+    /// before the press, which is delivered like any other. False on every
+    /// other event.
+    bool activated_window;
 } WSUPointerEvent;
+
+/// Since version 2. Where an event stands in a gesture, as AppKit's
+/// `NSEvent.Phase` says it.
+typedef enum WSUGesturePhase {
+    /// Not part of a gesture: a mouse wheel's notch, for one.
+    WSUGesturePhaseNone = 0,
+    WSUGesturePhaseBegan,
+    WSUGesturePhaseChanged,
+    WSUGesturePhaseEnded,
+    /// The system took the gesture over, or it was interrupted.
+    WSUGesturePhaseCancelled,
+} WSUGesturePhase;
 
 typedef struct WSUScrollEvent {
     WSUPoint location;
@@ -513,6 +720,16 @@ typedef struct WSUScrollEvent {
     bool is_precise;
     uint32_t modifiers;
     double timestamp;
+    /// Since version 2. A mouse wheel's notches have no phase: both phases
+    /// are None. Scrolling with fingers on a touchpad or a touch screen is a
+    /// gesture: `phase` is Began with its first event, Changed while the
+    /// fingers move, and Ended when they lift (Cancelled if the system takes
+    /// it over); scrolling that goes on by inertia after they lift follows
+    /// with `phase` None and `momentum_phase` Began, Changed and Ended. A
+    /// touchpad whose scrolling reaches the bridge only as wheel messages
+    /// has phase None, like a wheel.
+    WSUGesturePhase phase;
+    WSUGesturePhase momentum_phase;
 } WSUScrollEvent;
 
 /// A pinch. Reported for touch. A pinch on a precision touchpad reaches the
@@ -525,6 +742,10 @@ typedef struct WSUMagnifyEvent {
     double magnification;
     uint32_t modifiers;
     double timestamp;
+    /// Since version 2. Began with the pinch's first event, Changed while it
+    /// goes on, Ended when the fingers lift, Cancelled if the system takes
+    /// it over.
+    WSUGesturePhase phase;
 } WSUMagnifyEvent;
 
 typedef struct WSUKeyEvent {
@@ -546,13 +767,40 @@ typedef struct WSUKeyEvent {
 ///
 /// Order of a pointer move: exits, innermost first; then enters, outermost
 /// first; then the move. Enters and exits go only to elements that track the
-/// pointer, and stop while the pointer is captured.
+/// pointer, along the path the hover hit test finds (see
+/// `wsu_element_set_hit_testable`), and stop while the pointer is captured.
+/// A move with no button held goes to the hover hit test's target and up
+/// its ancestors, to those that track the pointer; a move with a button
+/// held goes where a press would.
 ///
-/// Order of a key press: the window's key preview, then the menu bar's
-/// shortcuts, then the focused control's own handling, then `key_down` on
+/// A control's own handling comes first (note 79): the presses that operate
+/// it (the primary button's, on any control but a progress indicator), the
+/// moves while it is so pressed, and the release that ends the press are
+/// the control's, and the element's `pointer_down`, `pointer_moved` and
+/// `pointer_up` do not hear them. Such a press makes the control the
+/// press's handler and capturer, keeps hover frozen while it lasts, and is
+/// cancelled like any other. Other buttons' presses, moves with no button
+/// held, and every event on a progress indicator reach the callbacks.
+///
+/// Order of a key press: the window's key preview; then the menu bar's
+/// shortcuts; then the focused control's own handling; then `key_down` on
 /// the focused element and up its ancestors. With nothing focused, a key
-/// goes to the window's root element. A Tab that nothing handles moves focus
-/// to another focusable element; the order is the platform's.
+/// goes to the window's root element. A key a field types (a printable
+/// character in an editable field) is the field's and reaches no `key_down`.
+/// What nothing handles then: a Tab moves focus to another focusable
+/// element (the order is the platform's); the context-menu key, or Shift+F10,
+/// shows the context menu of the focused element or of its nearest ancestor
+/// that has one (with nothing focused, of the root), at that element's
+/// top-left corner, as `wsu_menu_popup` does; an Escape dismisses the front
+/// popover.
+///
+/// A menu bar's shortcut: the first item, depth first, whose shortcut
+/// matches the key, whether or not it is enabled when the key arrives. The
+/// menus on the way to it hear `will_open`, so that they can bring their
+/// items up to date; then the item is chosen if it is enabled, and the menus
+/// hear `closed`. An item disabled after `will_open` is not chosen, and the
+/// key goes on as if no shortcut matched. Separators and section headers
+/// have no shortcuts.
 typedef struct WSUInputCallbacks {
     void *context;
     bool (*pointer_down)(void *context, const WSUPointerEvent *event);
@@ -583,6 +831,9 @@ typedef struct WSUInputCallbacks {
     void (*focus_changed)(void *context, bool has_focus);
     /// Assistive technology invoked the element's default action.
     void (*accessibility_activated)(void *context);
+    /// Since version 2. Assistive technology invoked the custom action at
+    /// `index` in `WSUAccessibility.action_names`.
+    void (*accessibility_action)(void *context, int32_t index);
 } WSUInputCallbacks;
 
 /// Replaces the element's input callbacks. NULL removes them.
@@ -595,7 +846,8 @@ WSU_API void wsu_element_set_tracks_pointer(WSUElement element, bool tracks);
 /// presses.
 WSU_API void wsu_element_capture_pointer(WSUElement element);
 WSU_API void wsu_element_release_pointer(WSUElement element);
-/// Whether the element can take keyboard focus.
+/// Whether the element can take keyboard focus. Every control but a
+/// progress indicator is focusable from its creation; other kinds are not.
 WSU_API void wsu_element_set_focusable(WSUElement element, bool focusable);
 /// Returns false when the element could not take focus: it must be
 /// focusable, enabled, visible and in a window. The window need not be shown
@@ -606,6 +858,11 @@ WSU_API bool wsu_element_focus(WSUElement element);
 /// The focused element in the window, or NULL. Borrowed. Reflects a
 /// successful `wsu_element_focus` at once, whenever `focus_changed` arrives.
 WSU_API WSUElement wsu_window_focused_element(WSUWindow window);
+/// Since version 2. Focuses no element, as `NSWindow.makeFirstResponder(nil)`
+/// does: the focused element hears `focus_changed(false)` (a field's edit
+/// ends), `wsu_window_focused_element` is NULL at once, and keys go to the
+/// root as with nothing focused. Does nothing when nothing is focused.
+WSU_API void wsu_window_clear_focus(WSUWindow window);
 
 /// A window-level hook that sees key presses before any element. Return true
 /// to consume the event. Used for menu shortcuts and event monitors.
@@ -658,6 +915,11 @@ typedef enum WSUTruncation {
     WSUTruncationTail = 0,
     WSUTruncationHead,
     WSUTruncationMiddle,
+    /// Since version 2. Text that does not fit is cut off at the frame's
+    /// edge, with no ellipsis, as `NSLineBreakMode.byClipping` and SwiftUI's
+    /// `truncationMode` of a clipped label do. It measures as tail
+    /// truncation does.
+    WSUTruncationClip,
 } WSUTruncation;
 
 /// A run of text with one set of attributes. `length` is in UTF-8 bytes of
@@ -706,6 +968,19 @@ WSU_API WSUSize wsu_text_measure(const char *text, const WSUTextRun *runs, int32
 WSU_API WSUStatus wsu_text_baselines(const char *text, const WSUTextRun *runs, int32_t run_count,
                                      const WSUTextLayoutOptions *options, WSUSize proposed,
                                      double *first_baseline, double *last_baseline);
+/// Since version 2. The rectangle of the line that holds the character at
+/// `index`, counted in UTF-16 units as AppKit counts, in the text laid out as
+/// `wsu_text_measure` lays it out, for `NSLayoutManager.lineFragmentUsedRect`.
+/// (0, 0) is the top-left of the laid-out text, which is as wide as the
+/// proposed width when that is finite and as the widest line otherwise. `y`
+/// and `height` are the line's top and height (without the line spacing
+/// after it); `x` and `width` those of the line's text, which alignment
+/// moves. An index at the end of the text is on the last line, which is
+/// empty after a final line break; an index in a line the line limit or the
+/// height cut off is on the last line kept.
+WSU_API WSUStatus wsu_text_line_rect(const char *text, const WSUTextRun *runs, int32_t run_count,
+                                     const WSUTextLayoutOptions *options, WSUSize proposed, int32_t index,
+                                     WSURect *out);
 
 /// Sets a text element's content.
 WSU_API void wsu_text_set(WSUElement element, const char *text, const WSUTextRun *runs, int32_t run_count,
@@ -739,6 +1014,10 @@ typedef struct WSUStrokeStyle {
     double line_width;
     WSULineCap cap;
     WSULineJoin join;
+    /// As Core Graphics means it: the longest miter, as a multiple of the
+    /// line width. (Direct2D and XAML measure it against half the line width,
+    /// so the bridge passes them twice this; note 109.) Past it, a join is
+    /// cut off, as XAML cuts it.
     double miter_limit;
     /// Alternating dash and gap lengths in points; NULL for a solid line.
     /// Ignored when the line width is zero.
@@ -767,7 +1046,10 @@ typedef struct WSUPaint {
     const WSUGradientStop *stops;
     int32_t stop_count;
     /// In unit coordinates, 0-1, of the element's frame (not of the path's
-    /// bounding box). For a linear gradient, its two ends. For a radial
+    /// bounding box); in a canvas, of the canvas size given to
+    /// `wsu_canvas_begin`, in the coordinates current when the fill or
+    /// stroke is issued, so that a transform moves a gradient with the path
+    /// it paints (note 101). For a linear gradient, its two ends. For a radial
     /// gradient, the centres of its start and end circles, as Core Graphics
     /// draws one; SwiftUI's single centre is `start == end`. For an angular
     /// gradient, `start` is the centre and `end` is unused.
@@ -779,6 +1061,8 @@ typedef struct WSUPaint {
     /// full turn from the positive x axis. Outside the two angles the end
     /// colours hold, meeting halfway round the rest of the turn.
     double start_angle, end_angle;
+    // Every gradient interpolates its stops with straight alpha, as Core
+    // Graphics does: a transparent stop still tints its neighbours (note 108).
     /// For materials: 0 thinnest to 4 thickest.
     int32_t material_thickness;
 } WSUPaint;
@@ -798,8 +1082,9 @@ typedef struct WSUShadow {
 
 /// A drop shadow behind an element, drawn in its parent's coordinates and
 /// outside the element's own clip. NULL removes it. The shadow is of the
-/// element's own coverage: a shape's path, an image's or a text's pixels,
-/// and for a container its clip, or its frame when it has none. A
+/// element's own coverage: a shape's path, an image's or a text's pixels, a
+/// canvas's drawing (following each new list), and for a container its
+/// clip, or its frame when it has none. A
 /// container's shadow does not follow what its children draw, so the shim
 /// puts a shadow on the element whose outline it wants. A text's shadow does
 /// not appear in `wsu_element_render`.
@@ -829,7 +1114,9 @@ WSU_API WSUImage wsu_image_create_encoded(const uint8_t *bytes, size_t length, d
 /// to glyphs is the shim's job. The icon font has one weight, so `weight` is
 /// ignored.
 WSU_API WSUImage wsu_image_create_symbol(const char *name, double point_size, int32_t weight);
-/// The icon the system shows for a file or folder.
+/// The icon the system shows for a file or folder: the shell's icon, never
+/// a thumbnail of the content, at the point size times the system's scale.
+/// A `file:` URL is taken as well as a path (note 135).
 WSU_API WSUImage wsu_image_create_file_icon(const char *path, double point_size);
 /// Marks an image as a template: only its coverage matters, and where it is
 /// shown it is filled with the tint. Symbols are templates from the start.
@@ -866,6 +1153,13 @@ WSU_API void wsu_image_set(WSUElement element, WSUImage image, WSUImageInterpola
 // issues the commands between begin and end whenever its content changes;
 // the bridge replays them when the element needs repainting. This backs
 // SwiftUI's `Canvas`, `NSView.draw(_:)` and `NSBezierPath`.
+//
+// The list is drawn from the element's top-left corner at the canvas size,
+// neither stretched to the frame nor cut at it; nothing outside the canvas
+// size is drawn (note 102). Until a new list ends, the element shows,
+// renders and snapshots the previous one. Drawing outside begin and end
+// fails with a message, as does a restore with nothing saved; saves left
+// open at the end are closed (note 103).
 
 /// Starts a new command list for the element, discarding the old one.
 /// `size` is the canvas size in points.
@@ -875,6 +1169,9 @@ WSU_API void wsu_canvas_save(WSUElement element);
 WSU_API void wsu_canvas_restore(WSUElement element);
 WSU_API void wsu_canvas_concat_transform(WSUElement element, WSUTransform transform);
 WSU_API void wsu_canvas_clip(WSUElement element, WSUPath path, bool even_odd);
+/// Sets the alpha of later drawing, as `CGContextSetAlpha` does; saved and
+/// restored with the state. It is not a transparency layer: two
+/// half-transparent fills are darker where they overlap (note 100).
 WSU_API void wsu_canvas_set_opacity(WSUElement element, double opacity);
 WSU_API void wsu_canvas_fill(WSUElement element, WSUPath path, const WSUPaint *paint, bool even_odd);
 WSU_API void wsu_canvas_stroke(WSUElement element, WSUPath path, const WSUPaint *paint, const WSUStrokeStyle *style);
@@ -885,7 +1182,11 @@ WSU_API void wsu_canvas_draw_text(WSUElement element, const char *text, const WS
 
 /// Renders a command list into pixels without showing it, for
 /// `NSImage(size:flipped:drawingHandler:)` and bitmap contexts. The canvas
-/// element need not be in a window. `scale` is pixels per point.
+/// element need not be in a window. `scale` is pixels per point; the image
+/// is the canvas size times the scale, rounded up to whole pixels. A canvas
+/// never drawn, or drawn with no area, has no image: NULL with a message.
+/// A tint, and whether an image is a template, are read when the image is
+/// recorded (note 105).
 WSU_API WSUImage wsu_canvas_snapshot(WSUElement element, double scale);
 
 // MARK: Swap chain: the surface the Metal shim renders into
@@ -912,20 +1213,44 @@ WSU_API void *wsu_swap_chain_native(WSUElement element);
 
 typedef struct WSUScrollCallbacks {
     void *context;
-    /// The visible origin moved, by the user or by a call.
+    /// The visible origin moved, by the user or by a call. It carries the
+    /// offset as it is when the callback runs. When a call moved it
+    /// (`wsu_scroll_set_offset`, `wsu_scroll_set_axes`), the report may come
+    /// before the call returns or on a later turn of the loop, and the shim
+    /// must not depend on which (note 96): several such calls in a row may be
+    /// reported once, where they ended, and a report of the offset the shim
+    /// last set may be left out. The shim therefore treats a report equal to
+    /// the offset it set as its own.
     void (*offset_changed)(void *context, WSUPoint offset);
-    /// A user-driven scroll began or ended.
+    /// A user-driven scroll began or ended. A wheel notch is one scroll; a
+    /// touch or touchpad pan, or a drag of a scroll bar, is one scroll from
+    /// start to end (note 98).
     void (*interaction_changed)(void *context, bool is_scrolling);
 } WSUScrollCallbacks;
 
 /// The scroll element's single child is its content; the shim sets the
-/// content's frame, and its size is the scrollable extent.
+/// content's frame. The child's frame size is the scrollable extent, and the
+/// child sits at its frame's origin inside it. With no child there is
+/// nothing to scroll (note 99).
 WSU_API void wsu_scroll_set_callbacks(WSUElement element, const WSUScrollCallbacks *callbacks);
+/// Limits the offset to the axes at once.
 WSU_API void wsu_scroll_set_axes(WSUElement element, bool horizontal, bool vertical);
+/// Both indicators at once: `wsu_scroll_set_indicators(element, visible, visible)`.
 WSU_API void wsu_scroll_set_indicators_visible(WSUElement element, bool visible);
+/// Since version 2. Whether each axis shows its scroll indicator (a scroll
+/// bar shown while the content overflows on that axis), as
+/// `NSScrollView.hasHorizontalScroller` and `hasVerticalScroller` choose. A
+/// hidden indicator does not stop scrolling. Both are shown by default.
+WSU_API void wsu_scroll_set_indicators(WSUElement element, bool horizontal, bool vertical);
+/// The offset as the bridge has it, at once: an offset set without
+/// animation is returned as soon as the call returns, and hit testing and
+/// `wsu_element_convert_to_window` use it before WinUI lays anything out.
+/// While an animated change runs, it is where the animation is (note 97).
 WSU_API WSUPoint wsu_scroll_offset(WSUElement element);
 /// Scrolls to an offset, limited to what the content allows. Calls
-/// `offset_changed` when the offset moves, but not `interaction_changed`.
+/// `offset_changed` when the offset moves (see there for when), but not
+/// `interaction_changed`. An animated change is reported step by step as it
+/// moves; a scroll element not in a shown window jumps.
 WSU_API void wsu_scroll_set_offset(WSUElement element, WSUPoint offset, bool animated);
 
 // MARK: Stock controls
@@ -937,9 +1262,9 @@ typedef struct WSUControlCallbacks {
     void *context;
     /// A button was pressed, or a field's text was committed with Enter.
     void (*activated)(void *context);
-    /// A toggle, check box, slider, stepper, picker, segmented control or
-    /// colour well changed. `value` is 0 or 1, the slider or stepper value,
-    /// or the selected index.
+    /// A toggle, check box, radio button, toggle button, slider, stepper,
+    /// picker, segmented control or colour well changed. `value` is 0 or 1,
+    /// the slider or stepper value, or the selected index.
     void (*value_changed)(void *context, double value);
     /// A text field's or editor's text changed.
     void (*text_changed)(void *context, const char *text);
@@ -981,26 +1306,56 @@ WSU_API void wsu_control_set_title(WSUElement element, const char *title);
 /// An image shown with or instead of the title.
 WSU_API void wsu_control_set_image(WSUElement element, WSUImage image);
 WSU_API void wsu_control_set_size(WSUElement element, WSUControlSize size);
+/// Only buttons and toggle buttons show it; other controls keep it.
 WSU_API void wsu_control_set_prominence(WSUElement element, WSUControlProminence prominence);
-/// 0 or 1 for toggles and check boxes; the value for sliders, steppers and
-/// determinate progress; the selected index for pickers and segmented controls.
-/// A value set here is kept as given: `wsu_control_value` returns it even
-/// when it is outside the range or off the step, though the control shows
-/// the nearest value it can. A value the user sets is limited to both.
+/// 0 or 1 for toggles, check boxes, radio buttons and toggle buttons; the
+/// value for sliders, steppers and determinate progress; the selected index
+/// for pickers and segmented controls. A check box also shows a mixed state,
+/// -1, as AppKit numbers `NSControl.StateValue.mixed`; only a call sets it,
+/// and the user's click on a mixed check box turns it on. A value set here
+/// is kept as given: `wsu_control_value` returns it even when it is outside
+/// the range or off the step, though the control shows the nearest value it
+/// can. A value the user sets is limited to both.
 WSU_API void wsu_control_set_value(WSUElement element, double value);
 WSU_API double wsu_control_value(WSUElement element);
 WSU_API void wsu_control_set_range(WSUElement element, double minimum, double maximum, double step);
-/// Replaces a picker's or segmented control's items.
+/// Replaces a picker's or segmented control's items, all enabled.
 WSU_API void wsu_control_set_items(WSUElement element, const char *const *titles, int32_t count);
+/// Since version 2. Which of a picker's or segmented control's items the
+/// user can choose: one flag per item, in order. NULL, or fewer flags than
+/// items, leaves the rest enabled. A disabled item is shown dimmed; the
+/// user's clicks and arrow keys pass it by. A call may still select it.
+WSU_API void wsu_control_set_items_enabled(WSUElement element, const bool *enabled, int32_t count);
 /// For progress: indeterminate, and a spinner instead of a bar.
 WSU_API void wsu_progress_set_style(WSUElement element, bool indeterminate, bool circular);
 WSU_API void wsu_color_well_set(WSUElement element, WSUColor color, bool supports_alpha);
 
 /// The size the control wants for the given proposal, as its WinUI template
-/// measures. A width or height of infinity means unconstrained.
+/// measures. A width or height of infinity means unconstrained. A slider, a
+/// field, a secure field and a progress bar take a finite proposed width,
+/// and an editor a finite proposed height too, as their templates stretch to
+/// fill them; every other control is measured at its own size whatever it is
+/// offered (3.14D). A picker is as wide as its widest item needs (note 140).
+/// The size is the control's own, the same whether or not it is, or has
+/// been, in a window (note 136), at the primary screen's scale.
 WSU_API WSUSize wsu_control_measure(WSUElement element, WSUSize proposed);
+/// Since version 2. The space between the control's edge and its content as
+/// its template lays it out at its current frame and look: around a
+/// button's label, after a check box's or radio button's box, around a
+/// field's text (its text insets, when they are set). Zero for a control
+/// with no label or text of its own (slider, stepper, progress, colour
+/// well). Like measurement, independent of where the control is.
+WSU_API WSUInsets wsu_control_content_insets(WSUElement element);
 
 // Text fields and editors.
+//
+// A line break is one UTF-16 unit, "\n", both ways: text set with "\r\n" or
+// "\r" reads back with "\n" (note 87). A secure field is a PasswordBox: it
+// keeps the selection the shim sets (reported back clamped), and takes the
+// insertion point after an edit to be the end of what changed; when not
+// editable it undoes a change at once; it has no undo; it never copies its
+// text (note 91).
+
 WSU_API void wsu_field_set_text(WSUElement element, const char *text);
 /// Calls `receive` with the field's current text.
 WSU_API void wsu_field_read_text(WSUElement element, void (*receive)(void *context, const char *text), void *context);
@@ -1010,15 +1365,48 @@ WSU_API void wsu_field_set_editable(WSUElement element, bool editable);
 /// Draws no border or background, for fields the app styles itself.
 WSU_API void wsu_field_set_plain(WSUElement element, bool plain);
 WSU_API void wsu_field_set_alignment(WSUElement element, WSUTextAlignment alignment);
-/// In UTF-16 units.
+/// In UTF-16 units. A boundary inside a surrogate pair moves to the pair's
+/// start, since a character is never split (note 88).
 WSU_API void wsu_field_set_selection(WSUElement element, int32_t location, int32_t length);
 WSU_API void wsu_field_selection(WSUElement element, int32_t *location, int32_t *length);
 /// Replaces the selected text, as typing would, so that the field's own undo
-/// history records it. The interface itself has no undo.
+/// history records it (a secure field has none, and replaces the selection
+/// it keeps). The interface itself has no undo.
 WSU_API void wsu_field_insert(WSUElement element, const char *text);
-/// For editors: the height the text needs at the given width.
+/// For editors: the height the text needs at the given width, measured in
+/// the field's font as a text element measures it, wrapped at the width
+/// unless wrapping is off: one line for empty text, and one more after a
+/// final line break. The text insets, padding and border are not included
+/// (note 93).
 WSU_API double wsu_field_content_height(WSUElement element, double width);
+/// Scrolls an editor's own scroller to the end of the selection; a field and
+/// a secure field keep their insertion point in view themselves (note 95).
 WSU_API void wsu_field_scroll_selection_to_visible(WSUElement element);
+/// Since version 2. For editors: whether lines wrap at the editor's width
+/// (the default) or run on, scrolling sideways, as an `NSTextView` whose
+/// container does not track its width. A single-line field ignores it.
+WSU_API void wsu_field_set_wraps(WSUElement element, bool wraps);
+/// Since version 2. The space between the field's edge and its text, as
+/// `NSTextView.textContainerInset` sets it on each side, replacing the
+/// template's padding. NULL goes back to the template's.
+WSU_API void wsu_field_set_text_insets(WSUElement element, const WSUInsets *insets);
+/// Since version 2. For editors: whether each axis shows the editor's own
+/// scroll bar while its text overflows, as `NSScrollView.hasHorizontalScroller`
+/// and `hasVerticalScroller` around a text view choose. A hidden scroll bar
+/// does not stop scrolling. By default the vertical one is shown and the
+/// horizontal one is not.
+WSU_API void wsu_field_set_scrollers(WSUElement element, bool horizontal, bool vertical);
+/// Since version 2. Scrolls an editor's own scroller the least that shows the
+/// range (in UTF-16 units), as `NSTextView.scrollRangeToVisible`; a range
+/// taller or wider than the editor shows its start. A field and a secure
+/// field do nothing.
+WSU_API void wsu_field_scroll_range_to_visible(WSUElement element, int32_t location, int32_t length);
+/// Since version 2. The rectangle of the line that holds the character at
+/// `index` (UTF-16 units), as the field lays its text out now, in the text's
+/// own coordinates: (0, 0) is the top-left of its first line, before the
+/// text insets and the field's own scrolling. As `wsu_text_line_rect`
+/// otherwise; a field's single line is at (0, 0).
+WSU_API WSURect wsu_field_line_rect(WSUElement element, int32_t index);
 
 // MARK: Menus
 
@@ -1031,8 +1419,15 @@ typedef enum WSUMenuItemState {
 typedef struct WSUMenuItem {
     /// NULL or "" with `is_separator` false is an error.
     const char *title;
+    /// A separator with a title is a section header (since version 2): the
+    /// title shown as a heading over the items that follow, as
+    /// `NSMenuItem.sectionHeader(title:)` and a SwiftUI menu's `Section`
+    /// show one. It cannot be chosen; its other fields are ignored. A DLL of
+    /// version 1 shows it as a plain separator.
     bool is_separator;
     bool enabled;
+    /// Where the platform has no mixed mark (WinUI's menus), a mixed item
+    /// shows as off (note 117).
     WSUMenuItemState state;
     /// Shows the state as a check mark that the user can toggle.
     bool is_toggle;
@@ -1058,10 +1453,27 @@ typedef struct WSUMenuCallbacks {
 
 /// A menu: the items of a menu bar, of one of its menus, or of a context menu.
 WSU_API WSUMenu wsu_menu_create(const char *title, const WSUMenuCallbacks *callbacks);
+/// Since version 2. Replaces the callbacks given to `wsu_menu_create`. NULL
+/// removes them: from the moment this returns, none of the old callbacks is
+/// called again, including any the bridge had already queued.
+WSU_API void wsu_menu_set_callbacks(WSUMenu menu, const WSUMenuCallbacks *callbacks);
+/// Since version 2. Changes the title given to `wsu_menu_create`, as
+/// `NSMenu.title` can change. A menu bar's menus and submenus are shown by
+/// the titles of the items that hold them, so this changes nothing the user
+/// sees unless the bridge shows the menu's own title somewhere; it never
+/// fails on a live menu, open or not.
+WSU_API void wsu_menu_set_title(WSUMenu menu, const char *title);
 /// Replaces every item. Submenus are retained.
 WSU_API void wsu_menu_set_items(WSUMenu menu, const WSUMenuItem *items, int32_t count);
 /// Changes one item in place, found by tag.
 WSU_API void wsu_menu_update_item(WSUMenu menu, uint64_t tag, const WSUMenuItem *item);
+/// Since version 2. Marks the item with the tag as destructive, or not: its
+/// title is drawn in the system's critical colour, as a SwiftUI `Button` of
+/// the destructive role is in a menu. The mark is the item's until
+/// `wsu_menu_set_items` or `wsu_menu_update_item` replaces the item, which
+/// clears it. (A flag in `WSUMenuItem` would change its size, which an array
+/// of them may not; see the opening comment.)
+WSU_API void wsu_menu_set_item_destructive(WSUMenu menu, uint64_t tag, bool destructive);
 /// Shows the menu as a context menu at a point in the element's coordinates.
 /// Returns at once. `will_open` is called first; `chosen`, if the user
 /// chooses, and then `closed`, come later.
@@ -1070,30 +1482,63 @@ WSU_API void wsu_menu_popup(WSUMenu menu, WSUElement anchor, WSUPoint location);
 /// still running the UI loop. Returns whether an item was chosen. For
 /// `NSMenu.popUp(positioning:at:in:)`, which waits.
 WSU_API bool wsu_menu_popup_modal(WSUMenu menu, WSUElement anchor, WSUPoint location);
+/// Since version 2. Closes the menu if it is open, with its open submenus,
+/// as `NSMenu.cancelTracking()` does: a pop-up, context or button menu, or a
+/// menu of a menu bar the user opened. Nothing is chosen; `closed` is called
+/// for each menu that closes, innermost first, before this returns or on a
+/// later turn (the shim must not depend on which). A `wsu_menu_popup_modal`
+/// showing the menu returns false. Does nothing when the menu is not open.
+WSU_API void wsu_menu_dismiss(WSUMenu menu);
 /// The context menu of the element. It is shown when the user releases the
 /// secondary button over the element or anything inside it that has no
 /// context menu of its own, provided no callback handled the press or the
 /// release. NULL removes it.
 WSU_API void wsu_element_set_context_menu(WSUElement element, WSUMenu menu);
-/// A menu that drops down from a button element when it is pressed.
+/// A menu that drops down from a button element when it is pressed (a
+/// click, Space, or Invoke from assistive technology), from the button's
+/// bottom-left corner, as `wsu_menu_popup` shows it; the button's
+/// `activated` is not called then (note 121). Other kinds refuse a menu.
 WSU_API void wsu_button_set_menu(WSUElement element, WSUMenu menu);
 
 // MARK: Popovers, sheets and alerts
 
 typedef enum WSUEdge { WSUEdgeTop = 0, WSUEdgeLeading, WSUEdgeBottom, WSUEdgeTrailing } WSUEdge;
 
+// Popovers and sheets are layers of their window, drawn inside it above the
+// root: a sheet above the root, popovers above both, the latest on top (note
+// 122). Their content's elements belong to the window: hit testing, keys,
+// focus and coordinates treat each layer as the root is treated, at once.
+// A layer is placed and sized by its presentation: the content element's
+// own frame origin is ignored while it is shown, and its size is the
+// content size given.
+
 /// Shows `content` in a light-dismiss popup pointing at `anchor_rect` in
-/// `anchor`'s coordinates. `dismissed` is called however it closes.
+/// `anchor`'s coordinates: against the preferred edge of the rectangle,
+/// centred along it, then moved inside the window's content area if it
+/// would leave it. It does not flip to another edge (note 123).
+/// `dismissed` is called once, however it closes: a press outside every
+/// popover, an Escape nothing handles, `wsu_popover_dismiss`, or its window
+/// being deactivated, hidden, minimized or closed (note 124). When the user
+/// closes it, `dismissed` comes during that event; when a call closes it, it
+/// may come before the call returns or on a later turn, and the shim must
+/// not depend on which.
 WSU_API WSUStatus wsu_popover_show(WSUElement content, WSUSize content_size, WSUElement anchor,
                                    WSURect anchor_rect, WSUEdge preferred_edge,
                                    void (*dismissed)(void *context), void *context);
 WSU_API void wsu_popover_dismiss(WSUElement content);
 WSU_API void wsu_popover_set_content_size(WSUElement content, WSUSize content_size);
 
-/// Shows `content` as a modal sheet over the window. Input to the rest of the
-/// window is blocked until `wsu_sheet_dismiss`.
+/// Shows `content` as a modal sheet over the window, at the top of the
+/// content area and centred across it. Every press elsewhere in the window
+/// is taken and goes nowhere. Keys go to the sheet unless focus is in it or
+/// in a popover; showing it does not move focus into it, and once focus is
+/// in it, Tab stays in it (note 125). Until `wsu_sheet_dismiss`.
 WSU_API WSUStatus wsu_sheet_show(WSUWindow window, WSUElement content, WSUSize content_size);
 WSU_API void wsu_sheet_dismiss(WSUElement content);
+/// Since version 2. Resizes a shown sheet, which stays at the top of the
+/// content area, centred across it, as a sheet's window resizes in AppKit.
+/// Fails when the content is not shown as a sheet.
+WSU_API void wsu_sheet_set_content_size(WSUElement content, WSUSize content_size);
 
 typedef enum WSUAlertStyle {
     WSUAlertStyleInformational = 0,
@@ -1112,6 +1557,21 @@ typedef struct WSUAlertButton {
     WSUAlertButtonRole role;
 } WSUAlertButton;
 
+/// Since version 2. A key with modifiers, as a menu item's shortcut is given.
+typedef struct WSUKeyShortcut {
+    /// A virtual-key code, or 0 for none.
+    uint32_t key;
+    uint32_t modifiers;
+} WSUKeyShortcut;
+
+/// Buttons follow Windows' order (note 126): the first two buttons without
+/// the cancel role are the dialog's primary and secondary buttons, the first
+/// with the cancel role is its close button, and any more go in a row under
+/// the message. The first button with the default role is drawn as the
+/// default (accent-coloured) button, and Enter chooses it; Escape chooses
+/// the first cancel button, and does nothing without one. The destructive
+/// role is not drawn differently. Warnings and critical alerts carry the
+/// system's caution and error glyphs.
 typedef struct WSUAlert {
     WSUAlertStyle style;
     const char *title;
@@ -1120,16 +1580,57 @@ typedef struct WSUAlert {
     int32_t button_count;
     /// A check box under the message, such as "Don't ask again". NULL for none.
     const char *suppression_title;
-    /// Extra content between the message and the buttons, or NULL.
+    /// Extra content between the message and the buttons, or NULL. It is for
+    /// stock controls: they work, but the input callbacks of the elements in
+    /// it are not called, and it takes no drops (note 127). It belongs to
+    /// the alert's window while shown, and its elements can take focus.
     WSUElement accessory;
     WSUSize accessory_size;
+    /// Since version 2. One flag per button, or NULL for all enabled: a
+    /// disabled button is dimmed and cannot be chosen, by a click or a key.
+    const bool *button_enabled;
+    /// Since version 2. One shortcut per button, or NULL for none: while the
+    /// alert is up, the key with exactly those modifiers chooses the button
+    /// if it is enabled, as `NSButton.keyEquivalent` does in an `NSAlert`. A
+    /// key of 0 is no shortcut. Enter and Escape keep their meaning above
+    /// unless a shortcut takes them.
+    const WSUKeyShortcut *button_shortcuts;
+    /// Since version 2. Whether the suppression check box starts checked.
+    bool suppression_checked;
+    /// Since version 2. The title of the alert's own window, where there is
+    /// one (an app-wide alert with no window to show over, note 128), and
+    /// the name assistive technology reads for the dialog. NULL for the
+    /// app's display name.
+    const char *window_title;
 } WSUAlert;
 
-/// Shows an alert over `window`, or app-wide when `window` is NULL. Returns
-/// at once; `completed` is called with the index of the chosen button.
+typedef struct WSUAlertSessionRef *WSUAlertSession;
+
+/// Shows an alert over `window`, or app-wide when `window` is NULL: over the
+/// active window, or the first visible one, and in a window of its own when
+/// none is visible, which closes when the alert does (note 128). Alerts are
+/// shown one at a time: one shown while another is up waits its turn.
+/// Returns at once; `completed` is called with the index of the chosen
+/// button, and whether the suppression check box was checked.
 WSU_API WSUStatus wsu_alert_show(WSUWindow window, const WSUAlert *alert,
                                  void (*completed)(void *context, int32_t button_index, bool suppressed),
                                  void *context);
+/// Since version 2. As `wsu_alert_show`, and returns the alert, through
+/// which the app can close it (`wsu_alert_dismiss`), or NULL on failure.
+/// The handle is a counted reference; it stays valid after the alert has
+/// closed, until it is released. `wsu_alert_show` is this with the handle
+/// released at once.
+WSU_API WSUAlertSession wsu_alert_present(WSUWindow window, const WSUAlert *alert,
+                                          void (*completed)(void *context, int32_t button_index, bool suppressed),
+                                          void *context);
+/// Since version 2. Closes an alert shown with `wsu_alert_present` from code,
+/// as `NSWindow.endSheet(_:returnCode:)` on an alert's window does:
+/// `completed` is called with `button_index` (which may be -1, for no
+/// button) and the suppression check box's state as it is, before this
+/// returns or on a later turn. An alert still waiting its turn is taken out
+/// of the queue and reports the same. Does nothing when it has already
+/// closed.
+WSU_API void wsu_alert_dismiss(WSUAlertSession alert, int32_t button_index);
 /// As `wsu_alert_show`, but does not return until a button is chosen, while
 /// still running the UI loop. For `NSAlert.runModal()`. Returns the index.
 WSU_API int32_t wsu_alert_run_modal(WSUWindow window, const WSUAlert *alert, bool *suppressed);
@@ -1170,10 +1671,19 @@ typedef struct WSUFileDialog {
 /// Shows the dialog and waits for it, running the UI loop meanwhile. Calls
 /// `receive` once per chosen path; returns true when the user confirmed.
 /// `option_values` is updated with the check boxes' final states.
+///
+/// The dialog is the system's (note 129), and reports file system paths. It
+/// chooses files or folders, not both: with both allowed it chooses files.
+/// `can_create_directories` cannot be turned off. `message` is a line of
+/// text in the dialog's area for added controls. `file_name` is used by
+/// open dialogs too. Allowing other types adds "All files (*.*)". Saving a
+/// name typed without an extension adds the first type's first extension.
 WSU_API bool wsu_file_dialog_run(WSUWindow parent, WSUFileDialog *dialog,
                                  void (*receive)(void *context, const char *path), void *context);
 
-/// The system colour picker, shared by the app like macOS's colour panel.
+/// The system colour picker, shared by the app like macOS's colour panel: a
+/// tool window of its own, shown without taking activation. Closing it
+/// hides it (note 130).
 WSU_API void wsu_color_panel_show(WSUColor initial, bool supports_alpha,
                                   void (*changed)(void *context, WSUColor color), void *context);
 WSU_API void wsu_color_panel_hide(void);
@@ -1192,8 +1702,9 @@ typedef struct WSUDragSessionRef *WSUDragSession;
 /// The types the drag offers.
 WSU_API int32_t wsu_drag_type_count(WSUDragSession session);
 WSU_API const char *wsu_drag_type(WSUDragSession session, int32_t index);
-/// As `wsu_clipboard_read`, for the dragged data. Valid during `dropped` only
-/// for some sources, so read there.
+/// As `wsu_clipboard_read`, for the dragged data, in the clipboard's types.
+/// Another app's data can be read only in `dropped`, and fails with a
+/// message before; the app's own drags can be read at any time (note 132).
 WSU_API WSUStatus wsu_drag_read(WSUDragSession session, const char *type,
                                 void (*receive)(void *context, const uint8_t *bytes, size_t length),
                                 void *context);
@@ -1205,19 +1716,27 @@ typedef struct WSUDropCallbacks {
     uint32_t (*entered)(void *context, WSUDragSession session, WSUPoint location, uint32_t allowed);
     uint32_t (*updated)(void *context, WSUDragSession session, WSUPoint location, uint32_t allowed);
     void (*exited)(void *context, WSUDragSession session);
-    /// Returns whether the drop was accepted.
+    /// Returns whether the drop was accepted. Before it, the target hears
+    /// `updated` at the drop's position.
     bool (*dropped)(void *context, WSUDragSession session, WSUPoint location, uint32_t operation);
-    /// The drag ended, whether or not it was dropped here.
+    /// The drag ended, whether or not it was dropped here. Another app's
+    /// drag that leaves the app's windows without a drop is over as far as
+    /// the app knows: its targets hear this then.
     void (*ended)(void *context);
 } WSUDropCallbacks;
 
-/// Makes the element a drop target. NULL stops it being one.
+/// Makes the element a drop target. NULL stops it being one. The target
+/// under the pointer is found by the press hit test's rules, among elements
+/// with drop callbacks (note 131).
 WSU_API void wsu_element_set_drop_callbacks(WSUElement element, const WSUDropCallbacks *callbacks);
 
 /// Starts dragging data out of the element, from within a pointer-down or
-/// pointer-move callback. `preview` is shown under the pointer. `completed`
-/// reports the operation the target performed. Once the drag has started it
-/// owns the pointer: the element gets `pointer_canceled` and no `pointer_up`.
+/// pointer-move callback, while a pointer button is held: without one it
+/// fails (note 133). The drag starts once that callback has returned.
+/// `preview` is shown under the pointer (`wsu_element_render_image` makes
+/// one there and then). `completed` reports the operation the target
+/// performed. Once the drag has started it owns the pointer: the element
+/// gets `pointer_canceled` and no `pointer_up`.
 WSU_API WSUStatus wsu_drag_begin(WSUElement source, const WSUDataItem *items, int32_t count, WSUImage preview,
                                  uint32_t allowed, void (*completed)(void *context, uint32_t operation),
                                  void *context);

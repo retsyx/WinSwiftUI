@@ -42,11 +42,28 @@ public enum ControlKind: Int32, Sendable {
     case progress
     case colorWell
     case stepper
+    /// On (1) or off (0). The user's click or Space turns it on, never off.
+    /// It is not grouped: turning one on turns no other off, which is the
+    /// shim's job.
+    case radioButton
+    /// A button that stays pressed while on (1), for a toggle shown as a
+    /// button. A click, Space or Enter flips it and calls `valueChanged`,
+    /// not `activated`.
+    case toggleButton
 }
 
 /// Handlers for input on an element. A handler that returns `Bool` reports
 /// whether it handled the event; an unhandled pointer or key event continues
 /// to the parent element.
+///
+/// Which handlers make an element take presses, and which make it track
+/// hover, is stated at `WSUBridge.h`'s `wsu_element_set_hit_testable`. In
+/// short: a press, release, cancel, scroll or pinch handler, or a move
+/// handler on an element that does not track the pointer, makes the element
+/// stop presses (as being a control or a scroll element, or having a context
+/// menu, does); enter, exit and move handlers on an element that tracks the
+/// pointer make it track hover; key, modifier, focus and accessibility
+/// handlers do neither.
 public struct InputHandlers {
     public var pointerDown: (@MainActor (PointerEvent) -> Bool)?
     public var pointerUp: (@MainActor (PointerEvent) -> Bool)?
@@ -71,6 +88,9 @@ public struct InputHandlers {
     public var focusChanged: (@MainActor (Bool) -> Void)?
     /// Assistive technology invoked the element's default action.
     public var accessibilityActivated: (@MainActor () -> Void)?
+    /// Assistive technology invoked the custom action at this index of
+    /// `PlatformAccessibility.customActions`.
+    public var accessibilityAction: (@MainActor (Int) -> Void)?
 
     public init() {}
 
@@ -80,6 +100,21 @@ public struct InputHandlers {
             && pointerExited == nil && pointerCanceled == nil && scrolled == nil && magnified == nil
             && keyDown == nil && keyUp == nil
             && modifiersChanged == nil && focusChanged == nil && accessibilityActivated == nil
+            && accessibilityAction == nil
+    }
+
+    /// Whether these handlers make an element take presses, for an element
+    /// that does or does not track the pointer. Being a control or a scroll
+    /// element, or having a context menu, does too; that is the element's.
+    public func takePresses(tracksPointer: Bool) -> Bool {
+        pointerDown != nil || pointerUp != nil || pointerCanceled != nil || scrolled != nil || magnified != nil
+            || (pointerMoved != nil && !tracksPointer)
+    }
+
+    /// Whether these handlers make an element that tracks the pointer track
+    /// hover: it has an enter, exit or move handler.
+    public var trackHover: Bool {
+        pointerEntered != nil || pointerExited != nil || pointerMoved != nil
     }
 }
 
@@ -187,6 +222,13 @@ public protocol PlatformElement: AnyObject {
     /// This is how UI output is checked: a screen capture cannot see WinUI
     /// content. Swap-chain content is not included.
     func render(_ completion: @escaping @MainActor (PlatformBitmap?) -> Void)
+    /// Draws the element and its children into an image before returning,
+    /// for a drag's preview made inside the pointer handler that starts the
+    /// drag: the element's frame, in its own coordinates, at `scale` pixels
+    /// per point. It runs no other handler. It cannot capture swap-chain
+    /// content, and may draw a stock control in a simplified form (see
+    /// `wsu_element_render_image`). Nil on failure.
+    func renderImage(scale: Double) -> (any PlatformImage)?
 }
 
 /// Text drawn in place.
@@ -259,15 +301,28 @@ public protocol PlatformSwapChainElement: PlatformElement {
 /// content's frame, whose size is the scrollable extent.
 @MainActor
 public protocol PlatformScrollElement: PlatformElement {
-    /// The visible origin moved, by the user or by a call.
+    /// The visible origin moved, by the user or by a call. It carries the
+    /// offset as it is when the handler runs. When a call moved it, the
+    /// report may come before the call returns or on a later turn of the
+    /// loop, and the shim must not depend on which: several calls may be
+    /// reported once, and a report of the offset the shim last set may be
+    /// left out. Treat a report equal to the offset you set as your own.
     var offsetChanged: (@MainActor (CGPoint) -> Void)? { get set }
     /// A user-driven scroll began (true) or ended (false).
     var interactionChanged: (@MainActor (Bool) -> Void)? { get set }
     func setAxes(horizontal: Bool, vertical: Bool)
+    /// Both indicators: setting it sets both, and it reads true while either is shown.
     var showsIndicators: Bool { get set }
+    /// Whether the horizontal axis shows its scroll indicator while the
+    /// content overflows. A hidden indicator does not stop scrolling.
+    var showsHorizontalIndicator: Bool { get set }
+    /// Whether the vertical axis shows its scroll indicator while the
+    /// content overflows.
+    var showsVerticalIndicator: Bool { get set }
     var offset: CGPoint { get }
     /// Scrolls to an offset, limited to what the content allows. Calls
-    /// `offsetChanged` when the offset moves, but not `interactionChanged`.
+    /// `offsetChanged` when the offset moves (see there for when), but not
+    /// `interactionChanged`.
     func setOffset(_ offset: CGPoint, animated: Bool)
 }
 
@@ -285,8 +340,9 @@ public enum ControlProminence: Int32, Sendable {
 public struct ControlHandlers {
     /// A button was pressed, or a field's text was committed with Enter.
     public var activated: (@MainActor () -> Void)?
-    /// A toggle, check box, slider, stepper, picker or segmented control
-    /// changed: 0 or 1, the value, or the selected index.
+    /// A toggle, check box, radio button, toggle button, slider, stepper,
+    /// picker or segmented control changed: 0 or 1, the value, or the
+    /// selected index.
     public var valueChanged: (@MainActor (Double) -> Void)?
     /// A field's text changed.
     public var textChanged: (@MainActor (String) -> Void)?
@@ -315,15 +371,23 @@ public protocol PlatformControl: PlatformElement {
     /// Shown with or instead of the title.
     var image: (any PlatformImage)? { get set }
     var controlSize: ControlSize { get set }
+    /// Only buttons and toggle buttons show it.
     var prominence: ControlProminence { get set }
-    /// 0 or 1 for toggles and check boxes; the value for sliders, steppers
-    /// and determinate progress; the selected index for pickers and segmented controls.
+    /// 0 or 1 for toggles, check boxes, radio buttons and toggle buttons; the
+    /// value for sliders, steppers and determinate progress; the selected
+    /// index for pickers and segmented controls. A check box also shows a
+    /// mixed state, -1, as AppKit numbers `NSControl.StateValue.mixed`: only
+    /// a call sets it, and the user's click on a mixed check box turns it on.
     /// A value set here is kept as given, not limited to the range or the
     /// step, and calls no handler; a value the user sets is limited to both.
     var value: Double { get set }
     func setRange(minimum: Double, maximum: Double, step: Double)
-    /// The items of a picker or segmented control.
+    /// The items of a picker or segmented control. Setting them enables every item.
     var items: [String] { get set }
+    /// The indexes of the items of a picker or segmented control that the
+    /// user cannot choose: they are dimmed, and the user's clicks and arrow
+    /// keys pass them by. A call may still select one.
+    var disabledItems: IndexSet { get set }
     /// For progress: indeterminate, and a spinner instead of a bar.
     func setProgressStyle(isIndeterminate: Bool, isCircular: Bool)
     /// For a colour well.
@@ -331,13 +395,23 @@ public protocol PlatformControl: PlatformElement {
     /// A menu that drops down from a button when it is pressed.
     var menu: (any PlatformMenu)? { get set }
     /// The size the control wants for a proposal, as its template measures.
-    /// An infinite dimension means unconstrained.
+    /// An infinite dimension means unconstrained. A slider, field, secure
+    /// field and progress bar take a finite proposed width, and an editor a
+    /// finite proposed height too; every other control is measured at its
+    /// own size whatever it is offered. The size is the control's own,
+    /// whether or not it is in a window.
     func measure(_ proposed: CGSize) -> CGSize
+    /// The space between the control's edge and its content, as its
+    /// template lays it out at its current frame and look: around a button's
+    /// label, after a check box's or radio button's box, around a field's
+    /// text. Zero for a control with no label or text of its own.
+    var contentInsets: PlatformInsets { get }
 }
 
 /// An editable text control: a field, a secure field or a multi-line editor.
 @MainActor
 public protocol PlatformField: PlatformControl {
+    /// A line break is "\n": text set with "\r\n" or "\r" reads back with "\n".
     var text: String { get set }
     var placeholder: String { get set }
     func setFont(_ font: FontDescription, color: PlatformColor)
@@ -345,13 +419,38 @@ public protocol PlatformField: PlatformControl {
     /// Draws no border or background, for fields the app styles itself.
     var isPlain: Bool { get set }
     var alignment: TextAlignment { get set }
-    /// In UTF-16 units.
+    /// In UTF-16 units. A boundary inside a surrogate pair moves to the
+    /// pair's start: a character is never split.
     var selection: NSRange { get set }
     /// Replaces the selected text as typing would. Where the platform's
     /// field keeps its own undo history, the insertion is recorded in it;
     /// the protocol itself has no undo.
     func insert(_ text: String)
-    /// For an editor: the height its text needs at a width.
+    /// For an editor: the height its text needs at a width, wrapped there
+    /// unless `wrapsLines` is off; without the text insets.
     func contentHeight(forWidth width: Double) -> Double
     func scrollSelectionToVisible()
+    /// For an editor: whether lines wrap at its width (the default) or run
+    /// on, scrolling sideways. A single-line field ignores it.
+    var wrapsLines: Bool { get set }
+    /// The space between the field's edge and its text, as
+    /// `NSTextView.textContainerInset` sets it on each side, replacing the
+    /// platform's padding; nil for the platform's. `contentInsets` reads
+    /// what is in effect.
+    var textInsets: PlatformInsets? { get set }
+    /// For an editor: whether its own horizontal scroll bar shows while its
+    /// text overflows (off by default). A hidden scroll bar does not stop scrolling.
+    var showsHorizontalScroller: Bool { get set }
+    /// For an editor: whether its own vertical scroll bar shows while its
+    /// text overflows (on by default).
+    var showsVerticalScroller: Bool { get set }
+    /// For an editor: scrolls its own scroller the least that shows the
+    /// range (in UTF-16 units). A field and a secure field do nothing.
+    func scrollRangeToVisible(_ range: NSRange)
+    /// The rectangle of the line that holds the character at `index` (UTF-16
+    /// units), as the field lays its text out now, in the text's own
+    /// coordinates: (0, 0) is the top-left of its first line, before the
+    /// text insets and the field's own scrolling. An index at the end is on
+    /// the last line.
+    func lineRect(containing index: Int) -> CGRect
 }

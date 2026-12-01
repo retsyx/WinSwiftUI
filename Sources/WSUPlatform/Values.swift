@@ -41,6 +41,23 @@ public struct PlatformTransform: Hashable, Sendable {
     public var isIdentity: Bool { self == .identity }
 }
 
+/// Distances in from the four edges of a rectangle, in points.
+public struct PlatformInsets: Hashable, Sendable {
+    public var top: Double
+    public var leading: Double
+    public var bottom: Double
+    public var trailing: Double
+
+    public init(top: Double = 0, leading: Double = 0, bottom: Double = 0, trailing: Double = 0) {
+        self.top = top
+        self.leading = leading
+        self.bottom = bottom
+        self.trailing = trailing
+    }
+
+    public static let zero = PlatformInsets()
+}
+
 /// A path, as the list of steps that build it.
 public struct PlatformPath: Equatable, Sendable {
     public enum Element: Equatable, Sendable {
@@ -195,7 +212,12 @@ public struct TextRun: Equatable, Sendable {
 }
 
 public enum TextAlignment: Int32, Sendable { case leading, center, trailing }
-public enum TextTruncation: Int32, Sendable { case tail, head, middle }
+public enum TextTruncation: Int32, Sendable {
+    case tail, head, middle
+    /// Text that does not fit is cut off at the frame's edge, with no
+    /// ellipsis. It measures as tail truncation does.
+    case clip
+}
 
 public struct TextLayoutOptions: Equatable, Sendable {
     public var alignment: TextAlignment
@@ -258,9 +280,15 @@ public struct PointerEvent: Equatable, Sendable {
     public var device: PointerDevice
     /// Seconds on a monotonic clock.
     public var timestamp: Double
+    /// On a press: the press activated its window (the window was not active
+    /// when the button went down), for AppKit's `acceptsFirstMouse`. The
+    /// window's activation is reported before the press. False on every
+    /// other event.
+    public var activatedWindow: Bool
 
     public init(location: CGPoint, windowLocation: CGPoint, button: PointerButtons = [], buttons: PointerButtons = [],
-                modifiers: Modifiers = [], clickCount: Int = 1, device: PointerDevice = .mouse, timestamp: Double = 0) {
+                modifiers: Modifiers = [], clickCount: Int = 1, device: PointerDevice = .mouse, timestamp: Double = 0,
+                activatedWindow: Bool = false) {
         self.location = location
         self.windowLocation = windowLocation
         self.button = button
@@ -269,7 +297,19 @@ public struct PointerEvent: Equatable, Sendable {
         self.clickCount = clickCount
         self.device = device
         self.timestamp = timestamp
+        self.activatedWindow = activatedWindow
     }
+}
+
+/// Where an event stands in a gesture, as AppKit's `NSEvent.Phase` says it.
+public enum GesturePhase: Int32, Sendable {
+    /// Not part of a gesture: a mouse wheel's notch, for one.
+    case none
+    case began
+    case changed
+    case ended
+    /// The system took the gesture over, or it was interrupted.
+    case cancelled
 }
 
 public struct ScrollEvent: Equatable, Sendable {
@@ -281,15 +321,26 @@ public struct ScrollEvent: Equatable, Sendable {
     public var isPrecise: Bool
     public var modifiers: Modifiers
     public var timestamp: Double
+    /// A mouse wheel's notches have no phase: both phases are `.none`.
+    /// Scrolling with fingers is a gesture: `.began` with its first event,
+    /// `.changed` while the fingers move, `.ended` when they lift
+    /// (`.cancelled` if the system takes it over). Scrolling that goes on by
+    /// inertia follows with `phase` `.none` and `momentumPhase` `.began`,
+    /// `.changed` and `.ended`.
+    public var phase: GesturePhase
+    public var momentumPhase: GesturePhase
 
     public init(location: CGPoint, windowLocation: CGPoint, delta: CGSize, isPrecise: Bool = false,
-                modifiers: Modifiers = [], timestamp: Double = 0) {
+                modifiers: Modifiers = [], timestamp: Double = 0, phase: GesturePhase = .none,
+                momentumPhase: GesturePhase = .none) {
         self.location = location
         self.windowLocation = windowLocation
         self.delta = delta
         self.isPrecise = isPrecise
         self.modifiers = modifiers
         self.timestamp = timestamp
+        self.phase = phase
+        self.momentumPhase = momentumPhase
     }
 }
 
@@ -300,14 +351,19 @@ public struct MagnifyEvent: Equatable, Sendable {
     public var magnification: Double
     public var modifiers: Modifiers
     public var timestamp: Double
+    /// `.began` with the pinch's first event, `.changed` while it goes on,
+    /// `.ended` when the fingers lift, `.cancelled` if the system takes it
+    /// over; `.none` for a magnification that is no gesture.
+    public var phase: GesturePhase
 
     public init(location: CGPoint, windowLocation: CGPoint, magnification: Double, modifiers: Modifiers = [],
-                timestamp: Double = 0) {
+                timestamp: Double = 0, phase: GesturePhase = .none) {
         self.location = location
         self.windowLocation = windowLocation
         self.magnification = magnification
         self.modifiers = modifiers
         self.timestamp = timestamp
+        self.phase = phase
     }
 }
 
@@ -376,10 +432,21 @@ public struct PlatformAccessibility: Equatable, Sendable {
     public var toggleState: AccessibilityToggleState
     /// For role `slider`: the number and its limits, read-only to assistive technology.
     public var range: AccessibilityRange?
+    /// Selected, as a list row, a tab or a segment is.
+    public var isSelected: Bool
+    /// Named actions beyond the default one, in order, as
+    /// `accessibilityCustomActions` lists them. Invoking one calls
+    /// `InputHandlers.accessibilityAction` with its index.
+    public var customActions: [String]
+    /// The element stands for everything inside it: assistive technology
+    /// sees it as one element, with its own label and value, and does not
+    /// see the elements inside it.
+    public var standsForChildren: Bool
 
     public init(role: AccessibilityRole = .none, label: String? = nil, value: String? = nil, hint: String? = nil,
                 identifier: String? = nil, isHidden: Bool = false, hasAction: Bool = false,
-                toggleState: AccessibilityToggleState = .none, range: AccessibilityRange? = nil) {
+                toggleState: AccessibilityToggleState = .none, range: AccessibilityRange? = nil,
+                isSelected: Bool = false, customActions: [String] = [], standsForChildren: Bool = false) {
         self.role = role
         self.label = label
         self.value = value
@@ -389,6 +456,9 @@ public struct PlatformAccessibility: Equatable, Sendable {
         self.hasAction = hasAction
         self.toggleState = toggleState
         self.range = range
+        self.isSelected = isSelected
+        self.customActions = customActions
+        self.standsForChildren = standsForChildren
     }
 }
 

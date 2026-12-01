@@ -8,9 +8,12 @@ static const char *const names[] = {
     "wsu_release",
     "wsu_retain",
     "wsu_last_error_message",
+    "wsu_bridge_version",
     "wsu_application_run",
     "wsu_application_terminate",
     "wsu_application_set_theme",
+    "wsu_application_set_icon",
+    "wsu_application_set_badge",
     "wsu_post",
     "wsu_watch_event",
     "wsu_system_appearance",
@@ -29,15 +32,20 @@ static const char *const names[] = {
     "wsu_clipboard_has_type",
     "wsu_clipboard_read",
     "wsu_window_create",
+    "wsu_window_set_callbacks",
     "wsu_window_root",
     "wsu_window_set_title",
     "wsu_window_set_style",
+    "wsu_window_set_theme",
     "wsu_window_frame",
     "wsu_window_set_frame",
     "wsu_window_content_size",
     "wsu_window_set_content_size",
     "wsu_window_set_min_content_size",
+    "wsu_window_set_max_content_size",
     "wsu_window_title_bar_height",
+    "wsu_window_content_insets",
+    "wsu_window_style_content_insets",
     "wsu_window_scale",
     "wsu_window_show",
     "wsu_window_hide",
@@ -73,6 +81,7 @@ static const char *const names[] = {
     "wsu_element_set_background",
     "wsu_element_convert_to_window",
     "wsu_element_window",
+    "wsu_element_render_image",
     "wsu_element_set_accessibility",
     "wsu_element_set_input_callbacks",
     "wsu_element_set_tracks_pointer",
@@ -81,11 +90,13 @@ static const char *const names[] = {
     "wsu_element_set_focusable",
     "wsu_element_focus",
     "wsu_window_focused_element",
+    "wsu_window_clear_focus",
     "wsu_window_set_key_preview",
     "wsu_font_create",
     "wsu_font_metrics",
     "wsu_text_measure",
     "wsu_text_baselines",
+    "wsu_text_line_rect",
     "wsu_text_set",
     "wsu_text_set_selectable",
     "wsu_path_create",
@@ -128,6 +139,7 @@ static const char *const names[] = {
     "wsu_scroll_set_callbacks",
     "wsu_scroll_set_axes",
     "wsu_scroll_set_indicators_visible",
+    "wsu_scroll_set_indicators",
     "wsu_scroll_offset",
     "wsu_scroll_set_offset",
     "wsu_control_set_callbacks",
@@ -139,9 +151,11 @@ static const char *const names[] = {
     "wsu_control_value",
     "wsu_control_set_range",
     "wsu_control_set_items",
+    "wsu_control_set_items_enabled",
     "wsu_progress_set_style",
     "wsu_color_well_set",
     "wsu_control_measure",
+    "wsu_control_content_insets",
     "wsu_field_set_text",
     "wsu_field_read_text",
     "wsu_field_set_placeholder",
@@ -154,11 +168,20 @@ static const char *const names[] = {
     "wsu_field_insert",
     "wsu_field_content_height",
     "wsu_field_scroll_selection_to_visible",
+    "wsu_field_set_wraps",
+    "wsu_field_set_text_insets",
+    "wsu_field_set_scrollers",
+    "wsu_field_scroll_range_to_visible",
+    "wsu_field_line_rect",
     "wsu_menu_create",
+    "wsu_menu_set_callbacks",
+    "wsu_menu_set_title",
     "wsu_menu_set_items",
     "wsu_menu_update_item",
+    "wsu_menu_set_item_destructive",
     "wsu_menu_popup",
     "wsu_menu_popup_modal",
+    "wsu_menu_dismiss",
     "wsu_element_set_context_menu",
     "wsu_button_set_menu",
     "wsu_popover_show",
@@ -166,7 +189,10 @@ static const char *const names[] = {
     "wsu_popover_set_content_size",
     "wsu_sheet_show",
     "wsu_sheet_dismiss",
+    "wsu_sheet_set_content_size",
     "wsu_alert_show",
+    "wsu_alert_present",
+    "wsu_alert_dismiss",
     "wsu_alert_run_modal",
     "wsu_file_dialog_run",
     "wsu_color_panel_show",
@@ -193,9 +219,12 @@ const char *WSUBridgeFunctionName(int32_t index)
 MISSING(wsu_release)
 MISSING(wsu_retain)
 MISSING(wsu_last_error_message)
+MISSING(wsu_bridge_version)
 MISSING(wsu_application_run)
 MISSING(wsu_application_terminate)
 MISSING(wsu_application_set_theme)
+MISSING(wsu_application_set_icon)
+MISSING(wsu_application_set_badge)
 MISSING(wsu_post)
 MISSING(wsu_watch_event)
 MISSING(wsu_system_appearance)
@@ -214,15 +243,20 @@ MISSING(wsu_clipboard_type)
 MISSING(wsu_clipboard_has_type)
 MISSING(wsu_clipboard_read)
 MISSING(wsu_window_create)
+MISSING(wsu_window_set_callbacks)
 MISSING(wsu_window_root)
 MISSING(wsu_window_set_title)
 MISSING(wsu_window_set_style)
+MISSING(wsu_window_set_theme)
 MISSING(wsu_window_frame)
 MISSING(wsu_window_set_frame)
 MISSING(wsu_window_content_size)
 MISSING(wsu_window_set_content_size)
 MISSING(wsu_window_set_min_content_size)
+MISSING(wsu_window_set_max_content_size)
 MISSING(wsu_window_title_bar_height)
+MISSING(wsu_window_content_insets)
+MISSING(wsu_window_style_content_insets)
 MISSING(wsu_window_scale)
 MISSING(wsu_window_show)
 MISSING(wsu_window_hide)
@@ -258,6 +292,7 @@ MISSING(wsu_element_set_tooltip)
 MISSING(wsu_element_set_background)
 MISSING(wsu_element_convert_to_window)
 MISSING(wsu_element_window)
+MISSING(wsu_element_render_image)
 MISSING(wsu_element_set_accessibility)
 MISSING(wsu_element_set_input_callbacks)
 MISSING(wsu_element_set_tracks_pointer)
@@ -266,11 +301,13 @@ MISSING(wsu_element_release_pointer)
 MISSING(wsu_element_set_focusable)
 MISSING(wsu_element_focus)
 MISSING(wsu_window_focused_element)
+MISSING(wsu_window_clear_focus)
 MISSING(wsu_window_set_key_preview)
 MISSING(wsu_font_create)
 MISSING(wsu_font_metrics)
 MISSING(wsu_text_measure)
 MISSING(wsu_text_baselines)
+MISSING(wsu_text_line_rect)
 MISSING(wsu_text_set)
 MISSING(wsu_text_set_selectable)
 MISSING(wsu_path_create)
@@ -313,6 +350,7 @@ MISSING(wsu_swap_chain_native)
 MISSING(wsu_scroll_set_callbacks)
 MISSING(wsu_scroll_set_axes)
 MISSING(wsu_scroll_set_indicators_visible)
+MISSING(wsu_scroll_set_indicators)
 MISSING(wsu_scroll_offset)
 MISSING(wsu_scroll_set_offset)
 MISSING(wsu_control_set_callbacks)
@@ -324,9 +362,11 @@ MISSING(wsu_control_set_value)
 MISSING(wsu_control_value)
 MISSING(wsu_control_set_range)
 MISSING(wsu_control_set_items)
+MISSING(wsu_control_set_items_enabled)
 MISSING(wsu_progress_set_style)
 MISSING(wsu_color_well_set)
 MISSING(wsu_control_measure)
+MISSING(wsu_control_content_insets)
 MISSING(wsu_field_set_text)
 MISSING(wsu_field_read_text)
 MISSING(wsu_field_set_placeholder)
@@ -339,11 +379,20 @@ MISSING(wsu_field_selection)
 MISSING(wsu_field_insert)
 MISSING(wsu_field_content_height)
 MISSING(wsu_field_scroll_selection_to_visible)
+MISSING(wsu_field_set_wraps)
+MISSING(wsu_field_set_text_insets)
+MISSING(wsu_field_set_scrollers)
+MISSING(wsu_field_scroll_range_to_visible)
+MISSING(wsu_field_line_rect)
 MISSING(wsu_menu_create)
+MISSING(wsu_menu_set_callbacks)
+MISSING(wsu_menu_set_title)
 MISSING(wsu_menu_set_items)
 MISSING(wsu_menu_update_item)
+MISSING(wsu_menu_set_item_destructive)
 MISSING(wsu_menu_popup)
 MISSING(wsu_menu_popup_modal)
+MISSING(wsu_menu_dismiss)
 MISSING(wsu_element_set_context_menu)
 MISSING(wsu_button_set_menu)
 MISSING(wsu_popover_show)
@@ -351,7 +400,10 @@ MISSING(wsu_popover_dismiss)
 MISSING(wsu_popover_set_content_size)
 MISSING(wsu_sheet_show)
 MISSING(wsu_sheet_dismiss)
+MISSING(wsu_sheet_set_content_size)
 MISSING(wsu_alert_show)
+MISSING(wsu_alert_present)
+MISSING(wsu_alert_dismiss)
 MISSING(wsu_alert_run_modal)
 MISSING(wsu_file_dialog_run)
 MISSING(wsu_color_panel_show)
@@ -367,9 +419,12 @@ static void (*const stubs[])(void) = {
     missing_wsu_release,
     missing_wsu_retain,
     missing_wsu_last_error_message,
+    missing_wsu_bridge_version,
     missing_wsu_application_run,
     missing_wsu_application_terminate,
     missing_wsu_application_set_theme,
+    missing_wsu_application_set_icon,
+    missing_wsu_application_set_badge,
     missing_wsu_post,
     missing_wsu_watch_event,
     missing_wsu_system_appearance,
@@ -388,15 +443,20 @@ static void (*const stubs[])(void) = {
     missing_wsu_clipboard_has_type,
     missing_wsu_clipboard_read,
     missing_wsu_window_create,
+    missing_wsu_window_set_callbacks,
     missing_wsu_window_root,
     missing_wsu_window_set_title,
     missing_wsu_window_set_style,
+    missing_wsu_window_set_theme,
     missing_wsu_window_frame,
     missing_wsu_window_set_frame,
     missing_wsu_window_content_size,
     missing_wsu_window_set_content_size,
     missing_wsu_window_set_min_content_size,
+    missing_wsu_window_set_max_content_size,
     missing_wsu_window_title_bar_height,
+    missing_wsu_window_content_insets,
+    missing_wsu_window_style_content_insets,
     missing_wsu_window_scale,
     missing_wsu_window_show,
     missing_wsu_window_hide,
@@ -432,6 +492,7 @@ static void (*const stubs[])(void) = {
     missing_wsu_element_set_background,
     missing_wsu_element_convert_to_window,
     missing_wsu_element_window,
+    missing_wsu_element_render_image,
     missing_wsu_element_set_accessibility,
     missing_wsu_element_set_input_callbacks,
     missing_wsu_element_set_tracks_pointer,
@@ -440,11 +501,13 @@ static void (*const stubs[])(void) = {
     missing_wsu_element_set_focusable,
     missing_wsu_element_focus,
     missing_wsu_window_focused_element,
+    missing_wsu_window_clear_focus,
     missing_wsu_window_set_key_preview,
     missing_wsu_font_create,
     missing_wsu_font_metrics,
     missing_wsu_text_measure,
     missing_wsu_text_baselines,
+    missing_wsu_text_line_rect,
     missing_wsu_text_set,
     missing_wsu_text_set_selectable,
     missing_wsu_path_create,
@@ -487,6 +550,7 @@ static void (*const stubs[])(void) = {
     missing_wsu_scroll_set_callbacks,
     missing_wsu_scroll_set_axes,
     missing_wsu_scroll_set_indicators_visible,
+    missing_wsu_scroll_set_indicators,
     missing_wsu_scroll_offset,
     missing_wsu_scroll_set_offset,
     missing_wsu_control_set_callbacks,
@@ -498,9 +562,11 @@ static void (*const stubs[])(void) = {
     missing_wsu_control_value,
     missing_wsu_control_set_range,
     missing_wsu_control_set_items,
+    missing_wsu_control_set_items_enabled,
     missing_wsu_progress_set_style,
     missing_wsu_color_well_set,
     missing_wsu_control_measure,
+    missing_wsu_control_content_insets,
     missing_wsu_field_set_text,
     missing_wsu_field_read_text,
     missing_wsu_field_set_placeholder,
@@ -513,11 +579,20 @@ static void (*const stubs[])(void) = {
     missing_wsu_field_insert,
     missing_wsu_field_content_height,
     missing_wsu_field_scroll_selection_to_visible,
+    missing_wsu_field_set_wraps,
+    missing_wsu_field_set_text_insets,
+    missing_wsu_field_set_scrollers,
+    missing_wsu_field_scroll_range_to_visible,
+    missing_wsu_field_line_rect,
     missing_wsu_menu_create,
+    missing_wsu_menu_set_callbacks,
+    missing_wsu_menu_set_title,
     missing_wsu_menu_set_items,
     missing_wsu_menu_update_item,
+    missing_wsu_menu_set_item_destructive,
     missing_wsu_menu_popup,
     missing_wsu_menu_popup_modal,
+    missing_wsu_menu_dismiss,
     missing_wsu_element_set_context_menu,
     missing_wsu_button_set_menu,
     missing_wsu_popover_show,
@@ -525,7 +600,10 @@ static void (*const stubs[])(void) = {
     missing_wsu_popover_set_content_size,
     missing_wsu_sheet_show,
     missing_wsu_sheet_dismiss,
+    missing_wsu_sheet_set_content_size,
     missing_wsu_alert_show,
+    missing_wsu_alert_present,
+    missing_wsu_alert_dismiss,
     missing_wsu_alert_run_modal,
     missing_wsu_file_dialog_run,
     missing_wsu_color_panel_show,

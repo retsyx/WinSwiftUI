@@ -65,6 +65,10 @@ final class WindowDelegateRecorder: PlatformWindowDelegate {
     func window(_ window: any PlatformWindow, didChangeOcclusion isVisible: Bool) {
         log.add("\(name).occlusion(\(isVisible))")
     }
+
+    func window(_ window: any PlatformWindow, didChangeLiveResize isResizing: Bool) {
+        log.add("\(name).liveResize(\(isResizing))")
+    }
 }
 
 /// Records every application delegate call.

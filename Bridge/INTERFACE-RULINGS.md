@@ -153,3 +153,155 @@ Also since version 1: the Metal shim owns the Direct3D device and makes the swap
 
 - Keys posted as window messages are an acceptable automated test of the key path.
 - Pointer input still needs either a person with `ManualInput.exe` or injected input. Injecting real input moves the user's pointer, so it must stay out of the default test run.
+
+# Version 2: rulings on notes 79 to 140, and what else changed
+
+Work package 1.2R2 made version 2 of the header from the notes of 3.14A to 3.14D and from what the AppKit and SwiftUI packages reported missing. The same words apply: "Stated" means the bridge's behaviour was accepted and the header now says so; "Changed" means the header changed and the bridge must follow; "Headless moves" means the headless platform changed to match the seam's behaviour. Where a note and the header disagree, the header is right.
+
+## Rules that changed
+
+- **What takes a press (A1).** An element takes presses when it is a control or a scroll element, has a context menu, or has a press, release, cancel, scroll or pinch handler, or a move handler while it does not track the pointer. Hover handlers (enter, exit, and move on an element that tracks the pointer), key, modifier, focus and accessibility handlers do not make an element take presses. Hover has a hit test of its own, in which elements that take presses or track hover (track the pointer and have an enter, exit or move handler) count; the hovered elements are its target and those of its ancestors that track the pointer, entered and exited in the order already stated. A move with no button held goes along the hover path; with a button held, where a press goes. Both hit tests are stated at `wsu_element_set_hit_testable`. *Why a move handler counts only without tracking:* `pointer_moved` serves both moves while pressed and hover moves, and an element that tracks the pointer has asked for the second; a view that follows hover continuously (`onContinuousHover`, a tracking area's `mouseMoved`) must not block clicks either. *Bridge:* its hit test (note 56) takes the two predicates, and the hover path (enter, exit, move with no button) uses the hover one.
+- **A window's content inside its frame (A2, note 118).** `wsu_window_content_insets` gives the insets from the frame in to the content area: the top holds the title bar, the menu bar and any border above them; the sides and bottom the border. They hold for a hidden window. `wsu_window_title_bar_height` is the insets' top, menu bar included, whatever the style (so a full-size-content window with a menu bar reports the bar's height: a change for the bridge, which reports zero there). `wsu_window_style_content_insets(style, has_menu_bar)` gives the same for a style without a window, on the primary screen; it gives every side, not only the title bar's height, because `NSWindow.frameRect(forContentRect:styleMask:)` needs the borders too (3.8). Setting a menu bar grows the frame and keeps the content size, or, maximized, keeps the frame and shrinks the content, as the bridge does; either way the new frame and insets hold when the call returns, and a frame that only grew is reported by no callback, so the shim reads it again. This is what LAD's first run on WinUI showed: its window's `NSHostingView` laid out 970 points tall over a content area of 930, the 40 points being the menu bar, because AppKit converts between frame and content with a title-bar height it measured on a probe window with no menu bar (`NSWindow._chromeHeight` in `Sources/AppKit/NSWindow.swift`) and did not learn of the growth. AppKit must take the content area from the insets (with `has_menu_bar` for a window that shows the main menu) and read the frame again after `_installMainMenu`. *Headless moves:* its frame is the content plus the insets; it gained `menuBarHeight` and `windowBorderWidth` settings, both 0 by default so that every existing frame stays.
+- **Minimum and maximum content sizes limit the user only.** A border drag and maximizing are kept within them; a size or frame set by a call is applied as given, and setting a limit resizes nothing. *Bridge:* its `WM_GETMINMAXINFO` must not limit its own `MoveAndResize` and `ResizeClient` calls (a flag set around them will do), and `wsu_window_set_min_content_size` must stop growing the window. AppKit clamps where Apple says `setContentSize` is clamped.
+- **Compatibility.** From version 2, a struct passed in an array or by value keeps its size, and a struct passed singly by pointer grows only at its end, with zero meaning "as before". Hence the section header as a titled separator and `wsu_menu_set_item_destructive` instead of fields in `WSUMenuItem`, and the alert buttons' new attributes as arrays in `WSUAlert`: a `WSUBridge.dll` built before this revision, which `Scripts\build-app.ps1` reuses while it exists, still reads a version 2 caller's arrays with the right stride. `wsu_bridge_version` tells a caller which fields of an event struct (`WSUPointerEvent`, `WSUScrollEvent`, `WSUMagnifyEvent`) it may read; a DLL that does not export it is version 1.
+
+## Controls and input (3.14A)
+
+| Note | Ruling |
+| --- | --- |
+| 79 | Changed, headless moves: a control's own handling of the primary button comes first, as WinUI's controls take those presses before anything bubbles. The element's `pointer_down`, `pointer_moved` and `pointer_up` hear only other buttons, moves with no button held, and every event on a progress indicator. Stated in `WSUInputCallbacks`. The bridge cannot do otherwise without reimplementing WinUI's controls, and nothing above the seam puts pointer handlers on a control's own element. |
+| 80 | Accepted. New kinds: a radio button is WinUI's RadioButton with a group of its own (the shim groups); a toggle button is WinUI's ToggleButton. |
+| 81 | Stated: a click focuses only a field; every control but a progress indicator is focusable from its creation. |
+| 82 | Accepted. |
+| 83 | Stated: only buttons (and toggle buttons) show prominence. |
+| 84 | Stated, with 3.14D's change: a slider, field, secure field and progress bar take a finite proposed width, an editor both dimensions; every other control is measured at its own size whatever it is offered. |
+| 85 | Accepted. |
+| 86 | Accepted, under ruling 59. |
+
+## Fields (3.14A)
+
+| Note | Ruling |
+| --- | --- |
+| 87 | Stated, headless moves: a line break is a line feed both ways; a carriage return and line feed, or a carriage return alone, set in any field reads back as a line feed. |
+| 88 | Stated, headless moves: a selection boundary inside a surrogate pair moves to the pair's start. |
+| 89 | Accepted: the order is the header's. |
+| 90 | Stated: a key a field types reaches no `key_down`. |
+| 91 | Stated as the secure field's limits, with one change for the bridge: `wsu_field_insert` into a secure field replaces the selection the bridge keeps, as in every field, instead of the whole text. Only the undo history is missing. |
+| 92 | Accepted. |
+| 93 | Stated, and extended: with wrapping off, the height is of the unwrapped lines; the text insets are not included. |
+| 94 | Accepted. |
+| 95 | Stated. |
+
+## Scroll elements (3.14A)
+
+| Note | Ruling |
+| --- | --- |
+| 96 | Stated, permissively, as ruling 14 did for focus: `offset_changed` caused by a call may come before the call returns or on a later turn, and the shim must not depend on which; it carries the offset as it is then; consecutive calls may be reported once, and a report of the offset the shim last set may be left out. Both platforms are right under it; the headless platform reports inside the call. The callers in SwiftUI (`Sources/SwiftUI/Runtime/ScrollNodes.swift`) and AppKit (`Sources/AppKit/Controls/ScrollElements.swift`) already treat a report equal to what they set as their own, which is what the rule asks of them. Making the headless platform defer would test the late case, at the cost of every scroll test turning the loop; it is left for a need. |
+| 97 | Stated: the offset is the bridge's at once; while an animation runs, it is where the animation is. |
+| 98 | Stated: a wheel notch is one interaction; a pan or a scroll-bar drag is one from start to end. |
+| 99 | Stated. |
+
+## Canvas and shapes (3.14C)
+
+| Note | Ruling |
+| --- | --- |
+| 100 | Stated at `wsu_canvas_set_opacity`. |
+| 101 | Stated at `WSUPaint`. |
+| 102 | Stated in the canvas section. |
+| 103 | Stated; headless moves: a canvas never drawn, or drawn with no area, has no snapshot (nil). |
+| 104 | Accepted, with the same known limit as note 70. |
+| 105 | Stated. |
+| 106 | Changed: a canvas's shadow is the coverage of its drawing. |
+| 107 | Accepted. |
+| 108 | Changed for the bridge: every gradient interpolates with straight alpha, as Core Graphics does; `angular_gradient_pixels` must stop premultiplying. |
+| 109 | Changed: `miter_limit` is Core Graphics's (a multiple of the line width). Direct2D documents its limit, and XAML its `StrokeMiterLimit`, as a ratio to half the stroke's thickness, so the bridge passes twice the given limit to both. A test should confirm it with a join just inside and just outside a limit. Cutting a miter off where Core Graphics bevels it is accepted as a known difference, since shapes and canvases must agree and XAML's shapes cannot bevel. |
+| 110 to 113 | Accepted. |
+| 114 | Accepted: the bridge's own device draws canvases, and `wsu_element_render_image` too. |
+
+## Menus (3.14B)
+
+| Note | Ruling |
+| --- | --- |
+| 115 | Accepted. |
+| 116 | Accepted, with a change in matching shortcuts for both platforms: the first item whose shortcut matches, enabled or not, is the one; its menus hear `will_open`, and it is chosen only if it is enabled afterwards, as AppKit validates items before matching a key equivalent. Headless moves: it matched only items enabled while their menus were closed (3.13B item 10, 3.11B). |
+| 117 | Stated: a mixed item shows as off where the platform has no mixed mark. |
+| 118 | See A2 above. |
+| 119 | Accepted. |
+| 120 | Changed for both: an unhandled context-menu key or Shift+F10 shows the context menu of the key's target (the focused element, or with nothing focused the front layer's top) or of its nearest ancestor that has one, at that element's top-left. |
+| 121 | Stated. |
+
+## Popovers and sheets (3.14B)
+
+| Note | Ruling |
+| --- | --- |
+| 122 | Stated: popovers and sheets are layers of their window. |
+| 123 | Stated, headless moves twice: a layer's content element's own frame origin is ignored while shown (the headless platform added it); and a popover is moved inside the window's content area when it would leave it (the headless platform let it leave). |
+| 124 | Changed for both. `dismissed` caused by a call may come before the call returns or later (the shim must not depend on which); caused by the user, during the event. A popover closes when its window is deactivated, as a macOS transient popover and a WinUI flyout do: the bridge must add it, and the headless platform moves. |
+| 125 | Stated. |
+
+## Alerts (3.14B)
+
+| Note | Ruling |
+| --- | --- |
+| 126 | Stated at `WSUAlert`; alerts are shown one at a time. |
+| 127 | Stated: an accessory is for stock controls; its elements' input callbacks are not called. (AppKit's custom views in a sheet, 3.13B item 8, are another matter and not a limit of the seam: a sheet is a layer, and AppKit can install its input handlers on the sheet's content element as it does on a window's root.) |
+| 128 | Stated. |
+
+## File dialogs, colour panel, drag and drop, file icons (3.14B)
+
+| Note | Ruling |
+| --- | --- |
+| 129 | Stated. |
+| 130 | Stated. |
+| 131 | Stated. |
+| 132 | Stated at `wsu_drag_read`. |
+| 133 | Stated; headless moves: `beginDrag` fails when no pointer button is held. The drag starts once the callback that asked for it returns. |
+| 134 | Accepted. |
+| 135 | Stated. |
+
+## Measurement (3.14D)
+
+| Note | Ruling |
+| --- | --- |
+| 136 | Stated: a control's measured size is its own, independent of where it is, at the primary screen's scale. |
+| 137 | Stated at `launched`. |
+| 138 | Accepted. |
+| 139 | Accepted as a known limit; fields are measured with a finite width in practice. |
+| 140 | Stated. |
+
+## Also settled
+
+- The clipboard's marker types (`org.nspasteboard.TransientType` and `ConcealedType`) are not listed among the types, as the header says; 3.15 found both platforms listing them. Headless moves: it keeps them in its `items` and leaves them out of `types`, `hasType` and the data. The bridge must leave them out too.
+- `wsu_menu_set_title`, `wsu_window_set_callbacks` and `wsu_menu_set_callbacks` (3.15): the Swift face already had a settable title and replaceable handlers; the header now has them.
+
+## Additions
+
+| Item | Header | Swift | Rule in brief |
+| --- | --- | --- | --- |
+| B3 gesture phases | `WSUGesturePhase`; `WSUScrollEvent.phase`, `.momentum_phase`; `WSUMagnifyEvent.phase` | `GesturePhase`; `ScrollEvent.phase`, `.momentumPhase`; `MagnifyEvent.phase` | A wheel notch has none; finger scrolling is began, changed, ended (or cancelled), then momentum began, changed, ended; a pinch is began, changed, ended. |
+| B4 live resize, maximum | `WSUWindowCallbacks.live_resize_changed`; `wsu_window_set_max_content_size` | `PlatformWindowDelegate.window(_:didChangeLiveResize:)`; `PlatformWindow.maximumContentSize` | A border drag is one live resize; the limits bind the user only. |
+| B5 activating press | `WSUPointerEvent.activated_window` | `PointerEvent.activatedWindow` | True on the press that activated its window; the activation is reported first. |
+| B6 clear focus | `wsu_window_clear_focus` | `PlatformWindow.clearFocus()` | Focus on no element; keys go to the root. |
+| B7 controls | `WSUElementRadioButton`, `WSUElementToggleButton`; value -1 for mixed; `wsu_control_set_items_enabled`; `wsu_control_content_insets`; `wsu_scroll_set_indicators` | `ControlKind.radioButton`, `.toggleButton`; `PlatformControl.disabledItems`, `.contentInsets`; `PlatformScrollElement.showsHorizontalIndicator`, `.showsVerticalIndicator` | A radio button only turns on and groups nothing; a toggle button flips; mixed is set by calls only, and a click turns it on; disabled items cannot be chosen by the user; content insets are read, as measurement is. |
+| B8 fields | `wsu_field_set_wraps`, `wsu_field_set_text_insets`, `wsu_field_set_scrollers`, `wsu_field_scroll_range_to_visible`, `wsu_field_line_rect`; `wsu_text_line_rect` | `PlatformField.wrapsLines`, `.textInsets`, `.showsHorizontalScroller`, `.showsVerticalScroller`, `scrollRangeToVisible(_:)`, `lineRect(containing:)`; `PlatformServices.textLineRect` | Line rectangles are in the text's own coordinates. `wsu_text_line_rect` is this package's own addition: LAD's `ConversationSearch` asks a standalone `NSLayoutManager` for a line's rectangle, which AppKit approximates today by measuring prefixes. |
+| B9 clipping | `WSUTruncationClip` | `TextTruncation.clip` | Cut at the edge with no ellipsis; measures as tail. |
+| B10 menus | a separator with a title; `wsu_menu_set_item_destructive`; `wsu_menu_set_title`; `wsu_menu_dismiss`; `wsu_menu_set_callbacks`, `wsu_window_set_callbacks` | `MenuItem.sectionHeader(_:)`, `.isSectionHeader`, `.isDestructive`; `PlatformMenu.dismiss()` | A section header cannot be chosen; a destructive mark lasts until the item is replaced; cleared callbacks are never called again. |
+| B11 alerts, sheets | `wsu_alert_present`, `wsu_alert_dismiss`, `WSUAlertSession`; `WSUAlert.button_enabled`, `.button_shortcuts`, `.suppression_checked`, `.window_title`; `WSUKeyShortcut`; `wsu_sheet_set_content_size` | `PlatformServices.presentAlert`, `PlatformAlertSession.dismiss(button:)`; `PlatformAlert.Button.isEnabled`, `.shortcut`; `PlatformAlert.isSuppressionChecked`, `.windowTitle`; `PlatformWindow.setSheetSize(_:for:)` | The app can close an alert with any index, or -1; a disabled button cannot be chosen; a button's shortcut chooses it. |
+| B12 accessibility | `WSUAccessibility.is_selected`, `.action_names`, `.action_count`, `.stands_for_children`; `WSUInputCallbacks.accessibility_action` | `PlatformAccessibility.isSelected`, `.customActions`, `.standsForChildren`; `InputHandlers.accessibilityAction` | Custom actions are invoked by index. |
+| B13 application | `wsu_application_set_icon`, `wsu_application_set_badge`; `WSUApplicationCallbacks.active_changed` | `PlatformServices.applicationIcon`, `.badgeLabel`; `PlatformApplicationDelegate.applicationDidChangeActive(_:)` | The app is active while one of its windows is; becoming active comes before the window's activation, stopping after its deactivation. |
+| B14 synchronous render | `wsu_element_render_image` | `PlatformElement.renderImage(scale:)` | Drawn before returning, from the bridge's own record, running no callback; no swap-chain content; stock controls simplified. |
+| B15 a window's theme | `wsu_window_set_theme` | `PlatformWindow.theme` | It applies to the window's chrome (title bar, caption buttons, frame colour, menu bar) and is the default theme of its content, popovers, sheets and the alerts over it; `system` follows the application's theme, and a window with a theme of its own keeps it when the application's changes. A function, not a style bit or a creation option, since `NSWindow.appearance` and SwiftUI's `preferredColorScheme` change it at any time. |
+
+## Not in this revision
+
+- **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it.
+- **A screens-changed callback.** The shim can read `wsu_screen_info` again when a window's scale or position changes; nothing needs monitors' arrival on its own yet.
+- **Hiding the cursor.** `NSCursor.hide()` needs a process-wide count kept in step with WinUI's own cursor handling; no caller needs it yet.
+- **The double-click interval.** The bridge counts clicks itself (note 15); `NSEvent.doubleClickInterval` can read the system setting without the seam.
+- **Clipboard items as a list.** The flat list of types covers every pasteboard use found; several items need formats of their own in Windows' clipboard, a design of its own.
+- **Cap insets and tiling for images.** The shim can draw a nine-part image with a canvas today; a native form waits for a measured cost.
+- **Split buttons.** WinUI's SplitButton reports its two parts apart, which the seam would have to carry; a SwiftUI `Menu` with a primary action works as a button with a menu meanwhile.
+- **A file dialog's callbacks while open.** The system dialog's events can feed them, but they run inside its modal loop and need a design for re-entrancy.
+- **A drag's moves reported to its source.** Windows reports them to the source only through `IDropSource::GiveFeedback`; no caller needs them yet.
+- **The application's exit status.** `will_terminate` can call `ExitProcess` with a status today (3.15).
+- Also waiting, from the reports: z-order between windows, a will-resize callback, screen names and refresh rates, key-repeat settings, a corner radius on a background, draw commands that replace the clip or transform or composite, a menu's highlight callback, and a count of live bridge objects (a `wsu_testing_*` export the bridge may add under ruling 59).

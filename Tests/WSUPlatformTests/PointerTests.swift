@@ -271,15 +271,23 @@ final class PointerTests: XCTestCase {
         XCTAssertEqual(presses, 1)
     }
 
-    func testAControlsInputHandlersComeBeforeItsOwnBehaviour() {
+    /// Seam version 2 (note 79): the control's own handling of the primary
+    /// button comes first, as WinUI's controls take those presses before
+    /// they bubble; its handlers hear the other buttons.
+    func testAControlsOwnBehaviourComesBeforeItsInputHandlers() {
         let f = Fixture()
         let button = f.control(.button, rect(0, 0, 80, 30))
         var presses = 0
+        var heard: [String] = []
         button.handlers.activated = { presses += 1 }
-        button.input.pointerDown = { _ in true }
-        button.input.pointerUp = { _ in true }
+        button.input.pointerDown = { heard.append("down \($0.button.rawValue)"); return true }
+        button.input.pointerUp = { heard.append("up \($0.button.rawValue)"); return true }
         f.window.userClick(at: point(10, 10))
-        XCTAssertEqual(presses, 0)
+        XCTAssertEqual(presses, 1)
+        XCTAssertEqual(heard, [])
+        f.window.userClick(at: point(10, 10), button: .secondary)
+        XCTAssertEqual(heard, ["down 2", "up 2"])
+        XCTAssertEqual(presses, 1)
     }
 
     func testClickingAToggleCheckBoxOrSegmentChangesIt() {

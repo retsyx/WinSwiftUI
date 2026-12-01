@@ -7,9 +7,10 @@ import Foundation
 /// parent's coordinates, its transform applies about the frame's top-left
 /// corner after positioning, and a scroll element's content is moved by the
 /// scroll offset. An element at the top of a window layer (the window's root,
-/// a sheet, a popover) is positioned in the window's content coordinates;
-/// the top of a tree that is in no window is treated as sitting at the
-/// window's origin.
+/// a sheet, a popover) is placed by its layer, at the layer's origin in the
+/// window's content coordinates, and its own frame origin is ignored there;
+/// the top of a tree that is in no window is treated as sitting at its frame
+/// origin in the window's content coordinates.
 @MainActor
 public class HeadlessElement: PlatformElement {
     public let kind: ElementKind
@@ -151,14 +152,23 @@ public class HeadlessElement: PlatformElement {
         return p
     }
 
+    /// Where the element's origin is in its parent's coordinates: its
+    /// frame's origin, except at the top of a window layer, which its layer
+    /// places.
+    var originInParent: CGPoint {
+        parent == nil && hostWindow != nil ? .zero : frame.origin
+    }
+
     func pointInParent(_ p: CGPoint) -> CGPoint {
         let q = HeadlessGeometry.apply(transform, to: p)
-        return CGPoint(x: frame.origin.x + q.x, y: frame.origin.y + q.y)
+        let origin = originInParent
+        return CGPoint(x: origin.x + q.x, y: origin.y + q.y)
     }
 
     func pointFromParent(_ p: CGPoint) -> CGPoint? {
         guard let inverse = HeadlessGeometry.invert(transform) else { return nil }
-        return HeadlessGeometry.apply(inverse, to: CGPoint(x: p.x - frame.origin.x, y: p.y - frame.origin.y))
+        let origin = originInParent
+        return HeadlessGeometry.apply(inverse, to: CGPoint(x: p.x - origin.x, y: p.y - origin.y))
     }
 
     /// How far the children's coordinate space is moved within this element:
@@ -171,11 +181,16 @@ public class HeadlessElement: PlatformElement {
 
     // MARK: Hit testing
 
-    /// Whether the element stops pointer input: it has input handlers or a
-    /// context menu, or is a control or a scroll element. Others are
-    /// transparent: the pointer reaches what is behind them, including their
-    /// own children.
-    public var takesPointerInput: Bool { !input.isEmpty || contextMenu != nil }
+    /// Whether the element counts for the press hit test: it has a context
+    /// menu, or handlers that take presses (`InputHandlers.takePresses`), or
+    /// is a control or a scroll element. Others are transparent to presses:
+    /// they reach what is behind them, including the element's own children.
+    public var takesPresses: Bool { contextMenu != nil || input.takePresses(tracksPointer: tracksPointer) }
+
+    /// Whether the element tracks hover: it tracks the pointer and has an
+    /// enter, exit or move handler. With `takesPresses`, what counts for the
+    /// hover hit test.
+    public var tracksHover: Bool { tracksPointer && input.trackHover }
 
     /// The deepest element of this subtree under a point in the parent's
     /// coordinates that `accepts` takes, children topmost first. Hidden,
@@ -278,14 +293,26 @@ public class HeadlessElement: PlatformElement {
         return true
     }
 
+    /// Assistive technology invokes the custom action with the name (the
+    /// first of `accessibility.customActions` so named). Calls
+    /// `accessibilityAction` with its index, and returns whether it did.
+    @discardableResult
+    public func userPerformsAccessibilityAction(named name: String) -> Bool {
+        guard let index = accessibility.customActions.firstIndex(of: name),
+              let handler = input.accessibilityAction else { return false }
+        handler(index)
+        return true
+    }
+
     // MARK: Drag and drop
 
     public var dropHandlers: DropHandlers?
 
     /// Starts a drag the test then moves and drops through the returned
     /// session (`platform.activeDrag`), or through the window's pointer
-    /// methods. Fails when the element is in no visible window, another drag
-    /// is in progress, or there is nothing to drag. The drag owns the
+    /// methods. Fails when the element is in no visible window, no pointer
+    /// button is held, another drag is in progress, or there is nothing to
+    /// drag. The drag owns the
     /// pointer: the press is cancelled, so the element that handled it, the
     /// capturing element and this element each get `pointerCanceled` once
     /// (after the pointer handler that started the drag returns), and none
@@ -293,7 +320,7 @@ public class HeadlessElement: PlatformElement {
     public func beginDrag(items: [DataItem], preview: (any PlatformImage)?, allowed: DragOperations,
                           completion: @escaping @MainActor (DragOperations) -> Void) -> Bool {
         guard let window = headlessWindow, window.isVisible, !window.isMinimized, platform.activeDrag == nil,
-              !items.isEmpty, !allowed.isEmpty else { return false }
+              !platform.currentPointerButtons.isEmpty, !items.isEmpty, !allowed.isEmpty else { return false }
         let start = window.pointerLocation ?? convertToWindow(.zero)
         let session = HeadlessDragSession(platform: platform, items: items, allowed: allowed, preview: preview,
                                           source: self, completion: completion, window: window, location: start)
@@ -307,6 +334,16 @@ public class HeadlessElement: PlatformElement {
     /// Completes at once with nil: the headless platform draws nothing.
     public func render(_ completion: @escaping @MainActor (PlatformBitmap?) -> Void) {
         completion(nil)
+    }
+
+    /// How many times `renderImage` was called.
+    public private(set) var renderImageCount = 0
+
+    /// A placeholder image of the frame's size at `scale`, with no pixels.
+    public func renderImage(scale: Double) -> (any PlatformImage)? {
+        guard scale > 0 else { return nil }
+        renderImageCount += 1
+        return HeadlessImage(source: .elementRender(kind: kindName), size: frame.size, scale: scale)
     }
 
     // MARK: Description
@@ -390,6 +427,7 @@ public class HeadlessElement: PlatformElement {
         if input.modifiersChanged != nil { names.append("modifiers") }
         if input.focusChanged != nil { names.append("focus") }
         if input.accessibilityActivated != nil { names.append("accessibility") }
+        if input.accessibilityAction != nil { names.append("accessibilityAction") }
         return names
     }
 
@@ -503,9 +541,11 @@ public final class HeadlessCanvasElement: HeadlessElement, PlatformCanvasElement
         drawCount += 1
     }
 
-    /// A placeholder image of the canvas size, with no pixels.
+    /// A placeholder image of the canvas size, with no pixels. Nil for a
+    /// canvas never drawn, or drawn with no area, which has no image (note 103).
     public func snapshot(scale: Double) -> (any PlatformImage)? {
-        HeadlessImage(source: .canvasSnapshot(commandCount: commands.count), size: canvasSize, scale: scale)
+        guard drawCount > 0, canvasSize.width > 0, canvasSize.height > 0, scale > 0 else { return nil }
+        return HeadlessImage(source: .canvasSnapshot(commandCount: commands.count), size: canvasSize, scale: scale)
     }
 
     override var descriptionDetails: [String] { ["commands=\(commands.count)"] }
@@ -568,13 +608,26 @@ public final class HeadlessSwapChainElement: HeadlessElement, PlatformSwapChainE
 /// The offset stays between zero and the extent minus the viewport, and at
 /// zero on an axis that does not scroll. Scroll elements take pointer input
 /// over their whole viewport and clip their content to it.
+///
+/// `offsetChanged` for a call that moves the offset is called inside the
+/// call (the seam allows it then or later). Every event the user scrolls
+/// that moves the offset is one interaction, whatever its gesture phase.
 @MainActor
 public final class HeadlessScrollElement: HeadlessElement, PlatformScrollElement {
     public var offsetChanged: (@MainActor (CGPoint) -> Void)?
     public var interactionChanged: (@MainActor (Bool) -> Void)?
     public private(set) var scrollsHorizontally = false
     public private(set) var scrollsVertically = true
-    public var showsIndicators = true
+    public var showsHorizontalIndicator = true
+    public var showsVerticalIndicator = true
+
+    public var showsIndicators: Bool {
+        get { showsHorizontalIndicator || showsVerticalIndicator }
+        set {
+            showsHorizontalIndicator = newValue
+            showsVerticalIndicator = newValue
+        }
+    }
     public private(set) var offset: CGPoint = .zero
     /// Whether the last `setOffset` asked for animation.
     public private(set) var lastOffsetWasAnimated = false
@@ -635,7 +688,7 @@ public final class HeadlessScrollElement: HeadlessElement, PlatformScrollElement
 
     override var childCoordinateShift: CGPoint { offset }
     override var clipsChildrenToBounds: Bool { true }
-    override public var takesPointerInput: Bool { true }
+    override public var takesPresses: Bool { true }
 
     override var descriptionDetails: [String] {
         var axes: [String] = []
