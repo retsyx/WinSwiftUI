@@ -1,5 +1,6 @@
 import CWSUBridge
 import Foundation
+import ShimSupport
 import WSUPlatform
 
 // Converting the protocols' values to the header's and back, field by field.
@@ -73,6 +74,8 @@ enum Convert {
             case .progress: return WSUElementProgress
             case .colorWell: return WSUElementColorWell
             case .stepper: return WSUElementStepper
+            // Version 2 of the header; the bridge platform takes them up in its own package.
+            case .radioButton, .toggleButton: unimplemented("ControlKind.\(control) over the bridge")
             }
         }
     }
@@ -163,6 +166,8 @@ enum Convert {
         case .tail: return WSUTruncationTail
         case .head: return WSUTruncationHead
         case .middle: return WSUTruncationMiddle
+        // Version 2 of the header; the bridge platform takes it up in its own package.
+        case .clip: unimplemented("TextTruncation.clip over the bridge")
         }
     }
 

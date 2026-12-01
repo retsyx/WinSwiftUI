@@ -14,9 +14,12 @@ typedef struct WSUBridgeFunctions {
     __typeof__(wsu_release) *_Nonnull wsu_release;
     __typeof__(wsu_retain) *_Nonnull wsu_retain;
     __typeof__(wsu_last_error_message) *_Nonnull wsu_last_error_message;
+    __typeof__(wsu_bridge_version) *_Nonnull wsu_bridge_version;
     __typeof__(wsu_application_run) *_Nonnull wsu_application_run;
     __typeof__(wsu_application_terminate) *_Nonnull wsu_application_terminate;
     __typeof__(wsu_application_set_theme) *_Nonnull wsu_application_set_theme;
+    __typeof__(wsu_application_set_icon) *_Nonnull wsu_application_set_icon;
+    __typeof__(wsu_application_set_badge) *_Nonnull wsu_application_set_badge;
     __typeof__(wsu_post) *_Nonnull wsu_post;
     __typeof__(wsu_watch_event) *_Nonnull wsu_watch_event;
     __typeof__(wsu_system_appearance) *_Nonnull wsu_system_appearance;
@@ -35,6 +38,7 @@ typedef struct WSUBridgeFunctions {
     __typeof__(wsu_clipboard_has_type) *_Nonnull wsu_clipboard_has_type;
     __typeof__(wsu_clipboard_read) *_Nonnull wsu_clipboard_read;
     __typeof__(wsu_window_create) *_Nonnull wsu_window_create;
+    __typeof__(wsu_window_set_callbacks) *_Nonnull wsu_window_set_callbacks;
     __typeof__(wsu_window_root) *_Nonnull wsu_window_root;
     __typeof__(wsu_window_set_title) *_Nonnull wsu_window_set_title;
     __typeof__(wsu_window_set_style) *_Nonnull wsu_window_set_style;
@@ -43,7 +47,10 @@ typedef struct WSUBridgeFunctions {
     __typeof__(wsu_window_content_size) *_Nonnull wsu_window_content_size;
     __typeof__(wsu_window_set_content_size) *_Nonnull wsu_window_set_content_size;
     __typeof__(wsu_window_set_min_content_size) *_Nonnull wsu_window_set_min_content_size;
+    __typeof__(wsu_window_set_max_content_size) *_Nonnull wsu_window_set_max_content_size;
     __typeof__(wsu_window_title_bar_height) *_Nonnull wsu_window_title_bar_height;
+    __typeof__(wsu_window_content_insets) *_Nonnull wsu_window_content_insets;
+    __typeof__(wsu_window_style_content_insets) *_Nonnull wsu_window_style_content_insets;
     __typeof__(wsu_window_scale) *_Nonnull wsu_window_scale;
     __typeof__(wsu_window_show) *_Nonnull wsu_window_show;
     __typeof__(wsu_window_hide) *_Nonnull wsu_window_hide;
@@ -79,6 +86,7 @@ typedef struct WSUBridgeFunctions {
     __typeof__(wsu_element_set_background) *_Nonnull wsu_element_set_background;
     __typeof__(wsu_element_convert_to_window) *_Nonnull wsu_element_convert_to_window;
     __typeof__(wsu_element_window) *_Nonnull wsu_element_window;
+    __typeof__(wsu_element_render_image) *_Nonnull wsu_element_render_image;
     __typeof__(wsu_element_set_accessibility) *_Nonnull wsu_element_set_accessibility;
     __typeof__(wsu_element_set_input_callbacks) *_Nonnull wsu_element_set_input_callbacks;
     __typeof__(wsu_element_set_tracks_pointer) *_Nonnull wsu_element_set_tracks_pointer;
@@ -87,11 +95,13 @@ typedef struct WSUBridgeFunctions {
     __typeof__(wsu_element_set_focusable) *_Nonnull wsu_element_set_focusable;
     __typeof__(wsu_element_focus) *_Nonnull wsu_element_focus;
     __typeof__(wsu_window_focused_element) *_Nonnull wsu_window_focused_element;
+    __typeof__(wsu_window_clear_focus) *_Nonnull wsu_window_clear_focus;
     __typeof__(wsu_window_set_key_preview) *_Nonnull wsu_window_set_key_preview;
     __typeof__(wsu_font_create) *_Nonnull wsu_font_create;
     __typeof__(wsu_font_metrics) *_Nonnull wsu_font_metrics;
     __typeof__(wsu_text_measure) *_Nonnull wsu_text_measure;
     __typeof__(wsu_text_baselines) *_Nonnull wsu_text_baselines;
+    __typeof__(wsu_text_line_rect) *_Nonnull wsu_text_line_rect;
     __typeof__(wsu_text_set) *_Nonnull wsu_text_set;
     __typeof__(wsu_text_set_selectable) *_Nonnull wsu_text_set_selectable;
     __typeof__(wsu_path_create) *_Nonnull wsu_path_create;
@@ -134,6 +144,7 @@ typedef struct WSUBridgeFunctions {
     __typeof__(wsu_scroll_set_callbacks) *_Nonnull wsu_scroll_set_callbacks;
     __typeof__(wsu_scroll_set_axes) *_Nonnull wsu_scroll_set_axes;
     __typeof__(wsu_scroll_set_indicators_visible) *_Nonnull wsu_scroll_set_indicators_visible;
+    __typeof__(wsu_scroll_set_indicators) *_Nonnull wsu_scroll_set_indicators;
     __typeof__(wsu_scroll_offset) *_Nonnull wsu_scroll_offset;
     __typeof__(wsu_scroll_set_offset) *_Nonnull wsu_scroll_set_offset;
     __typeof__(wsu_control_set_callbacks) *_Nonnull wsu_control_set_callbacks;
@@ -145,9 +156,11 @@ typedef struct WSUBridgeFunctions {
     __typeof__(wsu_control_value) *_Nonnull wsu_control_value;
     __typeof__(wsu_control_set_range) *_Nonnull wsu_control_set_range;
     __typeof__(wsu_control_set_items) *_Nonnull wsu_control_set_items;
+    __typeof__(wsu_control_set_items_enabled) *_Nonnull wsu_control_set_items_enabled;
     __typeof__(wsu_progress_set_style) *_Nonnull wsu_progress_set_style;
     __typeof__(wsu_color_well_set) *_Nonnull wsu_color_well_set;
     __typeof__(wsu_control_measure) *_Nonnull wsu_control_measure;
+    __typeof__(wsu_control_content_insets) *_Nonnull wsu_control_content_insets;
     __typeof__(wsu_field_set_text) *_Nonnull wsu_field_set_text;
     __typeof__(wsu_field_read_text) *_Nonnull wsu_field_read_text;
     __typeof__(wsu_field_set_placeholder) *_Nonnull wsu_field_set_placeholder;
@@ -160,11 +173,20 @@ typedef struct WSUBridgeFunctions {
     __typeof__(wsu_field_insert) *_Nonnull wsu_field_insert;
     __typeof__(wsu_field_content_height) *_Nonnull wsu_field_content_height;
     __typeof__(wsu_field_scroll_selection_to_visible) *_Nonnull wsu_field_scroll_selection_to_visible;
+    __typeof__(wsu_field_set_wraps) *_Nonnull wsu_field_set_wraps;
+    __typeof__(wsu_field_set_text_insets) *_Nonnull wsu_field_set_text_insets;
+    __typeof__(wsu_field_set_scrollers) *_Nonnull wsu_field_set_scrollers;
+    __typeof__(wsu_field_scroll_range_to_visible) *_Nonnull wsu_field_scroll_range_to_visible;
+    __typeof__(wsu_field_line_rect) *_Nonnull wsu_field_line_rect;
     __typeof__(wsu_menu_create) *_Nonnull wsu_menu_create;
+    __typeof__(wsu_menu_set_callbacks) *_Nonnull wsu_menu_set_callbacks;
+    __typeof__(wsu_menu_set_title) *_Nonnull wsu_menu_set_title;
     __typeof__(wsu_menu_set_items) *_Nonnull wsu_menu_set_items;
     __typeof__(wsu_menu_update_item) *_Nonnull wsu_menu_update_item;
+    __typeof__(wsu_menu_set_item_destructive) *_Nonnull wsu_menu_set_item_destructive;
     __typeof__(wsu_menu_popup) *_Nonnull wsu_menu_popup;
     __typeof__(wsu_menu_popup_modal) *_Nonnull wsu_menu_popup_modal;
+    __typeof__(wsu_menu_dismiss) *_Nonnull wsu_menu_dismiss;
     __typeof__(wsu_element_set_context_menu) *_Nonnull wsu_element_set_context_menu;
     __typeof__(wsu_button_set_menu) *_Nonnull wsu_button_set_menu;
     __typeof__(wsu_popover_show) *_Nonnull wsu_popover_show;
@@ -172,7 +194,10 @@ typedef struct WSUBridgeFunctions {
     __typeof__(wsu_popover_set_content_size) *_Nonnull wsu_popover_set_content_size;
     __typeof__(wsu_sheet_show) *_Nonnull wsu_sheet_show;
     __typeof__(wsu_sheet_dismiss) *_Nonnull wsu_sheet_dismiss;
+    __typeof__(wsu_sheet_set_content_size) *_Nonnull wsu_sheet_set_content_size;
     __typeof__(wsu_alert_show) *_Nonnull wsu_alert_show;
+    __typeof__(wsu_alert_present) *_Nonnull wsu_alert_present;
+    __typeof__(wsu_alert_dismiss) *_Nonnull wsu_alert_dismiss;
     __typeof__(wsu_alert_run_modal) *_Nonnull wsu_alert_run_modal;
     __typeof__(wsu_file_dialog_run) *_Nonnull wsu_file_dialog_run;
     __typeof__(wsu_color_panel_show) *_Nonnull wsu_color_panel_show;
@@ -185,7 +210,7 @@ typedef struct WSUBridgeFunctions {
     __typeof__(wsu_element_render) *_Nonnull wsu_element_render;
 } WSUBridgeFunctions;
 
-/// How many functions the table has: 172.
+/// How many functions the table has: 197.
 int32_t WSUBridgeFunctionCount(void);
 /// The name of the table's function at `index`, or NULL past the end.
 const char *_Nullable WSUBridgeFunctionName(int32_t index);
