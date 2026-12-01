@@ -98,6 +98,10 @@ internal enum ProcessLaunch {
         /// the script's own path.
         var leadingArguments: [String] = []
         var isSandbox = false
+        /// The program is a Python interpreter that `WSU_VIRTUAL_EXECUTABLES`
+        /// gave for a Mac path, directly or as a script's interpreter: the
+        /// child is to be a Mac's python3 (MacPython.swift).
+        var isMacPython = false
     }
 
     /// Resolves what the app asked to run.
@@ -127,7 +131,7 @@ internal enum ProcessLaunch {
                     code: WSUDarwin.ENOENT,
                     message: "\(written) is set by \(configurationVariable) to \(program), which does not exist", path: written)
             }
-            return Resolution(program: program)
+            return Resolution(program: program, isMacPython: MacPython.isInterpreter(program))
         }
         guard !isMacPath(written) else {
             throw LaunchFailure(code: WSUDarwin.ENOENT, message: "The file \(written) doesn't exist: Windows has no such program", path: written)
@@ -189,7 +193,8 @@ internal enum ProcessLaunch {
         }
         return Resolution(
             program: interpreter.program,
-            leadingArguments: interpreter.leadingArguments + (line.argument.map { [$0] } ?? []) + [path])
+            leadingArguments: interpreter.leadingArguments + (line.argument.map { [$0] } ?? []) + [path],
+            isMacPython: interpreter.isMacPython)
     }
 
     /// The interpreter a `#!` line names, and the one argument it may carry:

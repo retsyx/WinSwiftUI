@@ -248,7 +248,7 @@ public func _wsuMacTemporaryFolder(forText: Bool = false) -> String {
        !short.contains(where: breaksAWord) {
         folder = short
     }
-    var text = String(decoding: folder, as: UTF16.self).replacingOccurrences(of: "\\", with: "/")
+    var text = String(decoding: folder.map { $0 == WCHAR(backslash) ? WCHAR(slash) : $0 }, as: UTF16.self)
     while text.count > 3, text.hasSuffix("/") { text.removeLast() }
     let head = Array(text.utf8.prefix(2))
     if head.count == 2, isASCIILetter(head[0]), head[1] == colon {

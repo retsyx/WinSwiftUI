@@ -191,6 +191,16 @@ open class Process: NSObject, @unchecked Sendable {
             }
         }
 
+        // A Python a test environment's `WSU_VIRTUAL_EXECUTABLES` gave for a
+        // Mac path (`/usr/bin/python3`) is to be a Mac's python3: it gets a
+        // site folder of the shim's own first in `PYTHONPATH` (MacPython.swift).
+        // `WSU_VIRTUAL_EXECUTABLES` never applies in a sandbox.
+        if resolution.isMacPython, policy == nil {
+            let temporaryFolder = _wsuMacTemporaryFolder()
+            let site = try MacPython.siteFolder(in: temporaryFolder)
+            environment = MacPython.environment(environment ?? parent, siteFolder: site, temporaryFolder: temporaryFolder)
+        }
+
         // Step 3, and paths in a Mac app's form (`/C:/...`), which the child,
         // a Windows program, is given without their first slash.
         let replaced = ProcessLaunch.replacingFIFOs(in: arguments)
