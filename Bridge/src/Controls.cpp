@@ -46,6 +46,7 @@ void report_value(ControlState &s, double value)
 {
     if (value == s.value) return;
     s.value = value;
+    s.look++;
     if (s.callbacks.value_changed) s.callbacks.value_changed(s.callbacks.context, value);
 }
 
@@ -151,6 +152,30 @@ void update_content(ControlState &s)
     // A control that does not show its title still gives it to assistive technology.
     if (!s.title.empty()) muxa::AutomationProperties::SetName(s.view, s.title);
     else s.view.ClearValue(muxa::AutomationProperties::NameProperty());
+}
+
+void apply_value(ControlState &s);
+
+/// Shows the items of a picker or segmented control, and the value among them.
+void show_items(ControlState &s)
+{
+    Programmatic scope(s);
+    if (auto combo = s.view.try_as<muxc::ComboBox>())
+    {
+        combo.Items().Clear();
+        for (auto const &item : s.items) combo.Items().Append(box_value(hstring(item)));
+    }
+    else if (auto bar = s.view.try_as<muxc::SelectorBar>())
+    {
+        bar.Items().Clear();
+        for (auto const &item : s.items)
+        {
+            muxc::SelectorBarItem entry;
+            entry.Text(item);
+            bar.Items().Append(entry);
+        }
+    }
+    apply_value(s);
 }
 
 /// Shows the value as nearly as the control can.
@@ -396,14 +421,18 @@ void restyle_progress(ControlState &s)
     }
     Element *element = s.element;
     auto view = make_progress(s);
-    auto children = element->host.Children();
+    // A twin's control is in the measuring host, an element's in its host.
+    auto children = element ? element->host.Children() : control_measuring_host().Children();
     uint32_t index = 0;
     if (children.IndexOf(s.view, index)) children.SetAt(index, view);
-    element->content = view;
     s.view = view;
     view.AllowFocusOnInteraction(false);
-    control_frame_changed(element);
-    control_enabled_changed(element);
+    if (element)
+    {
+        element->content = view;
+        control_frame_changed(element);
+        control_enabled_changed(element);
+    }
     control_apply_size(s);
     update_content(s);
     apply_range(s);
@@ -476,23 +505,16 @@ ControlState *control_of(WSUElement handle, const char *function, std::initializ
     return element->control.get();
 }
 
-bool control_create(Element *element)
+mux::FrameworkElement control_make_view(std::shared_ptr<ControlState> const &state)
 {
-    auto state = std::make_shared<ControlState>();
-    state->kind = element->kind;
-    state->element = element;
-    element->control = state;
-    mux::FrameworkElement view{nullptr};
-    switch (element->kind)
+    switch (state->kind)
     {
     case WSUElementScroll:
-        view = scroll_create(element, state);
-        break;
+        return scroll_create(state->element, state);
     case WSUElementTextField:
     case WSUElementTextEditor:
     case WSUElementSecureField:
-        view = field_create(element, state);
-        break;
+        return field_create(state);
     case WSUElementButton: {
         muxc::Button button;
         button.Click(user_handler(state, [](ControlState &s, auto &&...) {
@@ -500,16 +522,14 @@ bool control_create(Element *element)
             if (button_menu_pressed(s.element)) return;
             if (s.callbacks.activated) s.callbacks.activated(s.callbacks.context);
         }));
-        view = button;
-        break;
+        return button;
     }
     case WSUElementToggle: {
         muxc::ToggleSwitch toggle;
         toggle.Toggled(user_handler(state, [](ControlState &s, auto &&...) {
             report_value(s, s.view.as<muxc::ToggleSwitch>().IsOn() ? 1 : 0);
         }));
-        view = toggle;
-        break;
+        return toggle;
     }
     case WSUElementCheckBox: {
         muxc::CheckBox box;
@@ -519,20 +539,17 @@ bool control_create(Element *element)
         });
         box.Checked(changed);
         box.Unchecked(changed);
-        view = box;
-        break;
+        return box;
     }
     case WSUElementSlider:
-        view = make_slider(state);
-        break;
+        return make_slider(state);
     case WSUElementPicker: {
         muxc::ComboBox combo;
         combo.SelectionChanged(user_handler(state, [](ControlState &s, auto &&...) {
             const int32_t index = s.view.as<muxc::ComboBox>().SelectedIndex();
             if (index >= 0) report_value(s, index);
         }));
-        view = combo;
-        break;
+        return combo;
     }
     case WSUElementSegmented: {
         muxc::SelectorBar bar;
@@ -541,19 +558,28 @@ bool control_create(Element *element)
             uint32_t index = 0;
             if (auto item = bar.SelectedItem(); item && bar.Items().IndexOf(item, index)) report_value(s, index);
         }));
-        view = bar;
-        break;
+        return bar;
     }
     case WSUElementProgress:
-        view = make_progress(*state);
-        break;
+        return make_progress(*state);
     case WSUElementColorWell:
-        view = make_color_well(state);
-        break;
+        return make_color_well(state);
     case WSUElementStepper:
-        view = make_stepper(state);
-        break;
+        return make_stepper(state);
     default:
+        return nullptr;
+    }
+}
+
+bool control_create(Element *element)
+{
+    auto state = std::make_shared<ControlState>();
+    state->kind = element->kind;
+    state->element = element;
+    element->control = state;
+    mux::FrameworkElement view = control_make_view(state);
+    if (!view)
+    {
         element->control.reset();
         return false;
     }
@@ -573,6 +599,47 @@ bool control_create(Element *element)
     return true;
 }
 
+void control_sync_twin(ControlState &t, ControlState const &s)
+{
+    // Only what differs is applied: the shim's measurer sets the same look
+    // again and again, and changes one thing at a time.
+    if (t.size != s.size)
+    {
+        t.size = s.size;
+        control_apply_size(t);
+    }
+    if (t.circular != s.circular || t.indeterminate != s.indeterminate)
+    {
+        t.circular = s.circular;
+        t.indeterminate = s.indeterminate;
+        restyle_progress(t);
+    }
+    if (t.title != s.title || t.image.get() != s.image.get())
+    {
+        t.title = s.title;
+        t.image = s.image;
+        update_content(t);
+    }
+    if (t.prominence != s.prominence)
+    {
+        t.prominence = s.prominence;
+        apply_prominence(t);
+    }
+    if (t.items != s.items)
+    {
+        t.items = s.items;
+        show_items(t);
+    }
+    if (t.minimum != s.minimum || t.maximum != s.maximum || t.step != s.step || t.value != s.value)
+    {
+        t.minimum = s.minimum;
+        t.maximum = s.maximum;
+        t.step = s.step;
+        t.value = s.value;
+        apply_range(t);
+    }
+    if (is_field_kind(s.kind)) field_sync_twin(t, s);
+}
 void control_frame_changed(Element *element)
 {
     auto &s = *element->control;
@@ -667,6 +734,7 @@ extern "C" WSU_API void wsu_control_set_title(WSUElement handle, const char *tit
     if (!s) return;
     guarded_void(__func__, [&] {
         s->title = title ? widen(title) : std::wstring();
+        s->look++;
         update_content(*s);
     });
 }
@@ -680,6 +748,7 @@ extern "C" WSU_API void wsu_control_set_image(WSUElement handle, WSUImage image)
     if (image && !(value = from_handle<Image>(image, __func__))) return;
     guarded_void(__func__, [&] {
         s->image = Ref<Image>(value);
+        s->look++;
         update_content(*s);
     });
 }
@@ -696,6 +765,7 @@ extern "C" WSU_API void wsu_control_set_size(WSUElement handle, WSUControlSize s
     }
     guarded_void(__func__, [&] {
         s->size = size;
+        s->look++;
         control_apply_size(*s);
     });
 }
@@ -712,6 +782,7 @@ extern "C" WSU_API void wsu_control_set_prominence(WSUElement handle, WSUControl
     }
     guarded_void(__func__, [&] {
         s->prominence = prominence;
+        s->look++;
         apply_prominence(*s);
     });
 }
@@ -723,6 +794,7 @@ extern "C" WSU_API void wsu_control_set_value(WSUElement handle, double value)
     if (!s) return;
     guarded_void(__func__, [&] {
         s->value = value;
+        s->look++;
         apply_value(*s);
     });
 }
@@ -748,6 +820,7 @@ extern "C" WSU_API void wsu_control_set_range(WSUElement handle, double minimum,
         s->minimum = minimum;
         s->maximum = maximum;
         s->step = step;
+        s->look++;
         apply_range(*s);
     });
 }
@@ -763,26 +836,12 @@ extern "C" WSU_API void wsu_control_set_items(WSUElement handle, const char *con
         return;
     }
     guarded_void(__func__, [&] {
-        Programmatic scope(*s);
-        s->items.clear();
-        for (int32_t i = 0; i < count; ++i) s->items.push_back(titles[i] ? widen(titles[i]) : std::wstring());
-        if (auto combo = s->view.try_as<muxc::ComboBox>())
-        {
-            combo.Items().Clear();
-            for (auto const &item : s->items) combo.Items().Append(box_value(hstring(item)));
-        }
-        else
-        {
-            auto bar = s->view.as<muxc::SelectorBar>();
-            bar.Items().Clear();
-            for (auto const &item : s->items)
-            {
-                muxc::SelectorBarItem entry;
-                entry.Text(item);
-                bar.Items().Append(entry);
-            }
-        }
-        apply_value(*s);
+        std::vector<std::wstring> items;
+        for (int32_t i = 0; i < count; ++i) items.push_back(titles[i] ? widen(titles[i]) : std::wstring());
+        if (items == s->items) return;
+        s->items = std::move(items);
+        s->look++;
+        show_items(*s);
     });
 }
 
@@ -794,6 +853,7 @@ extern "C" WSU_API void wsu_progress_set_style(WSUElement handle, bool indetermi
     guarded_void(__func__, [&] {
         s->indeterminate = indeterminate;
         s->circular = circular;
+        s->look++;
         restyle_progress(*s);
     });
 }
@@ -810,47 +870,6 @@ extern "C" WSU_API void wsu_color_well_set(WSUElement handle, WSUColor color, bo
         s->picker.IsAlphaEnabled(supports_alpha);
         s->picker.Color(to_color(color));
         s->swatch.Background(muxm::SolidColorBrush(to_color(color)));
-    });
-}
-
-extern "C" WSU_API WSUSize wsu_control_measure(WSUElement handle, WSUSize proposed)
-{
-    WSU_UI_THREAD();
-    auto s = control_of(handle, __func__, {WSU_ALL_CONTROLS});
-    if (!s) return {0, 0};
-    return guarded(__func__, WSUSize{0, 0}, [&]() -> WSUSize {
-        auto view = s->view;
-        const double width = view.Width(), height = view.Height();
-        const float inf = std::numeric_limits<float>::infinity();
-        const bool finite_w = std::isfinite(proposed.width), finite_h = std::isfinite(proposed.height);
-        view.ClearValue(mux::FrameworkElement::WidthProperty());
-        view.ClearValue(mux::FrameworkElement::HeightProperty());
-        view.Measure({finite_w ? static_cast<float>(std::max(0.0, proposed.width)) : inf,
-                      finite_h ? static_cast<float>(std::max(0.0, proposed.height)) : inf});
-        auto desired = view.DesiredSize();
-        view.Width(width);
-        view.Height(height);
-        view.InvalidateMeasure();
-        WSUSize result{desired.Width, desired.Height};
-        // Controls that fill their width take the width proposed, as their
-        // templates stretch to it; an editor takes the height too.
-        switch (s->kind)
-        {
-        case WSUElementTextEditor:
-            if (finite_h) result.height = std::max(result.height, proposed.height);
-            [[fallthrough]];
-        case WSUElementSlider:
-        case WSUElementTextField:
-        case WSUElementSecureField:
-            if (finite_w) result.width = std::max(result.width, proposed.width);
-            break;
-        case WSUElementProgress:
-            if (!s->circular && finite_w) result.width = std::max(result.width, proposed.width);
-            break;
-        default:
-            break;
-        }
-        return result;
     });
 }
 

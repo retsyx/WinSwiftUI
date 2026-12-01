@@ -380,7 +380,14 @@ struct BridgeApp : mux::ApplicationT<BridgeApp, mux::Markup::IXamlMetadataProvid
         Resources().MergedDictionaries().Append(muxc::XamlControlsResources());
         // The bridge decides when the app ends: macOS apps may run without windows.
         DispatcherShutdownMode(mux::DispatcherShutdownMode::OnExplicitShutdown);
+        // The shim measures controls from `launched` on, before it has any
+        // window, in a tree WinUI makes live a moment after it is made: the
+        // app starts once it is. Until then posts wait, as before launch.
+        control_measuring_host_prepare([] { start(); });
+    }
 
+    static void start()
+    {
         std::vector<PendingPost> posts;
         {
             std::lock_guard lock(g_post_mutex);

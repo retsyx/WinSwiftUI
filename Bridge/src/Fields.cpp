@@ -89,6 +89,7 @@ void report_user_changes(ControlState &s)
             if (s.callbacks.editing_changed) s.callbacks.editing_changed(s.callbacks.context, true);
         }
         s.known_text = text;
+        s.look++;
         if (s.callbacks.text_changed) s.callbacks.text_changed(s.callbacks.context, narrow(text).c_str());
         if (s.password_box && s.callbacks.selection_changed)
             s.callbacks.selection_changed(s.callbacks.context, s.known_location, s.known_length);
@@ -237,6 +238,22 @@ mux::DependencyObject find_named(mux::DependencyObject const &root, std::wstring
     return nullptr;
 }
 
+void show_placeholder(ControlState &s)
+{
+    if (s.password_box) s.password_box.PlaceholderText(s.placeholder);
+    else s.text_box.PlaceholderText(s.placeholder);
+}
+
+/// The same font, though perhaps another handle: the shim makes fonts anew.
+bool same_font(Font const *a, Font const *b)
+{
+    if (a == b) return true;
+    if (!a || !b) return false;
+    auto const &x = a->description, &y = b->description;
+    return a->requested_family == b->requested_family && x.size == y.size && x.weight == y.weight &&
+           x.italic == y.italic && x.design == y.design && x.monospaced_digits == y.monospaced_digits;
+}
+
 ControlState *field_of(WSUElement handle, const char *function)
 {
     return control_of(handle, function, {WSUElementTextField, WSUElementTextEditor, WSUElementSecureField});
@@ -282,10 +299,42 @@ template <typename Box> void wire_common(Box const &box, std::shared_ptr<Control
 
 } // namespace
 
-mux::FrameworkElement field_create(Element *element, std::shared_ptr<ControlState> const &state)
+std::wstring field_text(ControlState const &state)
+{
+    return current_text(state);
+}
+
+void field_sync_twin(ControlState &t, ControlState const &s)
+{
+    const bool same_color = t.text_color.red == s.text_color.red && t.text_color.green == s.text_color.green &&
+                            t.text_color.blue == s.text_color.blue && t.text_color.alpha == s.text_color.alpha;
+    if (!same_font(t.font.get(), s.font.get()) || t.has_text_color != s.has_text_color || !same_color || t.plain != s.plain)
+    {
+        t.font = s.font;
+        t.has_text_color = s.has_text_color;
+        t.text_color = s.text_color;
+        t.plain = s.plain;
+        apply_font(t);
+        apply_resources(t);
+    }
+    if (t.placeholder != s.placeholder)
+    {
+        t.placeholder = s.placeholder;
+        show_placeholder(t);
+    }
+    const std::wstring text = current_text(s);
+    if (text != t.known_text)
+    {
+        t.known_text = text;
+        if (t.password_box) t.password_box.Password(text);
+        else t.text_box.Text(text);
+    }
+}
+
+mux::FrameworkElement field_create(std::shared_ptr<ControlState> const &state)
 {
     auto &s = *state;
-    if (element->kind == WSUElementSecureField)
+    if (s.kind == WSUElementSecureField)
     {
         muxc::PasswordBox box;
         s.password_box = box;
@@ -296,7 +345,7 @@ mux::FrameworkElement field_create(Element *element, std::shared_ptr<ControlStat
     }
     muxc::TextBox box;
     s.text_box = box;
-    if (element->kind == WSUElementTextEditor)
+    if (s.kind == WSUElementTextEditor)
     {
         box.AcceptsReturn(true);
         box.TextWrapping(mux::TextWrapping::Wrap);
@@ -322,6 +371,7 @@ extern "C" WSU_API void wsu_field_set_text(WSUElement handle, const char *text)
     guarded_void(__func__, [&] {
         Programmatic scope(*s);
         s->known_text = normalized(text);
+        s->look++;
         if (s->password_box) s->password_box.Password(s->known_text);
         else s->text_box.Text(s->known_text);
         // As in the headless platform, the selection is kept, clamped to the text.
@@ -355,9 +405,9 @@ extern "C" WSU_API void wsu_field_set_placeholder(WSUElement handle, const char 
     auto s = field_of(handle, __func__);
     if (!s) return;
     guarded_void(__func__, [&] {
-        const std::wstring placeholder = text ? widen(text) : std::wstring();
-        if (s->password_box) s->password_box.PlaceholderText(placeholder);
-        else s->text_box.PlaceholderText(placeholder);
+        s->placeholder = text ? widen(text) : std::wstring();
+        s->look++;
+        show_placeholder(*s);
     });
 }
 
@@ -372,6 +422,7 @@ extern "C" WSU_API void wsu_field_set_font(WSUElement handle, WSUFont font, WSUC
         s->font = Ref<Font>(value);
         s->text_color = color;
         s->has_text_color = true;
+        s->look++;
         apply_font(*s);
         apply_resources(*s);
     });
@@ -395,6 +446,7 @@ extern "C" WSU_API void wsu_field_set_plain(WSUElement handle, bool plain)
     if (!s) return;
     guarded_void(__func__, [&] {
         s->plain = plain;
+        s->look++;
         apply_resources(*s);
     });
 }
@@ -467,6 +519,7 @@ extern "C" WSU_API void wsu_field_insert(WSUElement handle, const char *text)
             s->password_box.Password(password);
         }
         s->known_text = current_text(*s);
+        s->look++;
         select(*s, location + static_cast<int32_t>(inserted.size()), 0);
     });
 }
@@ -478,8 +531,10 @@ extern "C" WSU_API double wsu_field_content_height(WSUElement handle, double wid
     if (!s) return 0;
     return guarded(__func__, 0.0, [&]() -> double {
         // The text in the field's font, wrapped at `width`; one line when empty.
+        // The font is read from the twin, whose style applies in any case
+        // (a field never in a window has WinUI's defaults, not its style's).
         auto block = make_text_block();
-        auto control = s->view.as<muxc::Control>();
+        auto control = control_twin(*s).view.as<muxc::Control>();
         block.FontFamily(control.FontFamily());
         block.FontSize(control.FontSize());
         block.FontWeight(control.FontWeight());
