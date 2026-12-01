@@ -234,4 +234,6 @@ Tested by `Apps/LAD/Runtime/tests/test_shims.py` (`WorkerPathTests`) on an insta
   - Codex's app server, JSON-RPC on its standard input (`CodexAppServerJob`: `cwd`, `writableRoots`);
   - the task text LAD gives an agent (`TASK WORKSPACE: /C:/…`), and the paths in tool results, which an agent may open with its own file tools.
 
-  LAD's own worker and agent server are handled by the shim above. The rest is listed with the measured effect on LAD's tests in the package's report (`Docs/reports/2.8-mac-path-form.md`), with what could be done.
+  - the text of a CAD program, when it holds an absolute path: the worker runs it in Python, whose `open("/C:/…")` fails with `EINVAL`. LAD's own tests write the path of a file the sandbox must refuse into a program this way (`EngineServiceTests.sandboxProbe`), and get `OSError` where they expect `PermissionError`.
+
+  LAD's own worker and agent server read the form where pathlib does (above). The rest is not handled; the package's report lists each, its effect on LAD's tests, and what could be done.
