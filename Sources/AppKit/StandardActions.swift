@@ -141,6 +141,13 @@ private func registerWindowActions() {
     action(w, "zoom:") { $0.zoom($1) }
     action(w, "toggleFullScreen:") { $0.toggleFullScreen($1) }
     action(w, "print:") { $0.print($1) }
+    // Not public members (Runtime/WindowActions.swift).
+    action(w, "undo:") { $0._undo($1) }
+    action(w, "redo:") { $0._redo($1) }
+    _objcRegisterMethod(w, "validateMenuItem:") { (window: NSWindow, arguments: _ObjCArguments) -> Bool in
+        guard let item = arguments.values.first as? NSMenuItem else { return true }
+        return window._validateWindowMenuItem(item)
+    }
 
     action(NSWindowController.self, "showWindow:") { $0.showWindow($1) }
 

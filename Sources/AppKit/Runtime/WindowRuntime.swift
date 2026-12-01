@@ -58,6 +58,10 @@ final class _NSWindowPlatformDelegate: PlatformWindowDelegate {
     func window(_ window: any PlatformWindow, didChangeLiveResize isResizing: Bool) {
         owner(of: window)?._platformDidChangeLiveResize(isResizing)
     }
+
+    func window(_ window: any PlatformWindow, didChangeFullScreen isFullScreen: Bool) {
+        owner(of: window)?._platformDidChangeFullScreen(isFullScreen)
+    }
 }
 
 extension NSWindow {
@@ -228,7 +232,15 @@ extension NSWindow {
 
     // MARK: Showing and hiding
 
+    /// Shows the window. A window shown while the application is hidden
+    /// unhides it first, without activating it (Apple does not say; on
+    /// Windows a window on screen would contradict "hidden").
     func _show(activating: Bool) {
+        let application = NSApplication.shared
+        if application._isHidden {
+            application._hiddenWindows.removeAll { $0 === self }
+            application.unhideWithoutActivation()
+        }
         _ensurePlatformWindow()
         guard let platformWindow = _platformWindow else { return }
         platformWindow.show(activating: activating)
@@ -338,6 +350,7 @@ extension NSWindow {
         _input = _NSWindowInputState()
         _isMiniaturized = false
         _inLiveResize = false
+        _fullScreenEndedWithPlatformWindow()
         if let parent = _parent { parent.removeChildWindow(self) }
         let application = NSApplication.shared
         application._windowDidClose(self)

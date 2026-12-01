@@ -123,15 +123,21 @@ void apply_window_theme(Window *window)
     apply_chrome_theme(window);
 }
 
-void apply_style(Window *window, uint32_t style)
+/// Gives the window the style, with a new overlapped presenter, or with
+/// `reused` (the one it had before full screen, whose state it keeps).
+void apply_style(Window *window, uint32_t style, muw::OverlappedPresenter reused = nullptr)
 {
     window->style = style;
     const bool borderless = style & WSUWindowStyleBorderless;
     const bool utility = style & WSUWindowStyleUtility;
     // The presenter is attached first: settings made before attaching do
     // not all reach the window.
-    auto overlapped = utility ? muw::OverlappedPresenter::CreateForToolWindow() : muw::OverlappedPresenter::Create();
+    auto overlapped = reused;
+    if (!overlapped)
+        overlapped = utility ? muw::OverlappedPresenter::CreateForToolWindow() : muw::OverlappedPresenter::Create();
     window->app_window.SetPresenter(overlapped);
+    // A new presenter keeps the window above others as the old one did.
+    if (!reused && window->always_on_top) overlapped.IsAlwaysOnTop(true);
     overlapped.IsResizable((style & WSUWindowStyleResizable) != 0);
     overlapped.IsMaximizable((style & WSUWindowStyleResizable) != 0);
     overlapped.IsMinimizable((style & WSUWindowStyleMinimizable) != 0 && !utility);
@@ -260,13 +266,87 @@ struct SizingByCall
     SizingByCall &operator=(SizingByCall const &) = delete;
 };
 
+/// The window whose activation the CBT hook below refuses.
+HWND g_refused_activation = nullptr;
+
+LRESULT CALLBACK refuse_activation(int code, WPARAM wparam, LPARAM lparam)
+{
+    if (code == HCBT_ACTIVATE && g_refused_activation && reinterpret_cast<HWND>(wparam) == g_refused_activation)
+        return 1;
+    return CallNextHookEx(nullptr, code, wparam, lparam);
+}
+
+/// The window is entering or leaving full screen while this lives.
+///
+/// WinUI's presenters activate the window they take (their SetWindowPos
+/// asks for it), which would take the foreground from whatever window the
+/// user is in, and the overlapped presenter shows a hidden window as it
+/// restores its state; neither is part of the change. So a window that is
+/// not the foreground window already is not activated: it is
+/// WS_EX_NOACTIVATE meanwhile, so that it cannot take the foreground (the
+/// style is added in window_message as the presenter sets the extended
+/// style, not before, since the presenter keeps the style it finds to give
+/// back later), and its activation within the thread is refused (a CBT hook
+/// on this thread alone; the hook without the style would leave the
+/// foreground to this thread with no window active). A hidden window is not
+/// shown (WM_WINDOWPOSCHANGING).
+struct FullScreenChanging
+{
+    Window *window;
+    HHOOK hook = nullptr;
+    HWND refused_before = nullptr;
+    explicit FullScreenChanging(Window *w) : window(w)
+    {
+        window->full_screen_changing = true;
+        window->full_screen_changing_hidden = !IsWindowVisible(window->hwnd);
+        // Compared with the window itself only: nothing is done to another.
+        window->full_screen_changing_inactive = GetForegroundWindow() != window->hwnd;
+        if (!window->full_screen_changing_inactive) return;
+        refused_before = g_refused_activation;
+        g_refused_activation = window->hwnd;
+        hook = SetWindowsHookExW(WH_CBT, refuse_activation, nullptr, GetCurrentThreadId());
+    }
+    ~FullScreenChanging()
+    {
+        const bool inactive = window->full_screen_changing_inactive;
+        // First, so that window_message lets the extended style go.
+        window->full_screen_changing = false;
+        window->full_screen_changing_hidden = false;
+        window->full_screen_changing_inactive = false;
+        if (inactive)
+        {
+            if (hook) UnhookWindowsHookEx(hook);
+            g_refused_activation = refused_before;
+            const LONG_PTR ex_style = GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE);
+            if (ex_style & WS_EX_NOACTIVATE) SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, ex_style & ~WS_EX_NOACTIVATE);
+        }
+    }
+    FullScreenChanging(FullScreenChanging const &) = delete;
+    FullScreenChanging &operator=(FullScreenChanging const &) = delete;
+};
+
+/// Places the window's visible frame, in points: its own rectangle adds the
+/// invisible resize border its style has around it. Applied as given (A2).
+void set_visible_frame(Window *window, WSURect frame)
+{
+    const double scale = dpi_scale(window->hwnd);
+    const RECT insets = invisible_border(window);
+    SizingByCall sizing(window);
+    window->app_window.MoveAndResize(
+        {static_cast<int32_t>(std::lround(frame.x * scale)) - insets.left,
+         static_cast<int32_t>(std::lround(frame.y * scale)) - insets.top,
+         static_cast<int32_t>(std::lround(frame.width * scale)) + insets.left + insets.right,
+         static_cast<int32_t>(std::lround(frame.height * scale)) + insets.top + insets.bottom});
+}
+
 /// The user's limits on the window's size (A2, B4): the minimum and maximum
 /// content sizes as tracking sizes, and the maximum as the maximized size,
 /// from the work area's top-left. While the bridge itself sizes the window
 /// nothing limits it, not even the system's smallest window.
 void apply_size_limits(Window *window, MINMAXINFO *info)
 {
-    if (window->sizing_by_call > 0)
+    // In full screen the window is its monitor's size, whatever the limits.
+    if (window->sizing_by_call > 0 || window->full_screen)
     {
         info->ptMinTrackSize = {0, 0};
         return;
@@ -378,7 +458,22 @@ template <typename Next> LRESULT window_message(Window *window, UINT message, WP
         apply_size_limits(window, reinterpret_cast<MINMAXINFO *>(lparam));
         return result;
     }
+    case WM_STYLECHANGING:
+        // Entering or leaving full screen does not let the window take the
+        // foreground (FullScreenChanging): the presenter's extended style
+        // gains WS_EX_NOACTIVATE until the change is made.
+        if (window->full_screen_changing_inactive && wparam == static_cast<WPARAM>(GWL_EXSTYLE))
+            reinterpret_cast<STYLESTRUCT *>(lparam)->styleNew |= WS_EX_NOACTIVATE;
+        break;
     case WM_WINDOWPOSCHANGING: {
+        // Entering or leaving full screen neither activates the window nor
+        // shows a hidden one (FullScreenChanging).
+        if (window->full_screen_changing)
+        {
+            auto position = reinterpret_cast<WINDOWPOS *>(lparam);
+            if (window->full_screen_changing_inactive) position->flags |= SWP_NOACTIVATE;
+            if (window->full_screen_changing_hidden) position->flags &= ~SWP_SHOWWINDOW;
+        }
         // A size the bridge sets is applied as given: WinUI and Windows keep
         // a window at least as large as its caption needs, which a call may
         // go below (A2).
@@ -434,6 +529,29 @@ template <typename Next> LRESULT window_message(Window *window, UINT message, WP
     case WM_NCMBUTTONDOWN:
         // A click on the title bar or the border brings no press to mark.
         window->click_activation_time = -1;
+        break;
+    case WM_SYSCOMMAND:
+        // In full screen the user cannot minimize, maximize, restore, move
+        // or resize the window: from the taskbar, the keyboard, or a drag of
+        // a drag region (wsu_window_begin_drag posts SC_MOVE). A window the
+        // system minimized all the same (it has ways of its own) can still
+        // be restored.
+        if (window->full_screen)
+        {
+            switch (wparam & 0xFFF0)
+            {
+            case SC_RESTORE:
+                if (IsIconic(window->hwnd)) break;
+                return 0;
+            case SC_MINIMIZE:
+            case SC_MAXIMIZE:
+            case SC_MOVE:
+            case SC_SIZE:
+                return 0;
+            default:
+                break;
+            }
+        }
         break;
     case WM_DPICHANGED: {
         const LRESULT result = next();
@@ -493,6 +611,9 @@ void window_closed(Window *window)
         window_activation(window, false, false);
     }
     window->closed = true;
+    // Full screen ends with the window, without a callback.
+    window->full_screen = false;
+    window->kept_presenter = nullptr;
     // Windows this one owns close with it, first.
     auto owned = window->owned;
     for (auto child : owned) window_close(child);
@@ -542,7 +663,10 @@ void install_events(Window *window)
             const WSURect frame = window_visible_frame(window);
             callbacks.moved(callbacks.context, {frame.x, frame.y});
         }
-        if (args.DidPresenterChange() || args.DidSizeChange() || args.DidVisibilityChange())
+        // In full screen the window is not minimized, and the full-screen
+        // presenter has no state to say otherwise: nothing changes until it
+        // leaves (by then the overlapped presenter is back).
+        if (!window->full_screen && (args.DidPresenterChange() || args.DidSizeChange() || args.DidVisibilityChange()))
         {
             auto overlapped = presenter(window);
             const bool minimized = overlapped && overlapped.State() == muw::OverlappedPresenterState::Minimized;
@@ -555,6 +679,65 @@ void install_events(Window *window)
             }
         }
     });
+}
+
+/// Puts the window in full screen: WinUI's full-screen presenter, over the
+/// monitor most of the window is on. The overlapped presenter (with its
+/// state, maximized or not), the style and the visible frame are kept to
+/// give back.
+void enter_full_screen(Window *window)
+{
+    auto overlapped = presenter(window);
+    window->kept_presenter = overlapped;
+    window->kept_style = window->style;
+    window->kept_maximized = overlapped && overlapped.State() == muw::OverlappedPresenterState::Maximized;
+    window->kept_frame = window_visible_frame(window);
+    {
+        // The window takes its monitor's size whatever its limits, and is
+        // not activated by it.
+        SizingByCall sizing(window);
+        FullScreenChanging changing(window);
+        window->app_window.SetPresenter(muw::AppWindowPresenterKind::FullScreen);
+    }
+    // (A window closed by a callback meanwhile has ended it already.)
+    if (!window->closed) window->full_screen = true;
+    else window->kept_presenter = nullptr;
+}
+
+/// Takes the window out of full screen: the overlapped presenter it had
+/// comes back with the style (one set meanwhile included), and with it the
+/// frame and maximized state it had. WinUI's presenter gives back the outer
+/// rectangle; when a style set meanwhile changed the invisible border around
+/// the visible frame, the visible frame is put back.
+void leave_full_screen(Window *window)
+{
+    auto kept = window->kept_presenter;
+    const WSURect frame = window->kept_frame;
+    window->kept_presenter = nullptr;
+    window->full_screen = false;
+    // A style set meanwhile that changes the kind of presenter (a tool
+    // window's or not) needs a new one; otherwise the kept one returns.
+    const bool same_kind = kept && !((window->kept_style ^ window->style) & WSUWindowStyleUtility);
+    SizingByCall sizing(window);
+    FullScreenChanging changing(window);
+    apply_style(window, window->style, same_kind ? kept : nullptr);
+    // The kept presenter comes back maximized if it was. A new one is
+    // maximized here, unless the window is hidden (it would show it); its
+    // activation is refused as the presenter's is.
+    if (window->kept_maximized && !IsZoomed(window->hwnd) && IsWindowVisible(window->hwnd))
+    {
+        if (window->full_screen_changing_inactive)
+            SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+        if (auto overlapped = presenter(window)) overlapped.Maximize();
+    }
+    if (!IsZoomed(window->hwnd))
+    {
+        const WSURect now = window_visible_frame(window);
+        const double scale = dpi_scale(window->hwnd);
+        if (std::abs(now.x - frame.x) * scale >= 0.5 || std::abs(now.y - frame.y) * scale >= 0.5 ||
+            std::abs(now.width - frame.width) * scale >= 0.5 || std::abs(now.height - frame.height) * scale >= 0.5)
+            set_visible_frame(window, frame);
+    }
 }
 
 } // namespace
@@ -716,6 +899,12 @@ extern "C" WSU_API void wsu_window_set_style(WSUWindow handle, uint32_t style)
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
     if (!window) return;
+    // In full screen the style is kept, and applied when the window leaves.
+    if (window->full_screen)
+    {
+        window->style = style;
+        return;
+    }
     guarded_void(__func__, [&] { apply_style(window, style); });
 }
 
@@ -747,20 +936,10 @@ extern "C" WSU_API void wsu_window_set_frame(WSUWindow handle, WSURect frame)
 {
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
-    if (!window) return;
-    guarded_void(__func__, [&] {
-        // The frame given is the visible one; the window's own rectangle
-        // adds the invisible resize border around it.
-        const double scale = dpi_scale(window->hwnd);
-        const RECT insets = invisible_border(window);
-        // A frame set by a call is applied as given (A2).
-        SizingByCall sizing(window);
-        window->app_window.MoveAndResize(
-            {static_cast<int32_t>(std::lround(frame.x * scale)) - insets.left,
-             static_cast<int32_t>(std::lround(frame.y * scale)) - insets.top,
-             static_cast<int32_t>(std::lround(frame.width * scale)) + insets.left + insets.right,
-             static_cast<int32_t>(std::lround(frame.height * scale)) + insets.top + insets.bottom});
-    });
+    // In full screen the window is not moved or resized.
+    if (!window || window->full_screen) return;
+    // The frame given is the visible one, applied as given (A2).
+    guarded_void(__func__, [&] { set_visible_frame(window, frame); });
 }
 
 extern "C" WSU_API double wsu_window_title_bar_height(WSUWindow handle)
@@ -844,6 +1023,8 @@ extern "C" WSU_API void wsu_window_set_content_size(WSUWindow handle, WSUSize si
         set_error(E_INVALIDARG, "wsu_window_set_content_size: the size must not be negative");
         return;
     }
+    // In full screen the window is not resized.
+    if (window->full_screen) return;
     guarded_void(__func__, [&] {
         const double scale = dpi_scale(window->hwnd);
         // A size set by a call is applied as given, whatever the limits (A2).
@@ -925,7 +1106,8 @@ extern "C" WSU_API void wsu_window_minimize(WSUWindow handle)
 {
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
-    if (!window) return;
+    // In full screen the window is not minimized.
+    if (!window || window->full_screen) return;
     guarded_void(__func__, [&] {
         if (auto overlapped = presenter(window)) overlapped.Minimize();
         else set_error(E_NOT_VALID_STATE, "wsu_window_minimize: the window cannot be minimised");
@@ -936,7 +1118,8 @@ extern "C" WSU_API void wsu_window_restore(WSUWindow handle)
 {
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
-    if (!window) return;
+    // In full screen the window is not restored.
+    if (!window || window->full_screen) return;
     guarded_void(__func__, [&] {
         if (auto overlapped = presenter(window)) overlapped.Restore();
         else set_error(E_NOT_VALID_STATE, "wsu_window_restore: the window cannot be restored");
@@ -947,7 +1130,8 @@ extern "C" WSU_API void wsu_window_toggle_maximize(WSUWindow handle)
 {
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
-    if (!window) return;
+    // In full screen the window is neither maximized nor restored.
+    if (!window || window->full_screen) return;
     guarded_void(__func__, [&] {
         auto overlapped = presenter(window);
         if (!overlapped)
@@ -980,7 +1164,7 @@ extern "C" WSU_API bool wsu_window_is_minimized(WSUWindow handle)
 {
     WSU_UI_THREAD();
     auto window = checked(handle, __func__, false);
-    if (!window || window->closed) return false;
+    if (!window || window->closed || window->full_screen) return false;
     return guarded(__func__, false, [&] {
         auto overlapped = presenter(window);
         return overlapped && overlapped.State() == muw::OverlappedPresenterState::Minimized;
@@ -991,11 +1175,42 @@ extern "C" WSU_API bool wsu_window_is_maximized(WSUWindow handle)
 {
     WSU_UI_THREAD();
     auto window = checked(handle, __func__, false);
-    if (!window || window->closed) return false;
+    // In full screen a window that was maximized is not, until it leaves.
+    if (!window || window->closed || window->full_screen) return false;
     return guarded(__func__, false, [&] {
         auto overlapped = presenter(window);
         return overlapped && overlapped.State() == muw::OverlappedPresenterState::Maximized;
     });
+}
+
+extern "C" WSU_API void wsu_window_set_full_screen(WSUWindow handle, bool full_screen)
+{
+    WSU_UI_THREAD();
+    auto window = checked(handle, __func__);
+    if (!window || full_screen == window->full_screen) return;
+    if (full_screen)
+    {
+        const bool shown = guarded(__func__, false, [&] { return window->app_window.IsVisible(); });
+        if (!shown || IsIconic(window->hwnd) || window->minimized)
+        {
+            set_error(E_NOT_VALID_STATE, "wsu_window_set_full_screen: a %s window cannot enter full screen",
+                      shown ? "minimized" : "hidden");
+            return;
+        }
+    }
+    // Keep the window alive through the change, whatever the callbacks do.
+    Ref<Window> keep(window);
+    guarded_void(__func__, [&] {
+        if (full_screen) enter_full_screen(window);
+        else leave_full_screen(window);
+    });
+    // The new frame and insets hold now (the presenter's change is made by
+    // the time SetPresenter returns), and the change is reported before this
+    // returns. A window that failed to enter is not in full screen; one that
+    // failed to come back whole has left it all the same. A window that
+    // closed meanwhile is not reported.
+    if (window->full_screen == full_screen && !window->closed && window->callbacks.full_screen_changed)
+        window->callbacks.full_screen_changed(window->callbacks.context, full_screen);
 }
 
 extern "C" WSU_API void wsu_window_set_owner(WSUWindow handle, WSUWindow owner_handle)
@@ -1033,8 +1248,12 @@ extern "C" WSU_API void wsu_window_set_always_on_top(WSUWindow handle, bool on_t
     auto window = checked(handle, __func__);
     if (!window) return;
     guarded_void(__func__, [&] {
-        if (auto overlapped = presenter(window)) overlapped.IsAlwaysOnTop(on_top);
-        else set_error(E_NOT_VALID_STATE, "wsu_window_set_always_on_top: the window has no overlapped presenter");
+        window->always_on_top = on_top;
+        // In full screen it goes to the overlapped presenter that comes back.
+        auto overlapped = window->full_screen ? window->kept_presenter : presenter(window);
+        if (overlapped) overlapped.IsAlwaysOnTop(on_top);
+        else if (!window->full_screen)
+            set_error(E_NOT_VALID_STATE, "wsu_window_set_always_on_top: the window has no overlapped presenter");
     });
 }
 

@@ -44,6 +44,13 @@
 // amendment does not export the function, and the shim's table of functions
 // refuses such a DLL by the function's name.
 //
+// Second amendment to version 2 (work package 3.19; the lead's ruling is in
+// Bridge/INTERFACE-RULINGS.md): full screen, `wsu_window_set_full_screen`
+// and the window callback `full_screen_changed`, added at the end of
+// `WSUWindowCallbacks` (a struct passed singly by pointer, so a DLL built
+// before the amendment reads the struct as it knew it and never calls the
+// new field). `WSU_BRIDGE_VERSION` stays 2 here too.
+//
 // Compatibility. From version 2 on, a struct that is passed as an array
 // (`WSUMenuItem`, `WSUAlertButton`, `WSUTextRun`, ...) or by value keeps its
 // size, so that arrays keep their stride; a struct passed singly by pointer
@@ -350,6 +357,14 @@ typedef struct WSUWindowCallbacks {
     /// maximizing and restoring are not live resizes, nor is a size set by a
     /// call. May be NULL.
     void (*live_resize_changed)(void *context, bool is_resizing);
+    /// Amendment to version 2. The window entered (true) or left (false)
+    /// full screen (`wsu_window_set_full_screen`), whatever made it. Called
+    /// once the window has its new frame and insets, which the shim reads
+    /// again then (a frame that changed may or may not have been reported
+    /// through `moved` and `resized` before it); when a call made the change,
+    /// before that call returns. Never called twice in a row with the same
+    /// value. May be NULL.
+    void (*full_screen_changed)(void *context, bool is_full_screen);
 } WSUWindowCallbacks;
 
 /// Creates a hidden window. Its content is a root element created with it.
@@ -432,6 +447,28 @@ WSU_API bool wsu_window_is_visible(WSUWindow window);
 WSU_API bool wsu_window_is_active(WSUWindow window);
 WSU_API bool wsu_window_is_minimized(WSUWindow window);
 WSU_API bool wsu_window_is_maximized(WSUWindow window);
+/// Amendment to version 2. Puts the window in full screen (true) or takes
+/// it out (false), as `NSWindow.toggleFullScreen(_:)` does: Windows has no
+/// full-screen space, so a window in full screen covers the whole of the
+/// monitor most of it is on, above the taskbar, with no title bar and no
+/// border (WinUI's full-screen presenter). Its menu bar stays, at the top:
+/// the frame is the monitor's rectangle, and the content insets are the menu
+/// bar's height at the top and nothing else. Leaving full screen gives the
+/// window back the style, frame and maximized state it had before.
+///
+/// `full_screen_changed` reports the change before this returns; a call
+/// that asks for the state the window is in does nothing. Calling it on a
+/// hidden or minimized window fails (E_NOT_VALID_STATE) and changes nothing.
+/// While the window is in full screen it cannot be minimized, maximized,
+/// restored, moved or resized, by the user or by a call
+/// (`wsu_window_minimize`, `wsu_window_restore`, `wsu_window_toggle_maximize`,
+/// `wsu_window_set_frame` and `wsu_window_set_content_size` do nothing), and
+/// `wsu_window_is_minimized` and `wsu_window_is_maximized` are false; a
+/// style set meanwhile (`wsu_window_set_style`) is kept and takes effect when
+/// it leaves. Hiding the window (`wsu_window_hide`) keeps it in full screen,
+/// and showing it again shows it so. Closing it ends full screen with it,
+/// without a callback.
+WSU_API void wsu_window_set_full_screen(WSUWindow window, bool full_screen);
 /// Makes `window` float above `owner` and close with it. NULL clears.
 WSU_API void wsu_window_set_owner(WSUWindow window, WSUWindow owner);
 WSU_API void wsu_window_set_always_on_top(WSUWindow window, bool on_top);

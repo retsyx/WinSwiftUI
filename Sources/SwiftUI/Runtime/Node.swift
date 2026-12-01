@@ -444,6 +444,8 @@ internal final class _ViewHost {
     var rootElement: (any PlatformElement)? {
         didSet {
             guard rootElement !== oldValue else { return }
+            // Escape runs the focused view's exit command (ExitCommands.swift).
+            if let rootElement { installCommandKeys(on: rootElement) }
             for child in committedRootChildren { child.removeFromParent() }
             committedRootChildren = []
             needsLayout = true

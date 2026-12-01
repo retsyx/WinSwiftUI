@@ -220,8 +220,14 @@ open class NSEvent: NSObject {
     /// sends through `NSApplication.sendEvent(_:)`.
     public var _isFromPlatform: Bool { _record.isFromPlatform }
 
-    /// The window the event belongs to.
-    @preconcurrency @MainActor open var window: NSWindow? { _window }
+    /// The window the event belongs to: the one it was made for, or, for
+    /// an event made with a window number (`mouseEvent(with:...)`,
+    /// `keyEvent(with:...)`), the application's window of that number.
+    @preconcurrency @MainActor open var window: NSWindow? {
+        if let _window { return _window }
+        guard windowNumber > 0 else { return nil }
+        return NSApplication.shared.window(withWindowNumber: windowNumber)
+    }
 
     // MARK: Creating events
 

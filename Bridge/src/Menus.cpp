@@ -630,7 +630,10 @@ void set_menu_bar_shown(Window *window, bool shown)
     state->shown = shown;
     state->bar.Visibility(shown ? mux::Visibility::Visible : mux::Visibility::Collapsed);
     auto presenter = window->app_window.Presenter().try_as<muw::OverlappedPresenter>();
-    const bool maximized = presenter && presenter.State() == muw::OverlappedPresenterState::Maximized;
+    // A window in full screen keeps its monitor's frame as a maximized one
+    // keeps the work area's.
+    const bool maximized =
+        window->full_screen || (presenter && presenter.State() == muw::OverlappedPresenterState::Maximized);
     if (!maximized)
     {
         const int32_t bar = static_cast<int32_t>(std::lround(state->height * scale));
@@ -640,10 +643,12 @@ void set_menu_bar_shown(Window *window, bool shown)
         window->app_window.ResizeClient({client.Width, std::max(0, client.Height + (shown ? bar : -bar))});
         --window->sizing_by_call;
     }
-    else if (window->callbacks.resized)
+    else
     {
-        window->callbacks.resized(window->callbacks.context,
-                                  {client.Width / scale, client.Height / scale - window_menu_bar_height(window)});
+        // Kept as the size last reported, so that the window's next change
+        // of size (leaving full screen, restoring) compares with it.
+        window->reported_size = {client.Width / scale, std::max(0.0, client.Height / scale - window_menu_bar_height(window))};
+        if (window->callbacks.resized) window->callbacks.resized(window->callbacks.context, window->reported_size);
     }
 }
 

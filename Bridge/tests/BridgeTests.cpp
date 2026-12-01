@@ -1897,6 +1897,8 @@ Task scenario_accessibility_v2();
 Task scenario_render_image();
 // ElementAtTests.cpp (3.18C, the amendment to version 2)
 Task scenario_element_at();
+// FullScreenTests.cpp (3.19, the second amendment to version 2)
+Task scenario_full_screen();
 } // namespace bridge_tests
 
 namespace {
@@ -1961,6 +1963,7 @@ const Scenario scenarios[] = {
     {"accessibility-2", scenario_accessibility_v2},
     {"render-image", scenario_render_image},
     {"element-at", scenario_element_at},
+    {"full-screen", scenario_full_screen},
     {"errors", scenario_errors},
 };
 

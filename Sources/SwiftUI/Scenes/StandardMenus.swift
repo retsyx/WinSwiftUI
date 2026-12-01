@@ -234,12 +234,15 @@ extension _MenuBuilder {
     }
 
     /// An item that sends one of AppKit's standard actions to the first
-    /// responder. As AppKit enables a menu item with no target, it is
-    /// enabled while something along the responder chain answers the action.
+    /// responder. As AppKit validates a menu item with no target, it is
+    /// enabled while something along the responder chain answers the action
+    /// and its validation agrees (Copy needs a selection; Undo and Redo need
+    /// something to undo or redo), and takes the title validation gives it
+    /// ("Undo Typing").
     private mutating func standardAction(_ title: String, _ name: String, shortcut: KeyShortcut?) {
         let action = Selector(name)
-        let isEnabled = NSApplication.shared.target(forAction: action, to: nil, from: nil) != nil
-        item(title: title, isEnabled: isEnabled, shortcut: shortcut) {
+        let validated = NSMenu._validateFirstResponderItem(title: title, action: action)
+        item(title: validated.title, isEnabled: validated.isEnabled, shortcut: shortcut) {
             NSApplication.shared.sendAction(action, to: nil, from: nil)
         }
     }

@@ -7,6 +7,8 @@ import WSUPlatform
 enum _NSKey {
     static let tab: UInt16 = 48
     static let escape: UInt16 = 53
+    static let returnKey: UInt16 = 36
+    static let keypadEnter: UInt16 = 76
     /// What `keyCode` is for a key the Mac keyboard has no code for. Zero
     /// would be the A key.
     static let unknown: UInt16 = 0xFFFF
