@@ -373,19 +373,23 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     open var backgroundColor: NSColor! = .windowBackgroundColor
 
+    /// The limits bind the user's resizing only: a size the application
+    /// sets is applied as given, as AppKit's `setFrame` applies it.
     open var contentMinSize: NSSize = .zero {
-        didSet { _platformWindow?.minimumContentSize = _minimumContentSize }
+        didSet { _pushSizeLimits() }
     }
 
-    /// The platform has no largest size for a window, so the user can resize
-    /// past this.
-    open var contentMaxSize: NSSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    open var contentMaxSize: NSSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude) {
+        didSet { _pushSizeLimits() }
+    }
 
     open var minSize: NSSize = .zero {
-        didSet { _platformWindow?.minimumContentSize = _minimumContentSize }
+        didSet { _pushSizeLimits() }
     }
 
-    open var maxSize: NSSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    open var maxSize: NSSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude) {
+        didSet { _pushSizeLimits() }
+    }
 
     open var appearance: NSAppearance? {
         didSet { if appearance != oldValue { _effectiveAppearanceDidChange() } }
@@ -828,14 +832,18 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     /// Moves the platform's keyboard focus to the first responder. A view
     /// that is first responder holds focus in its own element, so that keys
-    /// are no longer typed into whichever native control had focus before;
-    /// with the window as first responder the root element holds it.
+    /// are no longer typed into whichever native control had focus before.
+    /// With the window as first responder (`makeFirstResponder(nil)`)
+    /// nothing has focus, and keys go to the root element.
     func _syncPlatformFocus() {
         guard let platformWindow = _platformWindow else { return }
         let view = _firstResponder as? NSView
         if let old = _focusedView, old !== view { old._element?.isFocusable = false }
         _focusedView = view
-        let element = view?._focusElement ?? platformWindow.root
+        guard let element = view?._focusElement else {
+            if platformWindow.focusedElement != nil { platformWindow.clearFocus() }
+            return
+        }
         element.isFocusable = true
         element.focus()
     }

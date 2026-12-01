@@ -16,6 +16,20 @@ import WSUPlatform
 // focused native control, and what is still unhandled reaches the root
 // element's key handler: there the same NSEvent goes to the first responder.
 
+extension NSEvent {
+    /// AppKit's phase for the platform's. A mouse wheel's notch has none,
+    /// which AppKit reports as an empty phase.
+    static func _phase(_ phase: GesturePhase) -> Phase {
+        switch phase {
+        case .none: return []
+        case .began: return .began
+        case .changed: return .changed
+        case .ended: return .ended
+        case .cancelled: return .cancelled
+        }
+    }
+}
+
 /// What a window remembers between input events.
 struct _NSWindowInputState {
     /// The view each held button's mouse-down went to, by button number.
@@ -40,6 +54,12 @@ struct _NSWindowInputState {
     var keyDeliveredByControl: KeyEvent?
     /// Whether a view received the event being dispatched.
     var delivered = false
+    /// The press being dispatched activated its window
+    /// (`PointerEvent.activatedWindow`).
+    var pressActivatedWindow = false
+    /// Buttons whose press only activated the window, its view not taking
+    /// a first mouse: their drags and release go to no view.
+    var swallowedButtons: Set<Int> = []
     var cursorIsFromRect = false
     var drag = _NSDragState()
 }
@@ -122,6 +142,8 @@ extension NSWindow {
             $0.buttonNumber = button
             $0.pressure = 1
         }
+        _input.pressActivatedWindow = pointer.activatedWindow
+        defer { _input.pressActivatedWindow = false }
         return _send(event)
     }
 
@@ -187,6 +209,7 @@ extension NSWindow {
     /// mouse-up it is waiting for, at the last known location, so that
     /// whatever it was tracking ends.
     private func _pointerCanceled() {
+        _input.swallowedButtons = []
         if _input.draggingSessionBegan {
             _input.draggingSessionBegan = false
             _input.mouseTargets = [:]
@@ -224,6 +247,8 @@ extension NSWindow {
         let pointsPerLine: CGFloat = 16
         let event = _event(.scrollWheel, at: point, modifiers: scroll.modifiers, timestamp: scroll.timestamp) {
             $0.hasPreciseScrollingDeltas = scroll.isPrecise
+            $0.phase = NSEvent._phase(scroll.phase)
+            $0.momentumPhase = NSEvent._phase(scroll.momentumPhase)
             if scroll.isPrecise {
                 $0.scrollingDeltaX = scroll.delta.width
                 $0.scrollingDeltaY = scroll.delta.height
@@ -243,6 +268,7 @@ extension NSWindow {
         let point = _note(magnify.windowLocation, magnify.modifiers)
         let event = _event(.magnify, at: point, modifiers: magnify.modifiers, timestamp: magnify.timestamp) {
             $0.magnification = CGFloat(magnify.magnification)
+            $0.phase = NSEvent._phase(magnify.phase)
         }
         return _send(event)
     }
@@ -358,6 +384,16 @@ extension NSWindow {
         switch event.type {
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
             guard let target = _hitView(at: event.locationInWindow) else { return }
+            if event.type == .leftMouseDown, _input.pressActivatedWindow, !target.acceptsFirstMouse(for: event) {
+                // The press activated the window and the view takes no first
+                // mouse: as in AppKit, the press only activates the window.
+                // Only the primary button is held to this; Apple documents
+                // the rule for the mouse-down that activates a window, and
+                // a secondary press still shows a context menu.
+                _input.swallowedButtons.insert(event.buttonNumber)
+                _input.delivered = true
+                return
+            }
             _input.mouseTargets[event.buttonNumber] = _WeakView(target)
             // Moves and the release now come to the root wherever the pointer goes.
             _platformWindow?.root.capturePointer()
@@ -372,6 +408,10 @@ extension NSWindow {
             }
 
         case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            if _input.swallowedButtons.remove(event.buttonNumber) != nil {
+                _input.delivered = true
+                return
+            }
             let target = _input.mouseTargets[event.buttonNumber]?.view ?? _hitView(at: event.locationInWindow)
             _input.mouseTargets[event.buttonNumber] = nil
             if _input.mouseTargets.isEmpty { _platformWindow?.root.releasePointer() }
