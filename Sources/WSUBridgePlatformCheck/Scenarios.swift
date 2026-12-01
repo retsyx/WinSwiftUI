@@ -61,6 +61,7 @@ let scenarios: [Scenario] = [
     Scenario(name: "revision2", run: revisionTwoScenario),
     Scenario(name: "revision2-controls", run: revisionTwoControlsScenario),
     Scenario(name: "element-at", run: elementAtScenario),
+    Scenario(name: "full-screen", run: fullScreenScenario),
     Scenario(name: "controls", isPending: true, run: controlsScenario),
     Scenario(name: "fields", isPending: true, run: fieldsScenario),
     Scenario(name: "scroll", isPending: true, run: scrollScenario),
