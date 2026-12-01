@@ -12,15 +12,22 @@ final class WindowLifetime: @unchecked Sendable {
     }
 
     /// The platform holds an open window, so a window's object goes only
-    /// after the window has closed. The header has no way to clear a
-    /// window's callbacks; the boxes go once the bridge has run what it has
-    /// queued, which includes its own release of the closed window.
+    /// after the window has closed. From version 2 of the header its
+    /// callbacks are removed (`wsu_window_set_callbacks`), which also drops
+    /// any the bridge had queued, so the boxes go at once; a DLL of version 1
+    /// cannot remove them, and the boxes go once the bridge has run what it
+    /// has queued, which includes its own release of the closed window.
     @MainActor
     func dispose() {
         HandleTable.forget(handle)
         if clearsKeyPreview { bridge.wsu_window_set_key_preview(handle, nil, nil) }
-        bridge.wsu_release(UnsafeMutableRawPointer(handle))
-        releaseAfterBridgeQueue(boxes)
+        if bridgeVersion >= 2 {
+            bridge.wsu_window_set_callbacks(handle, nil)
+            bridge.wsu_release(UnsafeMutableRawPointer(handle))
+        } else {
+            bridge.wsu_release(UnsafeMutableRawPointer(handle))
+            releaseAfterBridgeQueue(boxes)
+        }
         boxes.removeAll()
     }
 }
@@ -45,6 +52,7 @@ public final class BridgeWindow: PlatformWindow {
     private var lastContentSize: CGSize = .zero
     private var lastScale: Double = 1
     private var lastTitleBarHeight: Double = 0
+    private var lastContentInsets = PlatformInsets.zero
 
     /// `title` is what the bridge shows in a new window: the app's name.
     init(platform: BridgePlatform, style: WindowStyle, title: String) {
@@ -86,6 +94,9 @@ public final class BridgeWindow: PlatformWindow {
         }
         c.occlusion_changed = { context, visible in
             WindowDispatch.notify(context) { $0.delegate?.window($0, didChangeOcclusion: visible) }
+        }
+        c.live_resize_changed = { context, resizing in
+            WindowDispatch.notify(context) { $0.delegate?.window($0, didChangeLiveResize: resizing) }
         }
         guard let handle = bridge.wsu_window_create(style.rawValue, &c) else {
             fatalError("WinSwiftUI: the bridge could not make a window: \(bridgeLastError())")
@@ -131,6 +142,11 @@ public final class BridgeWindow: PlatformWindow {
         didSet { if style != oldValue { bridge.wsu_window_set_style(handle, style.rawValue) } }
     }
 
+    /// As set; `.system`, following the application's theme, by default.
+    public var theme: PlatformTheme = .system {
+        didSet { if theme != oldValue { bridge.wsu_window_set_theme(handle, Convert.theme(theme)) } }
+    }
+
     public var frame: CGRect {
         get {
             if !isClosed { lastFrame = CGRect(bridge.wsu_window_frame(handle)) }
@@ -153,9 +169,23 @@ public final class BridgeWindow: PlatformWindow {
         }
     }
 
+    /// Infinite on both axes, no limit, by default.
+    public var maximumContentSize = CGSize(width: CGFloat.infinity, height: .infinity) {
+        didSet {
+            if maximumContentSize != oldValue {
+                bridge.wsu_window_set_max_content_size(handle, WSUSize(maximumContentSize))
+            }
+        }
+    }
+
     public var titleBarHeight: Double {
         if !isClosed { lastTitleBarHeight = bridge.wsu_window_title_bar_height(handle) }
         return lastTitleBarHeight
+    }
+
+    public var contentInsets: PlatformInsets {
+        if !isClosed { lastContentInsets = PlatformInsets(bridge.wsu_window_content_insets(handle)) }
+        return lastContentInsets
     }
 
     public var scale: Double {
@@ -243,6 +273,10 @@ public final class BridgeWindow: PlatformWindow {
 
     public var focusedElement: (any PlatformElement)? {
         bridge.wsu_window_focused_element(handle).map { BridgeElement.object(for: $0) }
+    }
+
+    public func clearFocus() {
+        bridge.wsu_window_clear_focus(handle)
     }
 
     private lazy var keyPreviewBox: CallbackBox<BridgeWindow> = {

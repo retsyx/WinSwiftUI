@@ -11,7 +11,7 @@ import XCTest
 /// operation, unsandboxed, succeeds, so the denial is the sandbox's doing.
 ///
 /// Access control lists are changed only inside a folder the test makes, and
-/// the AppContainer profile is one the test names and deletes.
+/// the AppContainer has a name of the test's own, for which nothing is made.
 final class SandboxTests: XCTestCase {
     private var root: URL!
     private var runtime: URL!
@@ -59,7 +59,8 @@ final class SandboxTests: XCTestCase {
     override func tearDown() {
         Sandbox.setJournalFolder(nil)
         if let root { try? FileManager.default.removeItem(at: root) }
-        if !identity.isEmpty { Sandbox.deleteIdentity(named: identity) }
+        Sandbox.usesPlainAppContainerForComparison = false
+        if !identity.isEmpty { Sandbox.removeProfile(named: identity) }
     }
 
     private func sandboxArguments(_ operations: [String], profile: String? = nil, command: String? = nil) -> [String] {
@@ -81,6 +82,36 @@ final class SandboxTests: XCTestCase {
     }
 
     private func path(_ folder: URL, _ name: String) -> String { Probe.windows(folder.appendingPathComponent(name)) }
+
+    /// Makes a junction, which needs no privilege, at `link` to `target`.
+    private func makeJunction(_ link: URL, to target: URL) throws {
+        let linkPath = Probe.windows(link), targetPath = Probe.windows(target)
+        try FileManager.default.createDirectory(atPath: linkPath, withIntermediateDirectories: false)
+        let handle = linkPath.withCString(encodedAs: UTF16.self) {
+            CreateFileW(
+                $0, DWORD(GENERIC_WRITE), 0, nil, DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
+        }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { throw XCTSkip("could not open \(linkPath): \(GetLastError())") }
+        defer { CloseHandle(handle) }
+        // A mount-point reparse buffer: the tag, the length of what follows,
+        // four offsets and lengths, then the target twice, each terminated.
+        let substitute = Array((#"\??\"# + targetPath).utf16), printed = Array(targetPath.utf16)
+        var names: [UInt16] = substitute + [0] + printed + [0]
+        var buffer = [UInt8](repeating: 0, count: 16 + names.count * 2)
+        buffer.withUnsafeMutableBytes { bytes in
+            bytes.storeBytes(of: UInt32(0xA000_0003), toByteOffset: 0, as: UInt32.self)
+            bytes.storeBytes(of: UInt16(8 + names.count * 2), toByteOffset: 4, as: UInt16.self)
+            bytes.storeBytes(of: UInt16(0), toByteOffset: 8, as: UInt16.self)
+            bytes.storeBytes(of: UInt16(substitute.count * 2), toByteOffset: 10, as: UInt16.self)
+            bytes.storeBytes(of: UInt16(substitute.count * 2 + 2), toByteOffset: 12, as: UInt16.self)
+            bytes.storeBytes(of: UInt16(printed.count * 2), toByteOffset: 14, as: UInt16.self)
+            names.withUnsafeMutableBytes { bytes.baseAddress!.advanced(by: 16).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+        }
+        var returned: DWORD = 0
+        guard DeviceIoControl(handle, 0x0009_00A4, &buffer, DWORD(buffer.count), nil, 0, &returned, nil) else {  // FSCTL_SET_REPARSE_POINT
+            throw XCTSkip("this volume refused a junction: error \(GetLastError())")
+        }
+    }
 
     // MARK: Read and write only the listed directories
 
@@ -132,14 +163,220 @@ final class SandboxTests: XCTestCase {
         // What the app set arrives as it was set.
         XCTAssertEqual(report.environment["TMPDIR"], writable.appendingPathComponent("tmp").path)
         XCTAssertEqual(report.environment["PATH"]?.lowercased(), ProcessLaunch.systemDirectory(ProcessInfo.processInfo.environment).lowercased())
-        // Windows gives a process in an AppContainer that container's own
-        // folder as LOCALAPPDATA, with TEMP and TMP inside it, whatever the
-        // environment it was created with says.
+        // Windows gives a process in an AppContainer that container's folder
+        // as LOCALAPPDATA, with TEMP and TMP inside it, whatever environment
+        // it was created with. The launcher has deleted that folder: the
+        // names point at nothing, and the child cannot make them.
         let container = "\\packages\\\(identity.lowercased())\\ac"
-        XCTAssertTrue(report.environment["LOCALAPPDATA"]?.lowercased().hasSuffix(container) == true, report.environment["LOCALAPPDATA"] ?? "")
-        XCTAssertTrue(report.environment["TEMP"]?.lowercased().hasSuffix(container + "\\temp") == true, report.environment["TEMP"] ?? "")
+        for (name, suffix) in [("LOCALAPPDATA", container), ("TEMP", container + "\\temp"), ("TMP", container + "\\temp")] {
+            let value = try XCTUnwrap(report.environment[name], name)
+            XCTAssertTrue(value.lowercased().hasSuffix(suffix), "\(name)=\(value)")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: value), "\(value) exists")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(Sandbox.profileFolder(named: identity)).path))
         XCTAssertEqual(report.workingDirectory?.lowercased(), Probe.windows(writable).lowercased())
         XCTAssertNil(report.environment["WSU_VIRTUAL_EXECUTABLES"])
+    }
+
+    // MARK: A less-privileged AppContainer
+
+    func testEntriesForAllApplicationPackagesDoNotLetTheChildIn() throws {
+        // A folder of the user's that lets every packaged application do
+        // anything, as the temporary folder of the machine this was written
+        // on does. The profile does not name it.
+        let open = root.appendingPathComponent("open-to-packages")
+        try FileManager.default._wsuCreateDirectory(at: open, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let handle = try XCTUnwrap(AccessList.open(Probe.windows(open)))
+        XCTAssertEqual(AccessList.edit(
+            handle, removing: { _ in false }, adding: (SecurityIdentifier.allApplicationPackages, 0x001F_01FF, AccessList.subtree)), 0)
+        CloseHandle(handle)
+        try Data("not the worker's".utf8).write(to: open.appendingPathComponent("file.txt"))
+        let temporary = Probe.windows(FileManager.default.temporaryDirectory)
+        let operations = ["--read=\(path(open, "file.txt"))", "--write=\(path(open, "new.txt"))", "--list=\(Probe.windows(open))", "--list=\(temporary)"]
+
+        let (report, _) = try sandboxed(operations)
+        XCTAssertEqual(report.inAppContainer, true)
+        XCTAssertEqual(report.outcome("read", "open-to-packages\\file.txt"), "error 5")
+        XCTAssertEqual(report.outcome("write", "open-to-packages\\new.txt"), "error 5")
+        XCTAssertEqual(report.outcome("list", "\\open-to-packages"), "error 5")
+        XCTAssertEqual(report.outcome("list", temporary), "error 5", "the user's temporary folder")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: open.appendingPathComponent("new.txt").path))
+
+        // The comparison: a plain AppContainer, which the launcher never
+        // chooses, is let in by exactly those entries.
+        Sandbox.usesPlainAppContainerForComparison = true
+        defer { Sandbox.usesPlainAppContainerForComparison = false }
+        let (plain, _) = try sandboxed(operations)
+        XCTAssertEqual(plain.inAppContainer, true)
+        XCTAssertEqual(plain.outcome("read", "open-to-packages\\file.txt"), "ok")
+        XCTAssertEqual(plain.outcome("write", "open-to-packages\\new.txt"), "ok")
+        XCTAssertEqual(plain.outcome("list", "\\open-to-packages"), "ok")
+    }
+
+    // MARK: Nothing persists outside the output folder
+
+    func testNothingTheChildLeavesIsThereForTheNextLaunch() throws {
+        let name = "left-\(UUID().uuidString.prefix(8)).txt"
+        let profile = try XCTUnwrap(Sandbox.profileFolder(named: identity))
+        let folders = ["%LOCALAPPDATA%", "%TEMP%", "%TMP%", Probe.windows(profile), path(profile, "AC"), path(profile, "AC\\Temp")]
+        // The container's own registry key, where a profile has one, and a key of the user's.
+        let keys = [
+            "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Storage\\\(identity.lowercased())\\\(name)",
+            "Software\\WSUProbe-\(name)",
+        ]
+        let first = try sandboxed(
+            folders.map { "--write=\($0)\\\(name)" } + keys.map { "--reg-write=\($0)" } + ["--write=\(path(writable, "tmp\\kept.txt"))"]).report
+        let second = try sandboxed(folders.map { "--read=\($0)\\\(name)" } + keys.map { "--reg-read=\($0)" }).report
+        XCTAssertTrue(first.finished && second.finished)
+        // The second launch finds nothing the first tried to leave.
+        XCTAssertEqual(second.results.count, folders.count + keys.count)
+        for result in second.results {
+            XCTAssertTrue(result.outcome.hasPrefix("error"), "\(result.operation) \(result.argument) found what an earlier launch left: \(result.outcome)")
+        }
+        // Because the first had nowhere to leave it: no folder of its own, and no registry key.
+        for result in first.results where !result.argument.lowercased().hasSuffix("tmp\\kept.txt") {
+            XCTAssertTrue(result.outcome.hasPrefix("error"), "\(result.operation) \(result.argument): \(result.outcome)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profile.path), "the launch made the AppContainer folders of its own")
+        // Nor its registry storage: the launcher removed it, and the child, which
+        // may read the registry, could not make it again.
+        var storage: HKEY?
+        XCTAssertEqual(Sandbox.registryStorageParent.withCString(encodedAs: UTF16.self) {
+            RegOpenKeyExW(Sandbox.currentUserKey, $0, 0, 0x0002_0019, &storage)
+        }, ERROR_SUCCESS)
+        if let storage {
+            XCTAssertFalse(Sandbox.registryKeyExists(in: storage, named: Sandbox.registryStorageName(named: identity)), "the AppContainer's registry storage")
+            RegCloseKey(storage)
+        }
+        for key in keys {
+            var opened: HKEY?
+            // HKEY_CURRENT_USER and KEY_READ, which do not import as constants.
+            let currentUser = HKEY(bitPattern: UInt(bitPattern: Int(Int32(bitPattern: 0x8000_0001))))
+            XCTAssertNotEqual(key.withCString(encodedAs: UTF16.self) { RegOpenKeyExW(currentUser, $0, 0, 0x0002_0019, &opened) }, ERROR_SUCCESS, key)
+            if let opened { RegCloseKey(opened) }
+        }
+        // A worker that honours TMPDIR has its temporary folder, in the output folder.
+        XCTAssertEqual(first.outcome("write", "out\\tmp\\kept.txt"), "ok")
+    }
+
+    /// The current user's security identifier, as text.
+    private func currentUserText() throws -> String {
+        var token: HANDLE?
+        XCTAssertTrue(OpenProcessToken(GetCurrentProcess(), DWORD(TOKEN_QUERY), &token))
+        defer { CloseHandle(token) }
+        var size: DWORD = 0
+        GetTokenInformation(token, TokenUser, nil, 0, &size)
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 8)
+        defer { buffer.deallocate() }
+        XCTAssertTrue(GetTokenInformation(token, TokenUser, buffer, size, &size))
+        var text: UnsafeMutablePointer<UInt16>?
+        XCTAssertTrue(ConvertSidToStringSidW(buffer.assumingMemoryBound(to: TOKEN_USER.self).pointee.User.Sid, &text))
+        defer { LocalFree(text) }
+        return String(decodingCString: try XCTUnwrap(text), as: UTF16.self)
+    }
+
+    /// A string value of a key below the current user's, or nil.
+    private func registryText(_ key: String, _ name: String) -> String? {
+        var buffer = [UInt16](repeating: 0, count: 256)
+        var size = DWORD(buffer.count * 2)
+        let status = key.withCString(encodedAs: UTF16.self) { path in
+            name.withCString(encodedAs: UTF16.self) { RegGetValueW(Sandbox.currentUserKey, path, $0, 0x0000_0002, nil, &buffer, &size) }  // RRF_RT_REG_SZ
+        }
+        guard status == ERROR_SUCCESS else { return nil }
+        return String(decoding: buffer.prefix(while: { $0 != 0 }), as: UTF16.self)
+    }
+
+    func testTheRegistryStorageIsRemovedWithoutFollowingALinkInIt() throws {
+        // A key of the test's own, in the same hive as the storage, with a value.
+        let targetName = "WSUTests-\(UUID().uuidString.prefix(8))"
+        let target = "Software\\Classes\\" + targetName
+        var made: HKEY?
+        XCTAssertEqual(target.withCString(encodedAs: UTF16.self) {
+            RegCreateKeyExW(Sandbox.currentUserKey, $0, 0, nil, 0, 0x0002_0006, nil, &made, nil)  // KEY_WRITE
+        }, ERROR_SUCCESS)
+        defer { _ = target.withCString(encodedAs: UTF16.self) { RegDeleteKeyW(Sandbox.currentUserKey, $0) } }
+        let value = Array("the user's".utf16) + [0]
+        XCTAssertEqual("kept".withCString(encodedAs: UTF16.self) { name in
+            value.withUnsafeBytes { RegSetValueExW(made, name, 0, DWORD(REG_SZ), $0.bindMemory(to: UInt8.self).baseAddress, DWORD($0.count)) }
+        }, ERROR_SUCCESS)
+        RegCloseKey(made)
+
+        // The storage, as Windows makes it with the profile, and in it a
+        // registry link to that key, as a sandboxed process might leave one.
+        _ = try Sandbox.identity(named: identity)
+        let storage = Sandbox.registryStorageParent + "\\" + Sandbox.registryStorageName(named: identity)
+        var storageKey: HKEY?
+        XCTAssertEqual(storage.withCString(encodedAs: UTF16.self) {
+            RegCreateKeyExW(Sandbox.currentUserKey, $0, 0, nil, 0, 0x0002_0006 | 0x0000_0020, nil, &storageKey, nil)  // KEY_WRITE | KEY_CREATE_LINK
+        }, ERROR_SUCCESS)
+        defer { try? Sandbox.removeRegistryStorage(named: identity) }
+        var link: HKEY?
+        let created = "link".withCString(encodedAs: UTF16.self) {
+            // REG_OPTION_CREATE_LINK | REG_OPTION_VOLATILE; KEY_SET_VALUE | KEY_CREATE_LINK.
+            RegCreateKeyExW(storageKey, $0, 0, nil, 0x0000_0003, 0x0000_0002 | 0x0000_0020, nil, &link, nil)
+        }
+        RegCloseKey(storageKey)
+        guard created == ERROR_SUCCESS, let link else { throw XCTSkip("this account cannot create a registry link: error \(created)") }
+        let user = try currentUserText()
+        let destination = Array("\\REGISTRY\\USER\\\(user)_Classes\\\(targetName)".utf16)
+        let set = "SymbolicLinkValue".withCString(encodedAs: UTF16.self) { name in
+            destination.withUnsafeBytes { RegSetValueExW(link, name, 0, 6, $0.bindMemory(to: UInt8.self).baseAddress, DWORD($0.count)) }  // REG_LINK, no terminating zero
+        }
+        RegCloseKey(link)
+        guard set == ERROR_SUCCESS else { throw XCTSkip("this account cannot point a registry link: error \(set)") }
+        XCTAssertEqual(registryText(storage + "\\link", "kept"), "the user's", "the link does not lead to the test's key")
+
+        // The removal every launch makes once the profile is registered. It
+        // is called here directly: a launch would first register the profile
+        // again, and Windows refused that, "access denied", over this storage
+        // key, which the test made with a link in it; the launch then failed
+        // and nothing started before the removal was reached.
+        try Sandbox.removeRegistryStorage(named: identity)
+        func storageExists() -> Bool {
+            var parent: HKEY?
+            XCTAssertEqual(Sandbox.registryStorageParent.withCString(encodedAs: UTF16.self) {
+                RegOpenKeyExW(Sandbox.currentUserKey, $0, 0, 0x0002_0019, &parent)
+            }, ERROR_SUCCESS)
+            defer { if let parent { RegCloseKey(parent) } }
+            return parent.map { Sandbox.registryKeyExists(in: $0, named: Sandbox.registryStorageName(named: identity)) } ?? true
+        }
+        // The storage is gone, the link with it; the key it led to is untouched.
+        XCTAssertFalse(storageExists(), storage)
+        XCTAssertEqual(registryText(target, "kept"), "the user's")
+
+        // And a launch after it runs, and leaves no storage behind.
+        let (report, _) = try sandboxed([])
+        XCTAssertTrue(report.finished)
+        XCTAssertFalse(storageExists(), storage)
+    }
+
+    func testANameThatIsNotOneKeyIsNeverRemoved() {
+        // An empty name would be the storage of every AppContainer, and one
+        // with a backslash another AppContainer's key: both are refused
+        // before anything is opened.
+        for name in ["", "WSU.app\\other"] {
+            XCTAssertThrowsError(try Sandbox.removeRegistryStorage(named: name), "\"\(name)\"")
+        }
+    }
+
+    func testTheProfilesFoldersAreRemovedWithoutFollowingALinkInThem() throws {
+        // What a sandboxed process could once leave in its AppContainer's
+        // folders: a junction to a folder of the user's, here one of the test's.
+        let kept = root.appendingPathComponent("kept")
+        try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: false)
+        try Data("the user's".utf8).write(to: kept.appendingPathComponent("file.txt"))
+        let profile = try XCTUnwrap(Sandbox.profileFolder(named: identity))
+        _ = try Sandbox.identity(named: identity)
+        try FileManager.default.createDirectory(at: profile.appendingPathComponent("AC/Temp"), withIntermediateDirectories: true)
+        try Data("left".utf8).write(to: profile.appendingPathComponent("AC/Temp/left.txt"))
+        try makeJunction(profile.appendingPathComponent("AC/link"), to: kept)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: profile.appendingPathComponent("AC/link/file.txt").path))
+
+        let (report, _) = try sandboxed([])
+        XCTAssertTrue(report.finished)
+        // The folders are gone, the junction with them; what it pointed at is untouched.
+        XCTAssertFalse(Sandbox.exists(Probe.windows(profile)), "\(profile.path) is still there")
+        XCTAssertEqual(try String(contentsOf: kept.appendingPathComponent("file.txt"), encoding: .utf8), "the user's")
     }
 
     // MARK: No network
@@ -176,10 +413,37 @@ final class SandboxTests: XCTestCase {
         let outcome = try XCTUnwrap(report.outcome("connect", port))
         XCTAssertTrue(outcome.hasPrefix("error"), "the sandboxed child connected: \(outcome)")
 
-        // And why: its token has no network capability. The one capability
-        // it has is the one made for this launch.
-        XCTAssertEqual(report.capabilities.count, 1, "\(report.capabilities)")
+        // And why: its token has no network capability. It has two: the one
+        // made for this launch, and registryRead.
+        XCTAssertEqual(report.capabilities.count, 2, "\(report.capabilities)")
+        XCTAssertTrue(report.capabilities.contains(SecurityIdentifier.registryRead.text), "\(report.capabilities)")
         XCTAssertTrue(report.capabilities.allSatisfy { $0.hasPrefix("S-1-15-3-1024-") }, "\(report.capabilities)")
+    }
+
+    private typealias DeriveCapability = @convention(c) (
+        UnsafePointer<UInt16>?, UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutableRawPointer?>?>?, UnsafeMutablePointer<DWORD>?,
+        UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutableRawPointer?>?>?, UnsafeMutablePointer<DWORD>?
+    ) -> WindowsBool
+
+    func testTheRegistryReadCapabilityIsTheOneWindowsDerives() throws {
+        let module = try XCTUnwrap("kernelbase.dll".withCString(encodedAs: UTF16.self) { LoadLibraryW($0) })
+        guard let address = GetProcAddress(module, "DeriveCapabilitySidsFromName") else {
+            throw XCTSkip("this Windows cannot derive a capability from its name")
+        }
+        let derive = unsafeBitCast(address, to: DeriveCapability.self)
+        var groups: UnsafeMutablePointer<UnsafeMutableRawPointer?>?
+        var groupCount: DWORD = 0
+        var identifiers: UnsafeMutablePointer<UnsafeMutableRawPointer?>?
+        var count: DWORD = 0
+        XCTAssertTrue("registryRead".withCString(encodedAs: UTF16.self) { derive($0, &groups, &groupCount, &identifiers, &count) }.boolValue)
+        defer {
+            for index in 0..<Int(groupCount) { LocalFree(groups?[index]) }
+            for index in 0..<Int(count) { LocalFree(identifiers?[index]) }
+            LocalFree(groups)
+            LocalFree(identifiers)
+        }
+        let first = try XCTUnwrap(count > 0 ? identifiers?[0] : nil)
+        XCTAssertEqual(SecurityIdentifier(copying: first)?.text, SecurityIdentifier.registryRead.text)
     }
 
     func testAProfileThatAllowsTheNetworkGetsItsCapabilities() throws {
@@ -497,16 +761,143 @@ final class SandboxTests: XCTestCase {
         XCTAssertEqual(Probe.accessList(Probe.windows(writable)), outBefore)
     }
 
+    // MARK: A virtual environment's python.exe
+
+    /// The system's Python, if its folder is one every less-privileged
+    /// AppContainer may read already, as Program Files is. A Python anywhere
+    /// else would need a grant on the user's own folder, which a test may not
+    /// add; the test is skipped then.
+    private func systemPython() throws -> URL {
+        let directories = ProcessLaunch.searchDirectories(childEnvironment: nil, parent: ProcessInfo.processInfo.environment)
+            .filter { !$0.lowercased().contains("windowsapps") }
+        guard let python = ProcessLaunch.search("python", in: directories, isFile: ProcessLaunch.isFile) else {
+            throw XCTSkip("no Python is installed on this machine")
+        }
+        let base = URL(fileURLWithPath: python).deletingLastPathComponent()
+        let handle = try XCTUnwrap(AccessList.open(Probe.windows(base), write: false))
+        defer { CloseHandle(handle) }
+        guard AccessList.allows(handle, mask: AccessList.read, toAnyOf: [SecurityIdentifier.allRestrictedApplicationPackages]) else {
+            throw XCTSkip("the system's Python is in \(base.path), which only a grant on a folder of the user's would open to the sandbox")
+        }
+        return URL(fileURLWithPath: python)
+    }
+
+    func testAVirtualEnvironmentsPythonStartsTheRealInterpreterAsTheOneProcess() throws {
+        let python = try systemPython()
+        // A virtual environment of the system's Python, made without the sandbox.
+        let environment = runtime.appendingPathComponent("venv")
+        let made = FoundationCompat.Process()
+        made.executableURL = python
+        made.arguments = ["-m", "venv", "--without-pip", environment.path]
+        made.standardInput = FileHandle.nullDevice
+        made.standardOutput = FileHandle.nullDevice
+        made.standardError = FileHandle.nullDevice
+        try made.run()
+        made.waitUntilExit()
+        XCTAssertEqual(made.terminationStatus, 0)
+        let redirector = environment.appendingPathComponent("Scripts/python")
+        XCTAssertNotNil(ProcessLaunch.virtualEnvironment(ofProgram: Probe.windows(redirector) + ".exe"), "the environment's python.exe was not recognised")
+
+        let base = python.deletingLastPathComponent()
+        let script = "import json, os, sys, time; json.dump([sys.prefix, sys.base_prefix, sys.executable, os.getpid()], open(sys.argv[1], 'w')); time.sleep(120)"
+        let result = writable.appendingPathComponent("prefix.json")
+        let profile = """
+            (version 1)
+            (deny default)
+            (allow file-read* (subpath (param "RUNTIME")) (subpath (param "PYTHON_BASE")) (subpath (param "OUT")))
+            (allow file-write* (subpath (param "OUT")))
+            (allow process-exec (literal (param "ENTRY_PYTHON")))
+            """
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = [
+            "-D", "RUNTIME=\(runtime.path)", "-D", "PYTHON_BASE=\(base.path)", "-D", "OUT=\(writable.path)", "-D", "ENTRY_PYTHON=\(redirector.path)",
+            "-p", profile, redirector.path, "-c", script, result.path,
+        ]
+        // What LAD passes, forward slashes and all; the launcher must put it right.
+        process.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": writable.path, "__PYVENV_LAUNCHER__": redirector.path]
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        let errors = writable.appendingPathComponent("venv-errors.log")
+        XCTAssertTrue(FileManager.default.createFile(atPath: errors.path, contents: nil))
+        process.standardError = try FileHandle(forWritingTo: errors)
+        try process.run()
+        defer { process.terminate() }
+        for _ in 0..<1500 where process.isRunning && !FileManager.default.fileExists(atPath: result.path) {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        let log = (try? String(contentsOf: errors, encoding: .utf8)) ?? ""
+        let values = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: result)) as? [Any], "Python did not start: \(log)")
+
+        // It runs as the environment's Python.
+        XCTAssertEqual((values[0] as? String)?.lowercased(), Probe.windows(environment).lowercased(), "sys.prefix")
+        XCTAssertEqual((values[1] as? String)?.lowercased(), Probe.windows(base).lowercased(), "sys.base_prefix")
+        // The process the launcher started is the interpreter itself, and it
+        // is the only process the job has ever had.
+        XCTAssertEqual(values[3] as? Int, Int(process.processIdentifier))
+        let job = try XCTUnwrap(process.session?.job)
+        var accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+        XCTAssertTrue(QueryInformationJobObject(
+            job, JobObjectBasicAccountingInformation, &accounting, DWORD(MemoryLayout<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>.size), nil))
+        XCTAssertEqual(accounting.TotalProcesses, 1)
+        XCTAssertEqual(accounting.ActiveProcesses, 1)
+        process.terminate()
+        process.waitUntilExit()
+    }
+
+    func testAVirtualEnvironmentWhoseHomeIsOutsideTheProfileFailsTheLaunch() throws {
+        // Something shaped like a virtual environment, whose configuration
+        // names a folder the profile does not let the child read.
+        let environment = runtime.appendingPathComponent("venv")
+        let original = runtime.appendingPathComponent("probe.exe")
+        try FileManager.default.createDirectory(at: environment.appendingPathComponent("Scripts"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: original, to: environment.appendingPathComponent("Scripts/python.exe"))
+        try FileManager.default.copyItem(at: original, to: outside.appendingPathComponent("python.exe"))
+        try Data("home = \(Probe.windows(outside))\r\n".utf8).write(to: environment.appendingPathComponent("pyvenv.cfg"))
+        let redirector = environment.appendingPathComponent("Scripts/python")
+        let marker = path(writable, "ran.txt")
+
+        let message = refusal([
+            "-D", "RUNTIME=\(runtime.path)", "-D", "IN=\(readable.path)", "-D", "OUT=\(writable.path)", "-D", "PROBE=\(redirector.path)",
+            "-p", profile, redirector.path, "--write=\(marker)",
+        ])
+        XCTAssertTrue(message.contains(path(outside, "python.exe")), message)
+        XCTAssertTrue(message.contains("does not let the child read") && message.contains("Nothing was started"), message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "something ran")
+    }
+
+    func testAVirtualEnvironmentsHomeIsCheckedWhereItReallyIs() throws {
+        // Configurations whose home reads as if it were inside the runtime,
+        // which the profile lets the child read, and is not: through `..`,
+        // and through a junction.
+        let environment = runtime.appendingPathComponent("venv")
+        let original = runtime.appendingPathComponent("probe.exe")
+        try FileManager.default.createDirectory(at: environment.appendingPathComponent("Scripts"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: original, to: environment.appendingPathComponent("Scripts/python.exe"))
+        try FileManager.default.copyItem(at: original, to: outside.appendingPathComponent("python.exe"))
+        try makeJunction(runtime.appendingPathComponent("link"), to: outside)
+        let redirector = environment.appendingPathComponent("Scripts/python")
+        let marker = path(writable, "ran.txt")
+
+        for home in [Probe.windows(runtime) + "\\..\\outside", Probe.windows(runtime) + "\\link"] {
+            try Data("home = \(home)\r\n".utf8).write(to: environment.appendingPathComponent("pyvenv.cfg"))
+            XCTAssertNotNil(ProcessLaunch.virtualEnvironment(ofProgram: Probe.windows(redirector) + ".exe"), home)
+            let message = refusal([
+                "-D", "RUNTIME=\(runtime.path)", "-D", "IN=\(readable.path)", "-D", "OUT=\(writable.path)", "-D", "PROBE=\(redirector.path)",
+                "-p", profile, redirector.path, "--write=\(marker)",
+            ])
+            XCTAssertTrue(message.contains("does not let the child read") && message.contains("Nothing was started"), message)
+            XCTAssertTrue(message.lowercased().contains(path(outside, "python.exe").lowercased()), message)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "something ran")
+        }
+    }
+
     // MARK: The worker's shape, with the system's Python
 
     func testAPythonWorkerUnderLADsProfile() throws {
-        let environment = ProcessInfo.processInfo.environment
-        let directories = ProcessLaunch.searchDirectories(childEnvironment: nil, parent: environment)
-            .filter { !$0.lowercased().contains("windowsapps") }
-        guard let python = ProcessLaunch.search("python", in: directories, isFile: ProcessLaunch.isFile) else {
-            throw XCTSkip("no Python is installed on this machine; LAD's own runtime is work package 2.7")
-        }
-        let base = URL(fileURLWithPath: python).deletingLastPathComponent()
+        let base = try systemPython().deletingLastPathComponent()
         let engine = root.appendingPathComponent("engine")
         try FileManager.default._wsuCreateDirectory(at: engine, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let worker = engine.appendingPathComponent("worker.py")

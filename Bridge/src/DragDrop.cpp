@@ -74,68 +74,12 @@ namespace {
 
 // MARK: Finding the target
 
-bool clip_contains(Element *element, WSUPoint p)
-{
-    auto clip = element->clip.get();
-    if (!clip) return true;
-    switch (clip->simple)
-    {
-    case Path::Simple::Empty: return false;
-    case Path::Simple::Rect: {
-        auto const &r = clip->simple_rect;
-        return p.x >= r.x && p.y >= r.y && p.x < r.x + r.width && p.y < r.y + r.height;
-    }
-    default: {
-        if (!element->clip_geometry) element->clip_geometry = make_d2d_geometry(*clip, false);
-        BOOL inside = FALSE;
-        element->clip_geometry->FillContainsPoint({static_cast<float>(p.x), static_cast<float>(p.y)}, nullptr, &inside);
-        return inside != FALSE;
-    }
-    }
-}
-
-/// The hit test of Input.cpp (the headless platform's), among elements with
-/// drop callbacks.
-Element *drop_hit(Element *element, WSUPoint point, WSUSize root_size)
-{
-    if (element->hidden || !element->hit_testable || !element->enabled) return nullptr;
-    WSUPoint local = point;
-    WSUSize size = root_size;
-    if (element->parent)
-    {
-        local = {point.x - element->frame.x, point.y - element->frame.y};
-        if (element->has_transform)
-        {
-            auto const &t = element->transform;
-            const double det = t.a * t.d - t.b * t.c;
-            if (det == 0) return nullptr;
-            const double x = local.x - t.tx, y = local.y - t.ty;
-            local = {(t.d * x - t.c * y) / det, (-t.b * x + t.a * y) / det};
-        }
-        size = {element->frame.width, element->frame.height};
-    }
-    if (!clip_contains(element, local)) return nullptr;
-    const bool in_bounds = local.x >= 0 && local.y >= 0 && local.x < size.width && local.y < size.height;
-    // A scroll element shows its content only inside it, scrolled.
-    if (element->kind == WSUElementScroll && !in_bounds) return nullptr;
-    const WSUPoint shift = element_child_shift(element);
-    const WSUPoint inside{local.x + shift.x, local.y + shift.y};
-    for (auto it = element->children.rbegin(); it != element->children.rend(); ++it)
-        if (Element *hit = drop_hit(*it, inside, size)) return hit;
-    return in_bounds && element->has_drop ? element : nullptr;
-}
-
+/// The drop target under `point`: the hit test of Input.cpp (the headless
+/// platform's, with the press hit test's rules), among elements with drop
+/// callbacks (note 131).
 Element *drop_target_at(Window *window, WSUPoint point)
 {
-    if (!window || window->closed || !window->root) return nullptr;
-    Element *layer = nullptr;
-    WSUPoint origin{};
-    WSUSize size{};
-    if (layer_at(window, point, &layer, &origin, &size))
-        return layer ? drop_hit(layer, {point.x - origin.x, point.y - origin.y}, size) : nullptr;
-    auto client = window->app_window.ClientSize();
-    const double scale = window_scale(window);
-    return drop_hit(window->root, point, {client.Width / scale, client.Height / scale - window_menu_bar_height(window)});
+    return window_hit_test(window, point, HitTest::Drop);
 }
 
 // MARK: Routing

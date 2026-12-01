@@ -494,7 +494,7 @@ void shape_element_update(Element *element)
     if (style.join == WSULineJoinBevel) join = muxm::PenLineJoin::Bevel;
     shape.StrokeLineJoin(join);
     // Core Graphics's limit, which XAML's and Direct2D's ratio equals: a
-    // join is cut off where Core Graphics stops drawing its miter (note 141).
+    // join is cut off where Core Graphics stops drawing its miter (note 155).
     shape.StrokeMiterLimit(style.miter_limit > 0 ? style.miter_limit : 10.0);
     // XAML dashes are in multiples of the stroke width.
     muxm::DoubleCollection dashes;

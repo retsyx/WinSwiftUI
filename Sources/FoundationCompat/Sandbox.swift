@@ -50,6 +50,19 @@ internal final class SecurityIdentifier {
 
     /// Every packaged application: what most of Windows itself is readable to.
     static let allApplicationPackages = SecurityIdentifier(authority: 15, subAuthorities: [2, 1])
+
+    /// The packages that have opted out of the above: the one group a
+    /// less-privileged AppContainer belongs to. Windows grants it what a
+    /// process cannot run without, such as the system directory.
+    static let allRestrictedApplicationPackages = SecurityIdentifier(authority: 15, subAuthorities: [2, 2])
+
+    /// The capability `registryRead`, as Windows derives it from that name
+    /// (`DeriveCapabilitySidsFromName`; a test checks the two agree). It
+    /// lets a less-privileged AppContainer read the parts of the machine's
+    /// registry that grant it, which is most of `HKEY_LOCAL_MACHINE`.
+    static let registryRead = SecurityIdentifier(
+        authority: 15,
+        subAuthorities: [3, 1024, 1_065_365_936, 1_281_604_716, 3_511_738_428, 1_654_721_687, 432_734_479, 3_232_135_806, 4_053_264_122, 3_456_934_681])
 }
 
 /// Access control lists, as far as the sandbox needs to read and change them.
@@ -294,9 +307,30 @@ internal enum Sandbox {
         nameLock.unlock()
     }
 
-    /// The AppContainer profile's name: one per app, after its bundle
-    /// identifier, so that grants do not pile up under a new name at every
-    /// launch. Tests set a name of their own and delete the profile after.
+    private static var plainForComparison = false
+
+    /// Whether launches use a plain AppContainer, which entries naming ALL
+    /// APPLICATION PACKAGES let in, instead of a less-privileged one.
+    ///
+    /// Nothing in the launcher sets this, and nothing falls back to it. It
+    /// exists for tests, which show what the less-privileged AppContainer
+    /// closes by comparing the two.
+    static var usesPlainAppContainerForComparison: Bool {
+        get {
+            nameLock.lock()
+            defer { nameLock.unlock() }
+            return plainForComparison
+        }
+        set {
+            nameLock.lock()
+            plainForComparison = newValue
+            nameLock.unlock()
+        }
+    }
+
+    /// The AppContainer's name: one per app, after its bundle identifier,
+    /// so that grants do not pile up under a new name at every launch.
+    /// Tests set a name of their own.
     static var identityName: String {
         get {
             nameLock.lock()
@@ -317,8 +351,19 @@ internal enum Sandbox {
         }
     }
 
-    /// Makes the AppContainer profile if it does not exist yet, and returns
-    /// its identity.
+    /// The identity of the AppContainer with a name.
+    ///
+    /// Windows will not create a process in an AppContainer it has no
+    /// profile registered for (the attempt fails with "file not found"), so
+    /// the profile is registered. But a profile comes with folders of its
+    /// own under `%LOCALAPPDATA%\Packages`, writable to the child and
+    /// outliving it: somewhere to leave things for the next launch, which
+    /// the Mac's sandbox does not have. Those folders are deleted before
+    /// every launch, and the launch fails if they cannot be. Windows does
+    /// not make them again when a process starts, and the child cannot:
+    /// it may not write where they were. The same holds for the profile's
+    /// registry storage, which a child that may read the registry can
+    /// write to.
     static func identity(named name: String) throws -> SecurityIdentifier {
         guard let functions else {
             throw LaunchFailure(code: WSUDarwin.ENOTSUP, message: "The sandbox cannot be made: this Windows has no AppContainers (userenv.dll lacks the profile functions)")
@@ -327,23 +372,219 @@ internal enum Sandbox {
         var result = name.withCString(encodedAs: UTF16.self) { wide in
             functions.create(wide, wide, wide, nil, 0, &identifier)
         }
-        // 0x800700B7: the profile exists already, which is the usual case.
+        // 0x800700B7: the profile is registered already, which is the usual case.
         if UInt32(bitPattern: result) == 0x8007_00B7 {
             result = name.withCString(encodedAs: UTF16.self) { functions.derive($0, &identifier) }
         }
         guard result >= 0, let identifier, let copy = SecurityIdentifier(copying: identifier) else {
             throw LaunchFailure(
                 code: WSUDarwin.EPERM,
-                message: "The sandbox cannot be made: creating the AppContainer profile \(name) failed (HRESULT 0x\(String(UInt32(bitPattern: result), radix: 16)))")
+                message: "The sandbox cannot be made: registering the AppContainer \(name) failed (HRESULT 0x\(String(UInt32(bitPattern: result), radix: 16)))")
         }
         FreeSid(identifier)
+        try removeProfileFolders(named: name)
+        try removeRegistryStorage(named: name)
         return copy
     }
 
-    /// Deletes an AppContainer profile. For tests, which make their own.
-    static func deleteIdentity(named name: String) {
+    // MARK: The profile's registry storage
+
+    /// `HKEY_CURRENT_USER`, which does not import as a constant.
+    static let currentUserKey = HKEY(bitPattern: UInt(bitPattern: Int(Int32(bitPattern: 0x8000_0001))))
+
+    /// The key below the current user's under which Windows keeps every
+    /// AppContainer profile's registry storage.
+    static let registryStorageParent = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Storage"
+
+    /// The name, below `registryStorageParent`, of the registry storage of
+    /// the AppContainer profile of a name.
+    static func registryStorageName(named name: String) -> String { name.lowercased() }
+
+    /// Deletes the registry storage Windows made for the AppContainer
+    /// profile of a name, and makes sure it is gone.
+    ///
+    /// A profile comes with a key of its own that its AppContainer may
+    /// write, once it may read the registry at all (`registryRead`): the
+    /// registry's counterpart of the profile's folders, and treated as they
+    /// are. The whole key goes; Windows does not need it to start a process,
+    /// and the child cannot make it again, having no right to create keys
+    /// where it was.
+    ///
+    /// This runs with the user's rights on a key a sandboxed process could
+    /// write to. Every key is opened as itself (`REG_OPTION_OPEN_LINK`): a
+    /// registry link is deleted, and what it points at is never touched.
+    static func removeRegistryStorage(named name: String) throws {
+        // The name is one key below the storage of every AppContainer. An
+        // empty one would name that whole key, and a backslash a key of
+        // another AppContainer's: neither is ever removed.
+        guard !name.isEmpty, !name.contains("\\") else {
+            throw LaunchFailure(
+                code: WSUDarwin.EINVAL,
+                message: "The sandbox cannot be made: \"\(name)\" is not an AppContainer name. Nothing was started.")
+        }
+        var parent: HKEY?
+        let opened = registryStorageParent.withCString(encodedAs: UTF16.self) {
+            RegOpenKeyExW(currentUserKey, $0, 0, 0x0000_0008 | 0x0000_0001, &parent)  // KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE
+        }
+        // No AppContainer has ever had storage here: there is nothing to remove.
+        if opened == ERROR_FILE_NOT_FOUND { return }
+        guard opened == ERROR_SUCCESS, let parent else {
+            throw LaunchFailure(
+                code: WSUDarwin.EPERM,
+                message: "The sandbox cannot be made: the registry storage of AppContainers cannot be opened (Windows error \(opened)). Nothing was started.")
+        }
+        defer { RegCloseKey(parent) }
+        let key = registryStorageName(named: name)
+        let code = deleteKeyWithoutFollowing(in: parent, named: key)
+        guard code == ERROR_SUCCESS || code == ERROR_FILE_NOT_FOUND, !registryKeyExists(in: parent, named: key) else {
+            throw LaunchFailure(
+                code: WSUDarwin.EPERM,
+                message: "The sandbox cannot be made: the registry key HKEY_CURRENT_USER\\\(registryStorageParent)\\\(key) exists and could not be removed (Windows error \(code)). A sandboxed process could keep data there from one launch to the next. Nothing was started.")
+        }
+    }
+
+    /// Whether a key, a link included, is below an open key. A link is not followed.
+    static func registryKeyExists(in parent: HKEY, named name: String) -> Bool {
+        var key: HKEY?
+        let status = name.withCString(encodedAs: UTF16.self) {
+            RegOpenKeyExW(parent, $0, DWORD(REG_OPTION_OPEN_LINK), 0x0000_0001, &key)  // KEY_QUERY_VALUE
+        }
+        if let key { RegCloseKey(key) }
+        return status != ERROR_FILE_NOT_FOUND
+    }
+
+    private typealias DeleteKey = @convention(c) (HANDLE?) -> Int32
+    /// `NtDeleteKey`, which deletes the very key a handle is open on.
+    /// `RegDeleteKey` and `RegDeleteTree` open the key again by name, and
+    /// would follow a link in doing so.
+    private static let ntDeleteKey: DeleteKey? = {
+        guard let module = "ntdll.dll".withCString(encodedAs: UTF16.self, { GetModuleHandleW($0) }),
+              let address = GetProcAddress(module, "NtDeleteKey")
+        else { return nil }
+        return unsafeBitCast(address, to: DeleteKey.self)
+    }()
+
+    /// Deletes a key and everything below it, deepest first. Each key is
+    /// opened as itself, so a link is deleted as a key of its own and what it
+    /// points at is neither entered nor deleted. Returns a Windows error code.
+    static func deleteKeyWithoutFollowing(in parent: HKEY, named name: String) -> Int32 {
+        guard let ntDeleteKey else { return Int32(ERROR_PROC_NOT_FOUND) }
+        var key: HKEY?
+        let status = name.withCString(encodedAs: UTF16.self) {
+            // KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE | DELETE.
+            RegOpenKeyExW(parent, $0, DWORD(REG_OPTION_OPEN_LINK), 0x0000_0008 | 0x0000_0001 | 0x0001_0000, &key)
+        }
+        guard status == ERROR_SUCCESS, let key else { return status }
+        defer { RegCloseKey(key) }
+        // A link opened as itself has no keys below it; an ordinary key's
+        // are collected first, then deleted.
+        var children: [String] = []
+        var buffer = [UInt16](repeating: 0, count: 256)
+        while true {
+            var length = DWORD(buffer.count)
+            let result = RegEnumKeyExW(key, DWORD(children.count), &buffer, &length, nil, nil, nil, nil)
+            if result == ERROR_NO_MORE_ITEMS { break }
+            guard result == ERROR_SUCCESS else { return result }
+            children.append(String(decoding: buffer[..<Int(length)], as: UTF16.self))
+        }
+        for child in children {
+            let code = deleteKeyWithoutFollowing(in: key, named: child)
+            guard code == ERROR_SUCCESS || code == ERROR_FILE_NOT_FOUND else { return code }
+        }
+        // An NTSTATUS: a failure is negative, so never ERROR_FILE_NOT_FOUND.
+        let deleted = ntDeleteKey(HANDLE(key))
+        return deleted == 0 ? ERROR_SUCCESS : deleted
+    }
+
+    /// Where an AppContainer profile of a name keeps its folders.
+    static func profileFolder(named name: String) -> URL? {
+        var path: UnsafeMutablePointer<UInt16>?
+        // FOLDERID_LocalAppData, asked of the system and not of the
+        // environment, which the app or a test runner may have changed.
+        var local = GUID(Data1: 0xF1B3_2785, Data2: 0x6FBA, Data3: 0x4FCF, Data4: (0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91))
+        guard SHGetKnownFolderPath(&local, 0, nil, &path) >= 0, let path else { return nil }
+        defer { CoTaskMemFree(path) }
+        return URL(fileURLWithPath: String(decodingCString: path, as: UTF16.self))
+            .appendingPathComponent("Packages").appendingPathComponent(name)
+    }
+
+    /// Deletes the folders Windows made for the AppContainer profile of a
+    /// name, and makes sure they are gone.
+    ///
+    /// What is in them may have been put there by a sandboxed process, at a
+    /// time or in a version of this code that let it write there, and this
+    /// runs with the user's rights. So a link or junction inside is removed
+    /// itself and never followed: deleting through it would delete what it
+    /// points at.
+    static func removeProfileFolders(named name: String) throws {
+        guard let folder = profileFolder(named: name) else {
+            throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the folder of AppContainer profiles could not be found. Nothing was started.")
+        }
+        let path = folder.path.replacingOccurrences(of: "/", with: "\\")
+        removeWithoutFollowing(path)
+        guard !exists(path) else {
+            throw LaunchFailure(
+                code: WSUDarwin.EPERM,
+                message: "The sandbox cannot be made: \(path) exists and could not be removed. A sandboxed process could keep files there from one launch to the next. Nothing was started.",
+                path: path)
+        }
+    }
+
+    /// Whether anything, a link included, is at a path. A link is not followed.
+    static func exists(_ path: String) -> Bool {
+        let handle = path.withCString(encodedAs: UTF16.self) {
+            CreateFileW(
+                $0, 0x0080, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil, DWORD(OPEN_EXISTING),
+                DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
+        }
+        if let handle, handle != INVALID_HANDLE_VALUE {
+            CloseHandle(handle)
+            return true
+        }
+        let code = GetLastError()
+        return code != DWORD(ERROR_FILE_NOT_FOUND) && code != DWORD(ERROR_PATH_NOT_FOUND)
+    }
+
+    /// Deletes a file or folder and everything in a folder, deepest first. A
+    /// link or junction is deleted as itself; what it points at is not
+    /// touched. Failures are left for the caller to find.
+    static func removeWithoutFollowing(_ path: String) {
+        let attributes = path.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        guard attributes != INVALID_FILE_ATTRIBUTES else { return }
+        let isLink = attributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        if !isLink, attributes & DWORD(FILE_ATTRIBUTE_READONLY) != 0 {
+            _ = path.withCString(encodedAs: UTF16.self) { SetFileAttributesW($0, attributes & ~DWORD(FILE_ATTRIBUTE_READONLY)) }
+        }
+        guard attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0 else {
+            _ = path.withCString(encodedAs: UTF16.self) { DeleteFileW($0) }
+            return
+        }
+        if !isLink {
+            var names: [String] = []
+            var data = WIN32_FIND_DATAW()
+            let search = (path + "\\*").withCString(encodedAs: UTF16.self) { FindFirstFileW($0, &data) }
+            if let search, search != INVALID_HANDLE_VALUE {
+                repeat {
+                    let name = withUnsafeBytes(of: &data.cFileName) { buffer -> String in
+                        String(decoding: buffer.bindMemory(to: UInt16.self).prefix(while: { $0 != 0 }), as: UTF16.self)
+                    }
+                    if name != ".", name != ".." { names.append(name) }
+                } while FindNextFileW(search, &data)
+                FindClose(search)
+            }
+            for name in names { removeWithoutFollowing(path + "\\" + name) }
+        }
+        // A junction or a link to a folder goes with RemoveDirectory, which
+        // removes the link and leaves its target.
+        _ = path.withCString(encodedAs: UTF16.self) { RemoveDirectoryW($0) }
+    }
+
+    /// Removes the registration of an AppContainer profile and its folders.
+    /// For tests, which register names of their own.
+    static func removeProfile(named name: String) {
         guard let functions else { return }
         _ = name.withCString(encodedAs: UTF16.self) { functions.delete($0) }
+        try? removeProfileFolders(named: name)
     }
 
     // MARK: One launch
@@ -435,6 +676,15 @@ internal enum Sandbox {
         let policy: SandboxPolicy
         /// The app's AppContainer.
         let container: SecurityIdentifier
+        /// Whether the child is a less-privileged AppContainer, as every
+        /// launch is outside the tests' comparison.
+        let lessPrivileged: Bool
+        /// The groups whose entries let the child in besides its own.
+        private var groups: [SecurityIdentifier] {
+            lessPrivileged
+                ? [SecurityIdentifier.allRestrictedApplicationPackages]
+                : [SecurityIdentifier.allApplicationPackages, SecurityIdentifier.allRestrictedApplicationPackages]
+        }
         /// A capability made for this launch and held by no other process,
         /// ever. What only this launch may reach is granted to it, so an
         /// entry that outlives the launch, because the app was killed
@@ -450,6 +700,7 @@ internal enum Sandbox {
         init(policy: SandboxPolicy, identityName: String = Sandbox.identityName) throws {
             self.policy = policy
             container = try Sandbox.identity(named: identityName)
+            lessPrivileged = !Sandbox.usesPlainAppContainerForComparison
             var generator = SystemRandomNumberGenerator()
             let random = (0..<6).map { _ in UInt32.random(in: 0...UInt32.max, using: &generator) }
             self.random = random
@@ -462,10 +713,17 @@ internal enum Sandbox {
 
         deinit { end() }
 
-        /// The capabilities of the child's token: this launch's own, and the
+        /// The capabilities of the child's token: this launch's own;
+        /// `registryRead` for a less-privileged AppContainer; and the
         /// network's if the profile allows the network.
+        ///
+        /// Without `registryRead` a less-privileged AppContainer cannot load
+        /// a library that carries a manifest, as CPython's do: the loader
+        /// reads the machine's registry to set it up, and the load fails
+        /// with "access denied". No grant on a file can stand in for it.
         var capabilities: [SecurityIdentifier] {
             var result = [launch]
+            if lessPrivileged { result.append(SecurityIdentifier.registryRead) }
             if policy.allowsNetwork {
                 // internetClient, internetClientServer, privateNetworkClientServer.
                 result += [1, 2, 3].map { SecurityIdentifier(authority: 15, subAuthorities: [3, $0]) }
@@ -525,7 +783,7 @@ internal enum Sandbox {
                     throw failure(location, "its access control list cannot be read", code)
                 }
                 let reachable = AccessList.allows(
-                    handle, mask: AccessList.read, toAnyOf: [container, SecurityIdentifier.allApplicationPackages])
+                    handle, mask: AccessList.read, toAnyOf: [container] + groups)
                 CloseHandle(handle)
                 if reachable { continue }
                 guard let writer = AccessList.open(location.path) else {

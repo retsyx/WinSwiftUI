@@ -10,9 +10,11 @@
 //   * A popover sits against the preferred edge of its anchor rectangle,
 //     centred along it, kept inside the content area. A press outside every
 //     popover dismisses them and goes nowhere; an unhandled Escape dismisses
-//     the front one; so does hiding, minimizing or closing the window.
-//     `dismissed` is called however it closes: at once when the user
-//     dismissed it, on a later turn when a call did.
+//     the front one; so does hiding, minimizing, closing or deactivating the
+//     window (note 124). `dismissed` is called however it closes: at once
+//     when the user dismissed it (deactivation included), on a later turn
+//     when a call did.
+//   * Both take the window's theme, its own or the application's (B15).
 // The content stays out of the element tree (it has no parent) but belongs
 // to the window: Element.layer_window and layer_origin place it, so that
 // hit testing, focus, coordinate conversion and rendering treat it as part
@@ -240,6 +242,9 @@ void begin_layer_steps(std::shared_ptr<Layer> const &layer, const char *&step)
     }
     step = "surface";
     layer->surface.UseLayoutRounding(false);
+    // The window's theme, its own or the application's (B15).
+    (layer->smoke ? mux::FrameworkElement(layer->smoke) : mux::FrameworkElement(layer->surface))
+        .RequestedTheme(element_theme(window->theme));
     auto host = layer->content->host;
     host.HorizontalAlignment(mux::HorizontalAlignment::Left);
     host.VerticalAlignment(mux::VerticalAlignment::Top);
@@ -339,6 +344,30 @@ void layers_window_lost(Window *window, bool closed)
     auto popovers = layers->popovers;
     for (auto it = popovers.rbegin(); it != popovers.rend(); ++it) end_layer(*it, true);
     if (closed && layers->sheet) end_layer(layers->sheet, true);
+}
+
+void layers_window_deactivated(Window *window)
+{
+    // The user's switching windows closes them, so `dismissed` comes during
+    // the event, before the window hears of its deactivation.
+    auto layers = window->layers;
+    if (!layers) return;
+    auto popovers = layers->popovers;
+    for (auto it = popovers.rbegin(); it != popovers.rend(); ++it) end_layer(*it, false);
+}
+
+void layers_theme_changed(Window *window)
+{
+    auto layers = window->layers;
+    if (!layers) return;
+    const auto theme = element_theme(window->theme);
+    if (auto const &sheet = layers->sheet)
+    {
+        // The smoke holds the sheet's surface.
+        mux::FrameworkElement top = sheet->smoke ? mux::FrameworkElement(sheet->smoke) : mux::FrameworkElement(sheet->surface);
+        top.RequestedTheme(theme);
+    }
+    for (auto const &popover : layers->popovers) popover->surface.RequestedTheme(theme);
 }
 
 void layers_window_resized(Window *window)

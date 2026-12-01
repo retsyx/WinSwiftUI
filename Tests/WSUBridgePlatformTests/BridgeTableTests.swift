@@ -37,15 +37,6 @@ final class BridgeTableTests: XCTestCase {
         return names
     }
 
-    /// The functions version 2 of the header added (work package 1.2R2)
-    /// that the bridge may still lack: 3.16B implemented the controls,
-    /// fields, menus, alerts, accessibility and rendering ones.
-    static let addedInVersion2: Set<String> = [
-        "wsu_bridge_version", "wsu_application_set_icon", "wsu_application_set_badge", "wsu_window_set_callbacks",
-        "wsu_window_set_theme", "wsu_window_set_max_content_size", "wsu_window_content_insets",
-        "wsu_window_style_content_insets", "wsu_window_clear_focus",
-    ]
-
     static var tableFunctions: [String] {
         (0..<WSUBridgeFunctionCount()).map { String(cString: WSUBridgeFunctionName($0)!) }
     }
@@ -107,20 +98,16 @@ final class BridgeTableTests: XCTestCase {
         }
     }
 
-    /// With the bridge built in this checkout, every function resolves but
-    /// those the DLL is known to lack, which become stand-ins.
+    /// With the bridge built in this checkout, every function resolves.
     func testBuiltBridgeLoads() throws {
         let dll = Self.root.appendingPathComponent("Bridge/build/Release/WSUBridge.dll").path
         guard FileManager.default.fileExists(atPath: dll) else {
             throw XCTSkip("the bridge is not built here; run Bridge\\build.ps1")
         }
         let library = try BridgeLibrary.load(path: dll)
-        XCTAssertTrue(library.missingFunctions.allSatisfy { Self.tableFunctions.contains($0) })
-        // A DLL built before version 2 of the header (it lacks
-        // wsu_bridge_version) lacks every function version 2 added.
-        let older = library.missingFunctions.contains("wsu_bridge_version")
-        let unexpected = library.missingFunctions.filter { !(older && Self.addedInVersion2.contains($0)) }
-        XCTAssertLessThan(unexpected.count, 5, "most of the header is exported: \(library.missingFunctions)")
+        // Both halves of version 2 (3.16A and 3.16B) have landed: the bridge
+        // built here exports every function of the header, with none excused.
+        XCTAssertEqual(library.missingFunctions, [], "the header's functions the DLL does not export")
         XCTAssertNotNil(library.testingFunction(named: "wsu_testing_pointer"))
     }
 }

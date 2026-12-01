@@ -247,7 +247,7 @@ com_ptr<ID2D1StrokeStyle1> make_d2d_stroke_style(WSUStrokeStyle const &style, st
     }
     if (!any) dashes.clear();
     // The limit is Core Graphics's (default 10). Direct2D's ratio is the
-    // same number (note 141): passed unchanged, a join is cut off exactly
+    // same number (note 155): passed unchanged, a join is cut off exactly
     // when Core Graphics would stop drawing its miter.
     const double limit = style.miter_limit > 0 ? style.miter_limit : 10.0;
     const auto properties = D2D1::StrokeStyleProperties1(

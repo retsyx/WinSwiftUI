@@ -262,6 +262,11 @@ LRESULT CALLBACK notification_window_proc(HWND hwnd, UINT message, WPARAM wparam
     case WM_THEMECHANGED:
         notify_appearance_changed();
         break;
+    case WM_ACTIVATEAPP:
+        // Every top-level window of the app hears this, this one whether or
+        // not a window of the app is open (B13).
+        application_activation(wparam != 0);
+        break;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
@@ -504,6 +509,219 @@ bool system_is_dark()
     return static_cast<int>(background.R) + background.G + background.B < 384;
 }
 
+void application_set_active(bool active)
+{
+    if (app().active == active) return;
+    app().active = active;
+    if (app().callbacks.active_changed) app().callbacks.active_changed(app().callbacks.context, active);
+}
+
+// MARK: Icon and badge
+
+namespace {
+
+/// The app's icon drawn at each size asked for, in pixels; and the
+/// executable's own, for going back to it.
+std::map<int, HICON> g_icons;
+HICON g_executable_icons[2] = {nullptr, nullptr};
+bool g_executable_icons_read = false;
+/// Whether `wsu_application_set_icon` was ever called: until then windows
+/// keep the icon WinUI gives them.
+bool g_icon_was_set = false;
+
+/// An icon of `size` pixels square showing `pixels` (BGRA8 premultiplied,
+/// `size` square).
+HICON make_icon(std::vector<uint8_t> pixels, int size)
+{
+    // An icon's colour bitmap holds straight alpha.
+    for (size_t i = 0; i + 3 < pixels.size(); i += 4)
+    {
+        const uint8_t alpha = pixels[i + 3];
+        if (alpha == 0 || alpha == 255) continue;
+        for (int c = 0; c < 3; ++c) pixels[i + c] = static_cast<uint8_t>(std::min(255, pixels[i + c] * 255 / alpha));
+    }
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof info.bmiHeader;
+    info.bmiHeader.biWidth = size;
+    info.bmiHeader.biHeight = -size;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void *bits = nullptr;
+    HBITMAP color = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!color) return nullptr;
+    std::memcpy(bits, pixels.data(), std::min(pixels.size(), static_cast<size_t>(size) * size * 4));
+    std::vector<uint8_t> zeros(static_cast<size_t>((size + 15) / 16 * 2) * size, 0);
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, zeros.data());
+    ICONINFO icon_info{TRUE, 0, 0, mask, color};
+    HICON icon = CreateIconIndirect(&icon_info);
+    DeleteObject(color);
+    DeleteObject(mask);
+    return icon;
+}
+
+/// The app's icon at `size` pixels: the image scaled to fit the square,
+/// keeping its proportions, and centred in it.
+HICON app_icon_of_size(Image &image, int size)
+{
+    if (auto found = g_icons.find(size); found != g_icons.end()) return found->second;
+    const double fit = std::min(static_cast<double>(size) / std::max(1, image.width),
+                                static_cast<double>(size) / std::max(1, image.height));
+    const int width = std::clamp(static_cast<int>(std::lround(image.width * fit)), 1, size);
+    const int height = std::clamp(static_cast<int>(std::lround(image.height * fit)), 1, size);
+    std::vector<uint8_t> scaled = image_pixels_at(image, width, height);
+    std::vector<uint8_t> square(static_cast<size_t>(size) * size * 4, 0);
+    const int left = (size - width) / 2, top = (size - height) / 2;
+    for (int y = 0; y < height; ++y)
+        std::memcpy(square.data() + (static_cast<size_t>(top + y) * size + left) * 4,
+                    scaled.data() + static_cast<size_t>(y) * width * 4, static_cast<size_t>(width) * 4);
+    HICON icon = make_icon(std::move(square), size);
+    g_icons[size] = icon;
+    return icon;
+}
+
+void forget_app_icons()
+{
+    for (auto const &entry : g_icons)
+        if (entry.second) DestroyIcon(entry.second);
+    g_icons.clear();
+}
+
+// MARK: The badge
+
+/// The taskbar's interface for overlay icons; NULL where there is none.
+ITaskbarList3 *taskbar_list()
+{
+    static winrt::com_ptr<ITaskbarList3> list = [] {
+        winrt::com_ptr<ITaskbarList3> made;
+        if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(made.put()))) &&
+            FAILED(made->HrInit()))
+            made = nullptr;
+        return made;
+    }();
+    return list.get();
+}
+
+/// The badge: a red disc holding the label in white, `size` pixels square,
+/// as BGRA8 premultiplied. The label is drawn as large as fits, down to
+/// half the disc's height; what still does not fit is cut off at the end.
+/// `shown` is what was drawn.
+std::vector<uint8_t> draw_badge(std::wstring const &label, int size, std::wstring &shown)
+{
+    std::vector<uint8_t> pixels(static_cast<size_t>(size) * size * 4, 0);
+    com_ptr<IWICBitmap> bitmap;
+    check_hresult(wic_factory()->CreateBitmap(size, size, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bitmap.put()));
+    com_ptr<ID2D1RenderTarget> target;
+    const auto properties = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+    check_hresult(d2d_factory()->CreateWicBitmapRenderTarget(bitmap.get(), properties, target.put()));
+    const float extent = static_cast<float>(size);
+    // The text fits inside the disc's middle: most of its width.
+    const float room = extent * 0.86f;
+    shown = label;
+    float font = extent * 0.66f;
+    const float smallest = extent * 0.5f;
+    com_ptr<IDWriteTextLayout> layout;
+    for (;;)
+    {
+        com_ptr<IDWriteTextFormat> format;
+        check_hresult(dwrite_factory()->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,
+                                                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, font,
+                                                         L"", format.put()));
+        format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        layout = nullptr;
+        check_hresult(dwrite_factory()->CreateTextLayout(shown.c_str(), static_cast<UINT32>(shown.size()), format.get(),
+                                                         extent, extent, layout.put()));
+        DWRITE_TEXT_METRICS metrics{};
+        layout->GetMetrics(&metrics);
+        if (metrics.widthIncludingTrailingWhitespace <= room) break;
+        if (font > smallest)
+        {
+            font = std::max(smallest, font * 0.9f);
+            continue;
+        }
+        // Too long even small: cut a character off the end, never half of a
+        // surrogate pair, and keep at least one.
+        size_t cut = shown.size() - 1;
+        if (cut > 0 && IS_LOW_SURROGATE(shown[cut]) && IS_HIGH_SURROGATE(shown[cut - 1])) --cut;
+        if (cut == 0) break;
+        shown.resize(cut);
+    }
+    target->BeginDraw();
+    target->Clear(D2D1::ColorF(0, 0, 0, 0));
+    com_ptr<ID2D1SolidColorBrush> red, white;
+    check_hresult(target->CreateSolidColorBrush(D2D1::ColorF(0xC4 / 255.0f, 0x2B / 255.0f, 0x1C / 255.0f), red.put()));
+    check_hresult(target->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1), white.put()));
+    target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(extent / 2, extent / 2), extent / 2, extent / 2), red.get());
+    target->PushAxisAlignedClip(D2D1::RectF(0, 0, extent, extent), D2D1_ANTIALIAS_MODE_ALIASED);
+    target->DrawTextLayout(D2D1::Point2F(0, 0), layout.get(), white.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    target->PopAxisAlignedClip();
+    check_hresult(target->EndDraw());
+    check_hresult(bitmap->CopyPixels(nullptr, size * 4, static_cast<UINT>(pixels.size()), pixels.data()));
+    return pixels;
+}
+
+} // namespace
+
+void application_icon_apply(Window *window)
+{
+    if (!window || window->closed || !g_icon_was_set) return;
+    guarded_void("showing the application's icon", [&] {
+        const UINT dpi = GetDpiForWindow(window->hwnd);
+        // (`small` is a macro of the Windows headers.)
+        const int big_size = GetSystemMetricsForDpi(SM_CXICON, dpi);
+        const int small_size = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+        HICON big_icon = nullptr, small_icon = nullptr;
+        if (auto image = static_cast<Image *>(app().icon.get()))
+        {
+            big_icon = app_icon_of_size(*image, big_size);
+            small_icon = app_icon_of_size(*image, small_size);
+        }
+        else
+        {
+            // Back to the executable's own icon, as Windows would show it.
+            if (!g_executable_icons_read)
+            {
+                g_executable_icons_read = true;
+                wchar_t path[MAX_PATH * 4];
+                if (GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path))))
+                    ExtractIconExW(path, 0, &g_executable_icons[0], &g_executable_icons[1], 1);
+            }
+            big_icon = g_executable_icons[0];
+            small_icon = g_executable_icons[1];
+        }
+        // AppWindow's own icon, which the taskbar shows; the title bar's
+        // small one is given its own size, not scaled down from the big one.
+        if (big_icon) window->app_window.SetIcon(winrt::Microsoft::UI::GetIconIdFromIcon(big_icon));
+        SendMessageW(window->hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big_icon));
+        SendMessageW(window->hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small_icon ? small_icon : big_icon));
+    });
+}
+
+void application_badge_apply(Window *window)
+{
+    // A utility window has no taskbar button.
+    if (!window || window->closed || (window->style & WSUWindowStyleUtility)) return;
+    ITaskbarList3 *taskbar = taskbar_list();
+    if (!taskbar) return;
+    guarded_void("showing the application's badge", [&] {
+        if (app().badge.empty())
+        {
+            taskbar->SetOverlayIcon(window->hwnd, nullptr, nullptr);
+            return;
+        }
+        const int size = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(window->hwnd));
+        std::wstring shown;
+        HICON icon = make_icon(draw_badge(app().badge, size, shown), size);
+        // The taskbar keeps a copy. A window with no button yet fails here,
+        // and is given the badge when its button is made.
+        taskbar->SetOverlayIcon(window->hwnd, icon, app().badge.c_str());
+        if (icon) DestroyIcon(icon);
+    });
+}
+
 void application_window_closed(Window *window)
 {
     auto &windows = app().windows;
@@ -576,6 +794,11 @@ extern "C" WSU_API void wsu_retain(void *handle)
 extern "C" WSU_API const char *wsu_last_error_message(void)
 {
     return t_last_error.c_str();
+}
+
+extern "C" WSU_API int32_t wsu_bridge_version(void)
+{
+    return WSU_BRIDGE_VERSION;
 }
 
 // MARK: Application and run loop
@@ -664,6 +887,33 @@ extern "C" WSU_API void wsu_application_set_theme(WSUTheme theme)
         }
         app().theme = theme;
         windows_apply_theme(theme);
+    });
+}
+
+extern "C" WSU_API void wsu_application_set_icon(WSUImage handle)
+{
+    WSU_UI_THREAD();
+    Image *image = nullptr;
+    if (handle && !(image = from_handle<Image>(handle, __func__))) return;
+    if (image && (image->width <= 0 || image->height <= 0))
+    {
+        set_error(E_INVALIDARG, "wsu_application_set_icon: the image is empty");
+        return;
+    }
+    guarded_void(__func__, [&] {
+        forget_app_icons();
+        app().icon = Ref<Object>(image);
+        g_icon_was_set = true;
+        for (auto window : app().windows) application_icon_apply(window);
+    });
+}
+
+extern "C" WSU_API void wsu_application_set_badge(const char *label)
+{
+    WSU_UI_THREAD();
+    guarded_void(__func__, [&] {
+        app().badge = widen(label);
+        for (auto window : app().windows) application_badge_apply(window);
     });
 }
 
@@ -866,6 +1116,38 @@ extern "C" WSU_API WSUStatus wsu_open_url(const char *url)
             return code;
         }
         return 0;
+    });
+}
+
+// MARK: Testing
+
+/// Not part of the interface. Draws the taskbar badge for `label` at `size`
+/// pixels, as `wsu_application_set_badge` gives it to the taskbar (which
+/// cannot be read back), and writes the part of the label it shows into
+/// `shown` (UTF-8, NUL-terminated, cut to `capacity`). The image is the
+/// caller's to release.
+extern "C" __declspec(dllexport) WSUImage wsu_testing_badge(const char *label, int32_t size, char *shown, int32_t capacity)
+{
+    WSU_UI_THREAD();
+    if (size <= 0 || size > 256)
+    {
+        set_error(E_INVALIDARG, "wsu_testing_badge: the size must be 1 to 256 pixels");
+        return nullptr;
+    }
+    return guarded(__func__, WSUImage(nullptr), [&]() -> WSUImage {
+        std::wstring drawn;
+        auto image = new Image();
+        image->width = size;
+        image->height = size;
+        image->pixels = draw_badge(widen(label), size, drawn);
+        if (shown && capacity > 0)
+        {
+            const std::string text = narrow(drawn);
+            const size_t count = std::min(text.size(), static_cast<size_t>(capacity - 1));
+            std::memcpy(shown, text.data(), count);
+            shown[count] = '\0';
+        }
+        return to_handle<WSUImage>(image);
     });
 }
 

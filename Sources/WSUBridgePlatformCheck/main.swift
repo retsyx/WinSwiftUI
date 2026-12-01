@@ -57,6 +57,13 @@ final class Runner: PlatformApplicationDelegate {
     func application(open urls: [URL]) {}
     func applicationAppearanceDidChange() {}
 
+    /// Where a scenario wants the app's activation logged.
+    var activityLog: EventLog?
+
+    func applicationDidChangeActive(_ isActive: Bool) {
+        activityLog?.add("app.active(\(isActive))")
+    }
+
     func applicationWillWait() {
         willWaits += 1
     }

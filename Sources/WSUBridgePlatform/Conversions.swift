@@ -294,12 +294,58 @@ enum Convert {
 
 // MARK: Events
 
+// An event struct a DLL of version 1 passes ends before the fields version 2
+// added (the header's opening comment): those are read only from a DLL of
+// version 2 or later, and are zero ("as before") otherwise.
+
+/// The event the bridge passed, whole from a DLL of `version` or later; from
+/// an older DLL, its first `length` bytes, the rest zero.
+private func readEvent<Event>(_ pointer: UnsafePointer<Event>, _ empty: Event, fieldsUpTo length: Int?,
+                              since version: Int32) -> Event {
+    guard bridgeVersion < version, let length else { return pointer.pointee }
+    var event = empty
+    withUnsafeMutableBytes(of: &event) { $0.copyMemory(from: UnsafeRawBufferPointer(start: pointer, count: length)) }
+    return event
+}
+
+extension WSUPointerEvent {
+    static func read(_ pointer: UnsafePointer<WSUPointerEvent>) -> WSUPointerEvent {
+        readEvent(pointer, WSUPointerEvent(), fieldsUpTo: MemoryLayout<WSUPointerEvent>.offset(of: \.activated_window),
+                  since: 2)
+    }
+}
+
+extension WSUScrollEvent {
+    static func read(_ pointer: UnsafePointer<WSUScrollEvent>) -> WSUScrollEvent {
+        readEvent(pointer, WSUScrollEvent(), fieldsUpTo: MemoryLayout<WSUScrollEvent>.offset(of: \.phase), since: 2)
+    }
+}
+
+extension WSUMagnifyEvent {
+    static func read(_ pointer: UnsafePointer<WSUMagnifyEvent>) -> WSUMagnifyEvent {
+        readEvent(pointer, WSUMagnifyEvent(), fieldsUpTo: MemoryLayout<WSUMagnifyEvent>.offset(of: \.phase), since: 2)
+    }
+}
+
+extension Convert {
+    static func phase(_ phase: WSUGesturePhase) -> GesturePhase {
+        switch phase {
+        case WSUGesturePhaseNone: return .none
+        case WSUGesturePhaseBegan: return .began
+        case WSUGesturePhaseChanged: return .changed
+        case WSUGesturePhaseEnded: return .ended
+        case WSUGesturePhaseCancelled: return .cancelled
+        default: fatalError("WinSwiftUI: the bridge reported gesture phase \(phase.rawValue), which WSUPlatform does not have")
+        }
+    }
+}
+
 extension PointerEvent {
     init(_ e: WSUPointerEvent) {
         self.init(location: CGPoint(e.location), windowLocation: CGPoint(e.window_location),
                   button: PointerButtons(rawValue: e.button), buttons: PointerButtons(rawValue: e.buttons),
                   modifiers: Modifiers(rawValue: e.modifiers), clickCount: Int(e.click_count),
-                  device: Convert.device(e.device), timestamp: e.timestamp)
+                  device: Convert.device(e.device), timestamp: e.timestamp, activatedWindow: e.activated_window)
     }
 }
 
@@ -307,14 +353,22 @@ extension ScrollEvent {
     init(_ e: WSUScrollEvent) {
         self.init(location: CGPoint(e.location), windowLocation: CGPoint(e.window_location),
                   delta: CGSize(width: e.delta_x, height: e.delta_y), isPrecise: e.is_precise,
-                  modifiers: Modifiers(rawValue: e.modifiers), timestamp: e.timestamp)
+                  modifiers: Modifiers(rawValue: e.modifiers), timestamp: e.timestamp, phase: Convert.phase(e.phase),
+                  momentumPhase: Convert.phase(e.momentum_phase))
     }
 }
 
 extension MagnifyEvent {
     init(_ e: WSUMagnifyEvent) {
         self.init(location: CGPoint(e.location), windowLocation: CGPoint(e.window_location),
-                  magnification: e.magnification, modifiers: Modifiers(rawValue: e.modifiers), timestamp: e.timestamp)
+                  magnification: e.magnification, modifiers: Modifiers(rawValue: e.modifiers), timestamp: e.timestamp,
+                  phase: Convert.phase(e.phase))
+    }
+}
+
+extension PlatformInsets {
+    init(_ insets: WSUInsets) {
+        self.init(top: insets.top, leading: insets.leading, bottom: insets.bottom, trailing: insets.trailing)
     }
 }
 

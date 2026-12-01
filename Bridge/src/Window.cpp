@@ -1,10 +1,27 @@
 // Window.cpp: top-level windows. Each is a WinUI `Window` whose content is
 // the window's root element, with its `AppWindow` for placement and chrome
 // and a Win32 subclass for the few messages WinUI does not surface.
+//
+// Geometry (A2). The frame is the window's visible bounds; the content area
+// sits inside it by the content insets: the title bar, the menu bar and the
+// top border above it, the border at the sides and the bottom. Each inset is
+// measured, from the window's own rectangles, so a hidden window has them
+// too (its invisible resize border is inferred, note 68). The minimum and
+// maximum content sizes limit the user only: WM_GETMINMAXINFO applies them
+// except while the bridge itself resizes the window.
+//
+// Activation (B5, B13, note 124). WM_ACTIVATE reports a window's activation,
+// WM_ACTIVATEAPP the app's. The app becomes active before its window, and
+// stops after it; a window's popovers close as it is deactivated; a click's
+// activation marks the press that follows it.
 #include "pch.h"
 #include "Internal.h"
 
 using namespace winrt;
+
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
 
 namespace wsu {
 
@@ -42,13 +59,68 @@ void apply_title(Window *window)
     window->xaml.Title(shown);
 }
 
-void apply_title_bar_theme(Window *window)
+/// Whether a window of the theme shows dark: the theme, or the system's.
+bool theme_is_dark(WSUTheme theme)
 {
-    auto theme = window->theme == WSUThemeSystem ? app().theme : window->theme;
+    if (theme == WSUThemeDark) return true;
+    if (theme == WSUThemeLight) return false;
+    return system_is_dark();
+}
+
+/// The window's chrome in its theme (B15): the title bar and its caption
+/// buttons through AppWindowTitleBar, and the frame's colour through DWM.
+/// The colours are those Windows 11 gives a light or dark title bar.
+void apply_chrome_theme(Window *window)
+{
+    const WSUTheme theme = window->theme;
+    const bool dark = theme_is_dark(theme);
+    auto bar = window->app_window.TitleBar();
     muw::TitleBarTheme title_theme = muw::TitleBarTheme::UseDefaultAppMode;
     if (theme == WSUThemeLight) title_theme = muw::TitleBarTheme::Light;
     if (theme == WSUThemeDark) title_theme = muw::TitleBarTheme::Dark;
-    window->app_window.TitleBar().PreferredTheme(title_theme);
+    bar.PreferredTheme(title_theme);
+    using Color = winrt::Windows::UI::Color;
+    using Reference = wf::IReference<Color>;
+    auto grey = [](uint8_t level) { return Color{255, level, level, level}; };
+    const Color background = dark ? grey(0x20) : grey(0xF3);
+    const Color text = dark ? grey(0xFF) : grey(0x00);
+    const Color inactive_text = dark ? grey(0x8A) : grey(0x7A);
+    const Color hover = dark ? grey(0x2D) : grey(0xE5);
+    const Color pressed = dark ? grey(0x29) : grey(0xCC);
+    try
+    {
+        bar.BackgroundColor(Reference(background));
+        bar.InactiveBackgroundColor(Reference(background));
+        bar.ForegroundColor(Reference(text));
+        bar.InactiveForegroundColor(Reference(inactive_text));
+        bar.ButtonBackgroundColor(Reference(background));
+        bar.ButtonInactiveBackgroundColor(Reference(background));
+        bar.ButtonForegroundColor(Reference(text));
+        bar.ButtonInactiveForegroundColor(Reference(inactive_text));
+        bar.ButtonHoverBackgroundColor(Reference(hover));
+        bar.ButtonHoverForegroundColor(Reference(text));
+        bar.ButtonPressedBackgroundColor(Reference(pressed));
+        bar.ButtonPressedForegroundColor(Reference(text));
+    }
+    catch (...)
+    {
+        // Title bar colours are not supported on this system; the preferred
+        // theme and the frame's colour still apply.
+    }
+    const BOOL immersive_dark = dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(window->hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &immersive_dark, sizeof immersive_dark);
+}
+
+/// Applies the window's theme, its own or the application's, to its chrome
+/// and as the default theme of its content, menu bar, popovers and sheets.
+/// (Alerts read it when they are shown.)
+void apply_window_theme(Window *window)
+{
+    window->theme = window->own_theme == WSUThemeSystem ? app().theme : window->own_theme;
+    if (window->root) window->root->host.RequestedTheme(element_theme(window->theme));
+    menus_theme_changed(window);
+    layers_theme_changed(window);
+    apply_chrome_theme(window);
 }
 
 void apply_style(Window *window, uint32_t style)
@@ -127,11 +199,173 @@ RECT invisible_border(Window const *window)
     return {std::max(0L, -frame.left - drawn), 0, std::max(0L, frame.right - drawn), std::max(0L, frame.bottom - drawn)};
 }
 
-LRESULT CALLBACK window_subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR data)
+/// The insets a window had when last measured not minimized: a minimized
+/// window's rectangles are the system's, not its own.
+std::map<Window const *, WSUInsets> g_last_insets;
+
+/// From the visible frame in to the content area, in points: the client
+/// area's place in the visible frame, plus the menu bar, which sits at the
+/// top of the client area.
+WSUInsets content_insets(Window *window)
 {
-    auto window = reinterpret_cast<Window *>(data);
-    // Sent messages (size, activation, closing) bypass the message hook.
-    loop_activity();
+    if (IsIconic(window->hwnd))
+    {
+        auto found = g_last_insets.find(window);
+        WSUInsets insets = found != g_last_insets.end() ? found->second : WSUInsets{};
+        return insets;
+    }
+    const double scale = dpi_scale(window->hwnd);
+    RECT outer{}, client{};
+    GetWindowRect(window->hwnd, &outer);
+    GetClientRect(window->hwnd, &client);
+    const RECT border = invisible_border(window);
+    const RECT visible{outer.left + border.left, outer.top + border.top, outer.right - border.right,
+                       outer.bottom - border.bottom};
+    POINT origin{0, 0};
+    ClientToScreen(window->hwnd, &origin);
+    WSUInsets insets{};
+    insets.top = std::max(0.0, (origin.y - visible.top) / scale);
+    insets.leading = std::max(0.0, (origin.x - visible.left) / scale);
+    insets.trailing = std::max(0.0, (visible.right - (origin.x + client.right)) / scale);
+    insets.bottom = std::max(0.0, (visible.bottom - (origin.y + client.bottom)) / scale);
+    g_last_insets[window] = insets;
+    insets.top += window_menu_bar_height(window);
+    return insets;
+}
+
+/// WinUI's menu bar height (its MenuBarHeight resource), as the window's
+/// menu bar has it (Menus.cpp).
+double standard_menu_bar_height()
+{
+    double height = 40;
+    try
+    {
+        auto value = mux::Application::Current().Resources().Lookup(box_value(L"MenuBarHeight"));
+        height = unbox_value_or<double>(value, height);
+    }
+    catch (...)
+    {
+    }
+    return height;
+}
+
+/// The bridge resizes or moves the window itself: the user's limits do not
+/// apply, so WM_GETMINMAXINFO leaves them out while this lives.
+struct SizingByCall
+{
+    Window *window;
+    explicit SizingByCall(Window *w) : window(w) { ++window->sizing_by_call; }
+    ~SizingByCall() { --window->sizing_by_call; }
+    SizingByCall(SizingByCall const &) = delete;
+    SizingByCall &operator=(SizingByCall const &) = delete;
+};
+
+/// The user's limits on the window's size (A2, B4): the minimum and maximum
+/// content sizes as tracking sizes, and the maximum as the maximized size,
+/// from the work area's top-left. While the bridge itself sizes the window
+/// nothing limits it, not even the system's smallest window.
+void apply_size_limits(Window *window, MINMAXINFO *info)
+{
+    if (window->sizing_by_call > 0)
+    {
+        info->ptMinTrackSize = {0, 0};
+        return;
+    }
+    RECT outer{}, client{};
+    GetWindowRect(window->hwnd, &outer);
+    GetClientRect(window->hwnd, &client);
+    const double scale = dpi_scale(window->hwnd);
+    // What the window has around its content, the menu bar included.
+    const LONG extra_w = (outer.right - outer.left) - (client.right - client.left);
+    const LONG extra_h = (outer.bottom - outer.top) - (client.bottom - client.top) +
+                         static_cast<LONG>(std::lround(window_menu_bar_height(window) * scale));
+    auto const &min = window->min_content;
+    if (min.width > 0)
+        info->ptMinTrackSize.x = std::max<LONG>(info->ptMinTrackSize.x, static_cast<LONG>(std::ceil(min.width * scale)) + extra_w);
+    if (min.height > 0)
+        info->ptMinTrackSize.y = std::max<LONG>(info->ptMinTrackSize.y, static_cast<LONG>(std::ceil(min.height * scale)) + extra_h);
+    auto const &max = window->max_content;
+    bool limited = false;
+    if (std::isfinite(max.width))
+    {
+        const LONG limit = std::max<LONG>(info->ptMinTrackSize.x, static_cast<LONG>(std::floor(max.width * scale)) + extra_w);
+        info->ptMaxTrackSize.x = std::min<LONG>(info->ptMaxTrackSize.x, limit);
+        if (limit < info->ptMaxSize.x)
+        {
+            info->ptMaxSize.x = limit;
+            limited = true;
+        }
+    }
+    if (std::isfinite(max.height))
+    {
+        const LONG limit = std::max<LONG>(info->ptMinTrackSize.y, static_cast<LONG>(std::floor(max.height * scale)) + extra_h);
+        info->ptMaxTrackSize.y = std::min<LONG>(info->ptMaxTrackSize.y, limit);
+        if (limit < info->ptMaxSize.y)
+        {
+            info->ptMaxSize.y = limit;
+            limited = true;
+        }
+    }
+    if (limited)
+    {
+        // A maximized window smaller than its monitor is placed at the work
+        // area's top-left, its invisible border hanging outside it.
+        MONITORINFO monitor{sizeof monitor};
+        if (GetMonitorInfoW(MonitorFromWindow(window->hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
+        {
+            const RECT border = invisible_border(window);
+            info->ptMaxPosition = {monitor.rcWork.left - monitor.rcMonitor.left - border.left,
+                                   monitor.rcWork.top - monitor.rcMonitor.top - border.top};
+        }
+    }
+}
+
+/// Whether `hwnd` is one of this process's windows.
+bool own_window(HWND hwnd)
+{
+    DWORD process = 0;
+    return hwnd && GetWindowThreadProcessId(hwnd, &process) && process == GetCurrentProcessId();
+}
+
+/// The window's activation changed. A window's activation and the app's
+/// are reported in the order the header states: the app's becoming active
+/// before the window's, the window's deactivation (after its popovers
+/// closed) before the app's. `decide_app` lets a deactivation towards a
+/// window of another process end the app's activation at once; otherwise
+/// WM_ACTIVATEAPP does.
+void window_activation(Window *window, bool active, bool decide_app = true)
+{
+    if (active == window->active) return;
+    if (active)
+    {
+        // The click that activated the window marks its press (B5).
+        window->click_activation_time = window->activation_by_click ? monotonic_seconds() : -1;
+        window->active = true;
+        application_set_active(true);
+        if (window->callbacks.activation_changed) window->callbacks.activation_changed(window->callbacks.context, true);
+        return;
+    }
+    window->click_activation_time = -1;
+    // A popover closes when its window is deactivated (note 124).
+    layers_window_deactivated(window);
+    window->active = false;
+    if (window->callbacks.activation_changed) window->callbacks.activation_changed(window->callbacks.context, false);
+    HWND next = window->activation_other;
+    if (decide_app && next && !own_window(next)) application_set_active(false);
+}
+
+/// The message the taskbar sends a window once it has made its button.
+UINT taskbar_button_created()
+{
+    static const UINT message = RegisterWindowMessageW(L"TaskbarButtonCreated");
+    return message;
+}
+
+/// The bridge's part of a window message. `next` passes the message on to
+/// WinUI and Windows and returns their answer; the testing export passes one
+/// that does nothing, so that only the bridge's part runs.
+template <typename Next> LRESULT window_message(Window *window, UINT message, WPARAM wparam, LPARAM lparam, Next &&next)
+{
     switch (message)
     {
     case WM_NCCALCSIZE:
@@ -139,31 +373,77 @@ LRESULT CALLBACK window_subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
         // non-client border left over from the presenter.
         if (wparam && (window->style & WSUWindowStyleBorderless)) return 0;
         break;
-    case WM_GETMINMAXINFO:
-        if (window->min_content.width > 0 || window->min_content.height > 0)
+    case WM_GETMINMAXINFO: {
+        const LRESULT result = next();
+        apply_size_limits(window, reinterpret_cast<MINMAXINFO *>(lparam));
+        return result;
+    }
+    case WM_WINDOWPOSCHANGING: {
+        // A size the bridge sets is applied as given: WinUI and Windows keep
+        // a window at least as large as its caption needs, which a call may
+        // go below (A2).
+        if (window->sizing_by_call <= 0) break;
+        auto position = reinterpret_cast<WINDOWPOS *>(lparam);
+        const WINDOWPOS asked = *position;
+        const LRESULT result = next();
+        if (!(asked.flags & SWP_NOSIZE))
         {
-            const LRESULT result = DefSubclassProc(hwnd, message, wparam, lparam);
-            RECT outer{}, client{};
-            GetWindowRect(hwnd, &outer);
-            GetClientRect(hwnd, &client);
-            const double scale = dpi_scale(hwnd);
-            const LONG extra_w = (outer.right - outer.left) - (client.right - client.left);
-            const LONG extra_h = (outer.bottom - outer.top) - (client.bottom - client.top);
-            auto info = reinterpret_cast<MINMAXINFO *>(lparam);
-            info->ptMinTrackSize.x = std::max<LONG>(info->ptMinTrackSize.x,
-                                                    static_cast<LONG>(std::ceil(window->min_content.width * scale)) + extra_w);
-            const double menu_bar = window_menu_bar_height(window);
-            info->ptMinTrackSize.y = std::max<LONG>(
-                info->ptMinTrackSize.y, static_cast<LONG>(std::ceil((window->min_content.height + menu_bar) * scale)) + extra_h);
-            return result;
+            position->cx = asked.cx;
+            position->cy = asked.cy;
+        }
+        return result;
+    }
+    case WM_ENTERSIZEMOVE:
+        // A move or a resize by the user's drag begins; it is a live resize
+        // once it sizes the window (B4).
+        window->in_size_move = true;
+        window->live_resizing = false;
+        break;
+    case WM_SIZING:
+        if (window->in_size_move && !window->live_resizing && !window->closed)
+        {
+            window->live_resizing = true;
+            if (window->callbacks.live_resize_changed)
+                window->callbacks.live_resize_changed(window->callbacks.context, true);
         }
         break;
+    case WM_EXITSIZEMOVE: {
+        const LRESULT result = next();
+        const bool was_resizing = window->live_resizing;
+        window->in_size_move = false;
+        window->live_resizing = false;
+        if (was_resizing && !window->closed && window->callbacks.live_resize_changed)
+            window->callbacks.live_resize_changed(window->callbacks.context, false);
+        return result;
+    }
+    case WM_ACTIVATE: {
+        const bool active = LOWORD(wparam) != WA_INACTIVE;
+        window->activation_by_click = LOWORD(wparam) == WA_CLICKACTIVE;
+        window->activation_other = active ? nullptr : reinterpret_cast<HWND>(lparam);
+        const LRESULT result = next();
+        if (!window->closed) window_activation(window, active);
+        return result;
+    }
+    case WM_ACTIVATEAPP: {
+        const LRESULT result = next();
+        application_activation(wparam != 0);
+        return result;
+    }
+    case WM_NCLBUTTONDOWN:
+    case WM_NCRBUTTONDOWN:
+    case WM_NCMBUTTONDOWN:
+        // A click on the title bar or the border brings no press to mark.
+        window->click_activation_time = -1;
+        break;
     case WM_DPICHANGED: {
-        const LRESULT result = DefSubclassProc(hwnd, message, wparam, lparam);
+        const LRESULT result = next();
         const double scale = LOWORD(wparam) / 96.0;
         if (scale != window->last_scale)
         {
             window->last_scale = scale;
+            // The icon and the badge are drawn for the new size.
+            application_icon_apply(window);
+            application_badge_apply(window);
             if (window->callbacks.scale_changed) window->callbacks.scale_changed(window->callbacks.context, scale);
         }
         return result;
@@ -176,11 +456,27 @@ LRESULT CALLBACK window_subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
     case WM_ENDSESSION:
         if (wparam) application_terminate(true);
         break;
-    case WM_NCDESTROY:
-        RemoveWindowSubclass(hwnd, window_subclass, subclass_id);
+    default:
+        // The taskbar made the window's button: the badge goes on it.
+        if (message != 0 && message == taskbar_button_created())
+        {
+            const LRESULT result = next();
+            application_badge_apply(window);
+            return result;
+        }
         break;
     }
-    return DefSubclassProc(hwnd, message, wparam, lparam);
+    return next();
+}
+
+LRESULT CALLBACK window_subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR data)
+{
+    auto window = reinterpret_cast<Window *>(data);
+    // Sent messages (size, activation, closing) bypass the message hook.
+    loop_activity();
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, window_subclass, subclass_id);
+    return window_message(window, message, wparam, lparam,
+                          [&] { return DefSubclassProc(hwnd, message, wparam, lparam); });
 }
 
 void window_closed(Window *window)
@@ -189,6 +485,13 @@ void window_closed(Window *window)
     // The press in the window is cancelled and its focus dropped first.
     input_window_lost(window, true);
     layers_window_lost(window, true);
+    // A closing window that is active is deactivated first, as it is in the
+    // headless platform; where activation goes next decides the app's.
+    if (window->active)
+    {
+        window->activation_other = nullptr;
+        window_activation(window, false, false);
+    }
     window->closed = true;
     // Windows this one owns close with it, first.
     auto owned = window->owned;
@@ -213,12 +516,8 @@ void install_events(Window *window)
             args.Cancel(true);
     });
     window->xaml.Closed([window](auto &&, mux::WindowEventArgs const &) { window_closed(window); });
-    window->xaml.Activated([window](auto &&, mux::WindowActivatedEventArgs const &args) {
-        const bool active = args.WindowActivationState() != mux::WindowActivationState::Deactivated;
-        if (active == window->active) return;
-        window->active = active;
-        if (window->callbacks.activation_changed) window->callbacks.activation_changed(window->callbacks.context, active);
-    });
+    // Activation is reported from WM_ACTIVATE (window_message), which says
+    // whether a click caused it and where it went.
     window->xaml.VisibilityChanged([window](auto &&, mux::WindowVisibilityChangedEventArgs const &args) {
         const bool visible = args.Visible();
         if (visible == window->visible) return;
@@ -229,7 +528,15 @@ void install_events(Window *window)
         if (window->closed) return;
         auto &callbacks = window->callbacks;
         if (args.DidSizeChange()) layers_window_resized(window);
-        if (args.DidSizeChange() && callbacks.resized) callbacks.resized(callbacks.context, content_size(window));
+        if (args.DidSizeChange())
+        {
+            // Only a change of the content area's size is reported: a menu
+            // bar that grows the frame keeps it (A2).
+            const WSUSize size = content_size(window);
+            const bool changed = size.width != window->reported_size.width || size.height != window->reported_size.height;
+            window->reported_size = size;
+            if (changed && callbacks.resized) callbacks.resized(callbacks.context, size);
+        }
         if (args.DidPositionChange() && callbacks.moved)
         {
             const WSURect frame = window_visible_frame(window);
@@ -254,6 +561,7 @@ void install_events(Window *window)
 
 Window::~Window()
 {
+    g_last_insets.erase(this);
     input_window_destroyed(this);
     if (root)
     {
@@ -290,16 +598,34 @@ void window_close(Window *window)
     if (!window->closed) window_closed(window);
 }
 
-void windows_apply_theme(WSUTheme theme)
+void windows_apply_theme(WSUTheme)
 {
-    for (auto window : app().windows)
+    // Each window shows the app's theme (app().theme, already set) unless it
+    // has one of its own; a System theme, the window's or the app's, is
+    // looked up again, since the system's may be what changed.
+    for (auto window : std::vector<Window *>(app().windows))
     {
         if (window->closed) continue;
-        window->theme = theme;
-        if (window->root) window->root->host.RequestedTheme(element_theme(theme));
-        menus_theme_changed(window);
-        apply_title_bar_theme(window);
+        guarded_void("applying a window's theme", [&] { apply_window_theme(window); });
     }
+}
+
+void application_activation(bool active)
+{
+    if (active)
+    {
+        application_set_active(true);
+        return;
+    }
+    // No window of the app is active any more. One still marked active
+    // hears it first, so that the app's change comes after the window's.
+    for (auto window : std::vector<Window *>(app().windows))
+    {
+        if (window->closed || !window->active) continue;
+        window->activation_other = nullptr;
+        window_activation(window, false, false);
+    }
+    application_set_active(false);
 }
 
 } // namespace wsu
@@ -321,21 +647,25 @@ extern "C" WSU_API WSUWindow wsu_window_create(uint32_t style, const WSUWindowCa
         check_hresult(window->xaml.as<IWindowNative>()->get_WindowHandle(&window->hwnd));
         window->app_window = window->xaml.AppWindow();
         window->last_scale = dpi_scale(window->hwnd);
-        window->theme = app().theme;
+        window->own_theme = WSUThemeSystem;
         window->title = app().display_name;
 
         window->root = make_root_element();
         window->root->window = window;
-        window->root->host.RequestedTheme(element_theme(app().theme));
         window->xaml.Content(window->root->host);
 
+        // Before the style, whose frame change the subclass must see (a
+        // borderless window's client area is all of it).
+        SetWindowSubclass(window->hwnd, window_subclass, subclass_id, reinterpret_cast<DWORD_PTR>(window));
         apply_style(window, style);
         apply_title(window);
-        apply_title_bar_theme(window);
+        apply_window_theme(window);
         install_events(window);
         input_install(window);
         drop_install(window);
-        SetWindowSubclass(window->hwnd, window_subclass, subclass_id, reinterpret_cast<DWORD_PTR>(window));
+        window->reported_size = content_size(window);
+        // The application's icon, present and later (B13).
+        application_icon_apply(window);
 
         // The open window holds a reference until it closes, so the shim may
         // release its handle while the window stays up.
@@ -343,6 +673,18 @@ extern "C" WSU_API WSUWindow wsu_window_create(uint32_t style, const WSUWindowCa
         app().windows.push_back(window);
         return to_handle<WSUWindow>(window);
     });
+}
+
+extern "C" WSU_API void wsu_window_set_callbacks(WSUWindow handle, const WSUWindowCallbacks *callbacks)
+{
+    WSU_UI_THREAD();
+    // A closed window's callbacks can be replaced too.
+    auto window = checked(handle, __func__, false);
+    if (!window) return;
+    // The bridge queues no window callback: each is called during the event
+    // that causes it, from the window's callbacks as they are then. So none
+    // of the old ones is called once this returns.
+    window->callbacks = callbacks ? *callbacks : WSUWindowCallbacks{};
 }
 
 extern "C" WSU_API WSUElement wsu_window_root(WSUWindow handle)
@@ -371,6 +713,22 @@ extern "C" WSU_API void wsu_window_set_style(WSUWindow handle, uint32_t style)
     guarded_void(__func__, [&] { apply_style(window, style); });
 }
 
+extern "C" WSU_API void wsu_window_set_theme(WSUWindow handle, WSUTheme theme)
+{
+    WSU_UI_THREAD();
+    auto window = checked(handle, __func__);
+    if (!window) return;
+    if (theme < WSUThemeSystem || theme > WSUThemeDark)
+    {
+        set_error(E_INVALIDARG, "wsu_window_set_theme: unknown theme %d", static_cast<int>(theme));
+        return;
+    }
+    guarded_void(__func__, [&] {
+        window->own_theme = theme;
+        apply_window_theme(window);
+    });
+}
+
 extern "C" WSU_API WSURect wsu_window_frame(WSUWindow handle)
 {
     WSU_UI_THREAD();
@@ -389,6 +747,8 @@ extern "C" WSU_API void wsu_window_set_frame(WSUWindow handle, WSURect frame)
         // adds the invisible resize border around it.
         const double scale = dpi_scale(window->hwnd);
         const RECT insets = invisible_border(window);
+        // A frame set by a call is applied as given (A2).
+        SizingByCall sizing(window);
         window->app_window.MoveAndResize(
             {static_cast<int32_t>(std::lround(frame.x * scale)) - insets.left,
              static_cast<int32_t>(std::lround(frame.y * scale)) - insets.top,
@@ -402,17 +762,61 @@ extern "C" WSU_API double wsu_window_title_bar_height(WSUWindow handle)
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
     if (!window) return 0;
-    return guarded(__func__, 0.0, [&] {
-        const uint32_t style = window->style;
-        if (!(style & WSUWindowStyleTitled) || (style & (WSUWindowStyleBorderless | WSUWindowStyleFullSizeContent)))
-            return 0.0;
-        // From the top of the visible frame down to the content.
-        RECT outer{};
-        GetWindowRect(window->hwnd, &outer);
-        POINT content{0, 0};
-        ClientToScreen(window->hwnd, &content);
-        const RECT insets = invisible_border(window);
-        return std::max(0.0, (content.y - (outer.top + insets.top)) / dpi_scale(window->hwnd)) + window_menu_bar_height(window);
+    // The title area: the content insets' top, menu bar included, whatever
+    // the style (a full-size-content window's title bar is the content's).
+    return guarded(__func__, 0.0, [&] { return content_insets(window).top; });
+}
+
+extern "C" WSU_API WSUInsets wsu_window_content_insets(WSUWindow handle)
+{
+    WSU_UI_THREAD();
+    auto window = checked(handle, __func__);
+    if (!window) return {};
+    return guarded(__func__, WSUInsets{}, [&] { return content_insets(window); });
+}
+
+extern "C" WSU_API WSUInsets wsu_window_style_content_insets(uint32_t style, bool has_menu_bar)
+{
+    WSU_UI_THREAD();
+    if (!app().launched)
+    {
+        set_error(E_ILLEGAL_METHOD_CALL, "wsu_window_style_content_insets: WinUI is not running; ask from `launched` on");
+        return {};
+    }
+    return guarded(__func__, WSUInsets{}, [&] {
+        // Measured on a hidden window of the style, made once per style and
+        // scale and closed again, on the primary screen: the same
+        // measurement as a window's own, so the two agree.
+        constexpr uint32_t known = WSUWindowStyleTitled | WSUWindowStyleClosable | WSUWindowStyleMinimizable |
+                                   WSUWindowStyleResizable | WSUWindowStyleFullSizeContent | WSUWindowStyleUtility |
+                                   WSUWindowStyleBorderless;
+        UINT dpi_x = 96, dpi_y = 96;
+        GetDpiForMonitor(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y);
+        static std::map<std::pair<uint32_t, UINT>, WSUInsets> measured;
+        const auto key = std::make_pair(style & known, dpi_x);
+        auto found = measured.find(key);
+        if (found == measured.end())
+        {
+            Window probe;
+            probe.xaml = mux::Window();
+            check_hresult(probe.xaml.as<IWindowNative>()->get_WindowHandle(&probe.hwnd));
+            probe.app_window = probe.xaml.AppWindow();
+            MONITORINFO primary{sizeof primary};
+            GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &primary);
+            probe.app_window.Move({primary.rcWork.left, primary.rcWork.top});
+            // With the bridge's handling of its frame (a borderless window's
+            // client area is all of it), as a window of the style has.
+            SetWindowSubclass(probe.hwnd, window_subclass, subclass_id, reinterpret_cast<DWORD_PTR>(&probe));
+            apply_style(&probe, style & known);
+            const WSUInsets insets = content_insets(&probe);
+            RemoveWindowSubclass(probe.hwnd, window_subclass, subclass_id);
+            g_last_insets.erase(&probe);
+            probe.xaml.Close();
+            found = measured.emplace(key, insets).first;
+        }
+        WSUInsets insets = found->second;
+        if (has_menu_bar) insets.top += standard_menu_bar_height();
+        return insets;
     });
 }
 
@@ -436,6 +840,8 @@ extern "C" WSU_API void wsu_window_set_content_size(WSUWindow handle, WSUSize si
     }
     guarded_void(__func__, [&] {
         const double scale = dpi_scale(window->hwnd);
+        // A size set by a call is applied as given, whatever the limits (A2).
+        SizingByCall sizing(window);
         window->app_window.ResizeClient({static_cast<int32_t>(std::lround(size.width * scale)),
                                          static_cast<int32_t>(std::lround((size.height + window_menu_bar_height(window)) * scale))});
     });
@@ -446,18 +852,28 @@ extern "C" WSU_API void wsu_window_set_min_content_size(WSUWindow handle, WSUSiz
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
     if (!window) return;
-    guarded_void(__func__, [&] {
-        window->min_content = size;
-        // Grow the window now if it is below the new minimum.
-        auto current = content_size(window);
-        if (current.width < size.width || current.height < size.height)
-        {
-            const double scale = dpi_scale(window->hwnd);
-            window->app_window.ResizeClient(
-                {static_cast<int32_t>(std::lround(std::max(current.width, size.width) * scale)),
-                 static_cast<int32_t>(std::lround((std::max(current.height, size.height) + window_menu_bar_height(window)) * scale))});
-        }
-    });
+    if (!(size.width >= 0) || !(size.height >= 0))
+    {
+        set_error(E_INVALIDARG, "wsu_window_set_min_content_size: the size must not be negative");
+        return;
+    }
+    // A limit on the user's resizing: setting it resizes nothing.
+    window->min_content = size;
+}
+
+extern "C" WSU_API void wsu_window_set_max_content_size(WSUWindow handle, WSUSize size)
+{
+    WSU_UI_THREAD();
+    auto window = checked(handle, __func__);
+    if (!window) return;
+    if (!(size.width >= 0) || !(size.height >= 0))
+    {
+        set_error(E_INVALIDARG, "wsu_window_set_max_content_size: the size must not be negative or NaN");
+        return;
+    }
+    // A limit on the user's resizing and maximizing (WM_GETMINMAXINFO):
+    // setting it resizes nothing. Infinity is no limit.
+    window->max_content = size;
 }
 
 extern "C" WSU_API double wsu_window_scale(WSUWindow handle)
@@ -696,4 +1112,46 @@ extern "C" WSU_API void wsu_window_set_key_preview(WSUWindow handle,
     if (!window) return;
     window->key_preview = preview;
     window->key_preview_context = context;
+}
+
+// MARK: Testing
+
+/// Not part of the interface. Runs the bridge's own handling of a window
+/// message, as if Windows had sent it to the window, without passing it on
+/// to WinUI or Windows: so a test can play the user's activation of its own
+/// window (WM_ACTIVATE, WM_ACTIVATEAPP), a resize by the border
+/// (WM_ENTERSIZEMOVE, WM_SIZING, WM_EXITSIZEMOVE) or ask for the limits
+/// (WM_GETMINMAXINFO, with a MINMAXINFO it filled as Windows would), without
+/// touching the user's desktop: no window is activated or moved by it.
+extern "C" __declspec(dllexport) intptr_t wsu_testing_window_message(WSUWindow handle, uint32_t message, uintptr_t wparam,
+                                                                     intptr_t lparam)
+{
+    WSU_UI_THREAD();
+    auto window = from_handle<Window>(handle, __func__);
+    if (!window) return 0;
+    return guarded(__func__, intptr_t(0), [&] {
+        return static_cast<intptr_t>(window_message(window, message, wparam, lparam, [] { return LRESULT(0); }));
+    });
+}
+
+/// Not part of the interface. The colours the window's title bar was given
+/// (AppWindowTitleBar, which a test cannot read from outside): its
+/// background and its caption buttons' glyphs. False when none were set.
+extern "C" __declspec(dllexport) bool wsu_testing_title_bar(WSUWindow handle, WSUColor *background, WSUColor *buttons)
+{
+    WSU_UI_THREAD();
+    auto window = checked(handle, __func__);
+    if (!window || !background || !buttons) return false;
+    return guarded(__func__, false, [&] {
+        auto bar = window->app_window.TitleBar();
+        auto back = bar.BackgroundColor();
+        auto glyphs = bar.ButtonForegroundColor();
+        if (!back || !glyphs) return false;
+        auto convert = [](winrt::Windows::UI::Color c) {
+            return WSUColor{c.R / 255.0f, c.G / 255.0f, c.B / 255.0f, c.A / 255.0f};
+        };
+        *background = convert(back.Value());
+        *buttons = convert(glyphs.Value());
+        return true;
+    });
 }
