@@ -353,7 +353,9 @@ internal enum Sandbox {
     /// the Mac's sandbox does not have. Those folders are deleted before
     /// every launch, and the launch fails if they cannot be. Windows does
     /// not make them again when a process starts, and the child cannot:
-    /// it may not write where they were.
+    /// it may not write where they were. The same holds for the profile's
+    /// registry storage, which a child that may read the registry can
+    /// write to.
     static func identity(named name: String) throws -> SecurityIdentifier {
         guard let functions else {
             throw LaunchFailure(code: WSUDarwin.ENOTSUP, message: "The sandbox cannot be made: this Windows has no AppContainers (userenv.dll lacks the profile functions)")
@@ -373,7 +375,108 @@ internal enum Sandbox {
         }
         FreeSid(identifier)
         try removeProfileFolders(named: name)
+        try removeRegistryStorage(named: name)
         return copy
+    }
+
+    // MARK: The profile's registry storage
+
+    /// `HKEY_CURRENT_USER`, which does not import as a constant.
+    static let currentUserKey = HKEY(bitPattern: UInt(bitPattern: Int(Int32(bitPattern: 0x8000_0001))))
+
+    /// The key below the current user's under which Windows keeps every
+    /// AppContainer profile's registry storage.
+    static let registryStorageParent = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Storage"
+
+    /// The name, below `registryStorageParent`, of the registry storage of
+    /// the AppContainer profile of a name.
+    static func registryStorageName(named name: String) -> String { name.lowercased() }
+
+    /// Deletes the registry storage Windows made for the AppContainer
+    /// profile of a name, and makes sure it is gone.
+    ///
+    /// A profile comes with a key of its own that its AppContainer may
+    /// write, once it may read the registry at all (`registryRead`): the
+    /// registry's counterpart of the profile's folders, and treated as they
+    /// are. The whole key goes; Windows does not need it to start a process,
+    /// and the child cannot make it again, having no right to create keys
+    /// where it was.
+    ///
+    /// This runs with the user's rights on a key a sandboxed process could
+    /// write to. Every key is opened as itself (`REG_OPTION_OPEN_LINK`): a
+    /// registry link is deleted, and what it points at is never touched.
+    static func removeRegistryStorage(named name: String) throws {
+        var parent: HKEY?
+        let opened = registryStorageParent.withCString(encodedAs: UTF16.self) {
+            RegOpenKeyExW(currentUserKey, $0, 0, 0x0000_0008 | 0x0000_0001, &parent)  // KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE
+        }
+        // No AppContainer has ever had storage here: there is nothing to remove.
+        if opened == ERROR_FILE_NOT_FOUND { return }
+        guard opened == ERROR_SUCCESS, let parent else {
+            throw LaunchFailure(
+                code: WSUDarwin.EPERM,
+                message: "The sandbox cannot be made: the registry storage of AppContainers cannot be opened (Windows error \(opened)). Nothing was started.")
+        }
+        defer { RegCloseKey(parent) }
+        let key = registryStorageName(named: name)
+        let code = deleteKeyWithoutFollowing(in: parent, named: key)
+        guard code == ERROR_SUCCESS || code == ERROR_FILE_NOT_FOUND, !registryKeyExists(in: parent, named: key) else {
+            throw LaunchFailure(
+                code: WSUDarwin.EPERM,
+                message: "The sandbox cannot be made: the registry key HKEY_CURRENT_USER\\\(registryStorageParent)\\\(key) exists and could not be removed (Windows error \(code)). A sandboxed process could keep data there from one launch to the next. Nothing was started.")
+        }
+    }
+
+    /// Whether a key, a link included, is below an open key. A link is not followed.
+    static func registryKeyExists(in parent: HKEY, named name: String) -> Bool {
+        var key: HKEY?
+        let status = name.withCString(encodedAs: UTF16.self) {
+            RegOpenKeyExW(parent, $0, DWORD(REG_OPTION_OPEN_LINK), 0x0000_0001, &key)  // KEY_QUERY_VALUE
+        }
+        if let key { RegCloseKey(key) }
+        return status != ERROR_FILE_NOT_FOUND
+    }
+
+    private typealias DeleteKey = @convention(c) (HANDLE?) -> Int32
+    /// `NtDeleteKey`, which deletes the very key a handle is open on.
+    /// `RegDeleteKey` and `RegDeleteTree` open the key again by name, and
+    /// would follow a link in doing so.
+    private static let ntDeleteKey: DeleteKey? = {
+        guard let module = "ntdll.dll".withCString(encodedAs: UTF16.self, { GetModuleHandleW($0) }),
+              let address = GetProcAddress(module, "NtDeleteKey")
+        else { return nil }
+        return unsafeBitCast(address, to: DeleteKey.self)
+    }()
+
+    /// Deletes a key and everything below it, deepest first. Each key is
+    /// opened as itself, so a link is deleted as a key of its own and what it
+    /// points at is neither entered nor deleted. Returns a Windows error code.
+    static func deleteKeyWithoutFollowing(in parent: HKEY, named name: String) -> Int32 {
+        guard let ntDeleteKey else { return Int32(ERROR_PROC_NOT_FOUND) }
+        var key: HKEY?
+        let status = name.withCString(encodedAs: UTF16.self) {
+            // KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE | DELETE.
+            RegOpenKeyExW(parent, $0, DWORD(REG_OPTION_OPEN_LINK), 0x0000_0008 | 0x0000_0001 | 0x0001_0000, &key)
+        }
+        guard status == ERROR_SUCCESS, let key else { return status }
+        defer { RegCloseKey(key) }
+        // A link opened as itself has no keys below it; an ordinary key's
+        // are collected first, then deleted.
+        var children: [String] = []
+        var buffer = [UInt16](repeating: 0, count: 256)
+        while true {
+            var length = DWORD(buffer.count)
+            let result = RegEnumKeyExW(key, DWORD(children.count), &buffer, &length, nil, nil, nil, nil)
+            if result == ERROR_NO_MORE_ITEMS { break }
+            guard result == ERROR_SUCCESS else { return result }
+            children.append(String(decoding: buffer[..<Int(length)], as: UTF16.self))
+        }
+        for child in children {
+            let code = deleteKeyWithoutFollowing(in: key, named: child)
+            guard code == ERROR_SUCCESS || code == ERROR_FILE_NOT_FOUND else { return code }
+        }
+        let deleted = ntDeleteKey(HANDLE(key))
+        return deleted == 0 ? ERROR_SUCCESS : Int32(RtlNtStatusToDosError(deleted))
     }
 
     /// Where an AppContainer profile of a name keeps its folders.
