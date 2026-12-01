@@ -1103,3 +1103,25 @@ extern "C" __declspec(dllexport) intptr_t wsu_testing_window_message(WSUWindow h
         return static_cast<intptr_t>(window_message(window, message, wparam, lparam, [] { return LRESULT(0); }));
     });
 }
+
+/// Not part of the interface. The colours the window's title bar was given
+/// (AppWindowTitleBar, which a test cannot read from outside): its
+/// background and its caption buttons' glyphs. False when none were set.
+extern "C" __declspec(dllexport) bool wsu_testing_title_bar(WSUWindow handle, WSUColor *background, WSUColor *buttons)
+{
+    WSU_UI_THREAD();
+    auto window = checked(handle, __func__);
+    if (!window || !background || !buttons) return false;
+    return guarded(__func__, false, [&] {
+        auto bar = window->app_window.TitleBar();
+        auto back = bar.BackgroundColor();
+        auto glyphs = bar.ButtonForegroundColor();
+        if (!back || !glyphs) return false;
+        auto convert = [](winrt::Windows::UI::Color c) {
+            return WSUColor{c.R / 255.0f, c.G / 255.0f, c.B / 255.0f, c.A / 255.0f};
+        };
+        *background = convert(back.Value());
+        *buttons = convert(glyphs.Value());
+        return true;
+    });
+}
