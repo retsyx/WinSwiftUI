@@ -118,6 +118,30 @@ final class ZZDiagnosticTests: XCTestCase {
         XCTFail("MEASURE\n" + lines.joined(separator: "\n"))
     }
 
+    func testStorageKeyWithRegistryRead() throws {
+        Sandbox.temporaryMeasurementCapabilities = [try XCTUnwrap(Self.capability("registryRead"))]
+        defer { Sandbox.temporaryMeasurementCapabilities = [] }
+        let storage = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Storage\\\(identity.lowercased())"
+        let key = storage + "\\left-\(UUID().uuidString.prefix(8))"
+        var lines: [String] = []
+        let currentUser = HKEY(bitPattern: UInt(bitPattern: Int(Int32(bitPattern: 0x8000_0001))))
+        func open(_ path: String) -> String {
+            var opened: HKEY?
+            let code = path.withCString(encodedAs: UTF16.self) { RegOpenKeyExW(currentUser, $0, 0, 0x0002_0019, &opened) }
+            if let opened { RegCloseKey(opened) }
+            return "\(code)"
+        }
+        let first = try run(probe.path, ["--reg-read=\(key)", "--reg-write=\(key)", "--reg-read=\(key)", "--reg-write=\(storage)\\x\\y"])
+        lines.append("first: " + ProbeReport(first.0).results.map { "\($0.operation) \($0.outcome)" }.joined(separator: ", "))
+        lines.append("test opens storage: \(open(storage)), key: \(open(key))")
+        let second = try run(probe.path, ["--reg-read=\(key)"])
+        lines.append("second: " + ProbeReport(second.0).results.map { "\($0.operation) \($0.outcome)" }.joined(separator: ", "))
+        Sandbox.temporaryMeasurementCapabilities = []
+        let third = try run(probe.path, ["--reg-read=\(key)", "--reg-write=\(key)2"])
+        lines.append("without registryRead: " + ProbeReport(third.0).results.map { "\($0.operation) \($0.outcome)" }.joined(separator: ", "))
+        XCTFail("MEASURE\n" + lines.joined(separator: "\n"))
+    }
+
     func testLADWithRegistryRead() throws {
         let worker = try LADWorker()
         defer { worker.tearDown() }

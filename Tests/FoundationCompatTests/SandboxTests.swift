@@ -83,6 +83,36 @@ final class SandboxTests: XCTestCase {
 
     private func path(_ folder: URL, _ name: String) -> String { Probe.windows(folder.appendingPathComponent(name)) }
 
+    /// Makes a junction, which needs no privilege, at `link` to `target`.
+    private func makeJunction(_ link: URL, to target: URL) throws {
+        let linkPath = Probe.windows(link), targetPath = Probe.windows(target)
+        try FileManager.default.createDirectory(atPath: linkPath, withIntermediateDirectories: false)
+        let handle = linkPath.withCString(encodedAs: UTF16.self) {
+            CreateFileW(
+                $0, DWORD(GENERIC_WRITE), 0, nil, DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
+        }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { throw XCTSkip("could not open \(linkPath): \(GetLastError())") }
+        defer { CloseHandle(handle) }
+        // A mount-point reparse buffer: the tag, the length of what follows,
+        // four offsets and lengths, then the target twice, each terminated.
+        let substitute = Array((#"\??\"# + targetPath).utf16), printed = Array(targetPath.utf16)
+        var names: [UInt16] = substitute + [0] + printed + [0]
+        var buffer = [UInt8](repeating: 0, count: 16 + names.count * 2)
+        buffer.withUnsafeMutableBytes { bytes in
+            bytes.storeBytes(of: UInt32(0xA000_0003), toByteOffset: 0, as: UInt32.self)
+            bytes.storeBytes(of: UInt16(8 + names.count * 2), toByteOffset: 4, as: UInt16.self)
+            bytes.storeBytes(of: UInt16(0), toByteOffset: 8, as: UInt16.self)
+            bytes.storeBytes(of: UInt16(substitute.count * 2), toByteOffset: 10, as: UInt16.self)
+            bytes.storeBytes(of: UInt16(substitute.count * 2 + 2), toByteOffset: 12, as: UInt16.self)
+            bytes.storeBytes(of: UInt16(printed.count * 2), toByteOffset: 14, as: UInt16.self)
+            names.withUnsafeMutableBytes { bytes.baseAddress!.advanced(by: 16).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+        }
+        var returned: DWORD = 0
+        guard DeviceIoControl(handle, 0x0009_00A4, &buffer, DWORD(buffer.count), nil, 0, &returned, nil) else {  // FSCTL_SET_REPARSE_POINT
+            throw XCTSkip("this volume refused a junction: error \(GetLastError())")
+        }
+    }
+
     // MARK: Read and write only the listed directories
 
     func testFilesAreReachableOnlyWhereTheProfileSays() throws {
@@ -217,6 +247,26 @@ final class SandboxTests: XCTestCase {
         }
         // A worker that honours TMPDIR has its temporary folder, in the output folder.
         XCTAssertEqual(first.outcome("write", "out\\tmp\\kept.txt"), "ok")
+    }
+
+    func testTheProfilesFoldersAreRemovedWithoutFollowingALinkInThem() throws {
+        // What a sandboxed process could once leave in its AppContainer's
+        // folders: a junction to a folder of the user's, here one of the test's.
+        let kept = root.appendingPathComponent("kept")
+        try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: false)
+        try Data("the user's".utf8).write(to: kept.appendingPathComponent("file.txt"))
+        let profile = try XCTUnwrap(Sandbox.profileFolder(named: identity))
+        _ = try Sandbox.identity(named: identity)
+        try FileManager.default.createDirectory(at: profile.appendingPathComponent("AC/Temp"), withIntermediateDirectories: true)
+        try Data("left".utf8).write(to: profile.appendingPathComponent("AC/Temp/left.txt"))
+        try makeJunction(profile.appendingPathComponent("AC/link"), to: kept)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: profile.appendingPathComponent("AC/link/file.txt").path))
+
+        let (report, _) = try sandboxed([])
+        XCTAssertTrue(report.finished)
+        // The folders are gone, the junction with them; what it pointed at is untouched.
+        XCTAssertFalse(Sandbox.exists(Probe.windows(profile)), "\(profile.path) is still there")
+        XCTAssertEqual(try String(contentsOf: kept.appendingPathComponent("file.txt"), encoding: .utf8), "the user's")
     }
 
     // MARK: No network
@@ -576,11 +626,21 @@ final class SandboxTests: XCTestCase {
 
     // MARK: A virtual environment's python.exe
 
+    /// The system's Python, if its folder is one every less-privileged
+    /// AppContainer may read already, as Program Files is. A Python anywhere
+    /// else would need a grant on the user's own folder, which a test may not
+    /// add; the test is skipped then.
     private func systemPython() throws -> URL {
         let directories = ProcessLaunch.searchDirectories(childEnvironment: nil, parent: ProcessInfo.processInfo.environment)
             .filter { !$0.lowercased().contains("windowsapps") }
         guard let python = ProcessLaunch.search("python", in: directories, isFile: ProcessLaunch.isFile) else {
             throw XCTSkip("no Python is installed on this machine")
+        }
+        let base = URL(fileURLWithPath: python).deletingLastPathComponent()
+        let handle = try XCTUnwrap(AccessList.open(Probe.windows(base), write: false))
+        defer { CloseHandle(handle) }
+        guard AccessList.allows(handle, mask: AccessList.read, toAnyOf: [SecurityIdentifier.allRestrictedApplicationPackages]) else {
+            throw XCTSkip("the system's Python is in \(base.path), which only a grant on a folder of the user's would open to the sandbox")
         }
         return URL(fileURLWithPath: python)
     }
@@ -671,16 +731,36 @@ final class SandboxTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "something ran")
     }
 
+    func testAVirtualEnvironmentsHomeIsCheckedWhereItReallyIs() throws {
+        // Configurations whose home reads as if it were inside the runtime,
+        // which the profile lets the child read, and is not: through `..`,
+        // and through a junction.
+        let environment = runtime.appendingPathComponent("venv")
+        let original = runtime.appendingPathComponent("probe.exe")
+        try FileManager.default.createDirectory(at: environment.appendingPathComponent("Scripts"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: original, to: environment.appendingPathComponent("Scripts/python.exe"))
+        try FileManager.default.copyItem(at: original, to: outside.appendingPathComponent("python.exe"))
+        try makeJunction(runtime.appendingPathComponent("link"), to: outside)
+        let redirector = environment.appendingPathComponent("Scripts/python")
+        let marker = path(writable, "ran.txt")
+
+        for home in [Probe.windows(runtime) + "\\..\\outside", Probe.windows(runtime) + "\\link"] {
+            try Data("home = \(home)\r\n".utf8).write(to: environment.appendingPathComponent("pyvenv.cfg"))
+            XCTAssertNotNil(ProcessLaunch.virtualEnvironment(ofProgram: Probe.windows(redirector) + ".exe"), home)
+            let message = refusal([
+                "-D", "RUNTIME=\(runtime.path)", "-D", "IN=\(readable.path)", "-D", "OUT=\(writable.path)", "-D", "PROBE=\(redirector.path)",
+                "-p", profile, redirector.path, "--write=\(marker)",
+            ])
+            XCTAssertTrue(message.contains("does not let the child read") && message.contains("Nothing was started"), message)
+            XCTAssertTrue(message.lowercased().contains(path(outside, "python.exe").lowercased()), message)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "something ran")
+        }
+    }
+
     // MARK: The worker's shape, with the system's Python
 
     func testAPythonWorkerUnderLADsProfile() throws {
-        let environment = ProcessInfo.processInfo.environment
-        let directories = ProcessLaunch.searchDirectories(childEnvironment: nil, parent: environment)
-            .filter { !$0.lowercased().contains("windowsapps") }
-        guard let python = ProcessLaunch.search("python", in: directories, isFile: ProcessLaunch.isFile) else {
-            throw XCTSkip("no Python is installed on this machine; LAD's own runtime is work package 2.7")
-        }
-        let base = URL(fileURLWithPath: python).deletingLastPathComponent()
+        let base = try systemPython().deletingLastPathComponent()
         let engine = root.appendingPathComponent("engine")
         try FileManager.default._wsuCreateDirectory(at: engine, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let worker = engine.appendingPathComponent("worker.py")

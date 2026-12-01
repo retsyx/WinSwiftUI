@@ -164,13 +164,21 @@ open class Process: NSObject, @unchecked Sendable {
             // the profile lets the child read; where the profile does not
             // name it under process-exec itself, it runs on the strength of
             // the environment's own `python.exe` being named there.
+            //
+            // The file checked is the file started: the interpreter's path
+            // as the system resolves it, with `..`, links and junctions
+            // followed, against the profile's locations resolved the same
+            // way. A `home` that only reads as if it were inside a readable
+            // location is refused.
             if let environmentOfProgram = ProcessLaunch.virtualEnvironment(ofProgram: resolution.program) {
-                let interpreter = environmentOfProgram.interpreter
-                guard ProcessLaunch.policy(policy, letsRead: interpreter) else {
+                let named = environmentOfProgram.interpreter
+                guard let interpreter = ProcessLaunch.finalPath(named),
+                      ProcessLaunch.policy(policy, letsRead: interpreter, resolving: ProcessLaunch.finalPath)
+                else {
                     throw LaunchFailure(
                         code: WSUDarwin.EPERM,
-                        message: "\(written) belongs to a Python virtual environment whose interpreter is \(interpreter) (the home in its pyvenv.cfg). The sandbox profile does not let the child read that file, and the environment's own python.exe would have to start it as a second process, which the sandbox forbids. Nothing was started.",
-                        path: interpreter)
+                        message: "\(written) belongs to a Python virtual environment whose interpreter is \(named) (the home in its pyvenv.cfg)\(ProcessLaunch.finalPath(named).map { $0.lowercased() == named.lowercased() ? "" : ", which is \($0)" } ?? ""). The sandbox profile does not let the child read that file, and the environment's own python.exe would have to start it as a second process, which the sandbox forbids. Nothing was started.",
+                        path: named)
                 }
                 var changed = environment ?? parent.filter { $0.key.caseInsensitiveCompare(ProcessLaunch.configurationVariable) != .orderedSame }
                 for name in changed.keys where name.caseInsensitiveCompare("__PYVENV_LAUNCHER__") == .orderedSame {
@@ -385,10 +393,10 @@ open class Process: NSObject, @unchecked Sendable {
         var flags: DWORD = 0x0008_0000 | 0x0000_0400
         if session != nil {
             // DETACHED_PROCESS: a console would be a second process in a job
-            // that allows one. It is not started suspended: it is in its job
-            // from the first instruction, and nothing else needs to be done
-            // to it before it runs.
-            flags |= 0x0000_0008
+            // that allows one. CREATE_SUSPENDED: the process is born in its
+            // job, and is let run only once that has been checked, so that
+            // no instruction of it runs if the check fails.
+            flags |= 0x0000_0008 | 0x0000_0004
         } else if GetConsoleWindow() == nil {
             flags |= 0x0800_0000  // CREATE_NO_WINDOW: a windowed app's tools show no console.
         }
@@ -427,7 +435,8 @@ open class Process: NSObject, @unchecked Sendable {
 
         if let session {
             // The process was asked to be born in the job. That it was is
-            // checked, not taken on trust; a process that is not is ended.
+            // checked, not taken on trust, before it runs; a process that is
+            // not in its job is ended without having run.
             var isInJob: WindowsBool = false
             guard let job = session.job, IsProcessInJob(information.hProcess, job, &isInJob), isInJob.boolValue else {
                 let code = GetLastError()
@@ -436,7 +445,16 @@ open class Process: NSObject, @unchecked Sendable {
                 CloseHandle(information.hProcess)
                 throw LaunchFailure(
                     code: WSUDarwin.EPERM,
-                    message: "The sandbox cannot be made: the process was not created inside its job (Windows error \(code)). It was ended.")
+                    message: "The sandbox cannot be made: the process was not created inside its job (Windows error \(code)). It was ended before it ran. Nothing was started.")
+            }
+            guard ResumeThread(information.hThread) != DWORD.max else {
+                let code = GetLastError()
+                TerminateProcess(information.hProcess, 1)
+                CloseHandle(information.hThread)
+                CloseHandle(information.hProcess)
+                throw LaunchFailure(
+                    code: WSUDarwin.EPERM, message: "\(written) could not be let run in the sandbox (Windows error \(code)). It was ended. Nothing was started.",
+                    path: written)
             }
         }
         CloseHandle(information.hThread)

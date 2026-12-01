@@ -302,7 +302,9 @@ internal enum Sandbox {
     private static var plainForComparison = false
 
     // TEMPORARY: measurement only, to be removed before committing.
-    nonisolated(unsafe) static var temporaryMeasurementCapabilities: [SecurityIdentifier] = []
+    nonisolated(unsafe) static var temporaryMeasurementCapabilities: [SecurityIdentifier] =
+        ProcessInfo.processInfo.environment["WSU_TEMP_MEASURE_REGISTRYREAD"] == nil ? [] : [SecurityIdentifier(
+            authority: 15, subAuthorities: [3, 1024, 1_065_365_936, 1_281_604_716, 3_511_738_428, 1_654_721_687, 432_734_479, 3_232_135_806, 4_053_264_122, 3_456_934_681])]
 
     /// Whether launches use a plain AppContainer, which entries naming ALL
     /// APPLICATION PACKAGES let in, instead of a less-privileged one.
@@ -393,17 +395,73 @@ internal enum Sandbox {
 
     /// Deletes the folders Windows made for the AppContainer profile of a
     /// name, and makes sure they are gone.
+    ///
+    /// What is in them may have been put there by a sandboxed process, at a
+    /// time or in a version of this code that let it write there, and this
+    /// runs with the user's rights. So a link or junction inside is removed
+    /// itself and never followed: deleting through it would delete what it
+    /// points at.
     static func removeProfileFolders(named name: String) throws {
         guard let folder = profileFolder(named: name) else {
             throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the folder of AppContainer profiles could not be found. Nothing was started.")
         }
-        if FileManager.default.fileExists(atPath: folder.path) { try? FileManager.default.removeItem(at: folder) }
-        guard !FileManager.default.fileExists(atPath: folder.path) else {
+        let path = folder.path.replacingOccurrences(of: "/", with: "\\")
+        removeWithoutFollowing(path)
+        guard !exists(path) else {
             throw LaunchFailure(
                 code: WSUDarwin.EPERM,
-                message: "The sandbox cannot be made: \(folder.path) exists and could not be removed. A sandboxed process could keep files there from one launch to the next. Nothing was started.",
-                path: folder.path)
+                message: "The sandbox cannot be made: \(path) exists and could not be removed. A sandboxed process could keep files there from one launch to the next. Nothing was started.",
+                path: path)
         }
+    }
+
+    /// Whether anything, a link included, is at a path. A link is not followed.
+    static func exists(_ path: String) -> Bool {
+        let handle = path.withCString(encodedAs: UTF16.self) {
+            CreateFileW(
+                $0, 0x0080, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil, DWORD(OPEN_EXISTING),
+                DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
+        }
+        if let handle, handle != INVALID_HANDLE_VALUE {
+            CloseHandle(handle)
+            return true
+        }
+        let code = GetLastError()
+        return code != DWORD(ERROR_FILE_NOT_FOUND) && code != DWORD(ERROR_PATH_NOT_FOUND)
+    }
+
+    /// Deletes a file or folder and everything in a folder, deepest first. A
+    /// link or junction is deleted as itself; what it points at is not
+    /// touched. Failures are left for the caller to find.
+    static func removeWithoutFollowing(_ path: String) {
+        let attributes = path.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        guard attributes != INVALID_FILE_ATTRIBUTES else { return }
+        let isLink = attributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        if !isLink, attributes & DWORD(FILE_ATTRIBUTE_READONLY) != 0 {
+            _ = path.withCString(encodedAs: UTF16.self) { SetFileAttributesW($0, attributes & ~DWORD(FILE_ATTRIBUTE_READONLY)) }
+        }
+        guard attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0 else {
+            _ = path.withCString(encodedAs: UTF16.self) { DeleteFileW($0) }
+            return
+        }
+        if !isLink {
+            var names: [String] = []
+            var data = WIN32_FIND_DATAW()
+            let search = (path + "\\*").withCString(encodedAs: UTF16.self) { FindFirstFileW($0, &data) }
+            if let search, search != INVALID_HANDLE_VALUE {
+                repeat {
+                    let name = withUnsafeBytes(of: &data.cFileName) { buffer -> String in
+                        String(decoding: buffer.bindMemory(to: UInt16.self).prefix(while: { $0 != 0 }), as: UTF16.self)
+                    }
+                    if name != ".", name != ".." { names.append(name) }
+                } while FindNextFileW(search, &data)
+                FindClose(search)
+            }
+            for name in names { removeWithoutFollowing(path + "\\" + name) }
+        }
+        // A junction or a link to a folder goes with RemoveDirectory, which
+        // removes the link and leaves its target.
+        _ = path.withCString(encodedAs: UTF16.self) { RemoveDirectoryW($0) }
     }
 
     /// Removes the registration of an AppContainer profile and its folders.

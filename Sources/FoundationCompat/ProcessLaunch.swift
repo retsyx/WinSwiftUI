@@ -1,3 +1,5 @@
+import WinSDK
+
 // The launch pipeline: Docs/process-and-sandbox.md, "The launch pipeline".
 //
 // What a Mac app asks `Process` to run is turned, step by step, into what
@@ -381,12 +383,38 @@ internal enum ProcessLaunch {
 
     /// Whether a sandbox policy lets the child read a file: a `literal`
     /// rule for it, or a `subpath` rule for a folder above it.
-    static func policy(_ policy: SandboxPolicy, letsRead path: String) -> Bool {
+    ///
+    /// `resolving` gives a location's path as the system resolves it; a
+    /// location it gives nothing for is compared as written.
+    static func policy(_ policy: SandboxPolicy, letsRead path: String, resolving: (String) -> String? = { _ in nil }) -> Bool {
         let path = path.lowercased()
         return policy.readable.contains { location in
-            let allowed = location.path.lowercased()
+            let allowed = (resolving(location.path) ?? location.path).lowercased()
             return path == allowed || (location.coversSubtree && path.hasPrefix(allowed.hasSuffix("\\") ? allowed : allowed + "\\"))
         }
+    }
+
+    /// The path of an existing file or folder as the system resolves it when
+    /// it opens it: `.` and `..` gone, every link and junction on the way
+    /// followed, in the drive-letter form (`C:\...`, or `\\server\share\...`).
+    /// Nil if it cannot be opened.
+    static func finalPath(_ path: String) -> String? {
+        let handle = path.withCString(encodedAs: UTF16.self) {
+            // FILE_READ_ATTRIBUTES, and the folder flag so that a folder opens too.
+            CreateFileW(
+                $0, 0x0080, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil, DWORD(OPEN_EXISTING),
+                DWORD(FILE_FLAG_BACKUP_SEMANTICS), nil)
+        }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { return nil }
+        defer { CloseHandle(handle) }
+        var buffer = [UInt16](repeating: 0, count: 32_768)
+        // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS.
+        let length = GetFinalPathNameByHandleW(handle, &buffer, DWORD(buffer.count), 0)
+        guard length > 0, Int(length) < buffer.count else { return nil }
+        let text = String(decoding: buffer[..<Int(length)], as: UTF16.self)
+        if text.hasPrefix("\\\\?\\UNC\\") { return "\\\\" + text.dropFirst(8) }
+        if text.hasPrefix("\\\\?\\") { return String(text.dropFirst(4)) }
+        return text
     }
 
     /// The directories of the `PATH` a child will have, for `#!/usr/bin/env`.

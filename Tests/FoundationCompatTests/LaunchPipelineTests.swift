@@ -266,6 +266,24 @@ final class LaunchPipelineTests: XCTestCase {
         XCTAssertFalse(ProcessLaunch.policy(policy, letsRead: "C:\\rt\\python-other\\python.exe"))
         XCTAssertFalse(ProcessLaunch.policy(policy, letsRead: "C:\\one\\file.exe\\below"))
         XCTAssertFalse(ProcessLaunch.policy(policy, letsRead: "C:\\elsewhere\\python.exe"))
+        // A location is compared where it really is, when that is known.
+        let resolved = { (path: String) -> String? in path == "C:\\rt\\python" ? "D:\\real\\python" : nil }
+        XCTAssertTrue(ProcessLaunch.policy(policy, letsRead: "D:\\real\\python\\python.exe", resolving: resolved))
+        XCTAssertFalse(ProcessLaunch.policy(policy, letsRead: "C:\\rt\\python\\python.exe", resolving: resolved))
+        XCTAssertTrue(ProcessLaunch.policy(policy, letsRead: "C:\\one\\file.exe", resolving: resolved))
+    }
+
+    func testAFinalPathHasNoDotsAndNoLinks() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WSUFinal-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("inner"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("file.txt")
+        try Data().write(to: file)
+        let windows = file.path.replacingOccurrences(of: "/", with: "\\")
+        let dotted = folder.path.replacingOccurrences(of: "/", with: "\\") + "\\inner\\..\\.\\file.txt"
+        XCTAssertEqual(ProcessLaunch.finalPath(dotted)?.lowercased(), ProcessLaunch.finalPath(windows)?.lowercased())
+        XCTAssertFalse(ProcessLaunch.finalPath(dotted)?.contains("..") ?? true)
+        XCTAssertNil(ProcessLaunch.finalPath(windows + ".missing"))
     }
 
     func testAPathFromTheAppGoesBackToWindowsForm() throws {
