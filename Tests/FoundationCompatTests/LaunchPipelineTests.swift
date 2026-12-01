@@ -203,7 +203,102 @@ final class LaunchPipelineTests: XCTestCase {
         XCTAssertEqual(child["LANG"], "en_US.UTF-8")
         // Nothing else of the parent's leaks into an explicit environment.
         XCTAssertNil(child["SECRET"])
-        XCTAssertEqual(child.count, 8)
+        // The locale it asks for is a UTF-8 one, so a Python child is told to use UTF-8.
+        XCTAssertEqual(child["PYTHONUTF8"], "1")
+        XCTAssertEqual(child.count, 9)
+    }
+
+    func testAPythonChildIsToldToUseUTF8WhenTheLocaleWouldOnAMac() {
+        func mode(_ explicit: [String: String]?) -> String? {
+            ProcessLaunch.childEnvironment(explicit: explicit, parent: ["LC_ALL": "C"], systemDirectory: system, sandboxed: false)?["PYTHONUTF8"]
+        }
+        // The C and POSIX locales, which Python coerces on a Mac, and UTF-8 locales.
+        XCTAssertEqual(mode(["LC_ALL": "C"]), "1")
+        XCTAssertEqual(mode(["LC_CTYPE": "POSIX"]), "1")
+        XCTAssertEqual(mode(["LANG": "en_US.UTF-8"]), "1")
+        XCTAssertEqual(mode(["LANG": "de_DE.utf8@euro"]), "1")
+        // POSIX order: LC_ALL, else LC_CTYPE, else LANG; an empty one is not set.
+        XCTAssertEqual(mode(["LC_ALL": "C", "LANG": "ja_JP.eucJP"]), "1")
+        XCTAssertEqual(mode(["LC_ALL": "", "LC_CTYPE": "C", "LANG": "ja_JP.eucJP"]), "1")
+        XCTAssertNil(mode(["LC_ALL": "ja_JP.eucJP", "LANG": "en_US.UTF-8"]))
+        XCTAssertNil(mode(["LC_CTYPE": "en_US.ISO8859-1", "LANG": "C"]))
+        // No locale at all is the C locale, as for a Mac app's child: no
+        // locale variable, or only empty ones.
+        XCTAssertEqual(mode(["PATH": "/usr/bin"]), "1")
+        XCTAssertEqual(mode([:]), "1")
+        XCTAssertEqual(mode(["LC_ALL": "", "LANG": ""]), "1")
+        // A locale that names another codeset, or none, is left as it is.
+        XCTAssertNil(mode(["LANG": "en_US"]))
+        XCTAssertNil(mode(["LANG": "en_US.ISO8859-1"]))
+        XCTAssertNil(mode(["LC_ALL": "ja_JP.SJIS"]))
+        // What the app says about it itself stands.
+        XCTAssertEqual(mode(["LC_ALL": "C", "PYTHONUTF8": "0"]), "0")
+        XCTAssertEqual(mode(["LC_ALL": "C", "pythonutf8": "0"]), nil)
+
+        // An inherited environment is the parent's with that one variable added.
+        func inherited(_ parent: [String: String]) -> [String: String]? {
+            ProcessLaunch.childEnvironment(explicit: nil, parent: parent, systemDirectory: system, sandboxed: false)
+        }
+        XCTAssertEqual(inherited(["Path": "C:\\Windows", "USERNAME": "me"]), ["Path": "C:\\Windows", "USERNAME": "me", "PYTHONUTF8": "1"])
+        XCTAssertEqual(inherited(["LC_ALL": "C"]), ["LC_ALL": "C", "PYTHONUTF8": "1"])
+        XCTAssertEqual(inherited(["LANG": "en_US.UTF-8", "A": "1"]), ["LANG": "en_US.UTF-8", "A": "1", "PYTHONUTF8": "1"])
+        // Left alone, and so passed as the parent's own: another codeset, or the parent's say.
+        XCTAssertNil(inherited(["LANG": "en_US.ISO8859-1", "A": "1"]))
+        XCTAssertNil(inherited(["PYTHONUTF8": "0", "A": "1"]))
+        XCTAssertNil(inherited(["PythonUTF8": "1"]))
+    }
+
+    func testAVirtualEnvironmentsPythonIsRecognisedByItsConfiguration() {
+        let files: Set<String> = [
+            "c:\\rt\\venv\\pyvenv.cfg", "c:\\rt\\venv\\bin\\python.exe", "c:\\rt\\python\\bin\\python.exe", "c:\\rt\\python\\bin\\pythonw.exe",
+            "c:\\rt\\venv\\bin\\pythonw.exe", "c:\\plain\\bin\\python.exe", "c:\\loop\\pyvenv.cfg", "c:\\loop\\bin\\python.exe",
+            "c:\\rt\\venv\\bin\\tool.exe",
+        ]
+        let texts = [
+            "c:\\rt\\venv\\pyvenv.cfg": "home = C:/rt/python/bin\r\ninclude-system-site-packages = true\r\nversion = 3.12.6\r\n",
+            "c:\\loop\\pyvenv.cfg": "home = C:\\loop\\bin\n",
+        ]
+        func environment(_ program: String) -> ProcessLaunch.VirtualEnvironment? {
+            ProcessLaunch.virtualEnvironment(ofProgram: program, isFile: { files.contains($0.lowercased()) }, contents: { texts[$0.lowercased()] })
+        }
+        XCTAssertEqual(
+            environment("C:\\rt\\venv\\bin\\python.exe"),
+            ProcessLaunch.VirtualEnvironment(interpreter: "C:\\rt\\python\\bin\\python.exe", home: "C:\\rt\\python\\bin"))
+        XCTAssertEqual(environment("C:\\rt\\venv\\bin\\pythonw.exe")?.interpreter, "C:\\rt\\python\\bin\\pythonw.exe")
+        // The real interpreter is not a redirector, and neither is another program in the environment.
+        XCTAssertNil(environment("C:\\rt\\python\\bin\\python.exe"))
+        XCTAssertNil(environment("C:\\rt\\venv\\bin\\tool.exe"))
+        // No configuration above it, or one that names the program's own folder.
+        XCTAssertNil(environment("C:\\plain\\bin\\python.exe"))
+        XCTAssertNil(environment("C:\\loop\\bin\\python.exe"))
+    }
+
+    func testTheProfilesReadRulesCoverAFileOrNot() {
+        var policy = SandboxPolicy()
+        policy.readable = [.init(path: "C:\\rt\\python", coversSubtree: true), .init(path: "C:\\one\\file.exe", coversSubtree: false)]
+        XCTAssertTrue(ProcessLaunch.policy(policy, letsRead: "c:\\RT\\python\\bin\\python.exe"))
+        XCTAssertTrue(ProcessLaunch.policy(policy, letsRead: "C:\\one\\file.exe"))
+        XCTAssertFalse(ProcessLaunch.policy(policy, letsRead: "C:\\rt\\python-other\\python.exe"))
+        XCTAssertFalse(ProcessLaunch.policy(policy, letsRead: "C:\\one\\file.exe\\below"))
+        XCTAssertFalse(ProcessLaunch.policy(policy, letsRead: "C:\\elsewhere\\python.exe"))
+        // A location is compared where it really is, when that is known.
+        let resolved = { (path: String) -> String? in path == "C:\\rt\\python" ? "D:\\real\\python" : nil }
+        XCTAssertTrue(ProcessLaunch.policy(policy, letsRead: "D:\\real\\python\\python.exe", resolving: resolved))
+        XCTAssertFalse(ProcessLaunch.policy(policy, letsRead: "C:\\rt\\python\\python.exe", resolving: resolved))
+        XCTAssertTrue(ProcessLaunch.policy(policy, letsRead: "C:\\one\\file.exe", resolving: resolved))
+    }
+
+    func testAFinalPathHasNoDotsAndNoLinks() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WSUFinal-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("inner"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("file.txt")
+        try Data().write(to: file)
+        let windows = file.path.replacingOccurrences(of: "/", with: "\\")
+        let dotted = folder.path.replacingOccurrences(of: "/", with: "\\") + "\\inner\\..\\.\\file.txt"
+        XCTAssertEqual(ProcessLaunch.finalPath(dotted)?.lowercased(), ProcessLaunch.finalPath(windows)?.lowercased())
+        XCTAssertFalse(ProcessLaunch.finalPath(dotted)?.contains("..") ?? true)
+        XCTAssertNil(ProcessLaunch.finalPath(windows + ".missing"))
     }
 
     func testAPathFromTheAppGoesBackToWindowsForm() throws {
@@ -214,8 +309,13 @@ final class LaunchPipelineTests: XCTestCase {
     }
 
     func testNoExplicitEnvironmentMeansTheParents() {
-        XCTAssertNil(ProcessLaunch.childEnvironment(explicit: nil, parent: ["A": "1"], systemDirectory: system, sandboxed: false))
-        XCTAssertNil(ProcessLaunch.childEnvironment(explicit: nil, parent: ["A": "1"], systemDirectory: system, sandboxed: true))
+        // The parent's own, where nothing is to be added to it.
+        let parent = ["A": "1", "LANG": "en_US.ISO8859-1"]
+        XCTAssertNil(ProcessLaunch.childEnvironment(explicit: nil, parent: parent, systemDirectory: system, sandboxed: false))
+        XCTAssertNil(ProcessLaunch.childEnvironment(explicit: nil, parent: parent, systemDirectory: system, sandboxed: true))
+        // With no locale, it is the parent's and PYTHONUTF8.
+        XCTAssertEqual(
+            ProcessLaunch.childEnvironment(explicit: nil, parent: ["A": "1"], systemDirectory: system, sandboxed: true), ["A": "1", "PYTHONUTF8": "1"])
     }
 
     func testConfiguredExecutablesFollowTheProcessTreeButNotIntoASandbox() throws {
@@ -226,7 +326,7 @@ final class LaunchPipelineTests: XCTestCase {
             explicit: ["B": "2", "WSU_VIRTUAL_EXECUTABLES": "/bin/sh=C:\\sh.exe"], parent: parent, systemDirectory: system, sandboxed: true))
         XCTAssertNil(closed["WSU_VIRTUAL_EXECUTABLES"])
         let inherited = try XCTUnwrap(ProcessLaunch.childEnvironment(explicit: nil, parent: parent, systemDirectory: system, sandboxed: true))
-        XCTAssertEqual(inherited, ["A": "1"])
+        XCTAssertEqual(inherited, ["A": "1", "PYTHONUTF8": "1"])
     }
 
     // MARK: Step 5, the command line
@@ -245,6 +345,30 @@ final class LaunchPipelineTests: XCTestCase {
         let block = ProcessLaunch.environmentBlock(["b": "2", "A": "1", "": "x", "a=b": "y"])
         XCTAssertEqual(String(decoding: block, as: UTF16.self), "A=1\0b=2\0\0")
         XCTAssertEqual(ProcessLaunch.environmentBlock([:]), [0, 0])
+    }
+
+    // MARK: Zeros
+
+    func testAStringEndsAtItsFirstZeroAsACStringDoes() {
+        XCTAssertEqual(ProcessLaunch.cString("plain"), "plain")
+        XCTAssertEqual(ProcessLaunch.cString("before\0after"), "before")
+        XCTAssertEqual(ProcessLaunch.cString("\0all of it"), "")
+        XCTAssertEqual(ProcessLaunch.cString("two\0zeros\0here"), "two")
+    }
+
+    func testAZeroInAnArgumentCannotChangeTheArgumentsAfterIt() {
+        let line = ProcessLaunch.commandLine(program: "C:\\p.exe", arguments: ["one\0--injected", "two words\0\" --more", "three"])
+        XCTAssertEqual(line, "C:\\p.exe one \"two words\" three")
+        XCTAssertFalse(line.utf16.contains(0))
+    }
+
+    func testAZeroInAnEnvironmentValueCannotAddAVariable() {
+        let block = ProcessLaunch.environmentBlock(["A": "1\0INJECTED=yes", "B\0=x": "2", "C": "\0", "\0D": "4", "B": "kept"])
+        // One zero ends each entry, one more ends the block, and there are no others.
+        XCTAssertEqual(String(decoding: block, as: UTF16.self), "A=1\0B=kept\0C=\0\0")
+        let entries = block.split(separator: 0, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF16.self) }
+        XCTAssertEqual(entries, ["A=1", "B=kept", "C="])
+        XCTAssertEqual(ProcessLaunch.cStrings(["NAME\0tail": "value\0tail"]), ["NAME": "value"])
     }
 
     // MARK: What the app is shown

@@ -1,3 +1,5 @@
+import WinSDK
+
 // The launch pipeline: Docs/process-and-sandbox.md, "The launch pipeline".
 //
 // What a Mac app asks `Process` to run is turned, step by step, into what
@@ -258,17 +260,28 @@ internal enum ProcessLaunch {
     /// `WSU_VIRTUAL_EXECUTABLES` is for one process tree, so it is passed
     /// down too, except into a sandbox, where it never applies. A sandboxed
     /// child also gets `LOCALAPPDATA`, without which it cannot be created.
+    ///
+    /// Either environment, explicit or inherited, gets `PYTHONUTF8=1` where a
+    /// Python on a Mac would run in UTF-8 (`pythonShouldUseUTF8(in:)`). An
+    /// inherited one is then passed as the parent's with that one variable
+    /// added.
     static func childEnvironment(
         explicit: [String: String]?, parent: [String: String], systemDirectory: String, sandboxed: Bool
     ) -> [String: String]? {
         guard var environment = explicit else {
-            guard sandboxed, parent.keys.contains(where: { $0.caseInsensitiveCompare(configurationVariable) == .orderedSame })
-            else { return nil }
             var inherited = parent
-            for key in parent.keys where key.caseInsensitiveCompare(configurationVariable) == .orderedSame {
-                inherited.removeValue(forKey: key)
+            var changed = false
+            if sandboxed {
+                for key in parent.keys where key.caseInsensitiveCompare(configurationVariable) == .orderedSame {
+                    inherited.removeValue(forKey: key)
+                    changed = true
+                }
             }
-            return inherited
+            if pythonShouldUseUTF8(in: inherited) {
+                inherited["PYTHONUTF8"] = "1"
+                changed = true
+            }
+            return changed ? inherited : nil
         }
         func key(_ name: String) -> String? {
             environment.keys.first { $0.caseInsensitiveCompare(name) == .orderedSame }
@@ -291,6 +304,7 @@ internal enum ProcessLaunch {
         if let name = key("HOME"), let home = environment[name], !home.isEmpty, key("USERPROFILE") == nil {
             environment["USERPROFILE"] = _wsuWindowsPath(home).replacingOccurrences(of: "/", with: "\\")
         }
+        if pythonShouldUseUTF8(in: environment) { environment["PYTHONUTF8"] = "1" }
         if sandboxed {
             if let name = key(configurationVariable) { environment.removeValue(forKey: name) }
             // Windows refuses to create a process in an AppContainer whose
@@ -303,6 +317,126 @@ internal enum ProcessLaunch {
         return environment
     }
 
+    /// Whether a child with this environment is to be told `PYTHONUTF8=1`.
+    ///
+    /// On a Mac, a Python started in the C or POSIX locale switches itself
+    /// to UTF-8 (PEP 538 and 540), and in a UTF-8 locale uses UTF-8 anyway.
+    /// No locale variable at all is the C locale, which is how a Mac app
+    /// started from the Finder starts its children. Windows has no locale
+    /// variables and no such coercion: Python there reads and writes text in
+    /// the system's code page unless told otherwise. So an environment whose
+    /// locale, as POSIX resolves it (`LC_ALL` if set and not empty, else
+    /// `LC_CTYPE`, else `LANG`), is unset, C, POSIX, or names the UTF-8
+    /// codeset, and which says nothing about `PYTHONUTF8` itself, gets it.
+    /// A locale that names another codeset is left as it is. The variable
+    /// means nothing to a child that is not Python.
+    static func pythonShouldUseUTF8(in environment: [String: String]) -> Bool {
+        func value(_ name: String) -> String? {
+            environment.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+        }
+        guard value("PYTHONUTF8") == nil else { return false }
+        guard let locale = ["LC_ALL", "LC_CTYPE", "LANG"].lazy.compactMap(value).first(where: { !$0.isEmpty }) else { return true }
+        return asksForUTF8(locale: locale)
+    }
+
+    /// Whether a locale name makes Python on a Mac use UTF-8: the C and
+    /// POSIX locales, which it coerces, and any locale whose codeset is UTF-8.
+    static func asksForUTF8(locale: String) -> Bool {
+        let name = locale.split(separator: "@").first.map(String.init) ?? locale
+        if name == "C" || name == "POSIX" { return true }
+        guard let dot = name.firstIndex(of: ".") else { return false }
+        let codeset = name[name.index(after: dot)...].lowercased()
+        return codeset == "utf-8" || codeset == "utf8"
+    }
+
+    // MARK: A virtual environment's interpreter, in a sandbox
+
+    /// What a Python virtual environment's `python.exe` stands for.
+    struct VirtualEnvironment: Equatable {
+        /// The real interpreter: `python.exe` in the `home` of `pyvenv.cfg`.
+        var interpreter: String
+        /// The folder the configuration names as `home`.
+        var home: String
+    }
+
+    /// The virtual environment a program is the `python.exe` of, if it is one.
+    ///
+    /// On Windows a virtual environment's `python.exe` is not Python. It is
+    /// CPython's redirector, which starts the real interpreter as a second
+    /// process and waits for it. A sandbox that allows one process cannot
+    /// run it, so a sandboxed launch starts the real interpreter itself and
+    /// tells it, as the redirector would, which environment it is for
+    /// (`__PYVENV_LAUNCHER__`).
+    ///
+    /// A program is taken for a redirector when all of this holds:
+    /// - it is called `python.exe` or `pythonw.exe`;
+    /// - the folder above the one it is in has a `pyvenv.cfg`, which is what
+    ///   makes a folder a virtual environment;
+    /// - that file has a `home = <folder>` line naming an absolute folder;
+    /// - `<home>` has a file of the program's own name, which is not the
+    ///   program itself.
+    ///
+    /// Nothing is run on the strength of this alone: the caller checks the
+    /// interpreter against the sandbox profile before starting it.
+    static func virtualEnvironment(
+        ofProgram program: String, isFile: (String) -> Bool = ProcessLaunch.isFile,
+        contents: (String) -> String? = { try? String(contentsOfFile: $0, encoding: .utf8) }
+    ) -> VirtualEnvironment? {
+        var components = program.split(separator: "\\", omittingEmptySubsequences: false).map(String.init)
+        guard components.count >= 3, let name = components.popLast(), ["python.exe", "pythonw.exe"].contains(name.lowercased())
+        else { return nil }
+        components.removeLast()
+        let configuration = (components + ["pyvenv.cfg"]).joined(separator: "\\")
+        guard isFile(configuration), let text = contents(configuration) else { return nil }
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let equals = line.firstIndex(of: "="), line[..<equals].trimmingCharacters(in: .whitespaces).lowercased() == "home"
+            else { continue }
+            let value = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+            guard var home = SandboxProfile.windowsLocation(cString(value)) else { return nil }
+            while home.count > 3, home.hasSuffix("\\") { home.removeLast() }
+            let interpreter = home + "\\" + name
+            guard isFile(interpreter), interpreter.lowercased() != program.lowercased() else { return nil }
+            return VirtualEnvironment(interpreter: interpreter, home: home)
+        }
+        return nil
+    }
+
+    /// Whether a sandbox policy lets the child read a file: a `literal`
+    /// rule for it, or a `subpath` rule for a folder above it.
+    ///
+    /// `resolving` gives a location's path as the system resolves it; a
+    /// location it gives nothing for is compared as written.
+    static func policy(_ policy: SandboxPolicy, letsRead path: String, resolving: (String) -> String? = { _ in nil }) -> Bool {
+        let path = path.lowercased()
+        return policy.readable.contains { location in
+            let allowed = (resolving(location.path) ?? location.path).lowercased()
+            return path == allowed || (location.coversSubtree && path.hasPrefix(allowed.hasSuffix("\\") ? allowed : allowed + "\\"))
+        }
+    }
+
+    /// The path of an existing file or folder as the system resolves it when
+    /// it opens it: `.` and `..` gone, every link and junction on the way
+    /// followed, in the drive-letter form (`C:\...`, or `\\server\share\...`).
+    /// Nil if it cannot be opened.
+    static func finalPath(_ path: String) -> String? {
+        let handle = path.withCString(encodedAs: UTF16.self) {
+            // FILE_READ_ATTRIBUTES, and the folder flag so that a folder opens too.
+            CreateFileW(
+                $0, 0x0080, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil, DWORD(OPEN_EXISTING),
+                DWORD(FILE_FLAG_BACKUP_SEMANTICS), nil)
+        }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { return nil }
+        defer { CloseHandle(handle) }
+        var buffer = [UInt16](repeating: 0, count: 32_768)
+        // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS.
+        let length = GetFinalPathNameByHandleW(handle, &buffer, DWORD(buffer.count), 0)
+        guard length > 0, Int(length) < buffer.count else { return nil }
+        let text = String(decoding: buffer[..<Int(length)], as: UTF16.self)
+        if text.hasPrefix("\\\\?\\UNC\\") { return "\\\\" + text.dropFirst(8) }
+        if text.hasPrefix("\\\\?\\") { return String(text.dropFirst(4)) }
+        return text
+    }
+
     /// The directories of the `PATH` a child will have, for `#!/usr/bin/env`.
     static func searchDirectories(childEnvironment: [String: String]?, parent: [String: String]) -> [String] {
         let source = childEnvironment ?? parent
@@ -311,6 +445,33 @@ internal enum ProcessLaunch {
     }
 
     // MARK: Step 5, the command line
+
+    /// A string as the C string a Mac would pass it as: what comes before
+    /// its first zero.
+    ///
+    /// A Swift string can hold a zero. On a Mac, arguments and environment
+    /// entries reach the child as C strings and end there. Here the command
+    /// line and the environment block are each one buffer in which a zero
+    /// has a meaning of its own: in the command line it would cut off every
+    /// later argument, and in the block it would end one entry and begin
+    /// another, so that a value could add a variable. Every argument,
+    /// environment name and value, and path goes through this one function
+    /// before it is used for anything.
+    static func cString(_ text: String) -> String {
+        guard let zero = text.utf8.firstIndex(of: 0) else { return text }
+        return String(text[..<zero])
+    }
+
+    /// An environment with every name and value cut at its first zero. Of
+    /// two names that are then the same, the one that sorts first stays.
+    static func cStrings(_ environment: [String: String]) -> [String: String] {
+        var result: [String: String] = [:]
+        for (name, value) in environment.sorted(by: { $0.key < $1.key }) {
+            let name = cString(name)
+            if result[name] == nil { result[name] = cString(value) }
+        }
+        return result
+    }
 
     /// One argument, quoted so that the C runtime's parser gives it back unchanged.
     static func quoted(_ argument: String) -> String {
@@ -334,7 +495,7 @@ internal enum ProcessLaunch {
     }
 
     static func commandLine(program: String, arguments: [String]) -> String {
-        ([program] + arguments).map(quoted).joined(separator: " ")
+        ([program] + arguments).map { quoted(cString($0)) }.joined(separator: " ")
     }
 
     /// An environment block for `CreateProcessW`: `NAME=value` entries, each
@@ -342,7 +503,7 @@ internal enum ProcessLaunch {
     static func environmentBlock(_ environment: [String: String]) -> [UInt16] {
         var seen = Set<String>()
         var block: [UInt16] = []
-        for (name, value) in environment.sorted(by: { $0.key.uppercased() < $1.key.uppercased() }) {
+        for (name, value) in cStrings(environment).sorted(by: { $0.key.uppercased() < $1.key.uppercased() }) {
             guard !name.isEmpty, !name.contains("="), seen.insert(name.uppercased()).inserted else { continue }
             block += Array("\(name)=\(value)".utf16) + [0]
         }
