@@ -493,3 +493,26 @@ extern "C" WSU_API void wsu_sheet_dismiss(WSUElement content_handle)
         if (auto layer = shown_layer(content, Layer::Kind::Sheet)) end_layer(layer, true);
     });
 }
+
+extern "C" WSU_API void wsu_sheet_set_content_size(WSUElement content_handle, WSUSize content_size)
+{
+    WSU_UI_THREAD();
+    auto content = from_handle<Element>(content_handle, __func__);
+    if (!content) return;
+    if (!(content_size.width >= 0) || !(content_size.height >= 0))
+    {
+        set_error(E_INVALIDARG, "wsu_sheet_set_content_size: the size must not be negative");
+        return;
+    }
+    guarded_void(__func__, [&] {
+        auto layer = shown_layer(content, Layer::Kind::Sheet);
+        if (!layer)
+        {
+            set_error(E_INVALIDARG, "wsu_sheet_set_content_size: the content is not shown as a sheet");
+            return;
+        }
+        // It stays at the top of the content area, centred across it.
+        layer->size = content_size;
+        place(*layer);
+    });
+}

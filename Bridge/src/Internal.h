@@ -73,7 +73,7 @@ std::string narrow(std::wstring_view text);
 
 // MARK: Handles
 
-enum class ObjectType : uint32_t { Window = 1, Element, Path, Font, Image, Menu, DragSession };
+enum class ObjectType : uint32_t { Window = 1, Element, Path, Font, Image, Menu, DragSession, AlertSession };
 
 /// The base of every handle: a counted reference with a type tag.
 struct Object
@@ -525,6 +525,11 @@ struct Element : Object
         WSUAccessibilityToggleState toggle_state = WSUAccessibilityToggleNone;
         bool has_range = false;
         double range_value = 0, range_minimum = 0, range_maximum = 0;
+        // Version 2: the selected state, custom actions (copied: the names
+        // are valid only during the call) and child-combining.
+        bool is_selected = false;
+        std::vector<std::wstring> actions;
+        bool stands_for_children = false;
     } accessibility;
 
     // Text.

@@ -379,6 +379,8 @@ extern "C" WSU_API bool wsu_clipboard_has_type(const char *type_name)
     if (!type_name || !*type_name) return false;
     return guarded(__func__, false, [&] {
         const std::string type = type_name;
+        // The transient and concealed markers are not types.
+        if (is_private_type(type)) return false;
         if (type == text_type) return IsClipboardFormatAvailable(CF_UNICODETEXT) != 0;
         if (type == file_url_type) return IsClipboardFormatAvailable(CF_HDROP) != 0;
         if (type == png_type)
@@ -457,6 +459,10 @@ extern "C" WSU_API WSUStatus wsu_clipboard_read(const char *type_name,
                     bytes = png_from_bitmap(static_cast<HBITMAP>(bitmap));
                     found = true;
                 }
+            }
+            else if (is_private_type(type))
+            {
+                // A marker carries no data, and is not a type to read.
             }
             else
             {

@@ -82,14 +82,108 @@ struct RangeProvider : implements<RangeProvider, muxapr::IRangeValueProvider>
     void SetValue(double) { throw hresult_access_denied(L"the value is read-only"); }
 };
 
+/// One of an element's custom actions (WSUAccessibility.action_names), as
+/// assistive technology sees it. UI Automation has no pattern for custom
+/// actions, so each is a button inside the element, after its own children,
+/// named by the action: invoking it calls `accessibility_action` with its
+/// index. Screen readers list them among the element's children (Narrator's
+/// scan mode and item navigation reach them), and UI Automation clients find
+/// them as the element's children of control type Button.
+struct ActionPeer : muxap::AutomationPeerT<ActionPeer, muxapr::IInvokeProvider>
+{
+    ActionPeer(mux::UIElement const &owner, int32_t index) : owner(owner), index(index) {}
+    winrt::weak_ref<mux::UIElement> owner;
+    int32_t index;
+
+    Element *element() const { return element_of(owner.get()); }
+    muxap::AutomationPeer owner_peer() const
+    {
+        auto o = owner.get();
+        return o ? muxap::FrameworkElementAutomationPeer::FromElement(o) : nullptr;
+    }
+
+    hstring GetNameCore()
+    {
+        auto e = element();
+        if (!e || index >= static_cast<int32_t>(e->accessibility.actions.size())) return {};
+        return hstring(e->accessibility.actions[static_cast<size_t>(index)]);
+    }
+    hstring GetClassNameCore() { return L"WSUAccessibilityAction"; }
+    muxap::AutomationControlType GetAutomationControlTypeCore() { return muxap::AutomationControlType::Button; }
+    hstring GetLocalizedControlTypeCore() { return L"action"; }
+    bool IsControlElementCore() { return true; }
+    bool IsContentElementCore() { return true; }
+    bool IsKeyboardFocusableCore() { return false; }
+    bool HasKeyboardFocusCore() { return false; }
+    bool IsEnabledCore()
+    {
+        auto e = element();
+        return e && element_enabled(e);
+    }
+    bool IsOffscreenCore()
+    {
+        auto peer = owner_peer();
+        return !peer || peer.IsOffscreen();
+    }
+    wf::Rect GetBoundingRectangleCore()
+    {
+        auto peer = owner_peer();
+        return peer ? peer.GetBoundingRectangle() : wf::Rect{};
+    }
+    wf::IInspectable GetPatternCore(muxap::PatternInterface pattern)
+    {
+        if (pattern == muxap::PatternInterface::Invoke) return *this;
+        return nullptr;
+    }
+    wf::Collections::IVector<muxap::AutomationPeer> GetChildrenCore() { return nullptr; }
+
+    // IInvokeProvider
+    void Invoke()
+    {
+        auto e = element();
+        if (!e || index >= static_cast<int32_t>(e->accessibility.actions.size()))
+            throw hresult_error(uia_invalid_operation, L"the action is gone");
+        if (!element_enabled(e)) throw hresult_error(uia_element_not_enabled, L"the element is disabled");
+        Ref<Element> keep(e);
+        if (e->has_input && e->input.accessibility_action) e->input.accessibility_action(e->input.context, index);
+    }
+};
+
 struct ElementPeer : muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr::IInvokeProvider, muxapr::IValueProvider,
-                                                            muxapr::IToggleProvider>
+                                                            muxapr::IToggleProvider, muxapr::ISelectionItemProvider>
 {
     using base = muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr::IInvokeProvider, muxapr::IValueProvider,
-                                                        muxapr::IToggleProvider>;
+                                                        muxapr::IToggleProvider, muxapr::ISelectionItemProvider>;
     explicit ElementPeer(mux::FrameworkElement const &owner) : base(owner) {}
 
     Element *element() const { return element_of(Owner()); }
+
+    /// The peers of the element's custom actions, kept so that assistive
+    /// technology sees the same ones from one query to the next.
+    std::vector<muxap::AutomationPeer> action_peers;
+
+    std::vector<muxap::AutomationPeer> const &actions()
+    {
+        auto e = element();
+        const size_t count = e ? e->accessibility.actions.size() : 0;
+        while (action_peers.size() > count) action_peers.pop_back();
+        while (action_peers.size() < count)
+        {
+            muxap::AutomationPeer peer = make<ActionPeer>(Owner(), static_cast<int32_t>(action_peers.size()));
+            peer.SetParent(*this);
+            action_peers.push_back(peer);
+        }
+        return action_peers;
+    }
+
+    /// The nearest element, this one or an ancestor, that stands for its
+    /// children, or nullptr.
+    static Element *standing_for(Element *e)
+    {
+        for (; e; e = e->parent)
+            if (e->accessibility.set && e->accessibility.stands_for_children && !e->accessibility.hidden) return e;
+        return nullptr;
+    }
 
     hstring GetClassNameCore() { return L"WSUElement"; }
 
@@ -106,9 +200,11 @@ struct ElementPeer : muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr:
         auto e = element();
         if (!e || e->accessibility.hidden) return false;
         // A plain container with nothing to say stays out of the control
-        // view; its children are promoted to its parent.
-        return e->accessibility.set && (e->accessibility.role != WSUAccessibilityRoleNone ||
-                                        !e->accessibility.label.empty() || e->accessibility.has_action);
+        // view; its children are promoted to its parent. One that stands for
+        // its children, or has actions, is one element to assistive technology.
+        auto const &a = e->accessibility;
+        return a.set && (a.role != WSUAccessibilityRoleNone || !a.label.empty() || a.has_action || a.stands_for_children ||
+                         !a.actions.empty());
     }
 
     bool IsContentElementCore() { return IsControlElementCore(); }
@@ -131,6 +227,9 @@ struct ElementPeer : muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr:
                 a.toggle_state != WSUAccessibilityToggleNone)
                 return *this;
             if (pattern == muxap::PatternInterface::RangeValue && a.has_range) return make<RangeProvider>(Owner());
+            // Selected or not, as a list row, a tab or a segment is.
+            if (pattern == muxap::PatternInterface::SelectionItem && (a.is_selected || a.role == WSUAccessibilityRoleListItem))
+                return *this;
         }
         return base::GetPatternCore(pattern);
     }
@@ -140,6 +239,42 @@ struct ElementPeer : muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr:
         auto e = element();
         // Hidden from assistive technology with all its children.
         if (e && e->accessibility.hidden) return nullptr;
+        auto const &custom = actions();
+        // An element that stands for its children shows none of them: only
+        // its custom actions.
+        if (e && e->accessibility.set && e->accessibility.stands_for_children)
+        {
+            if (custom.empty()) return nullptr;
+            auto result = single_threaded_vector<muxap::AutomationPeer>();
+            for (auto const &peer : custom) result.Append(peer);
+            return result;
+        }
+        if (!custom.empty())
+        {
+            auto all = children_of(e);
+            auto result = single_threaded_vector<muxap::AutomationPeer>();
+            if (all)
+                for (auto const &peer : all) result.Append(peer);
+            for (auto const &peer : custom) result.Append(peer);
+            return result;
+        }
+        return children_of(e);
+    }
+
+    /// What is under a point: an element that stands for its children
+    /// answers for every point inside it.
+    muxap::AutomationPeer GetPeerFromPointCore(wf::Point point)
+    {
+        if (Element *standing = standing_for(element()))
+        {
+            if (standing == element()) return *this;
+            if (auto peer = muxap::FrameworkElementAutomationPeer::FromElement(standing->host)) return peer;
+        }
+        return base::GetPeerFromPointCore(point);
+    }
+
+    wf::Collections::IVector<muxap::AutomationPeer> children_of(Element *e)
+    {
         // A labelled text element speaks for its text block.
         if (e && e->kind == WSUElementText && !e->accessibility.label.empty())
         {
@@ -173,6 +308,35 @@ struct ElementPeer : muxap::FrameworkElementAutomationPeerT<ElementPeer, muxapr:
         return e ? hstring(e->accessibility.value) : hstring();
     }
     void SetValue(hstring const &) { throw hresult_access_denied(L"the value is read-only"); }
+
+    // ISelectionItemProvider: selecting is the element's default action;
+    // the shim reports the new state with wsu_element_set_accessibility.
+    bool IsSelected()
+    {
+        auto e = element();
+        return e && e->accessibility.is_selected;
+    }
+    muxapr::IRawElementProviderSimple SelectionContainer()
+    {
+        // The nearest ancestor that is a list.
+        auto e = element();
+        for (Element *up = e ? e->parent : nullptr; up; up = up->parent)
+        {
+            if (up->accessibility.role != WSUAccessibilityRoleList) continue;
+            auto peer = muxap::FrameworkElementAutomationPeer::FromElement(up->host);
+            if (!peer) peer = muxap::FrameworkElementAutomationPeer::CreatePeerForElement(up->host);
+            return peer ? ProviderFromPeer(peer) : nullptr;
+        }
+        return nullptr;
+    }
+    void Select()
+    {
+        auto e = element();
+        if (!e || !e->accessibility.has_action) throw hresult_error(uia_invalid_operation, L"the element cannot be selected");
+        activate(e);
+    }
+    void AddToSelection() { throw hresult_error(uia_invalid_operation, L"the element cannot be added to a selection"); }
+    void RemoveFromSelection() { throw hresult_error(uia_invalid_operation, L"the element cannot be taken out of a selection"); }
 
     // IToggleProvider: toggling is the element's default action; the shim
     // reports the new state with wsu_element_set_accessibility.
