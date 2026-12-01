@@ -4,7 +4,7 @@
 // shape element and a Direct2D geometry for a clip, so each consumer gets an
 // exact copy of the same outline.
 #include "pch.h"
-#include "Internal.h"
+#include "Drawing.h"
 
 using namespace winrt;
 
@@ -276,15 +276,12 @@ PaintSpec make_paint_spec(const WSUPaint *paint)
 
 namespace {
 
-WSUColor premultiplied_mix(WSUColor a, WSUColor b, double t)
+WSUColor straight_mix(WSUColor a, WSUColor b, double t)
 {
-    // Interpolate premultiplied, as Core Graphics does, then un-premultiply.
-    const double alpha = a.alpha + (b.alpha - a.alpha) * t;
-    auto channel = [&](float ca, float cb) {
-        const double value = ca * a.alpha + (cb * b.alpha - ca * a.alpha) * t;
-        return static_cast<float>(alpha > 0 ? value / alpha : 0);
-    };
-    return {channel(a.red, b.red), channel(a.green, b.green), channel(a.blue, b.blue), static_cast<float>(alpha)};
+    // Every channel apart, alpha too, as Core Graphics and XAML interpolate
+    // gradients: a transparent stop still tints its neighbours (note 108).
+    auto channel = [&](float ca, float cb) { return static_cast<float>(ca + (cb - ca) * t); };
+    return {channel(a.red, b.red), channel(a.green, b.green), channel(a.blue, b.blue), channel(a.alpha, b.alpha)};
 }
 
 WSUColor gradient_color(std::vector<WSUGradientStop> const &stops, double location)
@@ -298,7 +295,7 @@ WSUColor gradient_color(std::vector<WSUGradientStop> const &stops, double locati
         {
             auto const &a = stops[i - 1], &b = stops[i];
             const double span = b.location - a.location;
-            return premultiplied_mix(a.color, b.color, span > 0 ? (location - a.location) / span : 1);
+            return straight_mix(a.color, b.color, span > 0 ? (location - a.location) / span : 1);
         }
     }
     return stops.back().color;
@@ -462,7 +459,7 @@ void shape_element_update(Element *element)
         com_ptr<ID2D1StrokeStyle> pen;
         check_hresult(d2d_factory()->CreateStrokeStyle(
             D2D1::StrokeStyleProperties(d2d_cap, d2d_cap, d2d_cap, d2d_join,
-                                        static_cast<float>(style.miter_limit > 0 ? style.miter_limit : 10.0)),
+                                        static_cast<float>(2 * (style.miter_limit > 0 ? style.miter_limit : 10.0))),
             nullptr, 0, pen.put()));
         D2D1_RECT_F widened{};
         check_hresult(make_d2d_geometry(*element->shape_path.get(), element->even_odd)
@@ -496,7 +493,9 @@ void shape_element_update(Element *element)
     if (style.join == WSULineJoinRound) join = muxm::PenLineJoin::Round;
     if (style.join == WSULineJoinBevel) join = muxm::PenLineJoin::Bevel;
     shape.StrokeLineJoin(join);
-    shape.StrokeMiterLimit(style.miter_limit > 0 ? style.miter_limit : 10.0);
+    // Core Graphics's limit is a multiple of the line width; XAML's, like
+    // Direct2D's, of half of it (note 109).
+    shape.StrokeMiterLimit(2 * (style.miter_limit > 0 ? style.miter_limit : 10.0));
     // XAML dashes are in multiples of the stroke width.
     muxm::DoubleCollection dashes;
     if (width > 0)
@@ -622,15 +621,12 @@ std::vector<uint8_t> coverage(Element *element, double scale, WSURect area, int3
     return alpha;
 }
 
-/// A shape's or image's shadow, drawn by the bridge: its exact coverage,
-/// blurred and tinted, shown as an image behind the content. (XAML's own
-/// alpha masks do not appear in RenderTargetBitmap captures, so a shadow
-/// built on them could not be verified.)
-void software_shadow(Element *element)
+} // namespace
+
+std::vector<uint8_t> element_shadow_pixels(Element *element, double scale, WSUPoint &origin, int32_t &width,
+                                           int32_t &height)
 {
     auto const &s = element->shadow;
-    double scale = GetDpiForSystem() / 96.0;
-    if (auto window = element_window(element)) scale = window_scale(window);
     WSURect area{0, 0, std::max(0.0, element->frame.width), std::max(0.0, element->frame.height)};
     if (element->kind == WSUElementContainer && element->clip && element->clip->simple != Path::Simple::Empty)
         area = path_bounds(*element->clip.get());
@@ -644,21 +640,39 @@ void software_shadow(Element *element)
     const double sigma = std::max(0.0, s.radius) / 2;
     const double reach = std::ceil(3 * sigma + 1);
     area = {area.x - reach, area.y - reach, area.width + 2 * reach, area.height + 2 * reach};
-    const int32_t width = std::max(1, static_cast<int32_t>(std::ceil(area.width * scale)));
-    const int32_t height = std::max(1, static_cast<int32_t>(std::ceil(area.height * scale)));
+    width = std::max(1, static_cast<int32_t>(std::ceil(area.width * scale)));
+    height = std::max(1, static_cast<int32_t>(std::ceil(area.height * scale)));
     auto alpha = coverage(element, scale, area, width, height);
     blur(alpha, width, height, sigma * scale);
-    muxm::Imaging::WriteableBitmap bitmap(width, height);
-    uint8_t *out = bitmap.PixelBuffer().data();
+    std::vector<uint8_t> pixels(alpha.size() * 4);
     const auto color = to_color(s.color);
     for (size_t i = 0; i < alpha.size(); ++i)
     {
         const unsigned a = alpha[i] * color.A / 255;
-        out[i * 4 + 0] = static_cast<uint8_t>(color.B * a / 255);
-        out[i * 4 + 1] = static_cast<uint8_t>(color.G * a / 255);
-        out[i * 4 + 2] = static_cast<uint8_t>(color.R * a / 255);
-        out[i * 4 + 3] = static_cast<uint8_t>(a);
+        pixels[i * 4 + 0] = static_cast<uint8_t>(color.B * a / 255);
+        pixels[i * 4 + 1] = static_cast<uint8_t>(color.G * a / 255);
+        pixels[i * 4 + 2] = static_cast<uint8_t>(color.R * a / 255);
+        pixels[i * 4 + 3] = static_cast<uint8_t>(a);
     }
+    origin = {area.x + s.offset.x, area.y + s.offset.y};
+    return pixels;
+}
+
+namespace {
+
+/// A shape's or image's shadow, drawn by the bridge: its exact coverage,
+/// blurred and tinted, shown as an image behind the content. (XAML's own
+/// alpha masks do not appear in RenderTargetBitmap captures, so a shadow
+/// built on them could not be verified.)
+void software_shadow(Element *element)
+{
+    double scale = GetDpiForSystem() / 96.0;
+    if (auto window = element_window(element)) scale = window_scale(window);
+    WSUPoint origin{};
+    int32_t width = 0, height = 0;
+    auto pixels = element_shadow_pixels(element, scale, origin, width, height);
+    muxm::Imaging::WriteableBitmap bitmap(width, height);
+    std::memcpy(bitmap.PixelBuffer().data(), pixels.data(), pixels.size());
     bitmap.Invalidate();
     muxc::Image view;
     view.Source(bitmap);
@@ -667,8 +681,8 @@ void software_shadow(Element *element)
     view.Height(height / scale);
     view.IsHitTestVisible(false);
     view.UseLayoutRounding(false);
-    muxc::Canvas::SetLeft(view, area.x + s.offset.x);
-    muxc::Canvas::SetTop(view, area.y + s.offset.y);
+    muxc::Canvas::SetLeft(view, origin.x);
+    muxc::Canvas::SetTop(view, origin.y);
     element->shadow_layer.Children().Clear();
     element->shadow_layer.Children().Append(view);
 }

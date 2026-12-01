@@ -9,7 +9,7 @@
 // settings (`make_text_block`), so a text element given the measured size
 // shows exactly what was measured.
 #include "pch.h"
-#include "Internal.h"
+#include "Drawing.h"
 
 using namespace winrt;
 
@@ -111,6 +111,9 @@ struct TextLayout
     int32_t max_lines = 0;
     bool single_line = false;
     bool trim = true;
+    /// Clipping truncation: decided as tail truncation, then drawn with no
+    /// ellipsis, cut off at the frame.
+    bool clip = false;
     /// Set when head or middle truncation replaced the text.
     std::optional<TextSpec> truncated;
     /// With line spacing: the text's natural line height (each line's box is
@@ -167,7 +170,7 @@ void apply_layout(muxc::TextBlock const &block, TextSpec const &original, TextLa
     }
     block.TextWrapping(layout.single_line ? mux::TextWrapping::NoWrap : mux::TextWrapping::Wrap);
     block.MaxLines(layout.max_lines);
-    block.TextTrimming(layout.trim ? mux::TextTrimming::CharacterEllipsis : mux::TextTrimming::None);
+    block.TextTrimming(layout.trim && !layout.clip ? mux::TextTrimming::CharacterEllipsis : mux::TextTrimming::None);
     if (layout.line_height > 0)
     {
         block.LineStackingStrategy(mux::LineStackingStrategy::BlockLineHeight);
@@ -362,7 +365,8 @@ TextLayout decide_layout(TextSpec const &spec, WSUSize available)
     }
 
     const auto mode = spec.options.truncation;
-    if (layout.single_line && mode != WSUTruncationTail && std::isfinite(available.width))
+    layout.clip = mode == WSUTruncationClip;
+    if (layout.single_line && (mode == WSUTruncationHead || mode == WSUTruncationMiddle) && std::isfinite(available.width))
     {
         TextLayout natural = layout;
         natural.trim = false;
@@ -459,6 +463,8 @@ TextSpec make_text_spec(const char *text, const WSUTextRun *runs, int32_t run_co
 WSUSize layout_text_block(muxc::TextBlock const &block, TextSpec const &spec, WSUSize available)
 {
     auto layout = decide_layout(spec, available);
+    // Clipped text measures as tail truncation does.
+    layout.clip = false;
     apply_layout(block, spec, layout);
     block.Measure({static_cast<float>(available.width), std::numeric_limits<float>::infinity()});
     auto size = block.DesiredSize();
@@ -477,7 +483,7 @@ TextPlan plan_text(TextSpec const &spec, WSUSize frame)
     plan.scale = layout.scale;
     plan.max_lines = layout.max_lines;
     plan.single_line = layout.single_line;
-    plan.trim = layout.trim;
+    plan.trim = layout.trim && !layout.clip;
     plan.line_height = layout.line_height;
     if (!(plan.line_height > 0))
     {
@@ -504,12 +510,25 @@ void text_element_update(Element *element)
     if (element->text.empty())
     {
         block.Inlines().Clear();
+        block.Clip(nullptr);
         return;
     }
     auto layout = decide_layout(element->text, available);
     apply_layout(block, element->text, layout);
     // With line spacing, the first line's glyphs start at the frame's top.
     muxc::Canvas::SetTop(block, -layout.shift);
+    // Clipped text is cut off at the frame's edge, with no ellipsis.
+    if (layout.clip)
+    {
+        muxm::RectangleGeometry frame;
+        frame.Rect({0, static_cast<float>(layout.shift), static_cast<float>(std::max(0.0, element->frame.width)),
+                    static_cast<float>(std::max(0.0, element->frame.height))});
+        block.Clip(frame);
+    }
+    else
+    {
+        block.Clip(nullptr);
+    }
 }
 
 } // namespace wsu
@@ -661,5 +680,133 @@ extern "C" WSU_API void wsu_text_set_selectable(WSUElement handle, bool selectab
         auto block = element->content.as<muxc::TextBlock>();
         block.IsTextSelectionEnabled(selectable);
         block.IsHitTestVisible(selectable);
+    });
+}
+
+extern "C" WSU_API WSUStatus wsu_text_line_rect(const char *text, const WSUTextRun *runs, int32_t run_count,
+                                                const WSUTextLayoutOptions *options, WSUSize proposed, int32_t index,
+                                                WSURect *out)
+{
+    WSU_UI_THREAD();
+    if (!out)
+    {
+        set_error(E_INVALIDARG, "wsu_text_line_rect: out is NULL");
+        return E_INVALIDARG;
+    }
+    *out = {};
+    if (!app().launched)
+    {
+        set_error(E_ILLEGAL_METHOD_CALL, "wsu_text_line_rect: WinUI is not running yet");
+        return E_ILLEGAL_METHOD_CALL;
+    }
+    return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        auto spec = make_text_spec(text, runs, run_count, options);
+        if (spec.empty()) return 0;
+        const bool finite_width = std::isfinite(proposed.width);
+        const double width = finite_width ? std::max(0.0, proposed.width) : infinity;
+        const double height = std::isfinite(proposed.height) ? std::max(0.0, proposed.height) : infinity;
+        // Laid out as a text element of that size lays it out, with
+        // DirectWrite (as a canvas draws it), its lines at the start: where
+        // the alignment puts each line is worked out below from its width.
+        TextSpec leading = spec;
+        leading.options.alignment = WSUTextAlignmentLeading;
+        // A frame wide enough for any line stands for an unlimited width.
+        const double frame_width = finite_width ? width : 1.0e6;
+        auto drawing = text_layout(leading, {0, 0, frame_width, std::isfinite(height) ? height : 1.0e6});
+        if (!drawing) return 0;
+        auto &layout = drawing->layout;
+        UINT32 count = 0;
+        layout->GetLineMetrics(nullptr, 0, &count);
+        std::vector<DWRITE_LINE_METRICS> lines(count);
+        if (count) check_hresult(layout->GetLineMetrics(lines.data(), count, &count));
+        if (lines.empty()) return 0;
+        // The lines kept: those the line limit, or the height, leaves.
+        size_t kept = lines.size();
+        if (drawing->plan.max_lines > 0) kept = std::min(kept, static_cast<size_t>(drawing->plan.max_lines));
+        // Each line's text: its characters without trailing white space and
+        // its break, as alignment places it.
+        struct Line
+        {
+            UINT32 start, length;
+            double top, height, text_width;
+        };
+        std::vector<Line> placed;
+        const double spacing = drawing->plan.shown.options.line_spacing;
+        UINT32 position = 0;
+        double top = 0;
+        for (size_t i = 0; i < kept; ++i)
+        {
+            auto const &metrics = lines[i];
+            const UINT32 visible = metrics.length - std::min(metrics.length, metrics.trailingWhitespaceLength);
+            double text_width = 0;
+            if (visible > 0)
+            {
+                UINT32 hits = 0;
+                layout->HitTestTextRange(position, visible, 0, 0, nullptr, 0, &hits);
+                std::vector<DWRITE_HIT_TEST_METRICS> ranges(hits);
+                if (hits) check_hresult(layout->HitTestTextRange(position, visible, 0, 0, ranges.data(), hits, &hits));
+                double left = INFINITY, right = -INFINITY;
+                for (auto const &r : ranges)
+                {
+                    left = std::min(left, static_cast<double>(r.left));
+                    right = std::max(right, static_cast<double>(r.left + r.width));
+                }
+                if (right > left) text_width = right - left;
+            }
+            // A line's height without the spacing after it.
+            const double line_height = std::max(0.0, metrics.height - (spacing > 0 ? spacing : 0));
+            placed.push_back({position, metrics.length, top, line_height, text_width});
+            position += metrics.length;
+            top += metrics.height;
+        }
+        // The text is as wide as a finite proposal, or else its widest line.
+        double container = width;
+        if (!finite_width)
+        {
+            container = 0;
+            for (auto const &line : placed) container = std::max(container, line.text_width);
+        }
+        // The line holding the character: a line break is on the line it
+        // ends; the end of the text is on the last line; a character in a
+        // line cut off is on the last line kept. Head or middle truncation
+        // shows one line, which holds everything.
+        size_t which = placed.size() - 1;
+        const bool truncated = drawing->plan.shown.runs.size() != spec.runs.size() ||
+                               [&] {
+                                   for (size_t i = 0; i < spec.runs.size(); ++i)
+                                       if (spec.runs[i].text != drawing->plan.shown.runs[i].text) return true;
+                                   return false;
+                               }();
+        if (!truncated && index >= 0)
+        {
+            for (size_t i = 0; i < placed.size(); ++i)
+            {
+                if (static_cast<UINT32>(index) < placed[i].start + placed[i].length)
+                {
+                    which = i;
+                    break;
+                }
+            }
+        }
+        Line line = placed[which];
+        // A final line break leaves an empty last line, which DirectWrite
+        // may not report: the end of the text is on it.
+        std::wstring all;
+        for (auto const &run : spec.runs) all += run.text;
+        if (!truncated && index >= static_cast<int32_t>(all.size()) && !all.empty() && all.back() == L'\n' &&
+            placed.size() == lines.size() && line.start + line.length >= all.size() && line.length > 0 &&
+            (drawing->plan.max_lines <= 0 || placed.size() < static_cast<size_t>(drawing->plan.max_lines)))
+        {
+            line = {static_cast<UINT32>(all.size()), 0, line.top + line.height + (spacing > 0 ? spacing : 0), line.height, 0};
+        }
+        double x = 0;
+        switch (spec.options.alignment)
+        {
+        case WSUTextAlignmentCenter: x = (container - line.text_width) / 2; break;
+        case WSUTextAlignmentTrailing: x = container - line.text_width; break;
+        default: break;
+        }
+        *out = {x, line.top, line.text_width, line.height};
+        return 0;
     });
 }
