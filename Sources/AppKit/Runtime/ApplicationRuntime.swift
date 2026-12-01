@@ -45,8 +45,9 @@ extension NSApplication {
     }
 
     /// The application icon as the platform shows it, once the platform has
-    /// started; until then it waits for launch. An image drawn by a handler
-    /// is drawn into a bitmap of its size first.
+    /// started; until then it waits for launch. An image with no bitmap of
+    /// its own (drawn by a handler, or with nothing in it) is drawn into a
+    /// bitmap of its size first, so that the platform shows what it draws.
     func _pushApplicationIcon() {
         guard _didStartPlatform else { return }
         guard let icon = applicationIconImage else {
@@ -54,13 +55,13 @@ extension NSApplication {
             return
         }
         var shown = icon._platformImage()
-        if shown == nil, icon._drawingHandler != nil, icon.size.width >= 1, icon.size.height >= 1 {
+        if shown == nil, icon.size.width >= 1, icon.size.height >= 1 {
             let bitmap = icon._rendered(pixelsWide: Int(icon.size.width.rounded(.up)), pixelsHigh: Int(icon.size.height.rounded(.up)))
             let drawn = NSImage(size: icon.size)
             drawn.addRepresentation(bitmap)
             shown = drawn._platformImage()
         }
-        guard let shown else { unimplemented("NSApp.applicationIconImage with an image that has no pixels to show") }
+        guard let shown else { unimplemented("NSApp.applicationIconImage with an image of no size") }
         Platform.current.applicationIcon = shown
     }
 

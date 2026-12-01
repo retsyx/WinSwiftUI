@@ -112,7 +112,8 @@ extension NSWindow {
         _frame = _NSGeometry.appKitScreenRect(platformWindow.frame, primary: primary)
         _frameView.frame = NSRect(origin: .zero, size: _frame.size)
         platformWindow.opacity = Double(alphaValue)
-        // A new platform window follows the application's theme.
+        // A new platform window follows the application's theme: only a
+        // theme of the window's own is given to it.
         if _platformTheme != .system { platformWindow.theme = _platformTheme }
         platformWindow.isAlwaysOnTop = level > .normal
         platformWindow.isDocumentEdited = isDocumentEdited
