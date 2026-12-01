@@ -13,17 +13,37 @@
 // `Sources/` that hands a path string to Win32 or to another program goes
 // through `_wsuWin32Path`; everything that gives a path to app code in a
 // Mac app's form goes through `_wsuMacPath`. Not Apple API.
+//
+// A Mac's shared temporary folder, `/tmp`, is the third: a path inside it is
+// a path inside the user's temporary folder here (Docs/path-form.md, "A
+// Mac's /tmp"). It is converted where a path reaches the file system or
+// another program, and nowhere else, as a symbolic link is followed there on
+// a Mac and not before.
+
+import WinSDK
 
 /// The path in the form Win32 and a Windows program take.
 ///
-/// A path in a Mac app's form loses its first slash: `/C:/Users/me` becomes
-/// `C:/Users/me`, and `/C:\Users\me` becomes `C:\Users\me`. A string that is
-/// exactly `/C:` names the drive, and becomes its root, `C:/`, as Windows
-/// Foundation reads it (`URL(fileURLWithPath: "/C:").path` is `C:/`); `C:`
-/// alone would be the drive's current directory. The letter is one ASCII
-/// letter. Nothing else is changed: such a string cannot be a Windows path in
-/// any other reading, because `:` cannot appear in a file's name.
+/// A path in a Mac app's form loses its first slash (`_wsuWin32DrivePath`),
+/// and a path in a Mac's shared temporary folder, `/tmp/x`, is the same path
+/// in the user's temporary folder (`_wsuTemporaryFolderPath(forMacPath:)`).
+/// Nothing else is changed.
 public func _wsuWin32Path(_ path: String) -> String {
+    _wsuTemporaryFolderPath(forMacPath: path) ?? _wsuWin32DrivePath(path)
+}
+
+/// A path in a Mac app's form without its first slash, and any other path as
+/// it is: what `_wsuWin32Path` does to a drive path, for code that compares
+/// paths as text and must keep `/tmp` as it is written.
+///
+/// `/C:/Users/me` becomes `C:/Users/me`, and `/C:\Users\me` becomes
+/// `C:\Users\me`. A string that is exactly `/C:` names the drive, and becomes
+/// its root, `C:/`, as Windows Foundation reads it
+/// (`URL(fileURLWithPath: "/C:").path` is `C:/`); `C:` alone would be the
+/// drive's current directory. The letter is one ASCII letter. Such a string
+/// cannot be a Windows path in any other reading, because `:` cannot appear
+/// in a file's name.
+public func _wsuWin32DrivePath(_ path: String) -> String {
     let head = Array(path.utf8.prefix(4))
     guard head.count >= 3, head[0] == slash, isASCIILetter(head[1]), head[2] == colon else { return path }
     if head.count == 3 { return String(path.dropFirst()) + "/" }
@@ -47,14 +67,24 @@ public func _wsuWin32Path(_ path: String) -> String {
 /// followed by `\/` loses its `\/` under the same condition on what comes
 /// before the `\`. A `/` that follows a letter, a digit or another `/` is
 /// left alone, so `file:///C:/x` and `http://host/C:/x` are not changed.
-/// Nothing else in the text is changed.
+///
+/// A path in a Mac's shared temporary folder is recognised under the same
+/// condition on what comes before its `/`: `/tmp`, `/private/tmp`, `/var/tmp`
+/// or `/private/var/tmp` (with JSON's escaped slashes, `\/tmp`, alike),
+/// followed by a slash, the end of the text, whitespace, a quote, `,`, `;`,
+/// `:`, `)`, `]` or `}`. The folder's name is replaced by the user's
+/// temporary folder with forward slashes (`_wsuMacTemporaryFolder(forText:)`),
+/// and the rest of the path is kept: `--out=/tmp/x` becomes
+/// `--out=C:/Users/me/AppData/Local/Temp/x`. `/tmpx`, `/tmp.x`, `a/tmp/x` and
+/// `file:///tmp/x` are not changed. Nothing else in the text is changed.
 public func _wsuWin32Text(_ text: String) -> String {
     let units = Array(text.utf8)
-    guard units.contains(colon) else { return text }
+    guard units.contains(colon) || units.contains(asciiT) else { return text }
     var result: [UInt8] = []
     result.reserveCapacity(units.count)
     var index = 0
     var changed = false
+    var temporaryFolder: [UInt8]?
     while index < units.count {
         // A slash, written plainly or as JSON's escape `\/`.
         let width: Int
@@ -65,6 +95,14 @@ public func _wsuWin32Text(_ text: String) -> String {
         } else {
             result.append(units[index])
             index += 1
+            continue
+        }
+        if index == 0 || startsAPath(after: units[index - 1]),
+           let end = temporaryFolderEnd(units, at: index, separatorWidth: width) {
+            if temporaryFolder == nil { temporaryFolder = Array(_wsuMacTemporaryFolder(forText: true).utf8) }
+            result.append(contentsOf: temporaryFolder!)
+            changed = true
+            index = end
             continue
         }
         let letter = index + width, after = index + width + 2
@@ -126,6 +164,161 @@ public func _wsuMacPath(_ path: String) -> String {
         return forwardSlashes(path)
     }
     return path
+}
+
+// MARK: A Mac's shared temporary folder
+
+/// The folders a Mac keeps for every program's temporary files, hier(7):
+/// `/tmp` (a symbolic link to `/private/tmp`) and `/var/tmp` (in `/private/var`,
+/// kept between restarts). Each, in either spelling, names the user's
+/// temporary folder here. On a Mac `/tmp` and `/var/tmp` are two folders;
+/// here they are one.
+private let temporaryFolderNames: [[[UInt8]]] = [
+    [Array("tmp".utf8)],
+    [Array("private".utf8), Array("tmp".utf8)],
+    [Array("var".utf8), Array("tmp".utf8)],
+    [Array("private".utf8), Array("var".utf8), Array("tmp".utf8)],
+]
+
+private let asciiT = UInt8(ascii: "t")
+
+/// The path `path` names when it is in a Mac's shared temporary folder:
+/// `/tmp`, `/private/tmp`, `/var/tmp` or `/private/var/tmp`, alone or followed
+/// by a separator and the rest. The folder is the user's temporary folder
+/// (`_wsuMacTemporaryFolder()`) and the rest is kept: `/tmp/x/y.png` is
+/// `C:/Users/me/AppData/Local/Temp/x/y.png`. Nil for any other path.
+///
+/// Either separator is taken, so the system's own spelling of such a path,
+/// `\tmp\x` (what Windows Foundation's `withUnsafeFileSystemRepresentation`
+/// gives for `/tmp/x`), is read alike: to Win32 it would name `\tmp` at the
+/// root of the current drive, which is never meant. `/tmpx`, `/tmp.x` and
+/// `tmp/x` are not such paths.
+///
+/// Not Apple API.
+public func _wsuTemporaryFolderPath(forMacPath path: String) -> String? {
+    let units = Array(path.utf8)
+    guard units.count >= 4, isPathSeparator(units[0]) else { return nil }
+    for name in temporaryFolderNames {
+        var position = 0
+        var matched = true
+        for component in name {
+            guard position < units.count, isPathSeparator(units[position]),
+                  units[(position + 1)...].starts(with: component) else {
+                matched = false
+                break
+            }
+            position += 1 + component.count
+        }
+        guard matched, position == units.count || isPathSeparator(units[position]) else { continue }
+        var folder = _wsuMacTemporaryFolder()
+        // The root of a drive keeps its own separator, `C:/`.
+        if folder.hasSuffix("/"), position < units.count { folder.removeLast() }
+        return folder + String(decoding: units[position...], as: UTF8.self)
+    }
+    return nil
+}
+
+/// The user's temporary folder, which a Mac's shared temporary folder names
+/// here (`_wsuTemporaryFolderPath(forMacPath:)`).
+///
+/// It is the folder Windows gives the process (`GetTempPathW`: `TMP`, else
+/// `TEMP`, else the user's profile), so that a process given a temporary
+/// folder of its own, as a test is, keeps `/tmp` inside it. Git for Windows'
+/// shell reads `/tmp` as the same folder. It is written in the disk's long
+/// spelling, with forward slashes, an upper-case drive letter and no
+/// trailing separator but a drive root's (`C:/`).
+///
+/// With `forText`, for a path embedded in a text that goes to another
+/// program (`_wsuWin32Text`): if that path holds whitespace, a quote, `$` or
+/// a backquote, which would split or end it in a command line, a shell
+/// script or a quoted string, the folder's short name is given instead when
+/// that holds none.
+///
+/// Not Apple API.
+public func _wsuMacTemporaryFolder(forText: Bool = false) -> String {
+    var buffer = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 2)
+    var length = Int(GetTempPathW(DWORD(buffer.count), &buffer))
+    if length >= buffer.count {
+        buffer = [WCHAR](repeating: 0, count: length + 1)
+        length = Int(GetTempPathW(DWORD(buffer.count), &buffer))
+    }
+    var folder = Array(buffer.prefix(max(0, min(length, buffer.count))))
+    if let long = convertedPath(folder, GetLongPathNameW) { folder = long }
+    if forText, folder.contains(where: breaksAWord), let short = convertedPath(folder, GetShortPathNameW),
+       !short.contains(where: breaksAWord) {
+        folder = short
+    }
+    var text = String(decoding: folder, as: UTF16.self).replacingOccurrences(of: "\\", with: "/")
+    while text.count > 3, text.hasSuffix("/") { text.removeLast() }
+    let head = Array(text.utf8.prefix(2))
+    if head.count == 2, isASCIILetter(head[0]), head[1] == colon {
+        text = text.prefix(1).uppercased() + text.dropFirst()
+    }
+    return text
+}
+
+/// A path through `GetLongPathNameW` or `GetShortPathNameW`, or nil if the
+/// call fails (the folder does not exist, say).
+private func convertedPath(
+    _ path: [WCHAR], _ convert: (UnsafePointer<WCHAR>?, UnsafeMutablePointer<WCHAR>?, DWORD) -> DWORD
+) -> [WCHAR]? {
+    let source = path + [0]
+    var output = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 2)
+    var length = Int(convert(source, &output, DWORD(output.count)))
+    if length >= output.count {
+        output = [WCHAR](repeating: 0, count: length + 1)
+        length = Int(convert(source, &output, DWORD(output.count)))
+    }
+    guard length > 0, length < output.count else { return nil }
+    return Array(output.prefix(length))
+}
+
+/// Whether a character would split or end a path written into a command
+/// line, a shell script or a quoted string.
+private func breaksAWord(_ unit: WCHAR) -> Bool {
+    switch unit {
+    case 0x20, 0x09, 0x0A, 0x0D, WCHAR(UInt8(ascii: "'")), WCHAR(UInt8(ascii: "\"")), WCHAR(UInt8(ascii: "$")),
+         WCHAR(UInt8(ascii: "`")):
+        return true
+    default:
+        return false
+    }
+}
+
+/// Where the name of a Mac's shared temporary folder ends in a text, if one
+/// begins with the slash at `index`: plain (`width` 1) or JSON's escaped `\/`
+/// (`width` 2), with the same slash between its components. It must be
+/// followed by the end of the text, a slash, a backslash, whitespace, a
+/// quote, `,`, `;`, `:`, `)`, `]` or `}`.
+private func temporaryFolderEnd(_ units: [UInt8], at index: Int, separatorWidth width: Int) -> Int? {
+    func isSlash(_ position: Int) -> Bool {
+        width == 1 ? position < units.count && units[position] == slash
+            : position + 1 < units.count && units[position] == backslash && units[position + 1] == slash
+    }
+    for name in temporaryFolderNames {
+        var position = index
+        var matched = true
+        for component in name {
+            guard isSlash(position), units[(position + width)...].starts(with: component) else {
+                matched = false
+                break
+            }
+            position += width + component.count
+        }
+        guard matched else { continue }
+        if position == units.count || isSlash(position) || endsAName(units[position]) { return position }
+    }
+    return nil
+}
+
+/// Whether a character ends a path's last name inside a text.
+private func endsAName(_ unit: UInt8) -> Bool {
+    switch unit {
+    case slash, backslash, 0x20, 0x09, 0x0A, 0x0B, 0x0C, 0x0D: return true
+    case UInt8(ascii: "\""), UInt8(ascii: "'"), UInt8(ascii: ","), UInt8(ascii: ";"), UInt8(ascii: ":"),
+         UInt8(ascii: ")"), UInt8(ascii: "]"), UInt8(ascii: "}"): return true
+    default: return false
+    }
 }
 
 private let slash = UInt8(ascii: "/"), backslash = UInt8(ascii: "\\"), colon = UInt8(ascii: ":")

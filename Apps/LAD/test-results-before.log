@@ -1,0 +1,4 @@
+﻿tests in the product: 1332; selected: 1332; excluded: 0; to run: 1332
+  50 of 1332 done: passed 45, failed 5
+  100 of 1332 done: passed 84, failed 16
+  150 of 1332 done: passed 127, failed 21, timedOut 2

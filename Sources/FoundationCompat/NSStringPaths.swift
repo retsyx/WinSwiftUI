@@ -12,8 +12,9 @@ extension NSString {
     public var abbreviatingWithTildeInPath: String {
         let path = self as String
         // Windows paths compare without regard to case or to which slash is used.
+        // A path in a Mac's /tmp is kept as written, as a Mac keeps it.
         func comparable(_ text: String) -> String {
-            _wsuWin32Path(text).replacingOccurrences(of: "\\", with: "/")
+            _wsuWin32DrivePath(text).replacingOccurrences(of: "\\", with: "/")
         }
         let written = comparable(path)
         for candidate in [NSHomeDirectory(), _wsuNSHomeDirectory()] {

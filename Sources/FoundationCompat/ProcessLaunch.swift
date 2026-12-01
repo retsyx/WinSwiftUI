@@ -67,7 +67,8 @@ internal enum ProcessLaunch {
     }
 
     /// Whether a path starts at a Mac's root: `/usr/bin/env`, but not
-    /// `/c/Users/me/tool`, which names drive C.
+    /// `/c/Users/me/tool`, which names drive C, nor `/tmp/tool`, which is in
+    /// the user's temporary folder (Docs/path-form.md, "A Mac's /tmp").
     static func isMacPath(_ path: String) -> Bool {
         path.hasPrefix("/") && _wsuWindowsPath(path) == path && SandboxProfile.windowsLocation(path) == nil
     }
