@@ -230,6 +230,22 @@ struct Window : Object
     /// deactivation the window being activated.
     bool activation_by_click = false;
     HWND activation_other = nullptr;
+    /// As `wsu_window_set_always_on_top` set it, for a presenter made later.
+    bool always_on_top = false;
+
+    // Full screen (`wsu_window_set_full_screen`, Window.cpp).
+    /// WinUI's full-screen presenter is the window's: it covers its monitor.
+    bool full_screen = false;
+    /// The window is entering or leaving full screen: the presenter's
+    /// change does not activate it.
+    bool full_screen_changing = false;
+    /// While in full screen: the overlapped presenter the window had, set
+    /// back when it leaves, with the style it had then, whether it was
+    /// maximized, and its frame (the visible one, in points).
+    muw::OverlappedPresenter kept_presenter{nullptr};
+    uint32_t kept_style = 0;
+    bool kept_maximized = false;
+    WSURect kept_frame{};
 
     // Input state, kept by Input.cpp. Each element here holds a reference.
     /// The element with keyboard focus, as the interface sees it; WinUI's
