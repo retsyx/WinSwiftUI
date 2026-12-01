@@ -392,7 +392,7 @@ enum InputDispatch {
             guard let event, let element = element(context), let handle = element.input[keyPath: handler] else {
                 return false
             }
-            return handle(PointerEvent(event.pointee))
+            return handle(PointerEvent(WSUPointerEvent.read(event)))
         }
     }
 
@@ -400,7 +400,7 @@ enum InputDispatch {
                          _ handler: KeyPath<InputHandlers, (@MainActor (PointerEvent) -> Void)?>) {
         MainActor.assumeIsolated {
             guard let event, let element = element(context), let handle = element.input[keyPath: handler] else { return }
-            handle(PointerEvent(event.pointee))
+            handle(PointerEvent(WSUPointerEvent.read(event)))
         }
     }
 
@@ -414,14 +414,14 @@ enum InputDispatch {
     static func scrolled(_ context: UnsafeMutableRawPointer?, _ event: UnsafePointer<WSUScrollEvent>?) -> Bool {
         MainActor.assumeIsolated {
             guard let event, let element = element(context), let handle = element.input.scrolled else { return false }
-            return handle(ScrollEvent(event.pointee))
+            return handle(ScrollEvent(WSUScrollEvent.read(event)))
         }
     }
 
     static func magnified(_ context: UnsafeMutableRawPointer?, _ event: UnsafePointer<WSUMagnifyEvent>?) -> Bool {
         MainActor.assumeIsolated {
             guard let event, let element = element(context), let handle = element.input.magnified else { return false }
-            return handle(MagnifyEvent(event.pointee))
+            return handle(MagnifyEvent(WSUMagnifyEvent.read(event)))
         }
     }
 
