@@ -318,6 +318,17 @@ public final class BridgePlatform: PlatformServices {
         return status == 0 ? (first, last) : (0, 0)
     }
 
+    public func textLineRect(_ runs: [TextRun], options: TextLayoutOptions, proposed: CGSize, index: Int) -> CGRect {
+        let arena = CallArena()
+        let text = BridgeText(runs, arena: arena)
+        var rect = WSURect()
+        let status = withExtendedLifetime(arena) {
+            bridge.wsu_text_line_rect(text.text, text.runs, text.count, arena.layoutOptions(options), WSUSize(proposed),
+                                      Int32(clamping: index), &rect)
+        }
+        return status == 0 ? CGRect(rect) : .zero
+    }
+
     public func metrics(for font: FontDescription) -> FontMetrics {
         var c = WSUFontMetrics()
         bridge.wsu_font_metrics(FontCache.font(font), &c)
@@ -424,6 +435,16 @@ public final class BridgePlatform: PlatformServices {
         c.suppression_title = arena.string(alert.suppressionTitle)
         c.accessory = alert.accessory.map { BridgeElement.cast($0, "PlatformAlert.accessory").handle }
         c.accessory_size = WSUSize(alert.accessorySize)
+        // Version 2's fields: arrays only when they say something, so that
+        // NULL keeps every button enabled and without a shortcut.
+        if alert.buttons.contains(where: { !$0.isEnabled }) {
+            c.button_enabled = UnsafePointer(arena.array(alert.buttons.map(\.isEnabled)))
+        }
+        if alert.buttons.contains(where: { $0.shortcut != nil }) {
+            c.button_shortcuts = UnsafePointer(arena.array(alert.buttons.map { WSUKeyShortcut($0.shortcut) }))
+        }
+        c.suppression_checked = alert.isSuppressionChecked
+        c.window_title = arena.string(alert.windowTitle)
         return arena.value(c)
     }
 
@@ -444,6 +465,26 @@ public final class BridgePlatform: PlatformServices {
             PendingCallbacks.withdraw(context)
             fatalError("WinSwiftUI: the alert \"\(alert.title)\" could not be shown: \(bridgeLastError())")
         }
+    }
+
+    /// The alert holds its accessory until it completes; the session holds
+    /// the bridge's handle to it, which stays valid after it has closed.
+    public func presentAlert(_ alert: PlatformAlert, in window: (any PlatformWindow)?,
+                             completion: @escaping @MainActor (AlertResult) -> Void) -> (any PlatformAlertSession)? {
+        let parent = window.map { Self.window($0, "BridgePlatform.presentAlert") }
+        let context = PendingCallbacks.register(AlertCompletion(accessory: alert.accessory, completion: completion))
+        let arena = CallArena()
+        let session = withExtendedLifetime(arena) {
+            bridge.wsu_alert_present(parent?.handle, Self.convert(alert, arena: arena), { context, index, suppressed in
+                guard let entry = PendingCallbacks.take(context, as: AlertCompletion.self) else { return }
+                MainActor.assumeIsolated { entry.completion(AlertResult(button: Int(index), isSuppressed: suppressed)) }
+            }, context)
+        }
+        guard let session else {
+            PendingCallbacks.withdraw(context)
+            return nil
+        }
+        return BridgeAlertSession(handle: session)
     }
 
     public func runModalAlert(_ alert: PlatformAlert, in window: (any PlatformWindow)?) -> AlertResult {
@@ -537,4 +578,26 @@ public final class BridgePlatform: PlatformServices {
 @_cdecl("wsu_bridge_platform_install")
 public func wsuBridgePlatformInstall() {
     MainActor.assumeIsolated { BridgePlatform.installAsDefault() }
+}
+
+/// An alert shown without waiting, which the app can close: the bridge's
+/// counted reference to it, released with the session.
+@MainActor
+public final class BridgeAlertSession: PlatformAlertSession {
+    public nonisolated let handle: OpaquePointer
+
+    init(handle: OpaquePointer) {
+        self.handle = handle
+    }
+
+    nonisolated deinit {
+        disposeOnMainQueue(handle) { bridge.wsu_release(UnsafeMutableRawPointer($0)) }
+    }
+
+    /// The completion gets `button` (-1 for none) and the suppression check
+    /// box as it is, before this returns or later. Nothing happens once the
+    /// alert has closed.
+    public func dismiss(button: Int) {
+        bridge.wsu_alert_dismiss(handle, Int32(clamping: button))
+    }
 }

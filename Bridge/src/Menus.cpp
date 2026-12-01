@@ -19,11 +19,15 @@
 //   * When a flyout closes, its open submenus close first, innermost first.
 //   * Choosing an item flips a toggle's state and calls `chosen`, before
 //     the menus close.
+// A separator with a title is a section header: WinUI has no such item, so
+// it is a menu item that cannot be chosen, its title in the secondary text
+// colour and semibold. A destructive item's title is in the critical colour,
+// through the item's own theme resources (lightweight styling).
 // Shortcuts are only shown (KeyboardAcceleratorTextOverride). The bridge
 // matches them itself, in the root's key preview (Input.cpp), after the
 // window's key preview and before the focused control.
 #include "pch.h"
-#include "Internal.h"
+#include "Controls.h"
 
 using namespace winrt;
 
@@ -50,6 +54,9 @@ struct MenuItemSpec
     Ref<Object> submenu;
     uint64_t tag = 0;
     std::wstring tooltip;
+    /// Drawn in the critical colour (wsu_menu_set_item_destructive), until
+    /// the item is replaced.
+    bool destructive = false;
 };
 
 } // namespace
@@ -130,12 +137,12 @@ std::wstring shortcut_text(uint32_t key, uint32_t modifiers)
 
 // MARK: Views
 
-enum class ItemKind { Separator, Plain, Toggle, Submenu, BarMenu, Skipped };
+enum class ItemKind { Separator, Header, Plain, Toggle, Submenu, BarMenu, Skipped };
 
 ItemKind kind_of(MenuItemSpec const &spec, bool in_bar)
 {
     if (in_bar) return spec.separator || !submenu_of(spec) ? ItemKind::Skipped : ItemKind::BarMenu;
-    if (spec.separator) return ItemKind::Separator;
+    if (spec.separator) return spec.title.empty() ? ItemKind::Separator : ItemKind::Header;
     if (submenu_of(spec)) return ItemKind::Submenu;
     if (spec.toggle || spec.state != WSUMenuItemStateOff) return ItemKind::Toggle;
     return ItemKind::Plain;
@@ -233,6 +240,47 @@ muxc::IconElement make_icon(Image *image, bool dark)
     return icon;
 }
 
+wf::IInspectable app_resource(const wchar_t *key)
+{
+    try
+    {
+        return mux::Application::Current().Resources().Lookup(box_value(key));
+    }
+    catch (...)
+    {
+        return nullptr;
+    }
+}
+
+/// The title in the critical colour, in every state of the item, or as
+/// the item's style draws it.
+void apply_destructive(muxc::Control const &item, bool destructive)
+{
+    auto resources = item.Resources();
+    static const wchar_t *const keys[] = {
+        L"MenuFlyoutItemForeground", L"MenuFlyoutItemForegroundPointerOver", L"MenuFlyoutItemForegroundPressed",
+        L"ToggleMenuFlyoutItemForeground", L"ToggleMenuFlyoutItemForegroundPointerOver",
+        L"ToggleMenuFlyoutItemForegroundPressed", L"MenuFlyoutSubItemForeground", L"MenuFlyoutSubItemForegroundPointerOver",
+        L"MenuFlyoutSubItemForegroundPressed", L"MenuFlyoutSubItemForegroundSubMenuOpened"};
+    const bool was = item.ReadLocalValue(muxc::Control::ForegroundProperty()) != mux::DependencyProperty::UnsetValue();
+    if (destructive == was) return;
+    if (destructive)
+    {
+        auto critical = app_resource(L"SystemFillColorCriticalBrush");
+        if (!critical) return;
+        for (auto key : keys) resources.Insert(box_value(key), critical);
+        item.Foreground(critical.as<muxm::Brush>());
+    }
+    else
+    {
+        for (auto key : keys)
+            if (resources.HasKey(box_value(key))) resources.Remove(box_value(key));
+        item.ClearValue(muxc::Control::ForegroundProperty());
+    }
+    // An item on screen reads its resources again.
+    if (item.IsLoaded()) reread_theme_resources(item);
+}
+
 /// Sets what an item shows from its record.
 void apply_spec(MenuView::Entry &entry, MenuItemSpec const &spec, bool dark)
 {
@@ -243,7 +291,14 @@ void apply_spec(MenuView::Entry &entry, MenuItemSpec const &spec, bool dark)
         return;
     }
     if (!entry.item || entry.kind == ItemKind::Separator) return;
+    if (entry.kind == ItemKind::Header)
+    {
+        auto header = entry.item.as<muxc::MenuFlyoutItem>();
+        header.Text(spec.title);
+        return;
+    }
     entry.item.IsEnabled(spec.enabled);
+    apply_destructive(entry.item, spec.destructive);
     if (spec.tooltip.empty()) muxc::ToolTipService::SetToolTip(entry.item, nullptr);
     else muxc::ToolTipService::SetToolTip(entry.item, box_value(hstring(spec.tooltip)));
     if (auto sub = entry.item.try_as<muxc::MenuFlyoutSubItem>())
@@ -272,6 +327,19 @@ MenuView::Entry make_entry(MenuView *view, size_t index)
     case ItemKind::Separator:
         entry.item = muxc::MenuFlyoutSeparator();
         return entry;
+    case ItemKind::Header: {
+        // A title over the items that follow, which cannot be chosen: not
+        // dimmed as a disabled item is, but in the secondary text colour.
+        muxc::MenuFlyoutItem header;
+        header.IsEnabled(false);
+        header.IsTabStop(false);
+        header.FontWeight(winrt::Windows::UI::Text::FontWeight{600});
+        if (auto secondary = app_resource(L"TextFillColorSecondaryBrush"))
+            header.Resources().Insert(box_value(L"MenuFlyoutItemForegroundDisabled"), secondary);
+        muxa::AutomationProperties::SetHeadingLevel(header, muxap::AutomationHeadingLevel::Level1);
+        entry.item = header;
+        break;
+    }
     case ItemKind::BarMenu: {
         muxc::MenuBarItem bar_item;
         entry.bar_item = bar_item;
@@ -449,8 +517,9 @@ std::shared_ptr<MenuHost> popup(Menu *menu, Element *anchor, WSUPoint location)
 
 // MARK: The menu bar
 
-/// Shortcut lookup: the first enabled item, depth first, with the shortcut,
-/// and the menus leading to it.
+/// Shortcut lookup: the first item, depth first, with the shortcut, enabled
+/// or not (its menus' `will_open` may change that), and the menus leading to
+/// it (note 116).
 bool find_shortcut(Menu *menu, uint32_t key, uint32_t modifiers, std::vector<Menu *> &path, uint64_t &tag, int depth)
 {
     if (depth > 64) return false;
@@ -458,7 +527,7 @@ bool find_shortcut(Menu *menu, uint32_t key, uint32_t modifiers, std::vector<Men
     for (auto const &item : menu->items)
     {
         if (item.separator) continue;
-        if (item.enabled && item.key && item.key == key && (item.modifiers & ~uint32_t(WSUModifierCapsLock)) == modifiers)
+        if (item.key && item.key == key && (item.modifiers & ~uint32_t(WSUModifierCapsLock)) == modifiers)
         {
             tag = item.tag;
             return true;
@@ -562,7 +631,11 @@ void set_menu_bar_shown(Window *window, bool shown)
     if (!maximized)
     {
         const int32_t bar = static_cast<int32_t>(std::lround(state->height * scale));
+        // A size set by the bridge itself, not held to the user's limits
+        // (note 145).
+        ++window->sizing_by_call;
         window->app_window.ResizeClient({client.Width, std::max(0, client.Height + (shown ? bar : -bar))});
+        --window->sizing_by_call;
     }
     else if (window->callbacks.resized)
     {
@@ -592,6 +665,13 @@ bool make_spec(const WSUMenuItem &item, Menu *owner, MenuItemSpec &spec, const c
     spec = {};
     spec.separator = item.is_separator;
     spec.title = widen(item.title);
+    if (spec.separator)
+    {
+        // A separator, or with a title a section header: its other fields
+        // are ignored, and it has no tag to be found by and no shortcut.
+        spec.enabled = false;
+        return true;
+    }
     spec.enabled = item.enabled;
     spec.state = item.state;
     if (spec.state < WSUMenuItemStateOff || spec.state > WSUMenuItemStateMixed) spec.state = WSUMenuItemStateOff;
@@ -643,6 +723,25 @@ mux::UIElement find_item(Menu *menu, uint64_t tag, bool for_submenu, Menu *subme
     return nullptr;
 }
 
+/// Whether `view`, or a submenu open inside it, shows `menu` open.
+bool view_shows_open(MenuView *view, Menu *menu)
+{
+    if (!view || !view->open) return false;
+    if (view->menu.get() == menu) return true;
+    for (auto const &entry : view->entries)
+        if (entry.sub && view_shows_open(entry.sub.get(), menu)) return true;
+    return false;
+}
+
+/// Closes a menu of the menu bar, as the user's Escape would: through the
+/// item's own automation peer, since a MenuBarItem has no call for it.
+void collapse(muxc::MenuBarItem const &item)
+{
+    auto peer = muxap::FrameworkElementAutomationPeer::CreatePeerForElement(item);
+    if (auto pattern = peer ? peer.GetPattern(muxap::PatternInterface::ExpandCollapse) : nullptr)
+        pattern.as<muxapr::IExpandCollapseProvider>().Collapse();
+}
+
 } // namespace
 
 double window_menu_bar_height(Window const *window) noexcept
@@ -667,7 +766,9 @@ bool menu_bar_perform_shortcut(Window *window, WSUKeyEvent const *event)
     for (size_t i = 1; i < path.size(); ++i) opened.emplace_back(path[i]);
     Ref<Menu> keep(bar);
     // The menus on the way open, outermost first, so that will_open can
-    // bring the item's enabled state up to date.
+    // bring the item's enabled state up to date; the item is chosen only if
+    // it is enabled then, and the key otherwise goes on as if no shortcut
+    // matched.
     for (auto &menu : opened)
         if (menu->callbacks.will_open) menu->callbacks.will_open(menu->callbacks.context);
     Menu *holder = path.back();
@@ -787,9 +888,8 @@ extern "C" WSU_API void wsu_menu_update_item(WSUMenu handle, uint64_t tag, const
         if (!make_spec(*item, menu, spec, __func__, static_cast<int32_t>(index))) return;
         Ref<Menu> keep(menu);
         auto &old = menu->items[index];
-        const bool same_shape = spec.separator == old.separator && submenu_of(spec) == submenu_of(old) &&
-                                (spec.toggle || spec.state != WSUMenuItemStateOff) ==
-                                    (old.toggle || old.state != WSUMenuItemStateOff);
+        const bool same_shape = kind_of(spec, false) == kind_of(old, false) && kind_of(spec, true) == kind_of(old, true) &&
+                                submenu_of(spec) == submenu_of(old);
         menu->items[index] = std::move(spec);
         for (auto view : std::vector<MenuView *>(menu->views))
         {
@@ -830,6 +930,76 @@ extern "C" WSU_API void wsu_menu_update_item(WSUMenu handle, uint64_t tag, const
             }
             if (fresh.sub) rebuild(fresh.sub.get());
             entry = std::move(fresh);
+        }
+    });
+}
+
+extern "C" WSU_API void wsu_menu_set_callbacks(WSUMenu handle, const WSUMenuCallbacks *callbacks)
+{
+    WSU_UI_THREAD();
+    auto menu = checked_menu(handle, __func__);
+    if (!menu) return;
+    // Every call reads the menu's callbacks when it is made, queued ones
+    // too, so none of the old ones is called once this returns.
+    menu->callbacks = callbacks ? *callbacks : WSUMenuCallbacks{};
+}
+
+extern "C" WSU_API void wsu_menu_set_title(WSUMenu handle, const char *title)
+{
+    WSU_UI_THREAD();
+    auto menu = checked_menu(handle, __func__);
+    if (!menu) return;
+    // The bridge shows no menu's own title: a menu bar's menus and submenus
+    // are shown by the titles of the items holding them.
+    guarded_void(__func__, [&] { menu->title = widen(title); });
+}
+
+extern "C" WSU_API void wsu_menu_set_item_destructive(WSUMenu handle, uint64_t tag, bool destructive)
+{
+    WSU_UI_THREAD();
+    auto menu = checked_menu(handle, __func__);
+    if (!menu) return;
+    guarded_void(__func__, [&] {
+        for (size_t i = 0; i < menu->items.size(); ++i)
+        {
+            auto &spec = menu->items[i];
+            if (spec.separator || spec.tag != tag) continue;
+            if (spec.destructive == destructive) return;
+            spec.destructive = destructive;
+            refresh_item(menu, i);
+            return;
+        }
+        set_error(E_BOUNDS, "wsu_menu_set_item_destructive: the menu has no item with tag %llu",
+                  static_cast<unsigned long long>(tag));
+    });
+}
+
+extern "C" WSU_API void wsu_menu_dismiss(WSUMenu handle)
+{
+    WSU_UI_THREAD();
+    auto menu = checked_menu(handle, __func__);
+    if (!menu) return;
+    guarded_void(__func__, [&] {
+        Ref<Menu> keep(menu);
+        // A pop-up, context or button menu showing it, as itself or as an
+        // open submenu: its flyout closes, and the menus in it hear `closed`
+        // innermost first once it has (popup_finished). A modal pop-up then
+        // returns false.
+        for (auto const &host : std::vector<std::shared_ptr<MenuHost>>(g_popups))
+            if (host->flyout && host->root && !host->finished && view_shows_open(host->root.get(), menu)) host->flyout.Hide();
+        // A menu of a menu bar the user opened, or one inside it; or every
+        // open menu of the bar, when it is the bar's own menu.
+        for (auto window : app().windows)
+        {
+            auto const &bar = window->menu_bar_view;
+            if (!bar || !bar->host || !bar->host->root) continue;
+            const bool whole_bar = bar->host->root->menu.get() == menu;
+            for (auto const &entry : std::vector<MenuView::Entry>(bar->host->root->entries))
+            {
+                if (!entry.bar_item || !entry.sub || !entry.sub->open) continue;
+                if (!whole_bar && !view_shows_open(entry.sub.get(), menu)) continue;
+                collapse(entry.bar_item);
+            }
         }
     });
 }
@@ -1015,5 +1185,61 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_menu(WSUMenu handle, int3
             return E_NOT_VALID_STATE;
         }
         return E_INVALIDARG;
+    });
+}
+
+/// Not part of the interface. Describes the XAML item at `position` among
+/// those an open view of `menu` shows (the first view when none is open),
+/// as "kind|text|enabled|critical": kind is separator, header, item,
+/// toggle, submenu or bar; enabled is 1 when the item can be chosen;
+/// critical is 1 when its title is in the critical colour. Returns how many
+/// items the view shows, or -1 when the menu is shown nowhere.
+extern "C" __declspec(dllexport) int32_t wsu_testing_menu_item(WSUMenu handle, int32_t position, char *buffer,
+                                                               int32_t capacity)
+{
+    WSU_UI_THREAD();
+    auto menu = checked_menu(handle, __func__);
+    if (!menu) return -1;
+    return guarded(__func__, int32_t(-1), [&]() -> int32_t {
+        MenuView *view = nullptr;
+        for (auto v : menu->views)
+            if (!view || (v->open && !view->open)) view = v;
+        if (!view) return -1;
+        std::vector<MenuView::Entry const *> shown;
+        for (auto const &entry : view->entries)
+            if (entry.item || entry.bar_item) shown.push_back(&entry);
+        if (position >= 0 && position < static_cast<int32_t>(shown.size()) && buffer && capacity > 0)
+        {
+            auto const &entry = *shown[static_cast<size_t>(position)];
+            std::string kind, text;
+            bool enabled = false, critical = false;
+            if (entry.bar_item)
+            {
+                kind = "bar";
+                text = narrow(entry.bar_item.Title());
+                enabled = entry.bar_item.IsEnabled();
+            }
+            else
+            {
+                switch (entry.kind)
+                {
+                case ItemKind::Separator: kind = "separator"; break;
+                case ItemKind::Header: kind = "header"; break;
+                case ItemKind::Toggle: kind = "toggle"; break;
+                case ItemKind::Submenu: kind = "submenu"; break;
+                default: kind = "item"; break;
+                }
+                if (auto item = entry.item.try_as<muxc::MenuFlyoutItem>()) text = narrow(item.Text());
+                else if (auto sub = entry.item.try_as<muxc::MenuFlyoutSubItem>()) text = narrow(sub.Text());
+                enabled = entry.item.IsEnabled() && entry.kind != ItemKind::Separator && entry.kind != ItemKind::Header;
+                auto foreground = entry.item.Foreground().try_as<muxm::SolidColorBrush>();
+                auto expected = app_resource(L"SystemFillColorCriticalBrush").try_as<muxm::SolidColorBrush>();
+                critical = foreground && expected && foreground.Color() == expected.Color() &&
+                           entry.item.ReadLocalValue(muxc::Control::ForegroundProperty()) != mux::DependencyProperty::UnsetValue();
+            }
+            const std::string line = kind + "|" + text + "|" + (enabled ? "1" : "0") + "|" + (critical ? "1" : "0");
+            std::snprintf(buffer, static_cast<size_t>(capacity), "%s", line.c_str());
+        }
+        return static_cast<int32_t>(shown.size());
     });
 }

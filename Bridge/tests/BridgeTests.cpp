@@ -1887,6 +1887,14 @@ Task scenario_window_theme();
 Task scenario_app_icon();
 Task scenario_window_callbacks();
 void application_active_changed(void *context, bool active);
+Task scenario_drawing_v2();
+Task scenario_controls_v2();
+Task scenario_fields_v2();
+Task scenario_text_v2();
+Task scenario_menus_v2();
+Task scenario_alerts_v2();
+Task scenario_accessibility_v2();
+Task scenario_render_image();
 } // namespace bridge_tests
 
 namespace {
@@ -1942,6 +1950,14 @@ const Scenario scenarios[] = {
     {"window-theme", scenario_window_theme},
     {"app-icon", scenario_app_icon},
     {"window-callbacks", scenario_window_callbacks},
+    {"drawing-2", scenario_drawing_v2},
+    {"controls-2", scenario_controls_v2},
+    {"fields-2", scenario_fields_v2},
+    {"text-2", scenario_text_v2},
+    {"menus-2", scenario_menus_v2},
+    {"alerts-2", scenario_alerts_v2},
+    {"accessibility-2", scenario_accessibility_v2},
+    {"render-image", scenario_render_image},
     {"errors", scenario_errors},
 };
 

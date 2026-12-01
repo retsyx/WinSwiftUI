@@ -3,15 +3,17 @@
 // Each control is the WinUI control nearest to its AppKit counterpart, used
 // as WinUI provides it:
 //
-//   button       Button
-//   toggle       ToggleSwitch, the title as its content
-//   check box    CheckBox
-//   slider       Slider
-//   picker       ComboBox
-//   segmented    SelectorBar
-//   progress     ProgressBar, or ProgressRing when circular
-//   colour well  DropDownButton showing the colour, a ColorPicker in its flyout
-//   stepper      two RepeatButtons, up above down
+//   button        Button
+//   toggle        ToggleSwitch, the title as its content
+//   check box     CheckBox, holding null for the mixed state
+//   slider        Slider
+//   picker        ComboBox, its items ComboBoxItems
+//   segmented     SelectorBar
+//   progress      ProgressBar, or ProgressRing when circular
+//   colour well   DropDownButton showing the colour, a ColorPicker in its flyout
+//   stepper       two RepeatButtons, up above down
+//   radio button  RadioButton, in a group of its own (the shim groups them)
+//   toggle button ToggleButton
 //
 // Fields are in Fields.cpp and scroll elements in Scroll.cpp; the press,
 // focus and key rules the controls share with other elements are Input.cpp's.
@@ -25,7 +27,7 @@ namespace wsu {
 #define WSU_ALL_CONTROLS                                                                                          \
     WSUElementButton, WSUElementToggle, WSUElementCheckBox, WSUElementSlider, WSUElementTextField,               \
         WSUElementTextEditor, WSUElementSecureField, WSUElementPicker, WSUElementSegmented, WSUElementProgress,  \
-        WSUElementColorWell, WSUElementStepper
+        WSUElementColorWell, WSUElementStepper, WSUElementRadioButton, WSUElementToggleButton
 
 namespace {
 
@@ -112,8 +114,9 @@ void update_content(ControlState &s)
 {
     switch (s.kind)
     {
-    case WSUElementButton: {
-        auto button = s.view.as<muxc::Button>();
+    case WSUElementButton:
+    case WSUElementToggleButton: {
+        auto button = s.view.as<muxc::ContentControl>();
         if (!s.image)
         {
             button.Content(s.title.empty() ? nullptr : box_value(hstring(s.title)));
@@ -144,7 +147,8 @@ void update_content(ControlState &s)
         break;
     }
     case WSUElementCheckBox:
-        s.view.as<muxc::CheckBox>().Content(s.title.empty() ? nullptr : box_value(hstring(s.title)));
+    case WSUElementRadioButton:
+        s.view.as<muxc::ContentControl>().Content(s.title.empty() ? nullptr : box_value(hstring(s.title)));
         break;
     default:
         break;
@@ -155,6 +159,23 @@ void update_content(ControlState &s)
 
 void apply_value(ControlState &s);
 
+/// Shows which items a user can choose: dimmed when not.
+void show_items_enabled(ControlState &s)
+{
+    for (int32_t i = 0; i < static_cast<int32_t>(s.items.size()); ++i)
+    {
+        const bool enabled = control_item_enabled(s, i);
+        if (auto combo = s.view.try_as<muxc::ComboBox>())
+        {
+            if (auto item = combo.Items().GetAt(static_cast<uint32_t>(i)).try_as<muxc::ComboBoxItem>()) item.IsEnabled(enabled);
+        }
+        else if (auto bar = s.view.try_as<muxc::SelectorBar>())
+        {
+            bar.Items().GetAt(static_cast<uint32_t>(i)).IsEnabled(enabled);
+        }
+    }
+}
+
 /// Shows the items of a picker or segmented control, and the value among them.
 void show_items(ControlState &s)
 {
@@ -162,7 +183,14 @@ void show_items(ControlState &s)
     if (auto combo = s.view.try_as<muxc::ComboBox>())
     {
         combo.Items().Clear();
-        for (auto const &item : s.items) combo.Items().Append(box_value(hstring(item)));
+        // Items of their own, rather than strings in containers WinUI makes,
+        // so that each can be disabled whether or not the list is open.
+        for (auto const &title : s.items)
+        {
+            muxc::ComboBoxItem item;
+            item.Content(box_value(hstring(title)));
+            combo.Items().Append(item);
+        }
     }
     else if (auto bar = s.view.try_as<muxc::SelectorBar>())
     {
@@ -174,7 +202,18 @@ void show_items(ControlState &s)
             bar.Items().Append(entry);
         }
     }
+    show_items_enabled(s);
     apply_value(s);
+}
+
+/// The next item a user can choose from `start`, one way or the other; -1
+/// when there is none.
+int32_t next_enabled_item(ControlState const &s, int32_t start, bool backward)
+{
+    const int32_t count = static_cast<int32_t>(s.items.size());
+    int32_t index = backward ? std::min(start - 1, count - 1) : std::max(start + 1, 0);
+    while (index >= 0 && index < count && !control_item_enabled(s, index)) index += backward ? -1 : 1;
+    return index >= 0 && index < count ? index : -1;
 }
 
 /// Shows the value as nearly as the control can.
@@ -189,7 +228,15 @@ void apply_value(ControlState &s)
     switch (s.kind)
     {
     case WSUElementToggle: s.view.as<muxc::ToggleSwitch>().IsOn(v >= 0.5); break;
-    case WSUElementCheckBox: s.view.as<muxc::CheckBox>().IsChecked(wf::IReference<bool>(v >= 0.5)); break;
+    case WSUElementCheckBox:
+        // -1, AppKit's mixed state, nearest: no value at all.
+        if (v <= -0.5) s.view.as<muxc::CheckBox>().IsChecked(nullptr);
+        else s.view.as<muxc::CheckBox>().IsChecked(wf::IReference<bool>(v >= 0.5));
+        break;
+    case WSUElementRadioButton:
+    case WSUElementToggleButton:
+        s.view.as<muxc::Primitives::ToggleButton>().IsChecked(wf::IReference<bool>(v >= 0.5));
+        break;
     case WSUElementSlider: s.view.as<muxc::Slider>().Value(v); break;
     case WSUElementProgress:
         if (auto ring = s.view.try_as<muxc::ProgressRing>()) ring.Value(v);
@@ -236,8 +283,47 @@ void apply_range(ControlState &s)
     apply_value(s);
 }
 
+void apply_toggle_button_prominence(ControlState &s)
+{
+    // A toggle button has no accent style of its own: the prominent look is
+    // its checked look, in the accent colour, put on its other states too.
+    auto button = s.view.as<muxc::Control>();
+    auto resources = button.Resources();
+    resources.Clear();
+    auto put = [&](const wchar_t *key, wf::IInspectable const &value) {
+        if (value) resources.Insert(box_value(key), value);
+    };
+    const muxm::SolidColorBrush clear(winrt::Windows::UI::Color{0, 0, 0, 0});
+    switch (s.prominence)
+    {
+    case WSUControlProminenceProminent:
+        for (auto state : {L"", L"PointerOver", L"Pressed"})
+        {
+            put((std::wstring(L"ToggleButtonBackground") + state).c_str(), app_resource(L"AccentFillColorDefaultBrush"));
+            put((std::wstring(L"ToggleButtonForeground") + state).c_str(), app_resource(L"TextOnAccentFillColorPrimaryBrush"));
+        }
+        break;
+    case WSUControlProminenceBorderless:
+        for (auto key : {L"ToggleButtonBackground", L"ToggleButtonBackgroundDisabled", L"ToggleButtonBorderBrush",
+                         L"ToggleButtonBorderBrushPointerOver", L"ToggleButtonBorderBrushPressed",
+                         L"ToggleButtonBorderBrushDisabled"})
+            put(key, clear);
+        put(L"ToggleButtonBackgroundPointerOver", app_resource(L"SubtleFillColorSecondaryBrush"));
+        put(L"ToggleButtonBackgroundPressed", app_resource(L"SubtleFillColorTertiaryBrush"));
+        break;
+    case WSUControlProminenceDestructive:
+        for (auto key : {L"ToggleButtonForeground", L"ToggleButtonForegroundPointerOver", L"ToggleButtonForegroundPressed"})
+            put(key, app_resource(L"SystemFillColorCriticalBrush"));
+        break;
+    default:
+        break;
+    }
+    reread_theme_resources(button);
+}
+
 void apply_prominence(ControlState &s)
 {
+    if (s.kind == WSUElementToggleButton) return apply_toggle_button_prominence(s);
     auto button = s.view.try_as<muxc::Button>();
     if (!button || s.kind != WSUElementButton) return;
     auto resources = button.Resources();
@@ -451,6 +537,24 @@ bool is_field_kind(WSUElementKind kind) noexcept
     return kind == WSUElementTextField || kind == WSUElementTextEditor || kind == WSUElementSecureField;
 }
 
+bool control_item_enabled(ControlState const &s, int32_t index) noexcept
+{
+    return index < 0 || static_cast<size_t>(index) >= s.items_enabled.size() || s.items_enabled[static_cast<size_t>(index)];
+}
+
+mux::DependencyObject find_named_descendant(mux::DependencyObject const &root, std::wstring_view name)
+{
+    if (!root) return nullptr;
+    const int32_t count = muxm::VisualTreeHelper::GetChildrenCount(root);
+    for (int32_t i = 0; i < count; ++i)
+    {
+        auto child = muxm::VisualTreeHelper::GetChild(root, i);
+        if (auto element = child.try_as<mux::FrameworkElement>(); element && element.Name() == name) return child;
+        if (auto found = find_named_descendant(child, name)) return found;
+    }
+    return nullptr;
+}
+
 double control_font_size(WSUControlSize size) noexcept
 {
     // The headless platform's table (HeadlessControl.sizeMetrics); regular
@@ -470,7 +574,7 @@ void control_apply_size(ControlState &s)
     if (!control) return;
     // A field with a font of its own keeps it.
     if (!(is_field_kind(s.kind) && s.font)) control.FontSize(control_font_size(s.size));
-    if (s.kind != WSUElementButton && s.kind != WSUElementColorWell) return;
+    if (s.kind != WSUElementButton && s.kind != WSUElementToggleButton && s.kind != WSUElementColorWell) return;
     switch (s.size)
     {
     case WSUControlSizeSmall: control.Padding({8, 3, 8, 4}); break;
@@ -540,11 +644,40 @@ mux::FrameworkElement control_make_view(std::shared_ptr<ControlState> const &sta
         box.MinWidth(0);
         auto changed = user_handler(state, [](ControlState &s, auto &&...) {
             auto checked = s.view.as<muxc::CheckBox>().IsChecked();
-            report_value(s, checked && checked.Value() ? 1 : 0);
+            const bool on = checked && checked.Value();
+            if (!on && s.value <= -0.5)
+            {
+                // WinUI's cycle takes a mixed check box to off; the user's
+                // click on one turns it on, as AppKit's does.
+                Programmatic scope(s);
+                s.view.as<muxc::CheckBox>().IsChecked(wf::IReference<bool>(true));
+            }
+            report_value(s, on || s.value <= -0.5 ? 1 : 0);
         });
         box.Checked(changed);
         box.Unchecked(changed);
         return box;
+    }
+    case WSUElementRadioButton: {
+        muxc::RadioButton radio;
+        radio.MinWidth(0);
+        // A group of its own: turning one on turns no other off. Grouping is
+        // the shim's.
+        static uint64_t groups = 0;
+        radio.GroupName(L"WSURadio" + std::to_wstring(++groups));
+        // The user turns a radio button on, never off.
+        radio.Checked(user_handler(state, [](ControlState &s, auto &&...) { report_value(s, 1); }));
+        return radio;
+    }
+    case WSUElementToggleButton: {
+        muxc::Primitives::ToggleButton toggle;
+        auto changed = user_handler(state, [](ControlState &s, auto &&...) {
+            auto checked = s.view.as<muxc::Primitives::ToggleButton>().IsChecked();
+            report_value(s, checked && checked.Value() ? 1 : 0);
+        });
+        toggle.Checked(changed);
+        toggle.Unchecked(changed);
+        return toggle;
     }
     case WSUElementSlider:
         return make_slider(state);
@@ -552,7 +685,34 @@ mux::FrameworkElement control_make_view(std::shared_ptr<ControlState> const &sta
         muxc::ComboBox combo;
         combo.SelectionChanged(user_handler(state, [](ControlState &s, auto &&...) {
             const int32_t index = s.view.as<muxc::ComboBox>().SelectedIndex();
-            if (index >= 0) report_value(s, index);
+            if (index < 0) return;
+            if (!control_item_enabled(s, index))
+            {
+                // A user cannot choose a disabled item: the choice is undone.
+                apply_value(s);
+                return;
+            }
+            report_value(s, index);
+        }));
+        // With items disabled, the arrow keys of a closed picker pass them
+        // by: the next item a user can choose that way, or none.
+        combo.PreviewKeyDown(user_handler(state, [](ControlState &s, auto &&, muxi::KeyRoutedEventArgs const &args) {
+            using VK = winrt::Windows::System::VirtualKey;
+            const auto key = args.Key();
+            const bool backward = key == VK::Up || key == VK::Left;
+            if (!backward && key != VK::Down && key != VK::Right) return;
+            if (std::all_of(s.items_enabled.begin(), s.items_enabled.end(), [](bool e) { return e; })) return;
+            auto combo = s.view.as<muxc::ComboBox>();
+            if (combo.IsDropDownOpen()) return;
+            args.Handled(true);
+            const int32_t current = std::isfinite(s.value) ? static_cast<int32_t>(std::lround(s.value)) : -1;
+            const int32_t next = next_enabled_item(s, current, backward);
+            if (next < 0) return;
+            {
+                Programmatic scope(s);
+                combo.SelectedIndex(next);
+            }
+            report_value(s, next);
         }));
         return combo;
     }
@@ -561,7 +721,15 @@ mux::FrameworkElement control_make_view(std::shared_ptr<ControlState> const &sta
         bar.SelectionChanged(user_handler(state, [](ControlState &s, auto &&...) {
             auto bar = s.view.as<muxc::SelectorBar>();
             uint32_t index = 0;
-            if (auto item = bar.SelectedItem(); item && bar.Items().IndexOf(item, index)) report_value(s, index);
+            if (auto item = bar.SelectedItem(); item && bar.Items().IndexOf(item, index))
+            {
+                if (!control_item_enabled(s, static_cast<int32_t>(index)))
+                {
+                    apply_value(s);
+                    return;
+                }
+                report_value(s, index);
+            }
         }));
         return bar;
     }
@@ -854,10 +1022,34 @@ extern "C" WSU_API void wsu_control_set_items(WSUElement handle, const char *con
     guarded_void(__func__, [&] {
         std::vector<std::wstring> items;
         for (int32_t i = 0; i < count; ++i) items.push_back(titles[i] ? widen(titles[i]) : std::wstring());
-        if (items == s->items) return;
+        // New items are all enabled.
+        const bool any_disabled = !std::all_of(s->items_enabled.begin(), s->items_enabled.end(), [](bool e) { return e; });
+        s->items_enabled.clear();
+        if (items == s->items)
+        {
+            if (any_disabled) show_items_enabled(*s);
+            return;
+        }
         s->items = std::move(items);
         s->look++;
         show_items(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_control_set_items_enabled(WSUElement handle, const bool *enabled, int32_t count)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSUElementPicker, WSUElementSegmented});
+    if (!s) return;
+    if (count < 0 || (count > 0 && !enabled))
+    {
+        set_error(E_INVALIDARG, "wsu_control_set_items_enabled: %d flags", static_cast<int>(count));
+        return;
+    }
+    guarded_void(__func__, [&] {
+        // NULL, or fewer flags than items, leaves the rest enabled.
+        s->items_enabled.assign(enabled, enabled + count);
+        show_items_enabled(*s);
     });
 }
 
@@ -894,11 +1086,13 @@ extern "C" WSU_API void wsu_color_well_set(WSUElement handle, WSUColor color, bo
 /// Not part of the interface. Operates a control as a user would: through
 /// its UI Automation patterns, as assistive technology does, or where those
 /// do not cover the gesture, as the control's own input would. `action`:
-/// 0 presses a button, toggle or check box, or steps a stepper (up when
-/// `value` > 0); 1 sets the value a user can set (a slider through its
-/// RangeValue pattern, a picker's or segmented control's selected index);
-/// 2 drags a slider to `value` (press, move, release); 3 chooses a colour in
-/// a colour well's picker, `value` being 0xAARRGGBB.
+/// 0 presses a button, toggle, check box or toggle button, selects a radio
+/// button, or steps a stepper (up when `value` > 0); 1 sets the value a user
+/// can set (a slider through its RangeValue pattern, a picker's or segmented
+/// control's selected index); 2 drags a slider to `value` (press, move,
+/// release); 3 chooses a colour in a colour well's picker, `value` being
+/// 0xAARRGGBB; 4 chooses the picker's or segmented control's item at index
+/// `value` through the item's own SelectionItem pattern.
 extern "C" __declspec(dllexport) WSUStatus wsu_testing_control(WSUElement handle, int32_t action, double value)
 {
     WSU_UI_THREAD();
@@ -924,7 +1118,11 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_control(WSUElement handle
                 return 0;
             case WSUElementToggle:
             case WSUElementCheckBox:
+            case WSUElementToggleButton:
                 pattern(s->view, muxap::PatternInterface::Toggle).as<muxapr::IToggleProvider>().Toggle();
+                return 0;
+            case WSUElementRadioButton:
+                pattern(s->view, muxap::PatternInterface::SelectionItem).as<muxapr::ISelectionItemProvider>().Select();
                 return 0;
             case WSUElementStepper:
                 pattern(value > 0 ? s->up : s->down, muxap::PatternInterface::Invoke).as<muxapr::IInvokeProvider>().Invoke();
@@ -962,6 +1160,24 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_control(WSUElement handle
             const auto argb = static_cast<uint32_t>(value);
             s->picker.Color(winrt::Windows::UI::Color{static_cast<uint8_t>(argb >> 24), static_cast<uint8_t>(argb >> 16),
                                                       static_cast<uint8_t>(argb >> 8), static_cast<uint8_t>(argb)});
+            return 0;
+        }
+        case 4: {
+            // An item chosen as assistive technology chooses it: its own
+            // automation peer's SelectionItem pattern, which a disabled item
+            // refuses.
+            const auto index = static_cast<uint32_t>(value);
+            mux::UIElement item{nullptr};
+            if (auto combo = s->view.try_as<muxc::ComboBox>()) item = combo.Items().GetAt(index).as<mux::UIElement>();
+            else if (auto bar = s->view.try_as<muxc::SelectorBar>()) item = bar.Items().GetAt(index);
+            if (!item) break;
+            auto provider = pattern(item, muxap::PatternInterface::SelectionItem);
+            if (!provider)
+            {
+                set_error(E_NOT_VALID_STATE, "wsu_testing_control: item %u offers no SelectionItem pattern", index);
+                return E_NOT_VALID_STATE;
+            }
+            provider.as<muxapr::ISelectionItemProvider>().Select();
             return 0;
         }
         default:

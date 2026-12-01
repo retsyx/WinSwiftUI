@@ -1,6 +1,6 @@
 // Dialogs.cpp: the modal loop, alerts, file dialogs and the colour panel.
 #include "pch.h"
-#include "Internal.h"
+#include "Controls.h"
 
 using namespace winrt;
 
@@ -72,12 +72,25 @@ namespace {
 /// row of their own under the message. The first button with the default
 /// role is the accent-coloured default (Enter chooses it). Without a cancel
 /// button, Escape does nothing: an alert closes only by a button.
+///
+/// A disabled button is dimmed and refuses the dialog's closing for it. A
+/// button's shortcut is matched in the dialog's PreviewKeyDown, before the
+/// dialog's own Enter and Escape. The app closes an alert with
+/// wsu_alert_dismiss: the dialog is hidden, reporting the index the app gave.
 struct Alert : std::enable_shared_from_this<Alert>
 {
     Ref<Window> window;
-    std::wstring title, message, suppression_title;
+    std::wstring title, message, suppression_title, window_title;
     WSUAlertStyle style = WSUAlertStyleInformational;
-    std::vector<std::pair<std::wstring, WSUAlertButtonRole>> buttons;
+    struct Button
+    {
+        std::wstring title;
+        WSUAlertButtonRole role = WSUAlertButtonDefault;
+        bool enabled = true;
+        WSUKeyShortcut shortcut{};
+    };
+    std::vector<Button> buttons;
+    bool suppression_checked = false;
     Ref<Element> accessory;
     WSUSize accessory_size{};
     void (*completed)(void *, int32_t, bool) = nullptr;
@@ -87,16 +100,69 @@ struct Alert : std::enable_shared_from_this<Alert>
     muxc::CheckBox suppression{nullptr};
     /// The button index each of the dialog's results stands for.
     int32_t primary = -1, secondary = -1, close = -1;
-    /// A button of the extra row, once chosen.
+    /// A button chosen other than by the dialog's own buttons: one of the
+    /// extra row, or by its shortcut.
     int32_t extra_chosen = -1;
     int32_t chosen = -1;
     bool suppressed = false;
     bool finished = false;
+    /// The app closed it (wsu_alert_dismiss) with `app_index`.
+    bool dismissed_by_app = false;
+    int32_t app_index = -1;
     int attempts = 0;
     ModalLoop *modal = nullptr;
     /// A window made to hold an alert that has none.
     mux::Window own_window{nullptr};
+    /// The buttons of the extra row, by index.
+    std::vector<std::pair<int32_t, muxc::Button>> extra_buttons;
+
+    bool button_enabled(int32_t index) const
+    {
+        return index >= 0 && index < static_cast<int32_t>(buttons.size()) && buttons[static_cast<size_t>(index)].enabled;
+    }
 };
+
+/// The app's handle to an alert (wsu_alert_present): a counted reference,
+/// valid after the alert has closed.
+struct AlertSessionObject : Object
+{
+    static constexpr ObjectType object_type = ObjectType::AlertSession;
+    AlertSessionObject() : Object(ObjectType::AlertSession) {}
+    std::shared_ptr<Alert> alert;
+};
+
+enum class AlertKey { Left, Taken, Chose };
+
+/// A key pressed while the alert is up: the first button whose shortcut it
+/// is takes it, and is chosen if it is enabled; other keys are left to the
+/// dialog (its Enter and Escape).
+AlertKey alert_key(std::shared_ptr<Alert> const &alert, uint32_t key, uint32_t modifiers)
+{
+    modifiers &= ~uint32_t(WSUModifierCapsLock);
+    auto choose = [&](int32_t i) {
+        if (i < 0 || !alert->button_enabled(i) || !alert->dialog || alert->finished) return AlertKey::Taken;
+        alert->extra_chosen = i;
+        alert->dialog.Hide();
+        return AlertKey::Chose;
+    };
+    for (int32_t i = 0; i < static_cast<int32_t>(alert->buttons.size()); ++i)
+    {
+        auto const &shortcut = alert->buttons[static_cast<size_t>(i)].shortcut;
+        if (shortcut.key && shortcut.key == key && shortcut.modifiers == modifiers) return choose(i);
+    }
+    // Enter is the first default button's, and Escape the first cancel
+    // button's, whatever has focus in the dialog (WinUI would give Enter to
+    // the focused button); a disabled one, or none, takes the key and
+    // chooses nothing.
+    if (modifiers == 0 && (key == VK_RETURN || key == VK_ESCAPE))
+    {
+        const auto role = key == VK_RETURN ? WSUAlertButtonDefault : WSUAlertButtonCancel;
+        for (int32_t i = 0; i < static_cast<int32_t>(alert->buttons.size()); ++i)
+            if (alert->buttons[static_cast<size_t>(i)].role == role) return choose(i);
+        return AlertKey::Taken;
+    }
+    return AlertKey::Left;
+}
 
 std::shared_ptr<Alert> &g_alert_showing = *new std::shared_ptr<Alert>();
 std::vector<std::shared_ptr<Alert>> &g_alerts_waiting = *new std::vector<std::shared_ptr<Alert>>();
@@ -122,6 +188,8 @@ void alert_finished(std::shared_ptr<Alert> const &alert)
 {
     if (alert->finished) return;
     alert->finished = true;
+    // The check box as it is; an alert never shown has it as it started.
+    alert->suppressed = alert->suppression_checked;
     if (alert->suppression) alert->suppressed = unbox_value_or<bool>(alert->suppression.IsChecked(), false);
     if (alert->accessory)
     {
@@ -218,26 +286,55 @@ void present(std::shared_ptr<Alert> const &alert, Window *window, mux::XamlRoot 
     {
         alert->suppression = muxc::CheckBox();
         alert->suppression.Content(box_value(alert->suppression_title));
+        alert->suppression.IsChecked(wf::IReference<bool>(alert->suppression_checked));
         content.Children().Append(alert->suppression);
     }
+    // The name assistive technology reads for the dialog.
+    muxa::AutomationProperties::SetName(dialog, alert->window_title);
 
-    // Buttons, in Windows' order.
+    // Buttons, in the order Windows gives them.
     std::vector<int32_t> extras;
     for (int32_t i = 0; i < static_cast<int32_t>(alert->buttons.size()); ++i)
     {
-        const auto role = alert->buttons[static_cast<size_t>(i)].second;
+        const auto role = alert->buttons[static_cast<size_t>(i)].role;
         if (role == WSUAlertButtonCancel && alert->close < 0) alert->close = i;
         else if (alert->primary < 0) alert->primary = i;
         else if (alert->secondary < 0) alert->secondary = i;
         else extras.push_back(i);
     }
-    auto title_of = [&](int32_t i) { return hstring(alert->buttons[static_cast<size_t>(i)].first); };
-    if (alert->primary >= 0) dialog.PrimaryButtonText(title_of(alert->primary));
-    if (alert->secondary >= 0) dialog.SecondaryButtonText(title_of(alert->secondary));
-    if (alert->close >= 0) dialog.CloseButtonText(title_of(alert->close));
+    auto title_of = [&](int32_t i) { return hstring(alert->buttons[static_cast<size_t>(i)].title); };
+    if (alert->primary >= 0)
+    {
+        dialog.PrimaryButtonText(title_of(alert->primary));
+        dialog.IsPrimaryButtonEnabled(alert->button_enabled(alert->primary));
+    }
+    if (alert->secondary >= 0)
+    {
+        dialog.SecondaryButtonText(title_of(alert->secondary));
+        dialog.IsSecondaryButtonEnabled(alert->button_enabled(alert->secondary));
+    }
+    if (alert->close >= 0)
+    {
+        dialog.CloseButtonText(title_of(alert->close));
+        if (!alert->button_enabled(alert->close))
+        {
+            // A dialog's close button has no switch of its own: a style
+            // based on the default one dims it.
+            mux::Style style(xaml_typename<muxc::Button>());
+            try
+            {
+                style.BasedOn(mux::Application::Current().Resources().Lookup(box_value(L"DefaultButtonStyle")).as<mux::Style>());
+            }
+            catch (...)
+            {
+            }
+            style.Setters().Append(mux::Setter(muxc::Control::IsEnabledProperty(), box_value(false)));
+            dialog.CloseButtonStyle(style);
+        }
+    }
     for (int32_t i = 0; i < static_cast<int32_t>(alert->buttons.size()); ++i)
     {
-        if (alert->buttons[static_cast<size_t>(i)].second != WSUAlertButtonDefault) continue;
+        if (alert->buttons[static_cast<size_t>(i)].role != WSUAlertButtonDefault) continue;
         if (i == alert->primary) dialog.DefaultButton(muxc::ContentDialogButton::Primary);
         else if (i == alert->secondary) dialog.DefaultButton(muxc::ContentDialogButton::Secondary);
         else continue;
@@ -254,6 +351,8 @@ void present(std::shared_ptr<Alert> const &alert, Window *window, mux::XamlRoot 
         {
             muxc::Button button;
             button.Content(box_value(title_of(index)));
+            button.IsEnabled(alert->button_enabled(index));
+            alert->extra_buttons.emplace_back(index, button);
             button.Click([weak, index](auto &&, auto &&) {
                 if (auto a = weak.lock())
                 {
@@ -271,18 +370,60 @@ void present(std::shared_ptr<Alert> const &alert, Window *window, mux::XamlRoot 
     dialog.Closing([weak](muxc::ContentDialog const &, muxc::ContentDialogClosingEventArgs const &args) {
         auto a = weak.lock();
         if (!a) return;
-        switch (args.Result())
+        if (a->dismissed_by_app)
         {
-        case muxc::ContentDialogResult::Primary: a->chosen = a->primary; break;
-        case muxc::ContentDialogResult::Secondary: a->chosen = a->secondary; break;
-        default: a->chosen = a->extra_chosen >= 0 ? a->extra_chosen : a->close; break;
+            a->chosen = a->app_index;
+            return;
         }
-        // Escape with no cancel button: an alert closes only by a button.
-        if (a->chosen < 0) args.Cancel(true);
+        if (a->extra_chosen >= 0) a->chosen = a->extra_chosen;
+        else
+        {
+            switch (args.Result())
+            {
+            case muxc::ContentDialogResult::Primary: a->chosen = a->primary; break;
+            case muxc::ContentDialogResult::Secondary: a->chosen = a->secondary; break;
+            default: a->chosen = a->close; break;
+            }
+        }
+        // Escape with no cancel button: an alert closes only by a button,
+        // and a disabled one cannot be chosen.
+        if (a->chosen < 0 || !a->button_enabled(a->chosen))
+        {
+            a->chosen = -1;
+            a->extra_chosen = -1;
+            args.Cancel(true);
+        }
+    });
+    // A button's shortcut, before the dialog's own Enter and Escape.
+    auto taken = std::make_shared<uint32_t>(0);
+    dialog.PreviewKeyDown([weak, taken](auto &&, muxi::KeyRoutedEventArgs const &args) {
+        auto a = weak.lock();
+        if (!a) return;
+        const auto key = static_cast<uint32_t>(args.Key());
+        if (alert_key(a, key, modifiers_now()) != AlertKey::Left)
+        {
+            *taken = key;
+            args.Handled(true);
+        }
+    });
+    dialog.PreviewKeyUp([taken](auto &&, muxi::KeyRoutedEventArgs const &args) {
+        // The release of a key a shortcut took goes no further either.
+        if (*taken && static_cast<uint32_t>(args.Key()) == *taken)
+        {
+            *taken = 0;
+            args.Handled(true);
+        }
     });
     dialog.Opened([weak, window = Ref<Window>(window)](auto &&, auto &&) {
         auto a = weak.lock();
-        if (!a || !a->accessory || !window) return;
+        if (!a) return;
+        // The app closed it while it was opening.
+        if (a->dismissed_by_app)
+        {
+            a->dialog.Hide();
+            return;
+        }
+        if (!a->accessory || !window) return;
         // Where the accessory is in the window, now that WinUI has laid it out.
         try
         {
@@ -315,7 +456,7 @@ void show_alert_now(std::shared_ptr<Alert> const &alert)
     // alert is on macOS.
     auto own = mux::Window();
     alert->own_window = own;
-    own.Title(app().display_name);
+    own.Title(alert->window_title);
     muxc::Grid grid;
     grid.RequestedTheme(element_theme(app().theme));
     own.Content(grid);
@@ -337,7 +478,8 @@ void show_alert_now(std::shared_ptr<Alert> const &alert)
     *token = grid.Loaded([weak, token](wf::IInspectable const &sender, auto &&) {
         auto grid = sender.as<muxc::Grid>();
         grid.Loaded(*token);
-        if (auto a = weak.lock())
+        // The app may have closed the alert meanwhile.
+        if (auto a = weak.lock(); a && !a->finished)
             guarded_void("wsu_alert_show", [&] {
                 try
                 {
@@ -443,8 +585,20 @@ std::shared_ptr<Alert> make_alert(WSUWindow window_handle, const WSUAlert *info,
             set_error(E_INVALIDARG, "%s: button %d has no title", function, i);
             return nullptr;
         }
-        alert->buttons.emplace_back(widen(button.title), button.role);
+        Alert::Button entry;
+        entry.title = widen(button.title);
+        entry.role = button.role;
+        // The arrays version 2 added, one entry per button when given.
+        entry.enabled = info->button_enabled ? info->button_enabled[i] : true;
+        if (info->button_shortcuts)
+        {
+            entry.shortcut = info->button_shortcuts[i];
+            entry.shortcut.modifiers &= ~uint32_t(WSUModifierCapsLock);
+        }
+        alert->buttons.push_back(std::move(entry));
     }
+    alert->suppression_checked = info->suppression_checked;
+    alert->window_title = info->window_title ? widen(info->window_title) : app().display_name;
     alert->accessory = Ref<Element>(accessory);
     alert->accessory_size = info->accessory_size;
     return alert;
@@ -548,20 +702,75 @@ using namespace wsu;
 
 // MARK: Alerts
 
-extern "C" WSU_API WSUStatus wsu_alert_show(WSUWindow window, const WSUAlert *info,
-                                            void (*completed)(void *context, int32_t button_index, bool suppressed),
-                                            void *context)
+namespace {
+
+WSUAlertSession present_alert(WSUWindow window, const WSUAlert *info, void (*completed)(void *, int32_t, bool),
+                              void *context, const char *function)
 {
-    WSU_UI_THREAD();
-    auto alert = make_alert(window, info, __func__);
-    if (!alert) return E_INVALIDARG;
-    return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+    auto alert = make_alert(window, info, function);
+    if (!alert) return nullptr;
+    return guarded(function, WSUAlertSession(nullptr), [&]() -> WSUAlertSession {
+        auto session = std::make_unique<AlertSessionObject>();
+        session->alert = alert;
         alert->completed = completed;
         alert->context = context;
         g_alerts_waiting.push_back(alert);
         // Shown on a later turn, so that `completed` never runs inside this call.
         post_to_ui([] { show_next_alert(); });
-        return 0;
+        return to_handle<WSUAlertSession>(session.release());
+    });
+}
+
+} // namespace
+
+extern "C" WSU_API WSUAlertSession wsu_alert_present(WSUWindow window, const WSUAlert *info,
+                                                     void (*completed)(void *context, int32_t button_index, bool suppressed),
+                                                     void *context)
+{
+    WSU_UI_THREAD();
+    return present_alert(window, info, completed, context, __func__);
+}
+
+extern "C" WSU_API WSUStatus wsu_alert_show(WSUWindow window, const WSUAlert *info,
+                                            void (*completed)(void *context, int32_t button_index, bool suppressed),
+                                            void *context)
+{
+    WSU_UI_THREAD();
+    // `wsu_alert_present` with the handle released at once.
+    WSUAlertSession session = present_alert(window, info, completed, context, __func__);
+    if (!session) return E_INVALIDARG;
+    wsu_release(session);
+    return 0;
+}
+
+extern "C" WSU_API void wsu_alert_dismiss(WSUAlertSession handle, int32_t button_index)
+{
+    WSU_UI_THREAD();
+    auto session = from_handle<AlertSessionObject>(handle, __func__);
+    if (!session) return;
+    guarded_void(__func__, [&] {
+        auto alert = session->alert;
+        if (!alert || alert->finished || alert->dismissed_by_app) return;
+        alert->dismissed_by_app = true;
+        alert->app_index = button_index;
+        alert->chosen = button_index;
+        auto &waiting = g_alerts_waiting;
+        if (auto at = std::find(waiting.begin(), waiting.end(), alert); at != waiting.end())
+        {
+            // Still waiting its turn: taken out of the queue, and reported now.
+            waiting.erase(at);
+            alert_finished(alert);
+            return;
+        }
+        if (alert->dialog)
+        {
+            // Shown, or opening: the dialog closes, and reports on a later
+            // turn as any closing does (or once it has opened).
+            alert->dialog.Hide();
+            return;
+        }
+        // Waiting for a window of its own to load.
+        alert_finished(alert);
     });
 }
 
@@ -788,5 +997,61 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_color_panel(WSUColor colo
         }
         panel.picker.Color(to_color(color));
         return 0;
+    });
+}
+
+/// Not part of the interface. Acts on an alert shown with wsu_alert_present
+/// as the user would, or reads what it shows. `action` 0 presses the key
+/// `value` with `modifiers` through the dialog's own key handling (posted
+/// keys carry no modifiers): 1 when it chose a button, 0 when a shortcut took
+/// it without choosing, -1 when it was left to the dialog. 1 tells whether
+/// the button at index `value` is shown enabled (1 or 0). 2 copies the name
+/// assistive technology reads for the dialog into `buffer`. 3 tells whether
+/// the suppression check box is shown checked. -2 when the alert is not on
+/// screen.
+extern "C" __declspec(dllexport) int32_t wsu_testing_alert(WSUAlertSession handle, int32_t action, uint32_t value,
+                                                           uint32_t modifiers, char *buffer, int32_t capacity)
+{
+    WSU_UI_THREAD();
+    auto session = from_handle<AlertSessionObject>(handle, __func__);
+    if (!session) return -3;
+    return guarded(__func__, int32_t(-3), [&]() -> int32_t {
+        auto alert = session->alert;
+        if (!alert || !alert->dialog || alert->finished) return -2;
+        auto const &dialog = alert->dialog;
+        switch (action)
+        {
+        case 0:
+            switch (alert_key(alert, value, modifiers))
+            {
+            case AlertKey::Chose: return 1;
+            case AlertKey::Taken: return 0;
+            default: return -1;
+            }
+        case 1: {
+            const int32_t index = static_cast<int32_t>(value);
+            const wchar_t *part = index == alert->primary     ? L"PrimaryButton"
+                                  : index == alert->secondary ? L"SecondaryButton"
+                                  : index == alert->close     ? L"CloseButton"
+                                                              : nullptr;
+            if (part)
+            {
+                if (auto button = find_named_descendant(dialog, part).try_as<muxc::Control>()) return button.IsEnabled() ? 1 : 0;
+                return -2;
+            }
+            for (auto const &[at, button] : alert->extra_buttons)
+                if (at == index) return button.IsEnabled() ? 1 : 0;
+            return -2;
+        }
+        case 2:
+            if (buffer && capacity > 0)
+                std::snprintf(buffer, static_cast<size_t>(capacity), "%s",
+                              narrow(muxa::AutomationProperties::GetName(dialog)).c_str());
+            return 0;
+        case 3:
+            return alert->suppression && unbox_value_or<bool>(alert->suppression.IsChecked(), false) ? 1 : 0;
+        default:
+            return -3;
+        }
     });
 }

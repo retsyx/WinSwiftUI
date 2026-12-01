@@ -326,6 +326,14 @@ public final class BridgeWindow: PlatformWindow {
         checkImplemented("wsu_sheet_dismiss")
         sheets.removeAll { $0 === element }
     }
+
+    /// It stays at the top of the content area, centred across it. Nothing
+    /// happens when the content is not this window's sheet.
+    public func setSheetSize(_ size: CGSize, for content: any PlatformElement) {
+        let element = BridgeElement.cast(content, "BridgeWindow.setSheetSize")
+        guard sheets.contains(where: { $0 === element }) else { return }
+        bridge.wsu_sheet_set_content_size(element.handle, WSUSize(size))
+    }
 }
 
 /// The C side of `WSUWindowCallbacks`.

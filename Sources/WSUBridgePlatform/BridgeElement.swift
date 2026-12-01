@@ -230,7 +230,7 @@ public class BridgeElement: PlatformElement {
             input.pointerDown != nil, input.pointerUp != nil, input.pointerMoved != nil, input.pointerEntered != nil,
             input.pointerExited != nil, input.pointerCanceled != nil, input.scrolled != nil, input.magnified != nil,
             input.keyDown != nil, input.keyUp != nil, input.modifiersChanged != nil, input.focusChanged != nil,
-            input.accessibilityActivated != nil,
+            input.accessibilityActivated != nil, input.accessibilityAction != nil,
         ]
         var mask: UInt32 = 0
         for (bit, isSet) in present.enumerated() where isSet { mask |= 1 << UInt32(bit) }
@@ -257,6 +257,7 @@ public class BridgeElement: PlatformElement {
         if present[10] { c.modifiers_changed = { context, modifiers in InputDispatch.modifiers(context, modifiers) } }
         if present[11] { c.focus_changed = { context, focused in InputDispatch.focus(context, focused) } }
         if present[12] { c.accessibility_activated = { context in InputDispatch.plain(context, \.accessibilityActivated) } }
+        if present[13] { c.accessibility_action = { context, index in InputDispatch.action(context, index) } }
         lifetime.clearsInput = true
         bridge.wsu_element_set_input_callbacks(handle, &c)
     }
@@ -362,6 +363,14 @@ public class BridgeElement: PlatformElement {
         init(_ completion: @escaping @MainActor (PlatformBitmap?) -> Void) { self.completion = completion }
     }
 
+    /// Drawn by the bridge before it returns, from its own record of the
+    /// elements; nil (with the bridge's message) for a scale that is not
+    /// positive or an element with no area.
+    public func renderImage(scale: Double) -> (any PlatformImage)? {
+        guard let image = bridge.wsu_element_render_image(handle, scale) else { return nil }
+        return BridgeImage(handle: image, isTemplate: false)
+    }
+
     /// The bridge calls back once, usually on a later turn of the loop; the
     /// element stays alive in the bridge until it has.
     public func render(_ completion: @escaping @MainActor (PlatformBitmap?) -> Void) {
@@ -446,6 +455,13 @@ enum InputDispatch {
         MainActor.assumeIsolated {
             guard let element = element(context), let handle = element.input.focusChanged else { return }
             handle(focused)
+        }
+    }
+
+    static func action(_ context: UnsafeMutableRawPointer?, _ index: Int32) {
+        MainActor.assumeIsolated {
+            guard let element = element(context), let handle = element.input.accessibilityAction else { return }
+            handle(Int(index))
         }
     }
 }
@@ -756,12 +772,37 @@ public final class BridgeScrollElement: BridgeElement, PlatformScrollElement {
         checkImplemented("wsu_scroll_set_axes")
     }
 
-    public var showsIndicators = true {
-        didSet {
-            guard showsIndicators != oldValue else { return }
-            bridge.wsu_scroll_set_indicators_visible(handle, showsIndicators)
+    /// Both indicators: setting it sets both, and it reads true while
+    /// either is shown.
+    public var showsIndicators: Bool {
+        get { showsHorizontalIndicator || showsVerticalIndicator }
+        set {
+            guard newValue != showsHorizontalIndicator || newValue != showsVerticalIndicator else { return }
+            storedHorizontalIndicator = newValue
+            storedVerticalIndicator = newValue
+            bridge.wsu_scroll_set_indicators_visible(handle, newValue)
             checkImplemented("wsu_scroll_set_indicators_visible")
         }
+    }
+
+    private var storedHorizontalIndicator = true
+    private var storedVerticalIndicator = true
+
+    public var showsHorizontalIndicator: Bool {
+        get { storedHorizontalIndicator }
+        set { setIndicators(horizontal: newValue, vertical: storedVerticalIndicator) }
+    }
+
+    public var showsVerticalIndicator: Bool {
+        get { storedVerticalIndicator }
+        set { setIndicators(horizontal: storedHorizontalIndicator, vertical: newValue) }
+    }
+
+    private func setIndicators(horizontal: Bool, vertical: Bool) {
+        guard horizontal != storedHorizontalIndicator || vertical != storedVerticalIndicator else { return }
+        storedHorizontalIndicator = horizontal
+        storedVerticalIndicator = vertical
+        bridge.wsu_scroll_set_indicators(handle, horizontal, vertical)
     }
 
     /// Read from the bridge, which is authoritative.

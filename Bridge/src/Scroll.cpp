@@ -91,8 +91,8 @@ void apply_axes(ControlState &s)
     using SBV = muxc::ScrollBarVisibility;
     s.viewer.HorizontalScrollMode(s.scrolls_horizontally ? SM::Enabled : SM::Disabled);
     s.viewer.VerticalScrollMode(s.scrolls_vertically ? SM::Enabled : SM::Disabled);
-    s.viewer.HorizontalScrollBarVisibility(s.scrolls_horizontally && s.indicators_visible ? SBV::Auto : SBV::Hidden);
-    s.viewer.VerticalScrollBarVisibility(s.scrolls_vertically && s.indicators_visible ? SBV::Auto : SBV::Hidden);
+    s.viewer.HorizontalScrollBarVisibility(s.scrolls_horizontally && s.horizontal_indicator ? SBV::Auto : SBV::Hidden);
+    s.viewer.VerticalScrollBarVisibility(s.scrolls_vertically && s.vertical_indicator ? SBV::Auto : SBV::Hidden);
 }
 
 bool in_scroll_bar(mux::DependencyObject object, muxc::ScrollViewer const &viewer)
@@ -137,6 +137,12 @@ mux::FrameworkElement scroll_create(Element *element, std::shared_ptr<ControlSta
         }
         s.offset = now;
         report(s);
+    }));
+    // An offset set before the viewer was in a live tree is shown once it
+    // is: a viewer not loaded ignores ChangeView.
+    s.viewer.Loaded(user_handler(state, [](ControlState &s, auto &&...) {
+        const WSUPoint shown{s.viewer.HorizontalOffset(), s.viewer.VerticalOffset()};
+        if (!same(shown, s.offset)) jump(s, s.offset);
     }));
     // Panning by touch or touchpad.
     s.viewer.DirectManipulationStarted(user_handler(state, [](ControlState &s, auto &&...) { begin_user(s); }));
@@ -258,8 +264,45 @@ extern "C" WSU_API void wsu_scroll_set_indicators_visible(WSUElement handle, boo
     auto s = control_of(handle, __func__, {WSUElementScroll});
     if (!s) return;
     guarded_void(__func__, [&] {
-        s->indicators_visible = visible;
+        s->horizontal_indicator = s->vertical_indicator = visible;
         apply_axes(*s);
+    });
+}
+
+extern "C" WSU_API void wsu_scroll_set_indicators(WSUElement handle, bool horizontal, bool vertical)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__, {WSUElementScroll});
+    if (!s) return;
+    guarded_void(__func__, [&] {
+        // A hidden indicator does not stop scrolling: the viewer's scroll
+        // bar is hidden, not disabled.
+        s->horizontal_indicator = horizontal;
+        s->vertical_indicator = vertical;
+        apply_axes(*s);
+    });
+}
+
+/// Not part of the interface. Whether a scroll element's viewer shows its
+/// horizontal and vertical scroll bars (while the content overflows), and
+/// whether a field's own scroller does: bit 0 horizontal, bit 1 vertical;
+/// for a field, bit 2 when its lines wrap.
+extern "C" __declspec(dllexport) int32_t wsu_testing_scroll_bars(WSUElement handle)
+{
+    WSU_UI_THREAD();
+    auto element = from_handle<Element>(handle, __func__);
+    if (!element || !element->control) return -1;
+    return guarded(__func__, int32_t(-1), [&]() -> int32_t {
+        using SBV = muxc::ScrollBarVisibility;
+        auto &s = *element->control;
+        if (s.viewer)
+            return (s.viewer.HorizontalScrollBarVisibility() == SBV::Auto ? 1 : 0) |
+                   (s.viewer.VerticalScrollBarVisibility() == SBV::Auto ? 2 : 0);
+        if (s.text_box)
+            return (muxc::ScrollViewer::GetHorizontalScrollBarVisibility(s.text_box) == SBV::Auto ? 1 : 0) |
+                   (muxc::ScrollViewer::GetVerticalScrollBarVisibility(s.text_box) == SBV::Auto ? 2 : 0) |
+                   (s.text_box.TextWrapping() == mux::TextWrapping::Wrap ? 4 : 0);
+        return -1;
     });
 }
 

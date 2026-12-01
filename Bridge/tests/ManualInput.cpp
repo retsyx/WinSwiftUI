@@ -37,6 +37,13 @@
 // and exits while they keep working; scroll and pinch events print their
 // phases.
 //
+// Version 2 (work package 3.16B): a fourth window holds radio buttons, a
+// toggle button, a mixed check box, a picker and segments with disabled
+// items, an editor that does not wrap and one with wide text insets, a
+// button whose menu has a section header and a destructive item, an alert
+// with disabled buttons and a shortcut, and a row with custom actions for a
+// screen reader.
+//
 // The program waits for the automated tests' lock (Global\WSUBridgeTests),
 // since it activates its windows.
 #include <windows.h>
@@ -459,6 +466,98 @@ void show_menus_and_drags()
     wsu_window_show(g_menus_window, false);
 }
 
+// MARK: Version 2's controls, fields, menus and alerts (work package 3.16B)
+
+WSUElement g_v2_button = nullptr;
+WSUMenu g_v2_menu = nullptr;
+
+void show_revision_two_controls()
+{
+    WSUWindow window = wsu_window_create(WSUWindowStyleTitled | WSUWindowStyleMinimizable | WSUWindowStyleResizable, nullptr);
+    wsu_window_set_title(window, "WSU bridge manual version 2 controls");
+    wsu_window_set_content_size(window, {480, 330});
+    WSUElement root = wsu_window_root(window);
+    wsu_element_set_background(root, {1, 1, 1, 1});
+    WSUElement first = control(root, WSUElementRadioButton, {10, 10, 140, 32}, "radio 1");
+    wsu_control_set_title(first, "Radio one");
+    WSUElement second = control(root, WSUElementRadioButton, {10, 45, 140, 32}, "radio 2");
+    wsu_control_set_title(second, "Radio two");
+    WSUElement toggle = control(root, WSUElementToggleButton, {160, 10, 120, 32}, "toggleb");
+    wsu_control_set_title(toggle, "Bold");
+    WSUElement mixed = control(root, WSUElementCheckBox, {290, 10, 170, 32}, "mixed");
+    wsu_control_set_title(mixed, "Mixed, click me");
+    wsu_control_set_value(mixed, -1);
+    WSUElement picker = control(root, WSUElementPicker, {160, 50, 140, 32}, "picker2");
+    const char *items[] = {"One", "Two (off)", "Three (off)", "Four"};
+    wsu_control_set_items(picker, items, 4);
+    const bool enabled[] = {true, false, false, true};
+    wsu_control_set_items_enabled(picker, enabled, 4);
+    WSUElement segmented = control(root, WSUElementSegmented, {10, 90, 300, 40}, "segment2");
+    wsu_control_set_items(segmented, items, 4);
+    wsu_control_set_items_enabled(segmented, enabled, 4);
+    WSUElement editor = control(root, WSUElementTextEditor, {10, 140, 220, 90}, "nowrap");
+    wsu_field_set_text(editor, "This editor does not wrap its lines, so this one runs on past the edge and scrolls sideways.\n"
+                               "It shows a horizontal scroll bar and no vertical one.");
+    wsu_field_set_wraps(editor, false);
+    wsu_field_set_scrollers(editor, true, false);
+    WSUElement inset = control(root, WSUElementTextEditor, {240, 140, 220, 90}, "insets");
+    const WSUInsets wide{16, 24, 16, 24};
+    wsu_field_set_text_insets(inset, &wide);
+    wsu_field_set_text(inset, "This editor's text is 24 points in from each side and 16 from the top.");
+    // A button with a menu: a section header and a destructive item.
+    g_v2_button = control(root, WSUElementButton, {10, 245, 140, 32}, "menu2");
+    wsu_control_set_title(g_v2_button, "Menu");
+    g_v2_menu = logged_menu("v2");
+    WSUMenuItem header{};
+    header.is_separator = true;
+    header.title = "Section";
+    WSUMenuItem separator{};
+    separator.is_separator = true;
+    WSUMenuItem items_v2[] = {header, menu_item("Keep", 1), menu_item("Delete", 2), separator, menu_item("Other", 3)};
+    wsu_menu_set_items(g_v2_menu, items_v2, 5);
+    wsu_menu_set_item_destructive(g_v2_menu, 2, true);
+    wsu_button_set_menu(g_v2_button, g_v2_menu);
+    // An alert with a disabled default, a Ctrl+D shortcut and a disabled cancel.
+    action_box(root, {160, 245, 140, 32}, {0.6f, 0.8f, 1, 1}, [](void *) {
+        static WSUAlertButton buttons[] = {{"Save", WSUAlertButtonDefault},
+                                           {"Don't Save", WSUAlertButtonDestructive},
+                                           {"Cancel", WSUAlertButtonCancel}};
+        static const bool enabled[] = {false, true, false};
+        static WSUKeyShortcut shortcuts[] = {{0, 0}, {'D', WSUModifierControl}, {0, 0}};
+        WSUAlert alert{};
+        alert.title = "Save changes?";
+        alert.message = "Save and Cancel are disabled; Enter and Escape do nothing; Ctrl+D chooses Don't Save.";
+        alert.buttons = buttons;
+        alert.button_count = 3;
+        alert.button_enabled = enabled;
+        alert.button_shortcuts = shortcuts;
+        alert.suppression_title = "Starts checked";
+        alert.suppression_checked = true;
+        alert.window_title = "Manual alert";
+        wsu_alert_show(nullptr, &alert, [](void *, int32_t index, bool suppressed) {
+            say("alert    button %d, suppressed %d", index, suppressed);
+        }, nullptr);
+    }, "Alert");
+    // A row with custom actions and the selected state, for a screen reader.
+    WSUElement row = box(root, {310, 245, 150, 32}, {0.95f, 0.85f, 0.6f, 1}, "row", true);
+    WSUAccessibility info{};
+    info.role = WSUAccessibilityRoleListItem;
+    info.label = "A message row";
+    info.is_selected = true;
+    const char *actions[] = {"Reply", "Delete"};
+    info.action_names = actions;
+    info.action_count = 2;
+    wsu_element_set_accessibility(row, &info);
+    WSUInputCallbacks row_callbacks = callbacks_for("row", true);
+    row_callbacks.accessibility_action = [](void *, int32_t index) { say("row      accessibility action %d", index); };
+    wsu_element_set_input_callbacks(row, &row_callbacks);
+    say("Version 2 controls: click the radio buttons (each stays on; the other does not turn off), the toggle button,");
+    say("the mixed check box (a click turns it on), the picker's and the segments' disabled items (cannot be chosen, by");
+    say("click or arrows); scroll the editors; open the Menu button's menu (a heading, Delete in red); press the blue box");
+    say("for an alert; with Narrator, find the row's Reply and Delete actions.");
+    wsu_window_show(window, false);
+}
+
 void launched(void *)
 {
     WSUWindowCallbacks window_callbacks{};
@@ -542,6 +641,7 @@ void launched(void *)
     wsu_element_focus(focusable);
     show_controls();
     show_menus_and_drags();
+    show_revision_two_controls();
 }
 
 } // namespace
