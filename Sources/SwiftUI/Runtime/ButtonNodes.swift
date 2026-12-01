@@ -312,12 +312,35 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
         return items.first
     }
 
-    /// The control with no title: its padding across, and its minimum height.
+    /// The control with no title: its padding across, and its minimum height,
+    /// which is its height with one line of its own text. (A platform may
+    /// measure a button with no content as its padding alone: WinUI's is 13
+    /// points tall, where a button with a title is 32.)
+    ///
+    /// Kept by the look it was measured for, since measuring the shared
+    /// control with and without a title on every pass would make the
+    /// platform lay it out again each time.
     private var chrome: CGSize {
         guard let button, let platform = _controlPlatform else { return .zero }
-        return _ControlMeasurer.size(of: .button, look: _ControlLook(size: size, prominence: button.prominence),
-                                     proposal: .unspecified, platform: platform)
+        let key = _ChromeKey(size: size, prominence: button.prominence, platform: ObjectIdentifier(platform))
+        if let cached = chromeCache, cached.key == key { return cached.size }
+        let empty = _ControlMeasurer.size(of: .button, look: _ControlLook(size: size, prominence: button.prominence),
+                                          proposal: .unspecified, platform: platform)
+        let oneLine = _ControlMeasurer.size(of: .button,
+                                            look: _ControlLook(title: "X", size: size, prominence: button.prominence),
+                                            proposal: .unspecified, platform: platform)
+        let measured = CGSize(width: empty.width, height: max(empty.height, oneLine.height))
+        chromeCache = (key, measured)
+        return measured
     }
+
+    private struct _ChromeKey: Equatable {
+        var size: WSUPlatform.ControlSize
+        var prominence: ControlProminence
+        var platform: ObjectIdentifier
+    }
+
+    private var chromeCache: (key: _ChromeKey, size: CGSize)?
 
     private func labelProposal(_ proposal: ProposedViewSize, chrome: CGSize) -> ProposedViewSize {
         ProposedViewSize(width: proposal.width.map { max(0, $0 - chrome.width) }, height: proposal.height)
