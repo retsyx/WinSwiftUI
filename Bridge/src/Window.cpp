@@ -268,7 +268,6 @@ struct SizingByCall
 
 /// The window whose activation the CBT hook below refuses.
 HWND g_refused_activation = nullptr;
-bool g_trace_show = false;
 
 LRESULT CALLBACK refuse_activation(int code, WPARAM wparam, LPARAM lparam)
 {
@@ -277,14 +276,19 @@ LRESULT CALLBACK refuse_activation(int code, WPARAM wparam, LPARAM lparam)
     return CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
-/// The window is entering or leaving full screen while this lives. WinUI's
-/// presenters activate the window they take (their SetWindowPos asks for
-/// it), and the overlapped presenter shows a hidden one as it restores its
-/// state; neither is part of the change. A window that is not the
-/// foreground window already is not activated: it cannot take the
-/// foreground (WS_EX_NOACTIVATE, which window_message keeps when the
-/// presenter sets the extended style), and its activation within the thread
-/// is refused (a CBT hook on this thread alone). A hidden window is not
+/// The window is entering or leaving full screen while this lives.
+///
+/// WinUI's presenters activate the window they take (their SetWindowPos
+/// asks for it), which would take the foreground from whatever window the
+/// user is in, and the overlapped presenter shows a hidden window as it
+/// restores its state; neither is part of the change. So a window that is
+/// not the foreground window already is not activated: it is
+/// WS_EX_NOACTIVATE meanwhile, so that it cannot take the foreground (the
+/// style is added in window_message as the presenter sets the extended
+/// style, not before, since the presenter keeps the style it finds to give
+/// back later), and its activation within the thread is refused (a CBT hook
+/// on this thread alone; the hook without the style would leave the
+/// foreground to this thread with no window active). A hidden window is not
 /// shown (WM_WINDOWPOSCHANGING).
 struct FullScreenChanging
 {
@@ -298,7 +302,6 @@ struct FullScreenChanging
         // Compared with the window itself only: nothing is done to another.
         window->full_screen_changing_inactive = GetForegroundWindow() != window->hwnd;
         if (!window->full_screen_changing_inactive) return;
-        SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
         refused_before = g_refused_activation;
         g_refused_activation = window->hwnd;
         hook = SetWindowsHookExW(WH_CBT, refuse_activation, nullptr, GetCurrentThreadId());
@@ -314,7 +317,8 @@ struct FullScreenChanging
         {
             if (hook) UnhookWindowsHookEx(hook);
             g_refused_activation = refused_before;
-            SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE) & ~WS_EX_NOACTIVATE);
+            const LONG_PTR ex_style = GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE);
+            if (ex_style & WS_EX_NOACTIVATE) SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, ex_style & ~WS_EX_NOACTIVATE);
         }
     }
     FullScreenChanging(FullScreenChanging const &) = delete;
@@ -442,43 +446,6 @@ UINT taskbar_button_created()
 /// that does nothing, so that only the bridge's part runs.
 template <typename Next> LRESULT window_message(Window *window, UINT message, WPARAM wparam, LPARAM lparam, Next &&next)
 {
-    static int depth = 0;
-    const bool trace = (window->full_screen_changing || g_trace_show || message == WM_ACTIVATE) && std::getenv("WSU_FS_TRACE") && message != WM_TIMER;
-    if (trace)
-    {
-        unsigned flags = 0;
-        long x = 0, y = 0, cx = 0, cy = 0;
-        void *after = nullptr;
-        if (message == WM_WINDOWPOSCHANGING || message == WM_WINDOWPOSCHANGED)
-        {
-            auto p = reinterpret_cast<WINDOWPOS *>(lparam);
-            flags = p->flags;
-            x = p->x, y = p->y, cx = p->cx, cy = p->cy;
-            after = p->hwndInsertAfter;
-        }
-        if (message == WM_STYLECHANGING || message == WM_STYLECHANGED)
-        {
-            auto s = reinterpret_cast<STYLESTRUCT *>(lparam);
-            x = s->styleOld, y = s->styleNew;
-        }
-        std::fprintf(stderr, "[fs] %*s> 0x%04X w=0x%llX flags=0x%X (%ld,%ld,%ld,%ld) after=%p fg=%d vis=%d\n", depth * 2, "",
-                     message, (unsigned long long)wparam, flags, x, y, cx, cy, after,
-                     GetForegroundWindow() == window->hwnd, IsWindowVisible(window->hwnd));
-        ++depth;
-    }
-    struct TraceEnd
-    {
-        bool on;
-        UINT message;
-        HWND hwnd;
-        ~TraceEnd()
-        {
-            if (!on) return;
-            --depth;
-            std::fprintf(stderr, "[fs] %*s< 0x%04X fg=%d vis=%d\n", depth * 2, "", message, GetForegroundWindow() == hwnd,
-                         IsWindowVisible(hwnd));
-        }
-    } trace_end{trace, message, window->hwnd};
     switch (message)
     {
     case WM_NCCALCSIZE:
@@ -492,8 +459,9 @@ template <typename Next> LRESULT window_message(Window *window, UINT message, WP
         return result;
     }
     case WM_STYLECHANGING:
-        // Entering or leaving full screen does not activate the window
-        // (FullScreenChanging), whatever extended style the presenter sets.
+        // Entering or leaving full screen does not let the window take the
+        // foreground (FullScreenChanging): the presenter's extended style
+        // gains WS_EX_NOACTIVATE until the change is made.
         if (window->full_screen_changing_inactive && wparam == static_cast<WPARAM>(GWL_EXSTYLE))
             reinterpret_cast<STYLESTRUCT *>(lparam)->styleNew |= WS_EX_NOACTIVATE;
         break;
@@ -747,23 +715,23 @@ void leave_full_screen(Window *window)
     const bool same_kind = kept && !((window->kept_style ^ window->style) & WSUWindowStyleUtility);
     SizingByCall sizing(window);
     FullScreenChanging changing(window);
-    if (std::getenv("WSU_FS_TRACE")) std::fprintf(stderr, "[fs] -- leave: apply_style\n");
     apply_style(window, window->style, same_kind ? kept : nullptr);
-    if (std::getenv("WSU_FS_TRACE")) std::fprintf(stderr, "[fs] -- leave: applied, vis=%d\n", IsWindowVisible(window->hwnd));
-    // The kept presenter comes back maximized if it was; a new one is
-    // maximized here (a hidden window stays hidden, and keeps its frame).
+    // The kept presenter comes back maximized if it was. A new one is
+    // maximized here, unless the window is hidden (it would show it); its
+    // activation is refused as the presenter's is.
     if (window->kept_maximized && !IsZoomed(window->hwnd) && IsWindowVisible(window->hwnd))
+    {
+        if (window->full_screen_changing_inactive)
+            SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
         if (auto overlapped = presenter(window)) overlapped.Maximize();
+    }
     if (!IsZoomed(window->hwnd))
     {
         const WSURect now = window_visible_frame(window);
         const double scale = dpi_scale(window->hwnd);
         if (std::abs(now.x - frame.x) * scale >= 0.5 || std::abs(now.y - frame.y) * scale >= 0.5 ||
             std::abs(now.width - frame.width) * scale >= 0.5 || std::abs(now.height - frame.height) * scale >= 0.5)
-        {
-            if (std::getenv("WSU_FS_TRACE")) std::fprintf(stderr, "[fs] -- leave: set_visible_frame\n");
             set_visible_frame(window, frame);
-        }
     }
 }
 
@@ -1104,7 +1072,7 @@ extern "C" WSU_API void wsu_window_show(WSUWindow handle, bool activate)
     if (!window) return;
     guarded_void(__func__, [&] {
         if (activate) window->xaml.Activate();
-        else { g_trace_show = true; if (std::getenv("WSU_FS_TRACE")) std::fprintf(stderr, "[fs] -- show(false)\n"); window->app_window.Show(false); g_trace_show = false; }
+        else window->app_window.Show(false);
         input_window_shown(window);
     });
 }

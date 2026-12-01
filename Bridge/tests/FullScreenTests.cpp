@@ -10,6 +10,8 @@
 // still in full screen after leaving (a failure) is closed at once.
 #include "TestSupport.h"
 
+#include <algorithm>
+
 namespace bridge_tests {
 
 namespace {
@@ -53,6 +55,8 @@ struct Probe
     bool maximized_seen = false;
     /// `activation_changed(true)` calls: none is expected, ever.
     int activations = 0;
+    /// `occlusion_changed` calls, as "visible," and "hidden,".
+    std::string occlusion;
 };
 
 WSUWindowCallbacks probing(Probe *probe)
@@ -63,6 +67,9 @@ WSUWindowCallbacks probing(Probe *probe)
         if (!active) return;
         ++static_cast<Probe *>(context)->activations;
         log("  the window was activated\n");
+    };
+    c.occlusion_changed = [](void *context, bool visible) {
+        static_cast<Probe *>(context)->occlusion += visible ? "visible," : "hidden,";
     };
     c.full_screen_changed = [](void *context, bool on) {
         auto p = static_cast<Probe *>(context);
@@ -142,29 +149,60 @@ void mark_error()
     wsu_window_set_content_size(nullptr, {0, 0});
 }
 
-/// The test's own window, while `without_activation` runs.
-HWND g_kept_inactive = nullptr;
+// MARK: Keeping the test's windows from the foreground
+//
+// Two things the bridge did before full screen existed activate a window
+// the test shows without activation, and so take the foreground from the
+// user's window: maximizing and restoring by WinUI's overlapped presenter
+// (ShowWindow), and the XAML focus the bridge syncs a turn after a window is
+// shown (input_window_shown), which sets focus in a window that is not
+// active. While the scenario runs, a CBT hook on this thread alone refuses
+// focus in the test's own windows (the scenario needs none), and around a
+// maximize or restore their activation. Entering and leaving full screen
+// are not guarded here: the bridge must keep them from activating.
 
-LRESULT CALLBACK refuse_activation(int code, WPARAM wparam, LPARAM lparam)
+/// The test's own top-level windows.
+std::vector<HWND> g_guarded;
+bool g_refusing_activation = false;
+HHOOK g_guard = nullptr;
+
+LRESULT CALLBACK guard_hook(int code, WPARAM wparam, LPARAM lparam)
 {
-    if (code == HCBT_ACTIVATE && g_kept_inactive && reinterpret_cast<HWND>(wparam) == g_kept_inactive) return 1;
+    if (code == HCBT_SETFOCUS || (code == HCBT_ACTIVATE && g_refusing_activation))
+    {
+        // A window of this thread: the hook sees no other.
+        HWND root = GetAncestor(reinterpret_cast<HWND>(wparam), GA_ROOT);
+        if (root && std::find(g_guarded.begin(), g_guarded.end(), root) != g_guarded.end()) return 1;
+    }
     return CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
-/// Maximizing and restoring by WinUI's overlapped presenter activate the
-/// window (ShowWindow), which would take the foreground from the user's
-/// window: around them the test's own window cannot take the foreground
-/// (WS_EX_NOACTIVATE) or be activated (a CBT hook on this thread alone).
-template <typename Action> void without_activation(HWND hwnd, Action &&action)
+void guard(HWND hwnd)
 {
     if (!owned(hwnd)) return;
-    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
-    g_kept_inactive = hwnd;
-    HHOOK hook = SetWindowsHookExW(WH_CBT, refuse_activation, nullptr, GetCurrentThreadId());
+    g_guarded.push_back(hwnd);
+    if (!g_guard) g_guard = SetWindowsHookExW(WH_CBT, guard_hook, nullptr, GetCurrentThreadId());
+}
+
+void end_guard()
+{
+    if (g_guard) UnhookWindowsHookEx(g_guard);
+    g_guard = nullptr;
+    g_guarded.clear();
+}
+
+/// Runs a maximize or a restore with the window's activation refused.
+template <typename Action> void without_activation(Action &&action)
+{
+    g_refusing_activation = true;
     action();
-    if (hook) UnhookWindowsHookEx(hook);
-    g_kept_inactive = nullptr;
-    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_NOACTIVATE);
+    g_refusing_activation = false;
+}
+
+/// The window has no WS_EX_NOACTIVATE left from a change.
+bool activatable(HWND hwnd)
+{
+    return owned(hwnd) && !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE);
 }
 
 } // namespace
@@ -177,6 +215,9 @@ Task scenario_full_screen()
     static Probe p;
     p = Probe{};
     WSUWindow w = make_window(p, style, title, {240, 160});
+    HWND hwnd = owned(own_hwnd(title));
+    check(hwnd != nullptr, "the test's own window is found by its title, in this process");
+    guard(hwnd);
 
     // A hidden window cannot enter, and nothing changes.
     {
@@ -190,14 +231,15 @@ Task scenario_full_screen()
 
     wsu_window_show(w, false);
     co_await Delay{200};
-    HWND hwnd = owned(own_hwnd(title));
-    check(hwnd != nullptr, "the test's own window is found by its title, in this process");
     const double scale = wsu_window_scale(w);
     const WSURect monitor = monitor_of(hwnd, scale);
     const WSURect before = wsu_window_frame(w);
     const WSUInsets insets_before = wsu_window_content_insets(w);
     const WSUSize content_before = wsu_window_content_size(w);
     const bool active_before = wsu_window_is_active(w);
+    // Only compared, to see that the test took the foreground from no one:
+    // nothing is asked of that window or sent to it.
+    const HWND foreground_before = GetForegroundWindow();
     p.heard.clear();
 
     // Entering: reported once, during the call, with the monitor's frame
@@ -210,6 +252,7 @@ Task scenario_full_screen()
     const bool full_minimized = wsu_window_is_minimized(w);
     const bool full_maximized = wsu_window_is_maximized(w);
     const bool active_full = wsu_window_is_active(w);
+    const bool foreground_kept = GetForegroundWindow() == foreground_before;
     const std::string heard_entering = p.heard;
     const WSURect seen_entering = p.frame_seen;
     const WSUInsets insets_entering = p.insets_seen;
@@ -251,6 +294,7 @@ Task scenario_full_screen()
     check(!full_minimized && !full_maximized, "in full screen the window is neither minimized nor maximized");
     check(!active_full || active_before, "entering did not activate the window (active before %d, after %d)",
           active_before, active_full);
+    check(foreground_kept, "and the foreground window is the one it was");
     check(again == 0, "asking for full screen again does nothing (%d reports)", again);
     check(!minimized_after && !maximized_after && same_rect(frame_after_calls, monitor),
           "minimize, set_frame, set_content_size, toggle_maximize and restore do nothing: %s",
@@ -272,10 +316,12 @@ Task scenario_full_screen()
     check(same_rect(wsu_window_frame(w), before) && !wsu_window_is_maximized(w) && !wsu_window_is_minimized(w),
           "a moment later the frame is still the one it had: %s", describe(wsu_window_frame(w)).c_str());
     check(!wsu_window_is_active(w) || active_before, "the window was not activated");
+    check(GetForegroundWindow() == foreground_before, "and the foreground window is still the one it was");
+    check(activatable(hwnd), "the window kept no WS_EX_NOACTIVATE from the change");
 
     // A maximized window: neither maximized in full screen nor after it
     // leaves, it is maximized again, and restoring it gives its frame back.
-    without_activation(hwnd, [&] { wsu_window_toggle_maximize(w); });
+    without_activation([&] { wsu_window_toggle_maximize(w); });
     co_await Delay{250};
     const bool was_maximized = wsu_window_is_maximized(w);
     const WSURect maximized_frame = wsu_window_frame(w);
@@ -297,7 +343,7 @@ Task scenario_full_screen()
     co_await Delay{150};
     check(wsu_window_is_maximized(w) && same_rect(wsu_window_frame(w), maximized_frame),
           "and a moment later it is still maximized");
-    without_activation(hwnd, [&] { wsu_window_toggle_maximize(w); });
+    without_activation([&] { wsu_window_toggle_maximize(w); });
     co_await Delay{250};
     check(!wsu_window_is_maximized(w) && same_rect(wsu_window_frame(w), before),
           "restored, it has the frame it had before it was maximized: %s", describe(wsu_window_frame(w)).c_str());
@@ -305,6 +351,7 @@ Task scenario_full_screen()
     // Hidden in full screen, a window can leave hidden: it stays hidden, with
     // its frame back, and shown again it is where it was.
     p.heard.clear();
+    p.occlusion.clear();
     set_full(p, true);
     wsu_window_hide(w);
     const bool hidden_in_full = !wsu_window_is_visible(w);
@@ -312,13 +359,17 @@ Task scenario_full_screen()
     make_sure_it_left(p, monitor);
     const bool hidden_after = !wsu_window_is_visible(w);
     const WSURect hidden_back = wsu_window_frame(w);
-    check(hidden_in_full && hidden_after && p.heard == "full(on),full(off),",
+    co_await Delay{100};
+    check(hidden_in_full && hidden_after && !wsu_window_is_visible(w) && p.heard == "full(on),full(off),",
           "a window hidden in full screen leaves it and stays hidden (%s)", p.heard.c_str());
+    check(p.occlusion.find("visible") == std::string::npos, "and was never reported visible meanwhile (%s)",
+          p.occlusion.c_str());
     check(same_rect(hidden_back, before), "with its frame back: %s", describe(hidden_back).c_str());
     wsu_window_show(w, false);
     co_await Delay{150};
-    check(same_rect(wsu_window_frame(w), before) && !wsu_window_is_maximized(w),
+    check(same_rect(wsu_window_frame(w), before) && !wsu_window_is_maximized(w) && wsu_window_is_visible(w),
           "and shown again, it is where it was: %s", describe(wsu_window_frame(w)).c_str());
+    check(activatable(hwnd), "the window kept no WS_EX_NOACTIVATE from the change");
 
     // With a menu bar: the insets are the bar's height at the top alone. A
     // style set meanwhile waits until the window leaves; hiding keeps full
@@ -375,26 +426,8 @@ Task scenario_full_screen()
     wsu_window_set_menu_bar(w, nullptr);
     wsu_release(bar);
 
-    // A minimized window cannot enter.
-    wsu_window_set_style(w, style);
-    p.heard.clear();
-    wsu_window_minimize(w);
-    co_await Delay{200};
-    if (check(wsu_window_is_minimized(w), "the window is minimized"))
-    {
-        const int calls = set_full(p, true);
-        const std::string error = wsu_last_error_message();
-        make_sure_it_left(p, monitor);
-        check(calls == 0 && p.heard == "min(on)," && error.find("8007139F") != std::string::npos &&
-                  wsu_window_is_minimized(w),
-              "a minimized window cannot enter full screen (E_NOT_VALID_STATE): %s", error.c_str());
-        without_activation(hwnd, [&] { wsu_window_restore(w); });
-        co_await Delay{200};
-    }
-    check(p.heard == "min(on),min(off),", "minimizing and restoring were reported, and nothing else (%s)",
-          p.heard.c_str());
-
     // Closing in full screen ends it without a report.
+    wsu_window_set_style(w, style);
     p.heard.clear();
     set_full(p, true);
     wsu_window_close(w);
@@ -403,6 +436,32 @@ Task scenario_full_screen()
     check(p.heard == "full(on),closed,", "and a closed window is not reported again");
     check(p.activations == 0, "the window was never activated (%d activations)", p.activations);
     wsu_release(w);
+
+    // A minimized window cannot enter. (Restoring it would activate it: it
+    // is closed minimized.)
+    static Probe m;
+    m = Probe{};
+    WSUWindow mini = make_window(m, style, "WSU full screen minimized test", {200, 120});
+    guard(own_hwnd("WSU full screen minimized test"));
+    wsu_window_show(mini, false);
+    co_await Delay{150};
+    wsu_window_minimize(mini);
+    co_await Delay{200};
+    if (check(wsu_window_is_minimized(mini), "the window is minimized"))
+    {
+        const int calls = set_full(m, true);
+        const std::string error = wsu_last_error_message();
+        make_sure_it_left(m, monitor);
+        check(calls == 0 && m.heard == "min(on)," && error.find("8007139F") != std::string::npos &&
+                  wsu_window_is_minimized(mini),
+              "a minimized window cannot enter full screen (E_NOT_VALID_STATE): %s", error.c_str());
+    }
+    wsu_window_close(mini);
+    check(m.heard == "min(on),closed," && m.activations == 0, "and nothing else was reported (%s, %d activations)",
+          m.heard.c_str(), m.activations);
+    wsu_release(mini);
+    check(GetForegroundWindow() == foreground_before, "at the end the foreground window is still the one it was");
+    end_guard();
 }
 
 } // namespace bridge_tests
