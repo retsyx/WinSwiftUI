@@ -178,6 +178,38 @@ final class SandboxTests: XCTestCase {
         XCTAssertNil(report.environment["WSU_VIRTUAL_EXECUTABLES"])
     }
 
+    /// Everything in a Mac app's form, `/C:/...` (Docs/path-form.md), as an
+    /// app whose `URL.path` is pinned writes it: the `-D` parameters, the
+    /// profile's file, the command, its arguments, its environment and its
+    /// working directory.
+    func testPathsInAMacAppsFormReachTheSandboxAndTheChild() throws {
+        func mac(_ url: URL) -> String { "/" + url.path }
+        let profileFile = runtime.appendingPathComponent("script.sb")
+        try profile.write(to: profileFile, atomically: true, encoding: .utf8)
+        let arguments = [
+            "-D", "RUNTIME=\(mac(runtime))", "-D", "IN=\(mac(readable))", "-D", "OUT=\(mac(writable))", "-D", "PROBE=\(mac(probe))",
+            "-f", mac(profileFile), mac(probe),
+            "--read=\(path(readable, "in.txt"))", "--write=\(path(writable, "new.txt"))", "--read=\(path(outside, "secret.txt"))",
+            mac(writable.appendingPathComponent("new.txt")), "/C:",
+        ]
+        let (report, process) = try Probe.run(URL(fileURLWithPath: "/usr/bin/sandbox-exec"), arguments) {
+            $0.currentDirectoryPath = mac(self.writable)
+            $0.environment = ["PATH": "/usr/bin:/bin", "HOME": mac(self.writable), "TMPDIR": mac(self.writable.appendingPathComponent("tmp"))]
+        }
+        XCTAssertTrue(report.finished, report.text)
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(report.inAppContainer, true, "the child was not in an AppContainer")
+        // The profile's locations, given in the Mac form, are what the sandbox allows.
+        XCTAssertEqual(report.outcome("read", "in\\in.txt"), "ok")
+        XCTAssertEqual(report.outcome("write", "out\\new.txt"), "ok")
+        XCTAssertEqual(report.outcome("read", "outside\\secret.txt"), "error 5")
+        // The child, a Windows program, got Windows paths.
+        XCTAssertEqual(Array(report.arguments.suffix(2)), [writable.appendingPathComponent("new.txt").path, "C:/"])
+        XCTAssertEqual(report.environment["TMPDIR"], writable.appendingPathComponent("tmp").path)
+        XCTAssertEqual(report.environment["HOME"], writable.path)
+        XCTAssertEqual(report.workingDirectory?.lowercased(), Probe.windows(writable).lowercased())
+    }
+
     // MARK: A less-privileged AppContainer
 
     func testEntriesForAllApplicationPackagesDoNotLetTheChildIn() throws {
