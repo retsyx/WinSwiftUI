@@ -99,18 +99,41 @@ final class ZZDiagnosticTests: XCTestCase {
         lines.append("registryRead = \(registryRead.text)")
         defer { Sandbox.temporaryMeasurementCapabilities = [] }
         let started = Date()
-        for (plain, extra) in [(false, false), (false, false), (false, false), (false, true), (true, false), (false, false)] {
+        let other = SecurityIdentifier(authority: 15, subAuthorities: [3, 1024, 0x5753_5553, 0x414E_4442, 7, 7, 7, 7, 7, 7])
+        let configurations: [(Bool, [SecurityIdentifier], String)] = [
+            (false, [], "none"), (false, [other], "a second capability of our own"), (false, [registryRead], "registryRead"),
+        ]
+        for (plain, extras, label) in configurations {
+            let extra = !extras.isEmpty
             Sandbox.usesPlainAppContainerForComparison = plain
-            Sandbox.temporaryMeasurementCapabilities = extra ? [registryRead] : []
-            lines.append(String(format: "at %.2f s", Date().timeIntervalSince(started)))
+            Sandbox.temporaryMeasurementCapabilities = extras
+            lines.append(String(format: "at %.2f s: \(label)", Date().timeIntervalSince(started)))
             let (out, _, status, reason) = try run(probe.path, ["--connect=\(port)"] + (extra || plain ? reads : []))
-            if !plain && !extra { Thread.sleep(forTimeInterval: 3) }
             let report = ProbeReport(out)
             lines.append("plain=\(plain) registryRead=\(extra) status=\(status) \(reason) appcontainer=\(String(describing: report.inAppContainer)) caps=\(report.capabilities)")
             for result in report.results { lines.append("  \(result.operation) \(result.argument) \(result.outcome)") }
-            let py = try run("C:/Program Files/Python312/python.exe", ["-c", "import sys, os; print(sys.version, sys.prefix, os.getcwd())"])
+            let py = try run("C:/Program Files/Python312/python.exe", ["-c", "import sys, os, socket, ssl, ctypes, json, sqlite3; print(sys.version, sys.prefix, os.getcwd(), sys.flags.utf8_mode)"])
             lines.append("  python: status=\(py.2) \(py.3) out=\(py.0) err=\(py.1.suffix(1500))")
         }
+        XCTFail("MEASURE\n" + lines.joined(separator: "\n"))
+    }
+
+    func testLADWithRegistryRead() throws {
+        let worker = try LADWorker()
+        defer { worker.tearDown() }
+        Sandbox.temporaryMeasurementCapabilities = [try XCTUnwrap(Self.capability("registryRead"))]
+        defer { Sandbox.temporaryMeasurementCapabilities = [] }
+        let (status, log, imported) = try worker.importCadQuery()
+        var lines = ["import status=\(status) log=\(log.suffix(3000))"]
+        if let imported {
+            lines.append("volume \(imported.volume)")
+            lines += imported.outside.map { "outside: \($0)" }
+            lines += imported.registry.map { "registry: \($0)" }
+        }
+        let built = try worker.buildThroughFIFO()
+        lines.append("build status=\(built.status) fifo=\(built.workerOpenedTheFIFO) result=\(String(describing: built.result))")
+        lines.append("seen=\(String(describing: built.seen)) brep=\(String(describing: built.brepHeader)) processes=\(built.processesInJob)")
+        lines.append("log=\(built.log.suffix(3000))")
         XCTFail("MEASURE\n" + lines.joined(separator: "\n"))
     }
 
