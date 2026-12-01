@@ -266,6 +266,72 @@ struct SizingByCall
     SizingByCall &operator=(SizingByCall const &) = delete;
 };
 
+/// The window whose activation the CBT hook below refuses.
+HWND g_refused_activation = nullptr;
+
+LRESULT CALLBACK refuse_activation(int code, WPARAM wparam, LPARAM lparam)
+{
+    if (code == HCBT_ACTIVATE && g_refused_activation && reinterpret_cast<HWND>(wparam) == g_refused_activation)
+        return 1;
+    return CallNextHookEx(nullptr, code, wparam, lparam);
+}
+
+/// The window is entering or leaving full screen while this lives. WinUI's
+/// presenters activate the window they take (their SetWindowPos asks for
+/// it), and the overlapped presenter shows a hidden one as it restores its
+/// state; neither is part of the change. A window that is not the
+/// foreground window already is not activated: it cannot take the
+/// foreground (WS_EX_NOACTIVATE, which window_message keeps when the
+/// presenter sets the extended style), and its activation within the thread
+/// is refused (a CBT hook on this thread alone). A hidden window is not
+/// shown (WM_WINDOWPOSCHANGING).
+struct FullScreenChanging
+{
+    Window *window;
+    HHOOK hook = nullptr;
+    HWND refused_before = nullptr;
+    explicit FullScreenChanging(Window *w) : window(w)
+    {
+        window->full_screen_changing = true;
+        window->full_screen_changing_hidden = !IsWindowVisible(window->hwnd);
+        // Compared with the window itself only: nothing is done to another.
+        window->full_screen_changing_inactive = GetForegroundWindow() != window->hwnd;
+        if (!window->full_screen_changing_inactive) return;
+        SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+        refused_before = g_refused_activation;
+        g_refused_activation = window->hwnd;
+        hook = SetWindowsHookExW(WH_CBT, refuse_activation, nullptr, GetCurrentThreadId());
+    }
+    ~FullScreenChanging()
+    {
+        if (window->full_screen_changing_inactive)
+        {
+            if (hook) UnhookWindowsHookEx(hook);
+            g_refused_activation = refused_before;
+            SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE) & ~WS_EX_NOACTIVATE);
+        }
+        window->full_screen_changing = false;
+        window->full_screen_changing_hidden = false;
+        window->full_screen_changing_inactive = false;
+    }
+    FullScreenChanging(FullScreenChanging const &) = delete;
+    FullScreenChanging &operator=(FullScreenChanging const &) = delete;
+};
+
+/// Places the window's visible frame, in points: its own rectangle adds the
+/// invisible resize border its style has around it. Applied as given (A2).
+void set_visible_frame(Window *window, WSURect frame)
+{
+    const double scale = dpi_scale(window->hwnd);
+    const RECT insets = invisible_border(window);
+    SizingByCall sizing(window);
+    window->app_window.MoveAndResize(
+        {static_cast<int32_t>(std::lround(frame.x * scale)) - insets.left,
+         static_cast<int32_t>(std::lround(frame.y * scale)) - insets.top,
+         static_cast<int32_t>(std::lround(frame.width * scale)) + insets.left + insets.right,
+         static_cast<int32_t>(std::lround(frame.height * scale)) + insets.top + insets.bottom});
+}
+
 /// The user's limits on the window's size (A2, B4): the minimum and maximum
 /// content sizes as tracking sizes, and the maximum as the maximized size,
 /// from the work area's top-left. While the bridge itself sizes the window
@@ -373,6 +439,43 @@ UINT taskbar_button_created()
 /// that does nothing, so that only the bridge's part runs.
 template <typename Next> LRESULT window_message(Window *window, UINT message, WPARAM wparam, LPARAM lparam, Next &&next)
 {
+    static int depth = 0;
+    const bool trace = window->full_screen_changing && std::getenv("WSU_FS_TRACE") && message != WM_TIMER;
+    if (trace)
+    {
+        unsigned flags = 0;
+        long x = 0, y = 0, cx = 0, cy = 0;
+        void *after = nullptr;
+        if (message == WM_WINDOWPOSCHANGING || message == WM_WINDOWPOSCHANGED)
+        {
+            auto p = reinterpret_cast<WINDOWPOS *>(lparam);
+            flags = p->flags;
+            x = p->x, y = p->y, cx = p->cx, cy = p->cy;
+            after = p->hwndInsertAfter;
+        }
+        if (message == WM_STYLECHANGING || message == WM_STYLECHANGED)
+        {
+            auto s = reinterpret_cast<STYLESTRUCT *>(lparam);
+            x = s->styleOld, y = s->styleNew;
+        }
+        std::fprintf(stderr, "[fs] %*s> 0x%04X w=0x%llX flags=0x%X (%ld,%ld,%ld,%ld) after=%p fg=%d vis=%d\n", depth * 2, "",
+                     message, (unsigned long long)wparam, flags, x, y, cx, cy, after,
+                     GetForegroundWindow() == window->hwnd, IsWindowVisible(window->hwnd));
+        ++depth;
+    }
+    struct TraceEnd
+    {
+        bool on;
+        UINT message;
+        HWND hwnd;
+        ~TraceEnd()
+        {
+            if (!on) return;
+            --depth;
+            std::fprintf(stderr, "[fs] %*s< 0x%04X fg=%d vis=%d\n", depth * 2, "", message, GetForegroundWindow() == hwnd,
+                         IsWindowVisible(hwnd));
+        }
+    } trace_end{trace, message, window->hwnd};
     switch (message)
     {
     case WM_NCCALCSIZE:
@@ -385,10 +488,21 @@ template <typename Next> LRESULT window_message(Window *window, UINT message, WP
         apply_size_limits(window, reinterpret_cast<MINMAXINFO *>(lparam));
         return result;
     }
+    case WM_STYLECHANGING:
+        // Entering or leaving full screen does not activate the window
+        // (FullScreenChanging), whatever extended style the presenter sets.
+        if (window->full_screen_changing_inactive && wparam == static_cast<WPARAM>(GWL_EXSTYLE))
+            reinterpret_cast<STYLESTRUCT *>(lparam)->styleNew |= WS_EX_NOACTIVATE;
+        break;
     case WM_WINDOWPOSCHANGING: {
-        // WinUI's full-screen presenter activates the window it takes, and
-        // entering or leaving full screen does not.
-        if (window->full_screen_changing) reinterpret_cast<WINDOWPOS *>(lparam)->flags |= SWP_NOACTIVATE;
+        // Entering or leaving full screen neither activates the window nor
+        // shows a hidden one (FullScreenChanging).
+        if (window->full_screen_changing)
+        {
+            auto position = reinterpret_cast<WINDOWPOS *>(lparam);
+            if (window->full_screen_changing_inactive) position->flags |= SWP_NOACTIVATE;
+            if (window->full_screen_changing_hidden) position->flags &= ~SWP_SHOWWINDOW;
+        }
         // A size the bridge sets is applied as given: WinUI and Windows keep
         // a window at least as large as its caption needs, which a call may
         // go below (A2).
@@ -601,12 +715,12 @@ void enter_full_screen(Window *window)
     window->kept_presenter = overlapped;
     window->kept_style = window->style;
     window->kept_maximized = overlapped && overlapped.State() == muw::OverlappedPresenterState::Maximized;
-    window->kept_placement = WINDOWPLACEMENT{sizeof(WINDOWPLACEMENT)};
-    GetWindowPlacement(window->hwnd, &window->kept_placement);
-    GetWindowRect(window->hwnd, &window->kept_rect);
+    window->kept_frame = window_visible_frame(window);
     {
-        // The window takes its monitor's size whatever its limits.
+        // The window takes its monitor's size whatever its limits, and is
+        // not activated by it.
         SizingByCall sizing(window);
+        FullScreenChanging changing(window);
         window->app_window.SetPresenter(muw::AppWindowPresenterKind::FullScreen);
     }
     // (A window closed by a callback meanwhile has ended it already.)
@@ -615,18 +729,39 @@ void enter_full_screen(Window *window)
 }
 
 /// Takes the window out of full screen: the overlapped presenter it had
-/// comes back with the style (one set meanwhile included) and the frame and
-/// maximized state it had.
+/// comes back with the style (one set meanwhile included), and with it the
+/// frame and maximized state it had. WinUI's presenter gives back the outer
+/// rectangle; when a style set meanwhile changed the invisible border around
+/// the visible frame, the visible frame is put back.
 void leave_full_screen(Window *window)
 {
     auto kept = window->kept_presenter;
+    const WSURect frame = window->kept_frame;
     window->kept_presenter = nullptr;
     window->full_screen = false;
     // A style set meanwhile that changes the kind of presenter (a tool
     // window's or not) needs a new one; otherwise the kept one returns.
     const bool same_kind = kept && !((window->kept_style ^ window->style) & WSUWindowStyleUtility);
     SizingByCall sizing(window);
+    FullScreenChanging changing(window);
+    if (std::getenv("WSU_FS_TRACE")) std::fprintf(stderr, "[fs] -- leave: apply_style\n");
     apply_style(window, window->style, same_kind ? kept : nullptr);
+    if (std::getenv("WSU_FS_TRACE")) std::fprintf(stderr, "[fs] -- leave: applied, vis=%d\n", IsWindowVisible(window->hwnd));
+    // The kept presenter comes back maximized if it was; a new one is
+    // maximized here (a hidden window stays hidden, and keeps its frame).
+    if (window->kept_maximized && !IsZoomed(window->hwnd) && IsWindowVisible(window->hwnd))
+        if (auto overlapped = presenter(window)) overlapped.Maximize();
+    if (!IsZoomed(window->hwnd))
+    {
+        const WSURect now = window_visible_frame(window);
+        const double scale = dpi_scale(window->hwnd);
+        if (std::abs(now.x - frame.x) * scale >= 0.5 || std::abs(now.y - frame.y) * scale >= 0.5 ||
+            std::abs(now.width - frame.width) * scale >= 0.5 || std::abs(now.height - frame.height) * scale >= 0.5)
+        {
+            if (std::getenv("WSU_FS_TRACE")) std::fprintf(stderr, "[fs] -- leave: set_visible_frame\n");
+            set_visible_frame(window, frame);
+        }
+    }
 }
 
 } // namespace
@@ -827,19 +962,8 @@ extern "C" WSU_API void wsu_window_set_frame(WSUWindow handle, WSURect frame)
     auto window = checked(handle, __func__);
     // In full screen the window is not moved or resized.
     if (!window || window->full_screen) return;
-    guarded_void(__func__, [&] {
-        // The frame given is the visible one; the window's own rectangle
-        // adds the invisible resize border around it.
-        const double scale = dpi_scale(window->hwnd);
-        const RECT insets = invisible_border(window);
-        // A frame set by a call is applied as given (A2).
-        SizingByCall sizing(window);
-        window->app_window.MoveAndResize(
-            {static_cast<int32_t>(std::lround(frame.x * scale)) - insets.left,
-             static_cast<int32_t>(std::lround(frame.y * scale)) - insets.top,
-             static_cast<int32_t>(std::lround(frame.width * scale)) + insets.left + insets.right,
-             static_cast<int32_t>(std::lround(frame.height * scale)) + insets.top + insets.bottom});
-    });
+    // The frame given is the visible one, applied as given (A2).
+    guarded_void(__func__, [&] { set_visible_frame(window, frame); });
 }
 
 extern "C" WSU_API double wsu_window_title_bar_height(WSUWindow handle)

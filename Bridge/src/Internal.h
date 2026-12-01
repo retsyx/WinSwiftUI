@@ -236,9 +236,12 @@ struct Window : Object
     // Full screen (`wsu_window_set_full_screen`, Window.cpp).
     /// WinUI's full-screen presenter is the window's: it covers its monitor.
     bool full_screen = false;
-    /// The window is entering or leaving full screen: the presenter's
-    /// change does not activate it.
+    /// The window is entering or leaving full screen (Window.cpp,
+    /// FullScreenChanging): the presenter's change does not activate it
+    /// unless it is the foreground window already, nor show it if hidden.
     bool full_screen_changing = false;
+    bool full_screen_changing_hidden = false;
+    bool full_screen_changing_inactive = false;
     /// While in full screen: the overlapped presenter the window had, set
     /// back when it leaves, with the style it had then, whether it was
     /// maximized, and its frame (the visible one, in points).
