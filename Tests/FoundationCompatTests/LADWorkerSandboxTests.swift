@@ -31,10 +31,13 @@ final class LADWorkerSandboxTests: XCTestCase {
         let events = try XCTUnwrap(imported, "the import wrote no report: \(log)")
         XCTAssertGreaterThan(events.volume, 5.99)
         // What it tried to open outside the locations the profile names. The
-        // Windows directory is reachable to every less-privileged AppContainer.
-        print("Opened outside the profile's locations while importing CadQuery:", events.outside)
+        // Windows directory is reachable to every less-privileged AppContainer;
+        // nothing of the user's may be.
+        print("Tried outside the profile's locations while importing CadQuery:", events.outside.filter { !$0.contains("\\Fonts\\") })
+        print("Font files tried:", events.outside.filter { $0.contains("\\Fonts\\") }.count)
         print("Registry keys opened while importing CadQuery:", events.registry)
-        XCTAssertTrue(events.outsideUserFiles.isEmpty, "\(events.outsideUserFiles)")
+        print("Of the user's, readable because Windows opens them to every less-privileged AppContainer:", events.openedByWindows)
+        XCTAssertTrue(events.outsideUserFiles.isEmpty, "the sandbox let it read the user's \(events.outsideUserFiles)")
     }
 
     func testABuildThroughTheFIFOAsLADStartsIt() throws {
@@ -135,17 +138,24 @@ final class LADWorker {
 
     struct Imported {
         var volume: Double
-        /// Paths opened, listed or loaded outside the profile's locations.
+        /// Paths opened, listed or loaded outside the profile's locations,
+        /// each with whether the sandbox let it be read.
         var outside: [String]
-        /// Of those, the ones in the user's folders.
+        /// Of those, the ones in the user's folders that it could read.
         var outsideUserFiles: [String]
+        /// The ones in the user's folders that it could read because Windows
+        /// lets every less-privileged AppContainer read them.
+        var openedByWindows: [String]
         var registry: [String]
     }
 
     private static let importScript = """
         import json, os, sys
         events = []
+        recording = True
         def hook(event, arguments):
+            if not recording:
+                return
             if event == "open" and arguments and not isinstance(arguments[0], int) and arguments[0] is not None:
                 events.append(["open", os.fsdecode(arguments[0])])
             elif event in ("os.listdir", "os.scandir", "glob.glob", "os.add_dll_directory", "ctypes.dlopen") and arguments:
@@ -155,8 +165,23 @@ final class LADWorker {
         sys.addaudithook(hook)
         import cadquery, OCP, numpy
         volume = cadquery.Workplane("XY").box(1, 2, 3).val().Volume()
+        recording = False
+        # The hook sees an attempt before Windows decides on it. Each file or
+        # folder is tried again here, to learn whether the sandbox let it be read.
+        outcomes = {}
+        for kind, path in events:
+            if kind not in ("open", "os.listdir", "os.scandir") or (kind, path) in outcomes:
+                continue
+            try:
+                if kind == "open":
+                    open(path, "rb").close()
+                else:
+                    os.listdir(path)
+                outcomes[(kind, path)] = "ok"
+            except OSError as error:
+                outcomes[(kind, path)] = type(error).__name__
         with open(sys.argv[1], "w", encoding="utf-8") as stream:
-            json.dump({"volume": volume, "events": events}, stream)
+            json.dump({"volume": volume, "events": [[kind, path, outcomes.get((kind, path), "")] for kind, path in events]}, stream)
         """
 
     func importCadQuery() throws -> (status: Int32, log: String, imported: Imported?) {
@@ -181,11 +206,12 @@ final class LADWorker {
         else { return (process.terminationStatus, log, nil) }
 
         let inside = [runtime.path, engine.path, output.path].map { Probe.windows(URL(fileURLWithPath: $0)).lowercased() }
-        let windows = (ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows").lowercased()
         let profile = FileManager.default.homeDirectoryForCurrentUser.path.replacingOccurrences(of: "/", with: "\\").lowercased()
         var outside: [String] = []
+        var userFiles: [String] = []
+        var windowsOpens: [String] = []
         var registry: [String] = []
-        for event in events where event.count == 2 {
+        for event in events where event.count == 3 {
             if event[0].hasPrefix("winreg.") {
                 registry.append(event[1])
                 continue
@@ -194,12 +220,23 @@ final class LADWorker {
             let absolute = path.count > 2 && Array(path)[1] == ":"
             let lowered = path.lowercased()
             guard absolute, !inside.contains(where: { lowered == $0 || lowered.hasPrefix($0 + "\\") }) else { continue }
-            if !outside.contains(event[0] + " " + path) { outside.append(event[0] + " " + path) }
-            _ = windows
+            // What was tried, and what came of trying it again: "ok", or the error.
+            let entry = "\(event[0]) \(path): \(event[2].isEmpty ? "not tried again" : event[2])"
+            guard !outside.contains(entry) else { continue }
+            outside.append(entry)
+            // A file or folder of the user's that the sandbox let it read,
+            // other than what Windows itself opens to every less-privileged
+            // AppContainer (the user's own fonts folder, for one).
+            guard lowered.hasPrefix(profile + "\\"), event[2] == "ok" || event[2].isEmpty else { continue }
+            let openedByWindows = AccessList.open(path, write: false).map { handle -> Bool in
+                defer { CloseHandle(handle) }
+                return AccessList.allows(handle, mask: AccessList.read, toAnyOf: [SecurityIdentifier.allRestrictedApplicationPackages])
+            } ?? false
+            if openedByWindows { windowsOpens.append(entry) } else { userFiles.append(entry) }
         }
-        let userFiles = outside.filter { $0.lowercased().contains(profile) }
         return (process.terminationStatus, log, Imported(
-            volume: object["volume"] as? Double ?? 0, outside: outside, outsideUserFiles: userFiles, registry: registry))
+            volume: object["volume"] as? Double ?? 0, outside: outside, outsideUserFiles: userFiles, openedByWindows: windowsOpens,
+            registry: registry))
     }
 
     // MARK: A build through the FIFO
