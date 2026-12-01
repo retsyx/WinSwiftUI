@@ -268,6 +268,7 @@ struct SizingByCall
 
 /// The window whose activation the CBT hook below refuses.
 HWND g_refused_activation = nullptr;
+bool g_trace_show = false;
 
 LRESULT CALLBACK refuse_activation(int code, WPARAM wparam, LPARAM lparam)
 {
@@ -304,15 +305,17 @@ struct FullScreenChanging
     }
     ~FullScreenChanging()
     {
-        if (window->full_screen_changing_inactive)
+        const bool inactive = window->full_screen_changing_inactive;
+        // First, so that window_message lets the extended style go.
+        window->full_screen_changing = false;
+        window->full_screen_changing_hidden = false;
+        window->full_screen_changing_inactive = false;
+        if (inactive)
         {
             if (hook) UnhookWindowsHookEx(hook);
             g_refused_activation = refused_before;
             SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE) & ~WS_EX_NOACTIVATE);
         }
-        window->full_screen_changing = false;
-        window->full_screen_changing_hidden = false;
-        window->full_screen_changing_inactive = false;
     }
     FullScreenChanging(FullScreenChanging const &) = delete;
     FullScreenChanging &operator=(FullScreenChanging const &) = delete;
@@ -440,7 +443,7 @@ UINT taskbar_button_created()
 template <typename Next> LRESULT window_message(Window *window, UINT message, WPARAM wparam, LPARAM lparam, Next &&next)
 {
     static int depth = 0;
-    const bool trace = window->full_screen_changing && std::getenv("WSU_FS_TRACE") && message != WM_TIMER;
+    const bool trace = (window->full_screen_changing || g_trace_show || message == WM_ACTIVATE) && std::getenv("WSU_FS_TRACE") && message != WM_TIMER;
     if (trace)
     {
         unsigned flags = 0;
@@ -1101,7 +1104,7 @@ extern "C" WSU_API void wsu_window_show(WSUWindow handle, bool activate)
     if (!window) return;
     guarded_void(__func__, [&] {
         if (activate) window->xaml.Activate();
-        else window->app_window.Show(false);
+        else { g_trace_show = true; if (std::getenv("WSU_FS_TRACE")) std::fprintf(stderr, "[fs] -- show(false)\n"); window->app_window.Show(false); g_trace_show = false; }
         input_window_shown(window);
     });
 }

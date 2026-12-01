@@ -60,7 +60,9 @@ WSUWindowCallbacks probing(Probe *probe)
     WSUWindowCallbacks c{};
     c.context = probe;
     c.activation_changed = [](void *context, bool active) {
-        if (active) ++static_cast<Probe *>(context)->activations;
+        if (!active) return;
+        ++static_cast<Probe *>(context)->activations;
+        log("  the window was activated\n");
     };
     c.full_screen_changed = [](void *context, bool on) {
         auto p = static_cast<Probe *>(context);
