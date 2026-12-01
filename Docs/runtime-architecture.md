@@ -87,6 +87,17 @@ A window's host owns the root node and a set of dirty nodes. A change schedules 
 
 Everything in steps 1 and 2 except leaf measurement. The runtime reaches the platform through one protocol, so tests supply a fake that measures text at a fixed width per character and records element operations. The core is tested by building a view, running a pass, and asserting on frames and on the recorded operations.
 
+Because the headless platform's numbers are not WinUI's, layout must not depend on what a platform happens to report where SwiftUI's own rule decides. Two such rules, each learnt from a real window:
+
+- **What stretches is SwiftUI's to say.** A slider, a text field, a secure field, an editor and a linear progress view take all the width they are offered: offered an infinite width, they report it, whatever the platform's ideal width (`_stretchesAcross` in `Runtime/ControlNodes.swift`). WinUI's slider has an ideal width of 18 points, so a stack that asked the platform judged it no more flexible than a label and sized it first.
+- **A guide is explicit only where some view set it.** A stack's alignment line is reported as its explicit guide only when a child's guide is explicit (`Layout/Containers.swift`); otherwise the default merge carries it up through every container, and a frame aligns its content by it.
+
+Two switches help when a real window looks wrong: `WSU_TRACE_MEASURE=1` prints every platform control measurement (kind, title, proposal, answer), and `WSU_TRACE_LAYOUT=1` prints each hosting view's node tree with the frame of every node after its first passes. `Scripts\snapshot-app.ps1` keeps an app's whole output beside its pictures.
+
+### Controls and their labels
+
+SwiftUI draws a stock control's label itself, so that the label can be any view in the app's font and colour: over a button, beside a check box, a switch, a slider or a picker. To assistive technology the control and its label are one element, as on macOS: the platform control is named by the label's text and the drawn label is hidden (`Runtime/ControlLabels.swift`; the bridge puts a control element's name on the WinUI control itself). A control is measured without its label, as its padding and its height with one line of its own text; the label's size is the label's.
+
 ### Gestures, focus and input
 
 - A node with tap, press, drag, hover or drop handling owns an element with input callbacks. Recognition (tap against drag, exclusivity, simultaneity) is done in Swift from raw pointer events.
