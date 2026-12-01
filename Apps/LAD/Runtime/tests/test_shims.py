@@ -469,6 +469,85 @@ class WorkerPathTests(unittest.TestCase):
         seen = self.run_python(other, input=message).splitlines()
         self.assertEqual(seen[:2], [mac.replace("/", "\\"), "False"])
 
+    def test_open_and_the_os_file_functions_read_the_apps_form_in_the_worker_and_agent_server(self):
+        # What an agent-written program does with a path LAD gave it, as LAD's sandbox probe does.
+        uses = textwrap.dedent(r"""
+            import io, os, sys
+            folder = sys.stdin.read().strip()
+            def attempt(body):
+                try:
+                    return repr(body())
+                except OSError as error:
+                    return type(error).__name__ + " " + str(error.errno)
+            print("\n".join([
+                attempt(lambda: open(folder + "/data.txt").read()),
+                attempt(lambda: io.open(folder + "/data.txt", "rb").read()),
+                attempt(lambda: os.close(os.open(folder + "/data.txt", os.O_RDONLY)) or "opened"),
+                attempt(lambda: os.stat(folder + "/data.txt").st_size),
+                attempt(lambda: [os.path.exists(folder), os.path.isdir(folder), os.path.isfile(folder + "/data.txt"),
+                                 os.path.getsize(folder + "/data.txt")]),
+                attempt(lambda: sorted(os.listdir(folder))[:2]),
+                attempt(lambda: sorted(entry.name for entry in os.scandir(folder))[:2]),
+                attempt(lambda: [os.makedirs(folder + "/made/deeper", exist_ok=True), os.mkdir(folder + "/made2"),
+                                 os.rename(folder + "/made2", folder + "/made3"), os.rmdir(folder + "/made3")] and "made"),
+                attempt(lambda: [open(folder + "/new.txt", "w").write("x"), os.replace(folder + "/new.txt", folder + "/moved.txt"),
+                                 os.remove(folder + "/moved.txt")] and "written"),
+                attempt(lambda: os.path.abspath(folder + "/data.txt").replace("\\", "/")),
+                attempt(lambda: open("/usr/bin/nothing-here")),
+            ]))
+        """)
+        (self.folder / "data.txt").write_text("data")
+        mac = "/" + self.folder.as_posix()
+        worker = worker_program(self.folder, uses)
+        tools = self.folder / "tools"
+        tools.mkdir()
+        (tools / "agent-tools.json").write_text("[]")
+        (tools / "agent_server.py").write_text(uses)
+        expected = ["'data'", "b'data'", "'opened'", "4", "[True, True, True, 4]", "['Engine', 'data.txt']",
+                    "['Engine', 'data.txt']", "'made'", "'written'", repr(self.folder.as_posix() + "/data.txt"),
+                    "FileNotFoundError 2"]
+        for program in (worker, tools / "agent_server.py"):
+            with self.subTest(program=program.parent.name):
+                self.assertEqual(self.run_python(program, input=mac).splitlines(), expected)
+        # Any other program reads LAD's form as Python does, and cannot open it.
+        other = self.folder / "other.py"
+        other.write_text(uses)
+        self.assertEqual(self.run_python(other, input=mac).splitlines()[0], "OSError 22")
+
+    def test_the_agent_server_writes_windows_form_to_the_agent_and_lads_form_to_lad(self):
+        writes = textwrap.dedent(r"""
+            import json, sys
+            text = "Rendered /C:/Users/Me/ws/renders/view.png; see file:///C:/x"
+            value = {"content": [{"type": "text", "text": text}], "path": "/C:/Users/Me/ws/x.step",
+                     "workspace": r"C:\Users\Me\ws", "relative": "renders/view.png"}
+            def reply(identity, result):
+                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": identity, "result": result}) + "\n")
+            def call(name, arguments):
+                sys.stdout.write(json.dumps({"id": "1", "name": name, "arguments": arguments}) + "\n")
+            def other():
+                sys.stdout.write(json.dumps(value) + "\n")
+            reply(1, value)
+            call("render", value)
+            other()
+        """)
+        tools = self.folder / "tools"
+        tools.mkdir()
+        (tools / "agent-tools.json").write_text("[]")
+        (tools / "agent_server.py").write_text(writes)
+        to_agent, to_lad, unchanged = map(json.loads, self.run_python(tools / "agent_server.py").splitlines())
+        # To the agent: every path in LAD's form, embedded or whole, in Windows' form; a URL left alone.
+        self.assertEqual(to_agent["result"]["content"][0]["text"], "Rendered C:/Users/Me/ws/renders/view.png; see file:///C:/x")
+        self.assertEqual(to_agent["result"]["path"], "C:/Users/Me/ws/x.step")
+        self.assertEqual(to_agent["result"]["workspace"], r"C:\Users\Me\ws")
+        # To LAD: a whole Windows drive path in LAD's form; text and relative paths as they were.
+        self.assertEqual(to_lad["arguments"]["workspace"], "/C:/Users/Me/ws")
+        self.assertEqual(to_lad["arguments"]["path"], "/C:/Users/Me/ws/x.step")
+        self.assertEqual(to_lad["arguments"]["content"][0]["text"], "Rendered /C:/Users/Me/ws/renders/view.png; see file:///C:/x")
+        self.assertEqual(to_lad["arguments"]["relative"], "renders/view.png")
+        # Any other function of the server writes JSON as Python does.
+        self.assertEqual(unchanged["workspace"], r"C:\Users\Me\ws")
+        self.assertEqual(unchanged["path"], "/C:/Users/Me/ws/x.step")
+
     def test_a_named_pipe_is_opened_by_its_own_name(self):
         name = rf"\\.\pipe\lad-worker-paths-{os.getpid()}"
         # A byte pipe (PIPE_TYPE_BYTE is 0), as LAD's FIFO becomes.

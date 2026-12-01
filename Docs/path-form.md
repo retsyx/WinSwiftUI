@@ -1,6 +1,8 @@
 # Paths as a Mac app sees them
 
-The lead's design, 2026-11-30, as built in work package 2.8. Where the build departs from the design, the section says so and why.
+The lead's design, 2026-11-30, as built in work packages 2.8 and 2.8B, which merge together. Where the build departs from the design, the section says so and why.
+
+The principle: **the Mac form inside the app, Windows' form at every boundary to a Windows program.** 2.8 gives app code the Mac form and takes it back everywhere; 2.8B converts it back to Windows' form wherever a path leaves for another program: in arguments and environment values, whole or embedded (the launcher), in the messages LAD writes to its agents (LAD's adapter), and in what LAD's agent server returns to an agent (LAD's runtime).
 
 ## The problem
 
@@ -22,9 +24,15 @@ Other Mac code does the same: `path.first == "/"`, `components(separatedBy: "/")
 
 ### The conversion, both ways
 
-Two functions are the whole of it. They are WSUDarwin's (`Sources/Darwin/PathForm.swift`), because Darwin's own calls need them and Darwin cannot import FoundationCompat; FoundationCompat re-exports WSUDarwin, so the rest of the general layer, and the pins, use the same two.
+Three functions are the whole of it. They are WSUDarwin's (`Sources/Darwin/PathForm.swift`), because Darwin's own calls need them and Darwin cannot import FoundationCompat; FoundationCompat re-exports WSUDarwin, so the rest of the general layer, and the pins, use the same ones.
 
-- `_wsuWin32Path(_:)`, for everything in `Sources/` that hands a path string to Win32 or to another program: a string that starts `/X:/` or `/X:\` (one ASCII letter) loses its first slash. Nothing else changes.
+- `_wsuWin32Path(_:)`, for everything in `Sources/` that hands a path to Win32: a string that starts `/X:/` or `/X:\` (one ASCII letter) loses its first slash. Nothing else changes.
+- `_wsuWin32Text(_:)`, for a text that goes to another program and may hold paths anywhere in it: every argument and environment value the launcher passes a child, and the messages an adapter converts (below). The rule:
+  - An occurrence of `/X:`, X one ASCII letter, followed by `/`, `\` or the end of the text, is a path in the Mac form when its `/` is at the start of the text or follows whitespace (space, tab, line feed, carriage return, vertical tab, form feed), `"`, `'`, `=`, `,`, `(`, `[`, `{` or `:`.
+  - Such an occurrence loses its `/`. At the end of the text, `/X:` becomes `X:/`, as `_wsuWin32Path` reads it.
+  - JSON's escaped slash counts as a slash: `\/X:` followed by `\/` (or `/`, `\`, the end) loses its `\/` when the character before the `\` is one of those. JSON written with `.withoutEscapingSlashes` has plain slashes and is covered by the first rule.
+  - A `/` that follows a letter, a digit, another `/` or anything else not listed is left alone: `file:///C:/x`, `http://host/C:/x`, `a/C:/x` do not change. Nothing else in the text changes.
+  - Examples, from `DarwinTests.PathFormTests.testAPathEmbeddedInATextLosesItsFirstSlash`: `{"command":"/C:/rt/python","args":["/C:/LAD/agent_server.py","--workspace","/C:/ws"]}` becomes `{"command":"C:/rt/python","args":["C:/LAD/agent_server.py","--workspace","C:/ws"]}`; `{"cwd":"\/C:\/Users\/me"}` becomes `{"cwd":"C:\/Users\/me"}`; `--output=/C:/out` becomes `--output=C:/out`; `'/C:/a b'` becomes `'C:/a b'`; `list:/C:/a:/D:/b` becomes `list:C:/a:D:/b`; `TASK WORKSPACE: /C:/ws` becomes `TASK WORKSPACE: C:/ws`.
 - `_wsuMacPath(_:)`, for everything that gives a path to app code: `X:\…` and `X:/…` become `/X:/…` with forward slashes, `/X:\…` gets forward slashes, `\\server\share\…` becomes `//server/share/…`. Anything else is returned as it is: a relative path, `C:` and `C:name` (relative to the drive's current directory), a Mac location such as `/usr/bin`, and a device name (`\\?\…`, `\\.\pipe\…`).
 
 **One departure from the design.** The design has a string that is exactly `/X:` lose its first slash, giving `X:`. Built: it becomes `X:/`, the drive's root. Measured: Windows Foundation itself reads `/C:` as the root (`URL(fileURLWithPath: "/C:").path` is `C:/`, `absoluteString` `file:///C:/`), and `NSString.deletingLastPathComponent` of `/C:/Users` gives `/C:`, so `/C:` is what Mac code gets for the parent of a folder at a drive's root. `C:` alone means the drive's current directory to Win32, to a child's C runtime and to Python (`os.path.isabs("C:")` is false); `lstat("/C:")` would have reported the working directory. `DarwinTests.PathFormTests.testTheDriveAloneIsItsRoot` checks it.
@@ -207,19 +215,36 @@ Not pinned, with the reason:
 
 ### A child process is a Windows program
 
-An argument, or an environment value, that is exactly `/X:` or starts with `/X:/` or `/X:\` (one ASCII letter) is passed without its first slash (`/X:` as `X:/`). Such a string cannot be a Windows path in any other reading, because `:` cannot appear in a file name. That is how LAD's `--request` and `--output` arguments, its worker's script path, its `HOME`, `TMPDIR`, `MPLCONFIGDIR`, `XDG_CACHE_HOME` and `LAD_MODEL_OUTPUT`, and the agents' `LAD_WORKSPACE` reach their programs. An inherited environment that holds such a value (the app set one in its own) is passed explicitly, converted.
+Every argument and every environment value but `PATH`'s goes through `_wsuWin32Text` (2.8B): a path in the Mac form loses its first slash wherever it is in the string, by the rule above. A whole argument `/C:/…` becomes `C:/…`, as in 2.8; an embedded one does too: `--output=/C:/…`, `KEY=/C:/…`, a prompt that names a folder, a JSON configuration passed in one argument. That is how LAD's `--request` and `--output` arguments, its worker's script path, its `HOME`, `TMPDIR`, `MPLCONFIGDIR`, `XDG_CACHE_HOME` and `LAD_MODEL_OUTPUT`, the agents' `LAD_WORKSPACE`, Claude Code's `--mcp-config` (`{"mcpServers":{"lad":{"command":…,"args":[…agent_server.py,"--workspace",…]}}}`, whose `command` Node could not spawn in the Mac form) and its `--append-system-prompt` reach their programs. An inherited environment that holds such a value (the app set one in its own) is passed explicitly, converted.
 
-Only a whole argument is converted: `--output=/C:/…` and `KEY=/C:/…` are passed as they are. `sandbox-exec`'s `-D KEY=VALUE` parameters are read by the launcher itself (above), and never reach the child.
+Such an occurrence cannot be a Windows path in any other reading, because `:` cannot appear in a file name; the condition on what comes before its `/` keeps URLs (`file:///C:/x`) and paths that merely contain `/C:` as a folder's name out. `sandbox-exec`'s `-D KEY=VALUE` parameters are read by the launcher itself (`SandboxProfile.windowsLocation`), and never reach the child.
 
 `PATH` keeps its own translation. An app that joins a `PATH` from URLs' paths, as LAD does for its agents (`executable.deletingLastPathComponent().path + ":" + …`), now joins `/C:/Users/me/.local/bin`, which the split on `:` cuts into `/C` and `/Users/me/.local/bin`; a slash and one letter followed by a piece that starts with a slash is put together again, as a one-letter piece already was. (`/c` alone is the POSIX form of drive C's root; a `PATH` that names that root and then a Mac location, `/c:/usr/bin`, is now read as the one path `C:/usr/bin`, which does not exist.)
 
-## LAD's worker (app-specific, in `Apps/LAD/Runtime`)
+## LAD's agents (app-specific, in `Apps/LAD/Overlay/AgentMessages.swift`)
 
-`Apps/LAD/Runtime/shims/lad_worker_paths.py`, installed by `sitecustomize.py` in LAD's worker (`worker.py` with `script.sb` beside it) and nowhere else:
+What LAD writes to an agent's standard input, and the responses of its MCP endpoint for external agents, are JSON that the launcher does not see: Codex's app server gets `cwd` and `writableRoots` in `thread/start` and `turn/start`, the paths of `localImage` inputs, and the task's text, on its standard input (`CodexAppServerJob`); Claude Code gets the task's text in stream-json (`ClaudeCodeJob`); an external MCP client gets tool results over HTTP (`ExternalAgentServer`).
 
-- `__fspath__` and `__str__` keep `C:/…`, which Python and every library the worker uses open (as before).
+LAD builds those messages in private functions of its own (`frame`) and writes them with a qualified `Darwin.write`, which no overlay reaches. The one call every one of them goes through is `JSONSerialization.data(withJSONObject:options:)`, which LAD also uses for its stored files, its workspace files and its worker's JSON. So the adapter pins that call, and changes only messages of an agent protocol, recognised by shape:
+
+- JSON-RPC as Codex's app server speaks it, without a version: a string `method` with no keys beside it but `id` and `params`, or exactly `id` and `result`, or exactly `id` and `error`;
+- Claude Code's stream-json input: `type` is `user`, `control_request` or `control_response`;
+- JSON-RPC 2.0 (MCP over HTTP): `jsonrpc` is `2.0`.
+
+In those, every string goes through `_wsuWin32Text` (`_wsuWindowsFormStrings`, FoundationCompat). LAD's other JSON has none of those shapes and is written as it was.
+
+The other direction is pinned too, on `JSONSerialization.jsonObject(with:options:)`, for the JSON-RPC shapes: a string that is, as a whole, an absolute Windows drive path is read in the Mac form (`_wsuMacFormPaths`). Codex reports the image an `imageView` item shows as `C:\…`, and LAD reads it through `CADAgentWorkspace`, which takes a path as absolute only if it starts with `/`; this was broken before 2.8 as well, since a Windows path never starts with `/`. An external agent hands back as tool arguments the paths it was given, now in Windows' form. Claude Code's events are not changed: LAD only shows the paths in them (`describeTool`).
+
+Both pins are `@_disfavoredOverload`, as the adapter's `AgentSearch.swift` is, so that LAD's tests, which see LAD's internal members through `@testable import`, keep Foundation's.
+
+## LAD's worker and agent server (app-specific, in `Apps/LAD/Runtime`)
+
+`Apps/LAD/Runtime/shims/lad_worker_paths.py`, installed by `sitecustomize.py` in LAD's worker (`worker.py` with `script.sb` beside it) and LAD's agent server (`agent_server.py` with `agent-tools.json` beside it), and nowhere else:
+
+- **In the worker, `__fspath__` and `__str__` keep `C:/…`**, which Python and every library the worker uses open (as before).
 - **The worker's own JSON is written in the Mac form**: `json.dumps` and `json.dump`, when called from the worker's own file, write a string value that is an absolute drive path (`C:/…`, `C:\…`) as `/C:/…`, and a UNC path as `//server/share/…`. That is `result.json` (`brepPath`, `stepPath`), `error.json` and the replies of `--serve`. A module the worker loads, and every other program, writes JSON as Python does. Keys and text that merely contains a path are left alone.
-- **pathlib reads the Mac form**, which the design did not list and LAD needs: in `--serve` the app hands the worker `{"request": …, "output": …}` on its standard input, inside JSON, where the launcher's argument rule cannot reach; read the usual way, `/C:/…` is a folder called `C:` at the root of the current drive. `PureWindowsPath("/C:/x")` is now `PureWindowsPath("C:/x")`, and `/C:` is the drive's root. LAD's agent server (`agent_server.py` with `agent-tools.json` beside it) gets this reading alone: it reads the paths of the images the app renders for an agent (`image_path`) from the app's JSON, and would otherwise refuse them as outside the workspace.
+- **Both processes read the Mac form** wherever Python takes a path: pathlib (`PureWindowsPath("/C:/x")` is `PureWindowsPath("C:/x")`, and `/C:` is the drive's root), `open` and `io.open`, and the `os` functions a program reaches a file with (`os.open`, `stat`, `lstat`, `listdir`, `scandir`, `mkdir`, `makedirs`, `remove`, `unlink`, `rmdir`, `rename`, `replace`, `chdir`, `access`, `utime`, `chmod`, and `os.path`'s `exists`, `lexists`, `isfile`, `isdir`, `islink`, `getsize`, `getmtime`, `abspath`, `realpath`). Only an argument that is, as a whole, in the Mac form is read differently; read the usual way, it could name nothing. The worker needs it in `--serve`, where the app hands it `{"request": …, "output": …}` on its standard input, and for a program an agent wrote that holds a path the app gave it (LAD's own sandbox test writes such a path into a program, `EngineServiceTests.sandboxProbe`); the agent server reads the paths of the images the app renders for an agent (`image_path`) from the app's JSON.
+- **The agent server's JSON goes both ways.** What it returns to the agent (its function `reply`, on standard output) is written in Windows' form: every string through the same rule as `_wsuWin32Text`, since the agent opens those paths with its own tools. What it passes the app (its function `call`, the request files of `.lad-tools`) gives a string value that is an absolute Windows drive path in the Mac form, as the worker's JSON does: an agent hands back the paths it was given, now in Windows' form, and LAD's `CADAgentWorkspace` takes a path as absolute only if it starts with `/`.
 
 Tested by `Apps/LAD/Runtime/tests/test_shims.py` (`WorkerPathTests`) on an installed runtime, and by LAD's engine tests and its Swift tests with the runtime installed.
 
@@ -228,12 +253,8 @@ Tested by `Apps/LAD/Runtime/tests/test_shims.py` (`WorkerPathTests`) on an insta
 - Paths shown to the user: a full path reads `/C:/Users/me/…`, and one under the home directory still abbreviates to `~/…`. Accepted.
 - A path stored before this change, as `C:/…`, is still not taken by LAD's `hasPrefix("/")` checks. Such paths were already being dropped.
 - Code in `Sources/`, which is not an app module, sees Windows Foundation's form, as it does today.
-- **Paths an app writes into text for another program reach it in the Mac form**, which a Windows program cannot open (measured above). The launcher converts arguments and environment values; it does not see the contents of files, pipes or JSON. In LAD:
-  - the configuration of its fake agents in LAD's tests, base64 JSON inside a `#!/usr/bin/python3` script, read by the system's Python (`FakeCodex`);
-  - Claude Code's MCP server configuration, JSON in an argument (`ClaudeCodeJob`: `{"command": python, "args": [server.path, "--workspace", workspace.path]}`);
-  - Codex's app server, JSON-RPC on its standard input (`CodexAppServerJob`: `cwd`, `writableRoots`);
-  - the task text LAD gives an agent (`TASK WORKSPACE: /C:/…`), and the paths in tool results, which an agent may open with its own file tools.
-
-  - the text of a CAD program, when it holds an absolute path: the worker runs it in Python, whose `open("/C:/…")` fails with `EINVAL`. LAD's own tests write the path of a file the sandbox must refuse into a program this way (`EngineServiceTests.sandboxProbe`), and get `OSError` where they expect `PermissionError`.
-
-  LAD's own worker and agent server read the form where pathlib does (above). The rest is not handled; the package's report lists each, its effect on LAD's tests, and what could be done.
+- **Paths an app writes into files for another program reach it in the Mac form.** The launcher sees arguments and environment; an adapter can convert what it can recognise. In LAD what remains is:
+  - the configuration of its fake agents in LAD's tests: base64 JSON inside a `#!/usr/bin/python3` script, read by the system's Python (`FakeCodex` and the like), which cannot open `/C:/…`. The real agents are not configured this way: they get their paths in arguments, environment and standard input, all converted;
+  - the files LAD stages in an agent's workspace with paths inside (`CodexFileContext`'s manifests, tool metadata), which an agent reads with its own tools. Their paths are mostly relative to the workspace; an absolute one is in the Mac form;
+  - native libraries the worker hands a Mac-form string to without going through Python's file functions.
+- A test of LAD's that checks the exact text LAD sent an agent against `url.path` (`CodexAppServerJobTests` on `writableRoots`, `CodexImageInputTests` on `localImage` paths) sees Windows' form where it expects the Mac form, because the agent is now given the form it can open.
