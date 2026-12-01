@@ -400,10 +400,13 @@ WSURect text_box_line_rect(ControlState &s, int32_t index)
     index = std::clamp(index, 0, count);
     auto rect = [&](int32_t i, bool trailing) { return box.GetRectFromCharacterIndex(i, trailing); };
     const auto first = rect(0, false);
-    // The first line's top, and the left of the text area, where a line of
-    // leading-aligned text starts.
+    // The rectangles are in the text's own coordinates: x from the left of
+    // the text area, y from the first line's top. Their tops are whole
+    // pixels and their heights more than a line's, so a line's height is
+    // the font's line height, as a text block measures it.
     const double top0 = first.Y;
     const double left0 = 0;
+    const double line_height = measure_line(s, L"x").height;
     if (index == count)
     {
         // The end of the text: on the last line, which is empty after a final
@@ -419,7 +422,7 @@ WSURect text_box_line_rect(ControlState &s, int32_t index)
                 const double width = viewer ? viewer.ViewportWidth() : 0;
                 x = s.alignment == WSUTextAlignmentCenter ? width / 2 : width;
             }
-            return {x, last.Y + last.Height - top0, 0, last.Height};
+            return {x, last.Y - top0 + line_height, 0, line_height};
         }
         index = count - 1;
     }
@@ -433,11 +436,11 @@ WSURect text_box_line_rect(ControlState &s, int32_t index)
     if (end == start)
     {
         // An empty line: only its break.
-        return {at.X - left0, at.Y - top0, 0, at.Height};
+        return {at.X - left0, at.Y - top0, 0, line_height};
     }
     const auto from = rect(start, false), to = rect(end - 1, true);
     const double x0 = std::min(from.X, to.X), x1 = std::max(from.X, to.X);
-    return {x0 - left0, at.Y - top0, x1 - x0, at.Height};
+    return {x0 - left0, at.Y - top0, x1 - x0, line_height};
 }
 
 } // namespace

@@ -430,7 +430,8 @@ Task scenario_fields_v2()
         text_of(line_break).c_str(), text_of(end).c_str());
     check(std::abs(first.x) < 0.5 && first.y == 0 && first.width > 40 && first.height > 10,
           "the first line is at the top left of the text %s", text_of(first).c_str());
-    check(std::abs(second.y - first.height) < 0.5 && second.width < first.width && second.width > 5,
+    // Line tops are whole pixels.
+    check(std::abs(second.y - first.height) < 1 && second.width < first.width && second.width > 5,
           "the second line is below it, as wide as its text %s", text_of(second).c_str());
     check(line_break.y == first.y, "a line break is on the line it ends %s", text_of(line_break).c_str());
     check(std::abs(end.y - 2 * first.height) < 1 && end.width == 0, "the end after a final break is on an empty last line %s",
@@ -746,6 +747,784 @@ Task scenario_drawing_v2()
     wsu_release(image);
     wsu_release(canvas);
     wsu_release(square);
+}
+
+// MARK: Menus (B10, note 116)
+
+namespace {
+
+/// A menu that logs "Name.open", "Name.chosen(tag)" and "Name.closed".
+struct LoggedMenu
+{
+    std::string name;
+    WSUMenu menu = nullptr;
+    std::function<void()> on_open;
+};
+
+std::vector<std::unique_ptr<LoggedMenu>> g_menus;
+
+WSUMenuCallbacks menu_callbacks(LoggedMenu *m)
+{
+    WSUMenuCallbacks callbacks{};
+    callbacks.context = m;
+    callbacks.will_open = [](void *c) {
+        auto self = static_cast<LoggedMenu *>(c);
+        g_events.push_back(self->name + ".open");
+        if (self->on_open) self->on_open();
+    };
+    callbacks.chosen = [](void *c, uint64_t tag) {
+        g_events.push_back(static_cast<LoggedMenu *>(c)->name + ".chosen(" + std::to_string(tag) + ")");
+    };
+    callbacks.closed = [](void *c) { g_events.push_back(static_cast<LoggedMenu *>(c)->name + ".closed"); };
+    return callbacks;
+}
+
+LoggedMenu *logged_menu(const char *name)
+{
+    auto m = std::make_unique<LoggedMenu>();
+    m->name = name;
+    WSUMenuCallbacks callbacks = menu_callbacks(m.get());
+    m->menu = wsu_menu_create(name, &callbacks);
+    g_menus.push_back(std::move(m));
+    return g_menus.back().get();
+}
+
+WSUMenuItem menu_item(const char *title, uint64_t tag, bool enabled = true)
+{
+    WSUMenuItem i{};
+    i.title = title;
+    i.tag = tag;
+    i.enabled = enabled;
+    return i;
+}
+
+WSUMenuItem section(const char *title)
+{
+    WSUMenuItem i{};
+    i.is_separator = true;
+    i.title = title;
+    return i;
+}
+
+std::string shown_item(WSUMenu menu, int32_t position, int32_t *count = nullptr)
+{
+    static auto describe_item = testing<TestingMenuItem>("wsu_testing_menu_item");
+    char buffer[256] = {};
+    const int32_t n = describe_item(menu, position, buffer, sizeof buffer);
+    if (count) *count = n;
+    return buffer;
+}
+
+} // namespace
+
+Task scenario_menus_v2()
+{
+    static auto testing_menu = testing<TestingMenu>("wsu_testing_menu");
+    const wchar_t *title = L"WSU bridge menus 2 test";
+    WSUWindow window = own_window("WSU bridge menus 2 test", {360, 240});
+    WSUElement root = wsu_window_root(window);
+    WSUElement anchor = make(root, WSUElementContainer, {10, 10, 100, 30});
+    co_await Delay{400};
+    take();
+
+    // A section header, a destructive item, a title.
+    LoggedMenu *sub = logged_menu("Sub");
+    WSUMenuItem sub_items[] = {menu_item("Inner", 20)};
+    wsu_menu_set_items(sub->menu, sub_items, 1);
+    LoggedMenu *menu = logged_menu("Menu");
+    WSUMenuItem more = menu_item("More", 3);
+    more.submenu = sub->menu;
+    WSUMenuItem separator{};
+    separator.is_separator = true;
+    WSUMenuItem items[] = {section("Danger"), menu_item("Delete", 1), separator, menu_item("Keep", 2), more};
+    wsu_menu_set_items(menu->menu, items, 5);
+    wsu_menu_set_item_destructive(menu->menu, 1, true);
+    wsu_menu_set_title(menu->menu, "Renamed");
+    check(std::strstr(wsu_last_error_message(), "wsu_menu_set_title") == nullptr, "a menu can be renamed");
+    wsu_menu_popup(menu->menu, anchor, {0, 30});
+    co_await Delay{300};
+    int32_t count = 0;
+    const std::string header = shown_item(menu->menu, 0, &count);
+    check(count == 5, "the menu shows its five items (%d)", count);
+    check(header == "header|Danger|0|0", "a separator with a title is a section header, which cannot be chosen (%s)",
+          header.c_str());
+    check(shown_item(menu->menu, 1) == "item|Delete|1|1", "a destructive item is in the critical colour (%s)",
+          shown_item(menu->menu, 1).c_str());
+    check(shown_item(menu->menu, 2) == "separator||0|0" && shown_item(menu->menu, 3) == "item|Keep|1|0",
+          "a plain separator, and an item that is not destructive (%s, %s)", shown_item(menu->menu, 2).c_str(),
+          shown_item(menu->menu, 3).c_str());
+    wsu_menu_set_item_destructive(menu->menu, 1, false);
+    check(shown_item(menu->menu, 1) == "item|Delete|1|0", "the mark comes off (%s)", shown_item(menu->menu, 1).c_str());
+    wsu_menu_set_item_destructive(menu->menu, 1, true);
+    WSUMenuItem renamed = menu_item("Delete All", 1);
+    wsu_menu_update_item(menu->menu, 1, &renamed);
+    check(shown_item(menu->menu, 1) == "item|Delete All|1|0", "replacing the item clears the mark (%s)",
+          shown_item(menu->menu, 1).c_str());
+    wsu_menu_set_item_destructive(menu->menu, 99, true);
+    check(std::strstr(wsu_last_error_message(), "no item with tag 99") != nullptr, "an unknown tag is refused: %s",
+          wsu_last_error_message());
+
+    // Dismissed by the app: the open submenu, then the menu, close.
+    check(testing_menu(sub->menu, 1, 0) == 0, "the submenu opens");
+    co_await wait_until([] { return g_events.size() >= 2; }, 2000);
+    check(take() == "Menu.open,Sub.open", "will_open for the menu and its submenu");
+    wsu_menu_dismiss(menu->menu);
+    co_await wait_until([] { return g_events.size() >= 2; }, 2000);
+    std::string events = take();
+    check(events == "Sub.closed,Menu.closed", "wsu_menu_dismiss closes both, innermost first, choosing nothing (%s)",
+          events.c_str());
+    wsu_menu_dismiss(menu->menu);
+    co_await Delay{200};
+    check(take().empty(), "a closed menu: nothing");
+
+    // A modal pop-up the app dismisses returns false.
+    static WSUMenu modal_menu = nullptr;
+    modal_menu = menu->menu;
+    std::thread([] {
+        Sleep(400);
+        wsu_post([](void *) { wsu_menu_dismiss(modal_menu); }, nullptr);
+    }).detach();
+    const bool chose = wsu_menu_popup_modal(menu->menu, anchor, {0, 30});
+    co_await Delay{100};
+    events = take();
+    check(!chose && events == "Menu.open,Menu.closed", "a dismissed modal pop-up returns false (%s)", events.c_str());
+
+    // A menu of the menu bar, dismissed; the whole bar's open menus.
+    LoggedMenu *file = logged_menu("File");
+    WSUMenuItem save = menu_item("Save", 5, false);
+    save.shortcut_key = 'S';
+    save.shortcut_modifiers = WSUModifierControl;
+    WSUMenuItem file_items[] = {save};
+    wsu_menu_set_items(file->menu, file_items, 1);
+    LoggedMenu *bar = logged_menu("Bar");
+    WSUMenuItem file_entry = menu_item("File", 50);
+    file_entry.submenu = file->menu;
+    wsu_menu_set_items(bar->menu, &file_entry, 1);
+    wsu_window_set_menu_bar(window, bar->menu);
+    co_await Delay{400};
+    take();
+    check(testing_menu(file->menu, 1, 0) == 0, "the menu bar's menu opens");
+    co_await wait_until([] { return !g_events.empty(); }, 2000);
+    check(take() == "File.open", "will_open for it");
+    wsu_menu_dismiss(file->menu);
+    co_await wait_until([] { return !g_events.empty(); }, 2000);
+    check(take() == "File.closed", "wsu_menu_dismiss closes a menu bar's menu");
+    testing_menu(file->menu, 1, 0);
+    co_await wait_until([] { return !g_events.empty(); }, 2000);
+    take();
+    wsu_menu_dismiss(bar->menu);
+    co_await wait_until([] { return !g_events.empty(); }, 2000);
+    check(take() == "File.closed", "dismissing the bar's own menu closes its open menus");
+
+    // Shortcuts (note 116): matched enabled or not; chosen only if enabled
+    // after will_open.
+    HWND input = input_site(title);
+    static int root_keys = 0;
+    root_keys = 0;
+    WSUInputCallbacks keys{};
+    keys.key_down = [](void *, const WSUKeyEvent *) {
+        root_keys++;
+        return true;
+    };
+    wsu_element_set_input_callbacks(root, &keys);
+    file->on_open = [file] {
+        WSUMenuItem enable = menu_item("Save", 5, true);
+        enable.shortcut_key = 'S';
+        enable.shortcut_modifiers = WSUModifierControl;
+        wsu_menu_update_item(file->menu, 5, &enable);
+    };
+    co_await post_key(input, 'S', WSUModifierControl);
+    events = take();
+    check(events == "File.open,File.chosen(5),File.closed" && root_keys == 0,
+          "a disabled item's shortcut matches; will_open enables it and it is chosen (%s, %d)", events.c_str(), root_keys);
+    file->on_open = [file] {
+        WSUMenuItem disable = menu_item("Save", 5, false);
+        disable.shortcut_key = 'S';
+        disable.shortcut_modifiers = WSUModifierControl;
+        wsu_menu_update_item(file->menu, 5, &disable);
+    };
+    co_await post_key(input, 'S', WSUModifierControl);
+    events = take();
+    check(events == "File.open,File.closed" && root_keys == 1,
+          "disabled by will_open, it is not chosen, and the key goes on (%s, %d)", events.c_str(), root_keys);
+    file->on_open = nullptr;
+    wsu_element_set_input_callbacks(root, nullptr);
+
+    // Callbacks replaced, and removed: none of the old ones is called again,
+    // queued ones included.
+    LoggedMenu replacement;
+    replacement.name = "New";
+    WSUMenuCallbacks callbacks = menu_callbacks(&replacement);
+    wsu_menu_set_callbacks(menu->menu, &callbacks);
+    wsu_menu_popup(menu->menu, anchor, {0, 30});
+    co_await Delay{300};
+    check(take() == "New.open", "the new callbacks hear the menu open");
+    testing_menu(nullptr, 2, 0);
+    // The flyout's closing is reported on a later turn: removed now, that
+    // report never comes.
+    wsu_menu_set_callbacks(menu->menu, nullptr);
+    co_await Delay{400};
+    check(take().empty(), "removed callbacks are not called, not even the closing already queued");
+
+    wsu_window_set_menu_bar(window, nullptr);
+    wsu_window_close(window);
+    wsu_release(window);
+    for (auto const &m : g_menus) wsu_release(m->menu);
+    g_menus.clear();
+    take();
+    co_await Delay{100};
+}
+
+// MARK: Alerts and sheets (B11)
+
+namespace {
+
+struct AlertAnswer
+{
+    int calls = 0;
+    int32_t index = -2;
+    bool suppressed = false;
+    std::string name;
+};
+
+void alert_answered(void *c, int32_t index, bool suppressed)
+{
+    auto a = static_cast<AlertAnswer *>(c);
+    a->calls++;
+    a->index = index;
+    a->suppressed = suppressed;
+    if (!a->name.empty()) g_events.push_back(a->name);
+}
+
+int32_t alert_probe(WSUAlertSession session, int32_t action, uint32_t value = 0, uint32_t modifiers = 0,
+                    std::string *text = nullptr)
+{
+    static auto function = testing<TestingAlert>("wsu_testing_alert");
+    char buffer[256] = {};
+    const int32_t result = function(session, action, value, modifiers, buffer, sizeof buffer);
+    if (text) *text = buffer;
+    return result;
+}
+
+/// Waits until the alert is on screen.
+Task until_shown(WSUAlertSession session)
+{
+    for (int waited = 0; waited < 4000 && alert_probe(session, 3) == -2; waited += 50) co_await Delay{50};
+    co_await Delay{300};
+}
+
+} // namespace
+
+Task scenario_alerts_v2()
+{
+    const wchar_t *title = L"WSU bridge alerts 2 test";
+    WSUWindow window = own_window("WSU bridge alerts 2 test", {480, 360});
+    co_await Delay{400};
+    HWND input = input_site(title);
+
+    // Presented, then closed by the app.
+    static AlertAnswer first;
+    first = {};
+    WSUAlertButton buttons[] = {{"Replace", WSUAlertButtonDefault}, {"Cancel", WSUAlertButtonCancel}};
+    WSUAlert alert{};
+    alert.title = "Replace the file?";
+    alert.buttons = buttons;
+    alert.button_count = 2;
+    alert.suppression_title = "Don't ask again";
+    alert.suppression_checked = true;
+    alert.window_title = "Files";
+    WSUAlertSession session = wsu_alert_present(window, &alert, alert_answered, &first);
+    check(session != nullptr && first.calls == 0, "wsu_alert_present returns the alert at once");
+    co_await until_shown(session);
+    check(alert_probe(session, 3) == 1, "the suppression check box starts checked");
+    std::string name;
+    alert_probe(session, 2, 0, 0, &name);
+    check(name == "Files", "assistive technology reads the window title for it (%s)", name.c_str());
+    wsu_alert_dismiss(session, -1);
+    co_await wait_until([] { return first.calls > 0; }, 3000);
+    check(first.calls == 1 && first.index == -1 && first.suppressed,
+          "the app closes it: completed with -1 and the check box as it is (%d, %d, %d)", first.calls, first.index,
+          first.suppressed);
+    wsu_alert_dismiss(session, 0);
+    co_await Delay{200};
+    check(first.calls == 1, "a second dismissal does nothing");
+    wsu_release(session);
+
+    // One waiting its turn is taken out of the queue.
+    static AlertAnswer a, b;
+    a = {};
+    b = {};
+    a.name = "a";
+    b.name = "b";
+    alert.suppression_checked = false;
+    alert.window_title = nullptr;
+    WSUAlertSession showing = wsu_alert_present(window, &alert, alert_answered, &a);
+    WSUAlertSession waiting = wsu_alert_present(window, &alert, alert_answered, &b);
+    co_await until_shown(showing);
+    std::string default_name;
+    alert_probe(showing, 2, 0, 0, &default_name);
+    check(default_name == "WSU bridge tests", "with no window title, the app's display name (%s)", default_name.c_str());
+    wsu_alert_dismiss(waiting, 7);
+    co_await wait_until([] { return b.calls > 0; }, 2000);
+    check(b.calls == 1 && b.index == 7 && a.calls == 0, "a waiting alert reports the index the app gave (%d)", b.index);
+    wsu_alert_dismiss(showing, 0);
+    co_await wait_until([] { return a.calls > 0; }, 3000);
+    check(a.calls == 1 && a.index == 0 && take() == "b,a", "then the shown one closes");
+    wsu_release(showing);
+    wsu_release(waiting);
+
+    // Disabled buttons and shortcuts.
+    static AlertAnswer c;
+    c = {};
+    WSUAlertButton four[] = {{"Save", WSUAlertButtonDefault},
+                             {"Don't Save", WSUAlertButtonDestructive},
+                             {"Cancel", WSUAlertButtonCancel},
+                             {"Later", WSUAlertButtonDefault}};
+    const bool enabled[] = {false, true, true, false};
+    WSUKeyShortcut shortcuts[] = {{0, 0}, {'D', WSUModifierControl}, {0, 0}, {'L', 0}};
+    WSUAlert choice{};
+    choice.title = "Save changes?";
+    choice.buttons = four;
+    choice.button_count = 4;
+    choice.button_enabled = enabled;
+    choice.button_shortcuts = shortcuts;
+    WSUAlertSession third = wsu_alert_present(window, &choice, alert_answered, &c);
+    co_await until_shown(third);
+    check(alert_probe(third, 1, 0) == 0 && alert_probe(third, 1, 1) == 1 && alert_probe(third, 1, 2) == 1 &&
+              alert_probe(third, 1, 3) == 0,
+          "disabled buttons are shown dimmed (%d %d %d %d)", alert_probe(third, 1, 0), alert_probe(third, 1, 1),
+          alert_probe(third, 1, 2), alert_probe(third, 1, 3));
+    co_await post_key(input, VK_RETURN);
+    check(c.calls == 0, "Enter does not choose a disabled default button");
+    check(alert_probe(third, 0, 'L') == 0 && c.calls == 0, "a disabled button's shortcut is taken, and chooses nothing");
+    check(alert_probe(third, 0, 'D') == -1, "a shortcut needs its modifiers: D alone is left to the dialog");
+    co_await post_key(input, 'D', WSUModifierControl);
+    co_await wait_until([] { return c.calls > 0; }, 3000);
+    check(c.calls == 1 && c.index == 1, "Control+D chooses its button (%d)", c.index);
+    wsu_release(third);
+
+    // A disabled cancel button: Escape does nothing.
+    static AlertAnswer d;
+    d = {};
+    WSUAlertButton two[] = {{"OK", WSUAlertButtonDefault}, {"Cancel", WSUAlertButtonCancel}};
+    const bool cancel_off[] = {true, false};
+    WSUAlert escape{};
+    escape.title = "Continue?";
+    escape.buttons = two;
+    escape.button_count = 2;
+    escape.button_enabled = cancel_off;
+    WSUAlertSession fourth = wsu_alert_present(window, &escape, alert_answered, &d);
+    co_await until_shown(fourth);
+    check(alert_probe(fourth, 1, 1) == 0, "a disabled close button is shown dimmed");
+    co_await post_key(input, VK_ESCAPE);
+    check(d.calls == 0, "Escape does not choose a disabled cancel button");
+    co_await post_key(input, VK_RETURN);
+    co_await wait_until([] { return d.calls > 0; }, 3000);
+    check(d.calls == 1 && d.index == 0, "Enter chooses the enabled default (%d)", d.index);
+    wsu_release(fourth);
+
+    // A sheet resized: it stays at the top, centred.
+    WSUElement sheet = container({0, 0, 200, 100}, blue);
+    check(wsu_sheet_show(window, sheet, {200, 100}) == 0, "a sheet is shown");
+    WSUPoint at = wsu_element_convert_to_window(sheet, {0, 0});
+    check(at.x == 140 && at.y == 0, "at the top, centred (%.0f, %.0f)", at.x, at.y);
+    wsu_sheet_set_content_size(sheet, {300, 150});
+    at = wsu_element_convert_to_window(sheet, {0, 0});
+    check(at.x == 90 && at.y == 0, "resized, still at the top and centred (%.0f, %.0f)", at.x, at.y);
+    wsu_sheet_dismiss(sheet);
+    wsu_sheet_set_content_size(sheet, {10, 10});
+    check(std::strstr(wsu_last_error_message(), "not shown as a sheet") != nullptr, "content not shown as a sheet is refused: %s",
+          wsu_last_error_message());
+    wsu_release(sheet);
+
+    wsu_window_close(window);
+    wsu_release(window);
+    take();
+    co_await Delay{100};
+}
+
+// MARK: Accessibility (B12)
+
+namespace {
+
+struct AccessibilityAnswers
+{
+    BOOL row1_selected = FALSE, row2_selected = TRUE;
+    std::string container;
+    std::vector<std::string> actions;
+    bool invoked = false;
+    bool card_found = false, inner_found = true;
+    int card_children = -1;
+};
+
+std::string uia_string(BSTR text)
+{
+    if (!text) return {};
+    char buffer[512] = {};
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, buffer, sizeof buffer, nullptr, nullptr);
+    return buffer;
+}
+
+IUIAutomationElement *by_id(IUIAutomation *automation, HWND hwnd, const wchar_t *identifier)
+{
+    IUIAutomationElement *window = nullptr, *found = nullptr;
+    IUIAutomationCondition *condition = nullptr;
+    VARIANT id;
+    VariantInit(&id);
+    id.vt = VT_BSTR;
+    id.bstrVal = SysAllocString(identifier);
+    if ((window = own_automation_root(automation, hwnd)) != nullptr &&
+        SUCCEEDED(automation->CreatePropertyCondition(UIA_AutomationIdPropertyId, id, &condition)))
+        window->FindFirst(TreeScope_Descendants, condition, &found);
+    VariantClear(&id);
+    if (condition) condition->Release();
+    if (window) window->Release();
+    return found;
+}
+
+struct AwaitUIA
+{
+    std::function<void(IUIAutomation *)> body;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<> handle)
+    {
+        std::thread([body = body, handle] {
+            CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            IUIAutomation *automation = nullptr;
+            if (SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation))))
+            {
+                body(automation);
+                automation->Release();
+            }
+            CoUninitialize();
+            wsu_post(resume_from_post, handle.address());
+        }).detach();
+    }
+    void await_resume() {}
+};
+
+} // namespace
+
+Task scenario_accessibility_v2()
+{
+    WSUWindow window = own_window("WSU bridge accessibility 2 test", {300, 240});
+    WSUElement root = wsu_window_root(window);
+    wsu_element_set_background(root, white);
+    auto labelled = [](WSUElement element, WSUAccessibilityRole role, const char *label, const char *identifier) {
+        WSUAccessibility info{};
+        info.role = role;
+        info.label = label;
+        info.identifier = identifier;
+        wsu_element_set_accessibility(element, &info);
+        return info;
+    };
+    WSUElement list = make(root, WSUElementContainer, {10, 10, 120, 80});
+    labelled(list, WSUAccessibilityRoleList, "Messages", "list");
+    WSUElement row1 = make(list, WSUElementContainer, {0, 0, 120, 30});
+    WSUAccessibility selected = labelled(row1, WSUAccessibilityRoleListItem, "First", "row1");
+    selected.is_selected = true;
+    wsu_element_set_accessibility(row1, &selected);
+    WSUElement row2 = make(list, WSUElementContainer, {0, 40, 120, 30});
+    labelled(row2, WSUAccessibilityRoleListItem, "Second", "row2");
+
+    // Custom actions, invoked by index.
+    WSUElement message = make(root, WSUElementContainer, {150, 10, 120, 30});
+    WSUAccessibility with_actions = labelled(message, WSUAccessibilityRoleButton, "Message", "message");
+    {
+        // The names are copied: these strings do not outlive the call.
+        std::string reply = "Reply", remove = "Delete";
+        const char *names[] = {reply.c_str(), remove.c_str()};
+        with_actions.action_names = names;
+        with_actions.action_count = 2;
+        wsu_element_set_accessibility(message, &with_actions);
+        reply = "XXXXX";
+        remove = "YYYYYY";
+    }
+    static std::vector<int32_t> invoked;
+    invoked.clear();
+    WSUInputCallbacks callbacks{};
+    callbacks.accessibility_action = [](void *, int32_t index) { invoked.push_back(index); };
+    wsu_element_set_input_callbacks(message, &callbacks);
+
+    // An element that stands for its children.
+    WSUElement card = make(root, WSUElementContainer, {150, 60, 120, 60});
+    WSUAccessibility standing = labelled(card, WSUAccessibilityRoleGroup, "Card, two lines", "card");
+    standing.stands_for_children = true;
+    wsu_element_set_accessibility(card, &standing);
+    WSUElement inner = make(card, WSUElementContainer, {0, 0, 60, 30});
+    labelled(inner, WSUAccessibilityRoleButton, "Inner", "inner");
+
+    co_await Delay{500};
+    HWND hwnd = find_own_window(nullptr, L"WSU bridge accessibility 2 test");
+    static AccessibilityAnswers answers;
+    answers = {};
+    co_await AwaitUIA{[hwnd](IUIAutomation *automation) {
+        auto selection_of = [&](const wchar_t *id, BOOL *selected, std::string *container) {
+            IUIAutomationElement *found = by_id(automation, hwnd, id);
+            if (!found) return;
+            IUIAutomationSelectionItemPattern *pattern = nullptr;
+            if (SUCCEEDED(found->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_PPV_ARGS(&pattern))) && pattern)
+            {
+                pattern->get_CurrentIsSelected(selected);
+                IUIAutomationElement *owner = nullptr;
+                if (container && SUCCEEDED(pattern->get_CurrentSelectionContainer(&owner)) && owner)
+                {
+                    BSTR owner_id = nullptr;
+                    owner->get_CurrentAutomationId(&owner_id);
+                    *container = uia_string(owner_id);
+                    SysFreeString(owner_id);
+                    owner->Release();
+                }
+                pattern->Release();
+            }
+            found->Release();
+        };
+        selection_of(L"row1", &answers.row1_selected, &answers.container);
+        selection_of(L"row2", &answers.row2_selected, nullptr);
+        if (IUIAutomationElement *found = by_id(automation, hwnd, L"message"))
+        {
+            IUIAutomationCondition *all = nullptr;
+            IUIAutomationElementArray *children = nullptr;
+            automation->CreateTrueCondition(&all);
+            if (all && SUCCEEDED(found->FindAll(TreeScope_Children, all, &children)) && children)
+            {
+                int length = 0;
+                children->get_Length(&length);
+                for (int i = 0; i < length; ++i)
+                {
+                    IUIAutomationElement *child = nullptr;
+                    children->GetElement(i, &child);
+                    if (!child) continue;
+                    BSTR child_name = nullptr;
+                    CONTROLTYPEID type = 0;
+                    child->get_CurrentName(&child_name);
+                    child->get_CurrentControlType(&type);
+                    const std::string text = uia_string(child_name);
+                    SysFreeString(child_name);
+                    if (type == UIA_ButtonControlTypeId) answers.actions.push_back(text);
+                    if (text == "Delete")
+                    {
+                        IUIAutomationInvokePattern *invoke = nullptr;
+                        if (SUCCEEDED(child->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&invoke))) && invoke)
+                        {
+                            answers.invoked = SUCCEEDED(invoke->Invoke());
+                            invoke->Release();
+                        }
+                    }
+                    child->Release();
+                }
+                children->Release();
+            }
+            if (all) all->Release();
+            found->Release();
+        }
+        if (IUIAutomationElement *found = by_id(automation, hwnd, L"card"))
+        {
+            answers.card_found = true;
+            IUIAutomationCondition *all = nullptr;
+            IUIAutomationElementArray *children = nullptr;
+            automation->CreateTrueCondition(&all);
+            if (all && SUCCEEDED(found->FindAll(TreeScope_Children, all, &children)) && children)
+            {
+                children->get_Length(&answers.card_children);
+                children->Release();
+            }
+            if (all) all->Release();
+            found->Release();
+        }
+        IUIAutomationElement *hidden = by_id(automation, hwnd, L"inner");
+        answers.inner_found = hidden != nullptr;
+        if (hidden) hidden->Release();
+    }};
+    co_await Delay{200};
+    check(answers.row1_selected && !answers.row2_selected, "the selected state, through the SelectionItem pattern (%d, %d)",
+          answers.row1_selected, answers.row2_selected);
+    check(answers.container == "list", "a row's selection container is its list (%s)", answers.container.c_str());
+    std::string names;
+    for (auto const &n : answers.actions) names += (names.empty() ? "" : ",") + n;
+    check(names == "Reply,Delete", "custom actions are buttons inside the element, named by the copied names (%s)",
+          names.c_str());
+    check(answers.invoked && invoked == std::vector<int32_t>{1}, "invoking one calls accessibility_action with its index (%zu)",
+          invoked.size());
+    check(answers.card_found && !answers.inner_found && answers.card_children == 0,
+          "an element that stands for its children is one element: they are not seen (%d, %d)", answers.inner_found,
+          answers.card_children);
+
+    // Standing for its children no more, it shows them.
+    standing.stands_for_children = false;
+    wsu_element_set_accessibility(card, &standing);
+    co_await Delay{200};
+    co_await AwaitUIA{[hwnd](IUIAutomation *automation) {
+        IUIAutomationElement *found = by_id(automation, hwnd, L"inner");
+        answers.inner_found = found != nullptr;
+        if (found) found->Release();
+    }};
+    co_await Delay{100};
+    check(answers.inner_found, "standing for them no more, its children are seen");
+
+    wsu_window_close(window);
+    wsu_release(window);
+    co_await Delay{100};
+}
+
+// MARK: The synchronous render (B14)
+
+Task scenario_render_image()
+{
+    // A tree in no window: a white container with a red shape, a blue
+    // image, black text, a green canvas, and a scroll element.
+    WSUElement tree = container({0, 0, 160, 80}, white);
+    WSUElement shape = wsu_element_create(WSUElementShape);
+    wsu_element_set_frame(shape, {10, 10, 30, 20});
+    WSUPath box = rect_path({0, 0, 30, 20});
+    WSUPaint red_paint = solid(red), none{};
+    wsu_shape_set(shape, box, &red_paint, false, &none, nullptr);
+    wsu_element_insert_child(tree, shape, -1);
+    std::vector<uint8_t> blue_pixels(4 * 4 * 4);
+    for (size_t i = 0; i < blue_pixels.size(); i += 4)
+    {
+        blue_pixels[i] = 255;
+        blue_pixels[i + 3] = 255;
+    }
+    WSUImage picture = wsu_image_create_pixels(blue_pixels.data(), 4, 4, 16, WSUPixelFormatBGRA8Premultiplied, 1);
+    WSUElement image = wsu_element_create(WSUElementImage);
+    wsu_element_set_frame(image, {50, 10, 20, 20});
+    wsu_image_set(image, picture, WSUImageInterpolationDefault, {0, 0, 0, 0});
+    wsu_element_insert_child(tree, image, -1);
+    WSUElement text = wsu_element_create(WSUElementText);
+    wsu_element_set_frame(text, {80, 5, 70, 30});
+    WSUFont font = font_of(20);
+    WSUTextRun word[] = {run_of("Hi", font)};
+    wsu_text_set(text, "Hi", word, 1, nullptr);
+    wsu_element_insert_child(tree, text, -1);
+    WSUElement canvas = wsu_element_create(WSUElementCanvas);
+    wsu_element_set_frame(canvas, {10, 40, 30, 30});
+    WSUPaint green_paint = solid(green);
+    wsu_canvas_begin(canvas, {30, 30});
+    wsu_canvas_fill(canvas, box, &green_paint, false);
+    wsu_canvas_end(canvas);
+    wsu_element_insert_child(tree, canvas, -1);
+    WSUElement scroll = wsu_element_create(WSUElementScroll);
+    wsu_element_set_frame(scroll, {50, 40, 40, 30});
+    WSUElement content = container({0, 0, 40, 60}, red);
+    WSUElement lower = container({0, 30, 40, 30}, blue);
+    wsu_element_insert_child(content, lower, -1);
+    wsu_element_insert_child(scroll, content, -1);
+    wsu_element_insert_child(tree, scroll, -1);
+    wsu_scroll_set_offset(scroll, {0, 30}, false);
+    WSUElement faded = container({100, 40, 20, 20}, black);
+    wsu_element_set_opacity(faded, 0.5);
+    wsu_element_insert_child(tree, faded, -1);
+    WSUElement turned = container({130, 40, 20, 20}, black);
+    wsu_element_set_transform(turned, {1, 0, 0, 1, 0, 10});
+    wsu_element_insert_child(tree, turned, -1);
+
+    const auto started = std::chrono::steady_clock::now();
+    WSUImage drawn = wsu_element_render_image(tree, 2);
+    const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    check(drawn != nullptr, "an element in no window is drawn: %s", drawn ? "" : wsu_last_error_message());
+    const WSUSize size = drawn ? wsu_image_size(drawn) : WSUSize{};
+    Pixels p = image_pixels(drawn);
+    check(std::abs(size.width - 160) < 1e-9 && std::abs(size.height - 80) < 1e-9 && p.width == 320 && p.height == 160,
+          "the image is the element's frame at the scale (%.0f x %.0f points, %d x %d pixels)", size.width, size.height, p.width,
+          p.height);
+    log("  drawn in %.2f ms\n", took);
+    check(close_to(p.at(5, 5), 255, 255, 255), "the background: %s", describe(p.at(5, 5)).c_str());
+    check(close_to(p.at(20, 15), 255, 0, 0), "a shape: %s", describe(p.at(20, 15)).c_str());
+    check(close_to(p.at(60, 20), 0, 0, 255), "an image: %s", describe(p.at(60, 20)).c_str());
+    int text_ink = 0;
+    for (double y = 5; y < 35; y += 0.5)
+        for (double x = 80; x < 150; x += 0.5)
+            if (p.at(x, y).r < 128) ++text_ink;
+    check(text_ink > 40, "text (%d dark pixels)", text_ink);
+    check(close_to(p.at(25, 55), 0, 255, 0), "a canvas: %s", describe(p.at(25, 55)).c_str());
+    check(close_to(p.at(70, 45), 0, 0, 255) && close_to(p.at(70, 66), 0, 0, 255),
+          "a scroll element's content at its offset, cut at its viewport: %s %s", describe(p.at(70, 45)).c_str(),
+          describe(p.at(70, 66)).c_str());
+    check(close_to(p.at(110, 50), 128, 128, 128, 255, 10), "opacity: %s", describe(p.at(110, 50)).c_str());
+    check(close_to(p.at(140, 45), 255, 255, 255) && close_to(p.at(140, 55), 0, 0, 0), "a transform: %s %s",
+          describe(p.at(140, 45)).c_str(), describe(p.at(140, 55)).c_str());
+    wsu_release(drawn);
+
+    // The same tree as WinUI renders it, where both draw the same.
+    wsu_element_set_frame(tree, {0, 0, 160, 80});
+    stage_add(tree);
+    co_await Delay{300};
+    Pixels shown = co_await Render{tree, 160};
+    WSUImage again = wsu_element_render_image(tree, shown.scale);
+    Pixels q = image_pixels(again);
+    const WSUPoint samples[] = {{5, 5}, {20, 15}, {60, 20}, {25, 55}, {70, 45}, {110, 50}, {140, 55}};
+    int agree = 0;
+    for (auto s : samples)
+        if (close_to(shown.at(s.x, s.y), q.at(s.x, s.y).r, q.at(s.x, s.y).g, q.at(s.x, s.y).b, q.at(s.x, s.y).a, 12)) ++agree;
+    check(agree == 7, "it agrees with wsu_element_render at %d of 7 points", agree);
+    wsu_release(again);
+
+    // Inside a pointer callback, before the drag that wants it starts.
+    WSUWindow window = own_window("WSU bridge render image test", {200, 120});
+    WSUElement row = make(wsu_window_root(window), WSUElementContainer, {10, 10, 120, 24});
+    wsu_element_set_background(row, red);
+    struct Preview
+    {
+        WSUImage image = nullptr;
+        double ms = 0;
+    };
+    static Preview preview;
+    preview = {};
+    WSUInputCallbacks input{};
+    input.context = row;
+    input.pointer_down = [](void *c, const WSUPointerEvent *) {
+        const auto t0 = std::chrono::steady_clock::now();
+        preview.image = wsu_element_render_image(static_cast<WSUElement>(c), 2);
+        preview.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return true;
+    };
+    wsu_element_set_input_callbacks(row, &input);
+    co_await Delay{400};
+    pointer(window, 0, {20, 20});
+    pointer(window, 2, {20, 20});
+    Pixels r = image_pixels(preview.image);
+    check(preview.image && r.width == 240 && r.height == 48 && close_to(r.at(60, 12), 255, 0, 0),
+          "made inside the pointer callback that wants it (%d x %d, %.2f ms)", r.width, r.height, preview.ms);
+    wsu_release(preview.image);
+
+    // A stock control in a simplified form; the root at the content size.
+    WSUElement button = make(wsu_window_root(window), WSUElementButton, {10, 50, 100, 32});
+    wsu_control_set_title(button, "Drag me");
+    WSUImage control_image = wsu_element_render_image(button, 1);
+    Pixels cp = image_pixels(control_image);
+    int ink = 0;
+    for (double y = 8; y < 24; y += 1)
+        for (double x = 10; x < 90; x += 1)
+            if (cp.at(x, y).a > 100 && cp.at(x, y).r < 128) ++ink;
+    check(cp.width == 100 && ink > 15, "a button is drawn with its title (%d dark pixels)", ink);
+    wsu_release(control_image);
+    WSUImage whole = wsu_element_render_image(wsu_window_root(window), 1);
+    check(whole && wsu_image_size(whole).width == 200 && wsu_image_size(whole).height == 120,
+          "a window's root is drawn at the content size (%.0f x %.0f)", whole ? wsu_image_size(whole).width : 0,
+          whole ? wsu_image_size(whole).height : 0);
+    wsu_release(whole);
+
+    // Failures and nothing to draw.
+    check(wsu_element_render_image(row, 0) == nullptr && std::strstr(wsu_last_error_message(), "scale") != nullptr,
+          "a scale of zero is refused: %s", wsu_last_error_message());
+    WSUElement empty = wsu_element_create(WSUElementContainer);
+    check(wsu_element_render_image(empty, 1) == nullptr, "an element with no area has no image: %s", wsu_last_error_message());
+    wsu_release(empty);
+    wsu_element_set_hidden(row, true);
+    WSUImage hidden = wsu_element_render_image(row, 1);
+    Pixels hp = image_pixels(hidden);
+    check(hidden && hp.at(10, 10).a == 0, "a hidden element is drawn as nothing: %s", describe(hp.at(10, 10)).c_str());
+    wsu_release(hidden);
+
+    wsu_window_close(window);
+    wsu_release(window);
+    stage_clear(tree);
+    for (WSUElement e : {shape, image, text, canvas, scroll, content, lower, faded, turned}) wsu_release(e);
+    wsu_release(picture);
+    wsu_release(box);
+    wsu_release(font);
+    co_await Delay{100};
 }
 
 } // namespace bridge_tests

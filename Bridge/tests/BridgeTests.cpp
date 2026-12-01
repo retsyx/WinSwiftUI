@@ -1877,6 +1877,10 @@ Task scenario_drawing_v2();
 Task scenario_controls_v2();
 Task scenario_fields_v2();
 Task scenario_text_v2();
+Task scenario_menus_v2();
+Task scenario_alerts_v2();
+Task scenario_accessibility_v2();
+Task scenario_render_image();
 } // namespace bridge_tests
 
 namespace {
@@ -1926,6 +1930,10 @@ const Scenario scenarios[] = {
     {"controls-2", scenario_controls_v2},
     {"fields-2", scenario_fields_v2},
     {"text-2", scenario_text_v2},
+    {"menus-2", scenario_menus_v2},
+    {"alerts-2", scenario_alerts_v2},
+    {"accessibility-2", scenario_accessibility_v2},
+    {"render-image", scenario_render_image},
     {"errors", scenario_errors},
 };
 
