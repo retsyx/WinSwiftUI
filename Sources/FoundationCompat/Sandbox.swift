@@ -301,6 +301,9 @@ internal enum Sandbox {
 
     private static var plainForComparison = false
 
+    // TEMPORARY: measurement only, to be removed before committing.
+    nonisolated(unsafe) static var temporaryMeasurementCapabilities: [SecurityIdentifier] = []
+
     /// Whether launches use a plain AppContainer, which entries naming ALL
     /// APPLICATION PACKAGES let in, instead of a less-privileged one.
     ///
@@ -540,7 +543,7 @@ internal enum Sandbox {
         /// The capabilities of the child's token: this launch's own, and the
         /// network's if the profile allows the network.
         var capabilities: [SecurityIdentifier] {
-            var result = [launch]
+            var result = [launch] + Sandbox.temporaryMeasurementCapabilities  // TEMPORARY: measurement only, to be removed
             if policy.allowsNetwork {
                 // internetClient, internetClientServer, privateNetworkClientServer.
                 result += [1, 2, 3].map { SecurityIdentifier(authority: 15, subAuthorities: [3, $0]) }

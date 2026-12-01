@@ -294,6 +294,24 @@ static void do_registry(const wchar_t *subkey, BOOL write) {
     put_text("\n");
 }
 
+// Loads a library as the loader would for a program beside it: its own
+// folder first for what it imports, then the system's.
+static void do_load(const wchar_t *path) {
+    HMODULE module = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    result("load", path, module ? 0 : GetLastError());
+    put_text("\n");
+    if (module) FreeLibrary(module);
+}
+
+// Opens a key of the machine's registry to read it.
+static void do_machine_registry(const wchar_t *subkey) {
+    HKEY key;
+    LSTATUS status = RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey, 0, KEY_READ, &key);
+    if (status == ERROR_SUCCESS) RegCloseKey(key);
+    result("hklm-read", subkey, (DWORD)status);
+    put_text("\n");
+}
+
 static void do_stdin(void) {
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     char buffer[4096];
@@ -348,6 +366,8 @@ int main(void) {
         }
         if (wcsncmp(argument, L"--reg-write=", 12) == 0) do_registry(argument + 12, TRUE);
         else if (wcsncmp(argument, L"--reg-read=", 11) == 0) do_registry(argument + 11, FALSE);
+        else if (wcsncmp(argument, L"--load=", 7) == 0) do_load(argument + 7);
+        else if (wcsncmp(argument, L"--hklm-read=", 12) == 0) do_machine_registry(argument + 12);
         else if (wcsncmp(argument, L"--read=", 7) == 0) do_read(argument + 7);
         else if (wcscmp(argument, L"--read-next") == 0 && index + 1 < count) do_read(arguments[++index]);
         else if (wcsncmp(argument, L"--write=", 8) == 0) do_write(argument + 8);
