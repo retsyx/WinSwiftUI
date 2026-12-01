@@ -1873,6 +1873,7 @@ Task scenario_file_dialogs();
 Task scenario_color_panel();
 Task scenario_file_icons();
 Task scenario_drag_and_drop();
+Task scenario_drawing_v2();
 } // namespace bridge_tests
 
 namespace {
@@ -1918,6 +1919,7 @@ const Scenario scenarios[] = {
     {"color-panel", scenario_color_panel},
     {"file-icons", scenario_file_icons},
     {"drag-and-drop", scenario_drag_and_drop},
+    {"drawing-2", scenario_drawing_v2},
     {"errors", scenario_errors},
 };
 

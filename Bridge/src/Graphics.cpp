@@ -459,7 +459,7 @@ void shape_element_update(Element *element)
         com_ptr<ID2D1StrokeStyle> pen;
         check_hresult(d2d_factory()->CreateStrokeStyle(
             D2D1::StrokeStyleProperties(d2d_cap, d2d_cap, d2d_cap, d2d_join,
-                                        static_cast<float>(2 * (style.miter_limit > 0 ? style.miter_limit : 10.0))),
+                                        static_cast<float>(1 * (style.miter_limit > 0 ? style.miter_limit : 10.0))),
             nullptr, 0, pen.put()));
         D2D1_RECT_F widened{};
         check_hresult(make_d2d_geometry(*element->shape_path.get(), element->even_odd)
@@ -495,7 +495,7 @@ void shape_element_update(Element *element)
     shape.StrokeLineJoin(join);
     // Core Graphics's limit is a multiple of the line width; XAML's, like
     // Direct2D's, of half of it (note 109).
-    shape.StrokeMiterLimit(2 * (style.miter_limit > 0 ? style.miter_limit : 10.0));
+    shape.StrokeMiterLimit(1 * (style.miter_limit > 0 ? style.miter_limit : 10.0));
     // XAML dashes are in multiples of the stroke width.
     muxm::DoubleCollection dashes;
     if (width > 0)

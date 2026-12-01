@@ -251,7 +251,7 @@ com_ptr<ID2D1StrokeStyle1> make_d2d_stroke_style(WSUStrokeStyle const &style, st
     // (note 109). Core Graphics's default is 10.
     const double limit = style.miter_limit > 0 ? style.miter_limit : 10.0;
     const auto properties = D2D1::StrokeStyleProperties1(
-        cap, cap, cap, join, static_cast<float>(2 * limit), dashes.empty() ? D2D1_DASH_STYLE_SOLID : D2D1_DASH_STYLE_CUSTOM,
+        cap, cap, cap, join, static_cast<float>(1 * limit), dashes.empty() ? D2D1_DASH_STYLE_SOLID : D2D1_DASH_STYLE_CUSTOM,
         dashes.empty() ? 0.0f : static_cast<float>((std::isfinite(style.dash_phase) ? style.dash_phase : 0) / width));
     com_ptr<ID2D1StrokeStyle1> result;
     check_hresult(d2d_factory()->CreateStrokeStyle(properties, dashes.empty() ? nullptr : dashes.data(),
