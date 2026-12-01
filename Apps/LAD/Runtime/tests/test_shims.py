@@ -548,6 +548,12 @@ class WorkerPathTests(unittest.TestCase):
         self.assertEqual(unchanged["workspace"], r"C:\Users\Me\ws")
         self.assertEqual(unchanged["path"], "/C:/Users/Me/ws/x.step")
 
+    def test_outside_a_sandbox_a_private_folder_is_made_as_python_makes_it(self):
+        # Inside WinSwiftUI's sandbox (an AppContainer) os.mkdir(..., 0o700) inherits its parent's list;
+        # that is checked under LAD's own profile by WinSwiftUI's LADWorkerSandboxTests. Outside, os.mkdir is Python's.
+        check = "import nt, os, sitecustomize; print(os.mkdir is nt.mkdir, sitecustomize._in_app_container())"
+        self.assertEqual(self.run_python("-c", check).split(), ["True", "False"])
+
     def test_a_named_pipe_is_opened_by_its_own_name(self):
         name = rf"\\.\pipe\lad-worker-paths-{os.getpid()}"
         # A byte pipe (PIPE_TYPE_BYTE is 0), as LAD's FIFO becomes.

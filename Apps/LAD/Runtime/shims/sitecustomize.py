@@ -49,6 +49,22 @@ library.
    Python of this runtime writes all its threads' stacks to standard error
    each time that many seconds pass while it is still running. It is for a
    hang that cannot be reproduced on demand; nothing sets it by default.
+
+6. In a sandbox, a private folder is one the process can use.
+   Since Python 3.13, os.mkdir(path, 0o700) on Windows gives the folder a
+   protected access list of its own, for the owner, SYSTEM and Administrators
+   (measured: D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)). A process
+   in an AppContainer is let in only by an entry for its container or one of
+   its capabilities, and a protected list inherits none from the folder it is
+   made in, where the launch's capability may write. So LAD's worker, in
+   WinSwiftUI's sandbox (an AppContainer), could not use the folders it makes
+   in its output folder, tempfile.TemporaryDirectory(dir=output) among them:
+   every build that validates its STEP failed with "Access is denied". In a
+   process whose token is an AppContainer's (TokenIsAppContainer), and only
+   there, os.mkdir with mode 0o700 makes the folder inherit its parent's list,
+   as any other mode does on Windows. There the parent is the sandbox's private
+   output folder, so the folder is as private as a Mac's 0o700 would be there.
+   Outside a sandbox nothing changes.
 """
 import os
 import select
@@ -128,3 +144,46 @@ if _seconds.isdigit() and int(_seconds) and sys.stderr is not None:
         faulthandler.dump_traceback_later(int(_seconds), repeat=True)
     except (OSError, ValueError, RuntimeError):
         pass   # standard error is not a real file here; there is nowhere to write
+
+
+# 6. In an AppContainer, a folder asked for with mode 0o700 inherits its parent's access list.
+def _in_app_container():
+    # Windows gives a process in an AppContainer that container's folder as
+    # LOCALAPPDATA; only then is the token asked, so that no other process loads ctypes.
+    if not os.environ.get("LOCALAPPDATA", "").lower().rstrip("\\/").endswith(("\\ac", "/ac")):
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                                 ctypes.POINTER(wintypes.DWORD)]
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):   # TOKEN_QUERY
+            return False
+        try:
+            value, size = wintypes.DWORD(), wintypes.DWORD()
+            # TokenIsAppContainer is 29.
+            if not advapi32.GetTokenInformation(token, 29, ctypes.byref(value), ctypes.sizeof(value), ctypes.byref(size)):
+                return False
+            return value.value != 0
+        finally:
+            kernel32.CloseHandle(token)
+    except (OSError, AttributeError):
+        return False
+
+
+if _in_app_container():
+    _make_directory = os.mkdir
+
+    def mkdir(path, mode=0o777, *, dir_fd=None):
+        # Any mode but 0o700 leaves Windows' inheritance as it is; 0o777 is os.mkdir's own default.
+        return _make_directory(path, 0o777 if mode == 0o700 else mode, dir_fd=dir_fd)
+
+    mkdir.__module__, mkdir.__qualname__, mkdir.__doc__ = "os", "mkdir", _make_directory.__doc__
+    os.mkdir = mkdir
+    del mkdir

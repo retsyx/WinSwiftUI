@@ -55,6 +55,50 @@ final class LADWorkerSandboxTests: XCTestCase {
         // One process, ever.
         XCTAssertEqual(outcome.processesInJob, 1)
     }
+
+    /// The worker makes private folders inside its output folder, as
+    /// `tempfile.TemporaryDirectory(dir=output)` does for its STEP validation,
+    /// and must be able to use them. Python (3.13 and later) makes a folder
+    /// asked for with mode 0o700 private to the user, SYSTEM and
+    /// administrators, with a protected list that the sandbox's own grant on
+    /// the output folder does not reach. The runtime's sitecustomize makes
+    /// such a folder inherit its parent's list instead, inside an AppContainer
+    /// only; there the parent is the private output folder.
+    func testAPrivateFolderTheWorkerMakesInItsOutputFolderIsUsableAndStaysPrivate() throws {
+        let script = """
+            import json, os, sys, tempfile
+            output = os.environ["LAD_MODEL_OUTPUT"]
+            def attempt(body):
+                try:
+                    body()
+                    return "ok"
+                except OSError as error:
+                    return f"{type(error).__name__} {error.winerror or error.errno}"
+            def validation():
+                with tempfile.TemporaryDirectory(prefix=".step-validation-", dir=output) as folder:
+                    with open(os.path.join(folder, "candidate.step"), "w") as stream:
+                        stream.write("ISO-10303-21;")
+            def private():
+                os.mkdir(os.path.join(output, "private"), 0o700)
+                with open(os.path.join(output, "private", "kept.txt"), "w") as stream:
+                    stream.write("kept")
+            with open(sys.argv[1], "w") as stream:
+                json.dump({"temporary": attempt(validation), "private": attempt(private)}, stream)
+            """
+        let (status, log, report, output) = try worker.run(script, name: "private-folders")
+        XCTAssertEqual(status, 0, log)
+        let outcomes = try XCTUnwrap(report, log)
+        XCTAssertEqual(outcomes["temporary"] as? String, "ok", "tempfile.TemporaryDirectory(dir=output) in the sandbox")
+        XCTAssertEqual(outcomes["private"] as? String, "ok", "os.mkdir(..., 0o700) in the sandbox")
+        // What it made is as private as the output folder: the user's alone, as a Mac's 0o700 is.
+        let made = output.appendingPathComponent("private")
+        var info = WSUDarwin.stat()
+        XCTAssertEqual(WSUDarwin.lstat(Probe.windows(made), &info), 0)
+        XCTAssertEqual(info.st_mode & 0o077, 0, "mode \(String(info.st_mode & 0o777, radix: 8))")
+        XCTAssertEqual(try String(contentsOf: made.appendingPathComponent("kept.txt"), encoding: .utf8), "kept")
+        let list = try XCTUnwrap(Probe.accessList(Probe.windows(made)))
+        XCTAssertFalse(list.hasPrefix("D:P"), "inherits its parent's list rather than a protected one of its own: \(list)")
+    }
 }
 
 /// The pieces of the two tests above, shared with measurements.
@@ -132,6 +176,31 @@ final class LADWorker {
         while process.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
         if process.isRunning { process.terminate() }
         process.waitUntilExit()
+    }
+
+    // MARK: Any program
+
+    /// Runs a program in LAD's runtime under LAD's profile, with LAD's
+    /// worker environment and a private output folder, and gives back the
+    /// JSON it wrote to the path it is given as its argument, and the folder.
+    func run(_ script: String, name: String) throws -> (status: Int32, log: String, report: [String: Any]?, output: URL) {
+        let output = try makeOutput(name)
+        let report = output.appendingPathComponent("report.json")
+        let errors = output.appendingPathComponent("stderr.log")
+        XCTAssertTrue(FileManager.default._wsuCreateFile(atPath: errors.path, contents: nil, attributes: [.posixPermissions: 0o600]))
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = try sandboxArguments(output: output) + [interpreter.path, "-c", script, report.path]
+        process.environment = try workerEnvironment(output)
+        process.currentDirectoryURL = output
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = try FileHandle(forWritingTo: errors)
+        try process.run()
+        waitForExit(process, seconds: 120)
+        let log = (try? String(contentsOf: errors, encoding: .utf8)) ?? ""
+        let object = (try? Data(contentsOf: report)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        return (process.terminationStatus, log, object, output)
     }
 
     // MARK: Importing CadQuery
