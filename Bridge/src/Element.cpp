@@ -819,6 +819,8 @@ extern "C" WSU_API WSUElement wsu_element_create(WSUElementKind kind)
     case WSUElementProgress:
     case WSUElementColorWell:
     case WSUElementStepper:
+    case WSUElementRadioButton:
+    case WSUElementToggleButton:
     case WSUElementContainer:
     case WSUElementText:
     case WSUElementShape:
@@ -852,6 +854,8 @@ extern "C" WSU_API WSUElement wsu_element_create(WSUElementKind kind)
         case WSUElementProgress:
         case WSUElementColorWell:
         case WSUElementStepper:
+        case WSUElementRadioButton:
+        case WSUElementToggleButton:
             control_create(element.get());
             break;
         case WSUElementText: {

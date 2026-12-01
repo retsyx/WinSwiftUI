@@ -50,6 +50,8 @@ struct ControlState
     double value = 0;
     double minimum = 0, maximum = 1, step = 0;
     std::vector<std::wstring> items;
+    /// One flag per item a user can choose; missing flags are enabled.
+    std::vector<bool> items_enabled;
     bool indeterminate = false, circular = false;
     WSUColor color{0, 0, 0, 1};
     bool supports_alpha = false;
@@ -75,6 +77,14 @@ struct ControlState
     bool plain = false;
     std::wstring placeholder;
     WSUTextAlignment alignment = WSUTextAlignmentLeading;
+    /// An editor's lines wrap at its width.
+    bool wraps = true;
+    /// The space from the field's edge to its text, replacing the template's
+    /// padding, when set.
+    bool has_text_insets = false;
+    WSUInsets text_insets{};
+    /// An editor's own scroll bars.
+    bool shows_horizontal_scroller = false, shows_vertical_scroller = true;
 
     // Scroll elements.
     muxc::ScrollViewer viewer{nullptr};
@@ -82,7 +92,7 @@ struct ControlState
     muxc::Canvas document{nullptr};
     WSUScrollCallbacks scroll_callbacks{};
     bool scrolls_horizontally = false, scrolls_vertically = true;
-    bool indicators_visible = true;
+    bool horizontal_indicator = true, vertical_indicator = true;
     /// The offset as the bridge knows it, and as last reported.
     WSUPoint offset{}, reported{};
     /// A user's scroll is in progress (`interaction_changed(true)` sent).
@@ -115,6 +125,10 @@ template <typename F> auto user_handler(std::shared_ptr<ControlState> const &sta
 /// element is not one of `kinds`.
 ControlState *control_of(WSUElement handle, const char *function, std::initializer_list<WSUElementKind> kinds);
 bool is_field_kind(WSUElementKind kind) noexcept;
+/// Whether a user can choose the picker's or segmented control's item.
+bool control_item_enabled(ControlState const &state, int32_t index) noexcept;
+/// The first descendant of `root` in the visual tree with the name.
+mux::DependencyObject find_named_descendant(mux::DependencyObject const &root, std::wstring_view name);
 /// The size metrics of the headless platform's table, used for fonts.
 double control_font_size(WSUControlSize size) noexcept;
 /// Applies the font of the control size to a control.
@@ -145,6 +159,9 @@ mux::FrameworkElement field_create(std::shared_ptr<ControlState> const &state);
 void field_sync_twin(ControlState &twin, ControlState const &state);
 /// The text the field shows, as the shim sees it.
 std::wstring field_text(ControlState const &state);
+/// The field's text insets when set; the template's otherwise, which the
+/// caller works out from the laid-out template.
+bool field_text_insets(ControlState const &state, WSUInsets &insets) noexcept;
 
 // Scroll.cpp
 mux::FrameworkElement scroll_create(Element *element, std::shared_ptr<ControlState> const &state);

@@ -127,6 +127,103 @@ WSUSize measure_twin(ControlState &twin, WSUSize proposed)
     return result;
 }
 
+// MARK: Content insets
+
+/// The rectangle a template gives the element showing a control's content,
+/// in the control's coordinates: the element's layout slot, less its margin,
+/// border and padding. Where the content sits inside that rectangle is its
+/// alignment's business; the rectangle is the control's content area.
+std::optional<WSURect> content_box(mux::FrameworkElement const &control, mux::FrameworkElement const &presenter)
+{
+    if (!presenter || presenter.Visibility() != mux::Visibility::Visible) return std::nullopt;
+    const wf::Rect slot = muxc::Primitives::LayoutInformation::GetLayoutSlot(presenter);
+    wf::Point origin{slot.X, slot.Y};
+    // The slot is in the coordinates of the presenter's parent.
+    if (auto parent = muxm::VisualTreeHelper::GetParent(presenter).try_as<mux::UIElement>())
+        origin = parent.TransformToVisual(control).TransformPoint(origin);
+    double x = origin.X, y = origin.Y, w = slot.Width, h = slot.Height;
+    auto deflate = [&](mux::Thickness const &t) {
+        x += t.Left;
+        y += t.Top;
+        w -= t.Left + t.Right;
+        h -= t.Top + t.Bottom;
+    };
+    deflate(presenter.Margin());
+    if (auto cp = presenter.try_as<muxc::ContentPresenter>())
+    {
+        deflate(cp.BorderThickness());
+        deflate(cp.Padding());
+    }
+    else if (auto c = presenter.try_as<muxc::Control>())
+    {
+        deflate(c.BorderThickness());
+        deflate(c.Padding());
+    }
+    return WSURect{x, y, std::max(0.0, w), std::max(0.0, h)};
+}
+
+mux::FrameworkElement named(mux::DependencyObject const &root, const wchar_t *name)
+{
+    return find_named_descendant(root, name).try_as<mux::FrameworkElement>();
+}
+
+/// The control's content insets, from its twin laid out at `size`.
+WSUInsets template_insets(ControlState &twin, WSUSize size)
+{
+    auto view = twin.view;
+    std::optional<WSURect> box;
+    switch (twin.kind)
+    {
+    case WSUElementButton:
+    case WSUElementToggleButton:
+    case WSUElementCheckBox:
+    case WSUElementRadioButton:
+    case WSUElementPicker:
+        box = content_box(view, named(view, L"ContentPresenter"));
+        break;
+    case WSUElementToggle: {
+        // The title is shown by the presenter for the switch's state.
+        const bool on = view.as<muxc::ToggleSwitch>().IsOn();
+        box = content_box(view, named(view, on ? L"OnContentPresenter" : L"OffContentPresenter"));
+        if (!box) box = content_box(view, named(view, on ? L"OffContentPresenter" : L"OnContentPresenter"));
+        break;
+    }
+    case WSUElementSegmented: {
+        // The segments' titles together: from the first one's to the last one's.
+        auto bar = view.as<muxc::SelectorBar>();
+        for (auto const &item : bar.Items())
+        {
+            auto element = item.as<mux::FrameworkElement>();
+            mux::FrameworkElement text = named(element, L"PART_ContentPresenter");
+            if (!text) text = muxm::VisualTreeHelper::GetChildrenCount(element) ? named(element, L"ContentPresenter") : nullptr;
+            auto part = content_box(view, text ? text : element);
+            if (!part) continue;
+            if (!box)
+            {
+                box = part;
+                continue;
+            }
+            const double x0 = std::min(box->x, part->x), y0 = std::min(box->y, part->y);
+            const double x1 = std::max(box->x + box->width, part->x + part->width);
+            const double y1 = std::max(box->y + box->height, part->y + part->height);
+            box = WSURect{x0, y0, x1 - x0, y1 - y0};
+        }
+        break;
+    }
+    case WSUElementTextField:
+    case WSUElementTextEditor:
+    case WSUElementSecureField:
+        box = content_box(view, named(view, L"ContentElement"));
+        break;
+    default:
+        // A slider, stepper, progress indicator or colour well has no label
+        // or text of its own.
+        return {};
+    }
+    if (!box) return {};
+    return {box->y, box->x, size.height - (box->y + box->height), size.width - (box->x + box->width)};
+}
+
 } // namespace
 
 void control_measuring_host_prepare(std::function<void()> then)
@@ -221,7 +318,8 @@ extern "C" WSU_API WSUSize wsu_control_measure(WSUElement handle, WSUSize propos
     auto s = control_of(handle, __func__,
                         {WSUElementButton, WSUElementToggle, WSUElementCheckBox, WSUElementSlider, WSUElementTextField,
                          WSUElementTextEditor, WSUElementSecureField, WSUElementPicker, WSUElementSegmented,
-                         WSUElementProgress, WSUElementColorWell, WSUElementStepper});
+                         WSUElementProgress, WSUElementColorWell, WSUElementStepper, WSUElementRadioButton,
+                         WSUElementToggleButton});
     if (!s) return {0, 0};
     return guarded(__func__, WSUSize{0, 0}, [&]() -> WSUSize {
         if (s->measured_look == s->look && same_size(s->measured_proposal, proposed)) return s->measured_size;
@@ -230,6 +328,49 @@ extern "C" WSU_API WSUSize wsu_control_measure(WSUElement handle, WSUSize propos
         s->measured_proposal = proposed;
         s->measured_size = result;
         return result;
+    });
+}
+
+extern "C" WSU_API WSUInsets wsu_control_content_insets(WSUElement handle)
+{
+    WSU_UI_THREAD();
+    auto s = control_of(handle, __func__,
+                        {WSUElementButton, WSUElementToggle, WSUElementCheckBox, WSUElementSlider, WSUElementTextField,
+                         WSUElementTextEditor, WSUElementSecureField, WSUElementPicker, WSUElementSegmented,
+                         WSUElementProgress, WSUElementColorWell, WSUElementStepper, WSUElementRadioButton,
+                         WSUElementToggleButton});
+    if (!s) return {};
+    return guarded(__func__, WSUInsets{}, [&]() -> WSUInsets {
+        // A field's own insets, when the shim set them, are the answer.
+        WSUInsets insets{};
+        if (is_field_kind(s->kind) && field_text_insets(*s, insets)) return insets;
+        switch (s->kind)
+        {
+        case WSUElementSlider:
+        case WSUElementStepper:
+        case WSUElementProgress:
+        case WSUElementColorWell: return WSUInsets{};
+        default: break;
+        }
+        // The twin, as the control is at its current frame and look: like
+        // measurement, the same wherever the control is.
+        ControlState &twin = control_twin(*s);
+        auto view = twin.view;
+        WSUSize size{s->element ? s->element->frame.width : 0, s->element ? s->element->frame.height : 0};
+        if (!(size.width > 0) || !(size.height > 0))
+        {
+            const WSUSize natural = measure_twin(twin, {INFINITY, INFINITY});
+            if (!(size.width > 0)) size.width = natural.width;
+            if (!(size.height > 0)) size.height = natural.height;
+        }
+        view.Width(size.width);
+        view.Height(size.height);
+        view.UpdateLayout();
+        insets = template_insets(twin, size);
+        view.ClearValue(mux::FrameworkElement::WidthProperty());
+        view.ClearValue(mux::FrameworkElement::HeightProperty());
+        view.InvalidateMeasure();
+        return insets;
     });
 }
 
@@ -243,7 +384,8 @@ extern "C" __declspec(dllexport) WSUSize wsu_testing_measure_in_place(WSUElement
     auto s = control_of(handle, __func__,
                         {WSUElementButton, WSUElementToggle, WSUElementCheckBox, WSUElementSlider, WSUElementTextField,
                          WSUElementTextEditor, WSUElementSecureField, WSUElementPicker, WSUElementSegmented,
-                         WSUElementProgress, WSUElementColorWell, WSUElementStepper});
+                         WSUElementProgress, WSUElementColorWell, WSUElementStepper, WSUElementRadioButton,
+                         WSUElementToggleButton});
     if (!s) return {0, 0};
     return guarded(__func__, WSUSize{0, 0}, [&]() -> WSUSize {
         Programmatic scope(*s);

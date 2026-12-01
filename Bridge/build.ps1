@@ -115,7 +115,7 @@ if (-not (Test-Path $pch) -or (Newest $pchInputs) -gt (Get-Item $pch).LastWriteT
 
 # MARK: Bridge sources
 
-$headers = @((Join-Path $src 'Internal.h'), (Join-Path $include 'WSUBridge.h'), $pch)
+$headers = @(Get-ChildItem $src -Filter '*.h' | ForEach-Object FullName) + @((Join-Path $include 'WSUBridge.h'), $pch)
 $headerTime = Newest $headers
 $sources = Get-ChildItem $src -Filter '*.cpp' | Where-Object { $_.Name -ne 'pch.cpp' }
 $stale = @()

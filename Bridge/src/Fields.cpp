@@ -193,6 +193,44 @@ void apply_resources(ControlState &s)
     reread_theme_resources(control);
 }
 
+/// The text insets the shim set, as padding inside the field's border, so
+/// that the text is exactly that far from the field's edge; or the
+/// template's own padding.
+void apply_padding(ControlState &s)
+{
+    auto control = s.view.as<muxc::Control>();
+    if (!s.has_text_insets)
+    {
+        control.ClearValue(muxc::Control::PaddingProperty());
+        return;
+    }
+    const auto border = control.BorderThickness();
+    auto less = [](double inset, double edge) { return std::max(0.0, inset - edge); };
+    control.Padding({less(s.text_insets.leading, border.Left), less(s.text_insets.top, border.Top),
+                     less(s.text_insets.trailing, border.Right), less(s.text_insets.bottom, border.Bottom)});
+}
+
+/// An editor's wrapping and scroll bars.
+void apply_wrapping(ControlState &s)
+{
+    if (!s.text_box || s.kind != WSUElementTextEditor) return;
+    using SBV = muxc::ScrollBarVisibility;
+    s.text_box.TextWrapping(s.wraps ? mux::TextWrapping::Wrap : mux::TextWrapping::NoWrap);
+    // A hidden scroll bar does not stop scrolling. Wrapped lines never run
+    // past the width, so the horizontal one shows only without wrapping.
+    if (s.wraps)
+    {
+        s.text_box.ClearValue(muxc::ScrollViewer::HorizontalScrollModeProperty());
+        muxc::ScrollViewer::SetHorizontalScrollBarVisibility(s.text_box, SBV::Hidden);
+    }
+    else
+    {
+        muxc::ScrollViewer::SetHorizontalScrollMode(s.text_box, muxc::ScrollMode::Enabled);
+        muxc::ScrollViewer::SetHorizontalScrollBarVisibility(s.text_box, s.shows_horizontal_scroller ? SBV::Auto : SBV::Hidden);
+    }
+    muxc::ScrollViewer::SetVerticalScrollBarVisibility(s.text_box, s.shows_vertical_scroller ? SBV::Auto : SBV::Hidden);
+}
+
 void apply_font(ControlState &s)
 {
     auto control = s.view.as<muxc::Control>();
@@ -218,9 +256,23 @@ void apply_font(ControlState &s)
 /// The selection, clamped to the text, shown and known.
 void select(ControlState &s, int32_t location, int32_t length)
 {
-    const auto count = static_cast<int32_t>(current_text(s).size());
+    const std::wstring text = current_text(s);
+    const auto count = static_cast<int32_t>(text.size());
     location = std::clamp(location, 0, count);
     length = std::clamp(length, 0, count - location);
+    if (s.password_box)
+    {
+        // A boundary inside a surrogate pair moves to the pair's start, as a
+        // TextBox moves it (note 88).
+        auto inside = [&](int32_t at) {
+            return at > 0 && at < count && IS_LOW_SURROGATE(text[static_cast<size_t>(at)]) &&
+                   IS_HIGH_SURROGATE(text[static_cast<size_t>(at) - 1]);
+        };
+        int32_t end = location + length;
+        if (inside(location)) --location;
+        if (inside(end)) --end;
+        length = std::max(0, end - location);
+    }
     s.known_location = location;
     s.known_length = length;
     if (s.text_box) s.text_box.Select(location, length);
@@ -308,6 +360,11 @@ void field_sync_twin(ControlState &t, ControlState const &s)
 {
     const bool same_color = t.text_color.red == s.text_color.red && t.text_color.green == s.text_color.green &&
                             t.text_color.blue == s.text_color.blue && t.text_color.alpha == s.text_color.alpha;
+    auto same_insets = [](WSUInsets const &a, WSUInsets const &b) {
+        return a.top == b.top && a.leading == b.leading && a.bottom == b.bottom && a.trailing == b.trailing;
+    };
+    const bool insets_changed =
+        t.has_text_insets != s.has_text_insets || (s.has_text_insets && !same_insets(t.text_insets, s.text_insets));
     if (!same_font(t.font.get(), s.font.get()) || t.has_text_color != s.has_text_color || !same_color || t.plain != s.plain)
     {
         t.font = s.font;
@@ -316,6 +373,21 @@ void field_sync_twin(ControlState &t, ControlState const &s)
         t.plain = s.plain;
         apply_font(t);
         apply_resources(t);
+        apply_padding(t);
+    }
+    if (insets_changed)
+    {
+        t.has_text_insets = s.has_text_insets;
+        t.text_insets = s.text_insets;
+        apply_padding(t);
+    }
+    if (t.wraps != s.wraps || t.shows_horizontal_scroller != s.shows_horizontal_scroller ||
+        t.shows_vertical_scroller != s.shows_vertical_scroller)
+    {
+        t.wraps = s.wraps;
+        t.shows_horizontal_scroller = s.shows_horizontal_scroller;
+        t.shows_vertical_scroller = s.shows_vertical_scroller;
+        apply_wrapping(t);
     }
     if (t.placeholder != s.placeholder)
     {
@@ -348,8 +420,7 @@ mux::FrameworkElement field_create(std::shared_ptr<ControlState> const &state)
     if (s.kind == WSUElementTextEditor)
     {
         box.AcceptsReturn(true);
-        box.TextWrapping(mux::TextWrapping::Wrap);
-        muxc::ScrollViewer::SetVerticalScrollBarVisibility(box, muxc::ScrollBarVisibility::Auto);
+        apply_wrapping(s);
     }
     auto changed = user_handler(state, [](ControlState &s, auto &&...) { report_user_changes(s); });
     box.TextChanging(changed);
@@ -425,6 +496,7 @@ extern "C" WSU_API void wsu_field_set_font(WSUElement handle, WSUFont font, WSUC
         s->look++;
         apply_font(*s);
         apply_resources(*s);
+        apply_padding(*s);
     });
 }
 
@@ -448,6 +520,7 @@ extern "C" WSU_API void wsu_field_set_plain(WSUElement handle, bool plain)
         s->plain = plain;
         s->look++;
         apply_resources(*s);
+        apply_padding(*s);
     });
 }
 
