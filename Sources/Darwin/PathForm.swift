@@ -68,18 +68,21 @@ public func _wsuWin32DrivePath(_ path: String) -> String {
 /// before the `\`. A `/` that follows a letter, a digit or another `/` is
 /// left alone, so `file:///C:/x` and `http://host/C:/x` are not changed.
 ///
-/// A path in a Mac's shared temporary folder is recognised under the same
-/// condition on what comes before its `/`: `/tmp`, `/private/tmp`, `/var/tmp`
-/// or `/private/var/tmp` (with JSON's escaped slashes, `\/tmp`, alike),
-/// followed by a slash, the end of the text, whitespace, a quote, `,`, `;`,
-/// `:`, `)`, `]` or `}`. The folder's name is replaced by the user's
-/// temporary folder with forward slashes (`_wsuMacTemporaryFolder(forText:)`),
-/// and the rest of the path is kept: `--out=/tmp/x` becomes
-/// `--out=C:/Users/me/AppData/Local/Temp/x`. `/tmpx`, `/tmp.x`, `a/tmp/x` and
-/// `file:///tmp/x` are not changed. Nothing else in the text is changed.
-public func _wsuWin32Text(_ text: String) -> String {
+/// With `includingTemporaryFolder`, as the launcher asks for what it passes a
+/// child, a path in a Mac's shared temporary folder is recognised under the
+/// same condition on what comes before its `/`: `/tmp`, `/private/tmp`,
+/// `/var/tmp` or `/private/var/tmp` (with JSON's escaped slashes, `\/tmp`,
+/// alike), followed by a slash, the end of the text, whitespace, a quote,
+/// `,`, `;`, `:`, `)`, `]` or `}`. The folder's name is replaced by the
+/// user's temporary folder with forward slashes
+/// (`_wsuMacTemporaryFolder(forText:)`), and the rest of the path is kept:
+/// `--out=/tmp/x` becomes `--out=C:/Users/me/AppData/Local/Temp/x`. `/tmpx`,
+/// `/tmp.x`, `a/tmp/x` and `file:///tmp/x` are not changed. Without it, as
+/// an app adapter converts the messages it writes to another program, `/tmp`
+/// is left as written. Nothing else in the text is changed.
+public func _wsuWin32Text(_ text: String, includingTemporaryFolder: Bool = false) -> String {
     let units = Array(text.utf8)
-    guard units.contains(colon) || units.contains(asciiT) else { return text }
+    guard units.contains(colon) || (includingTemporaryFolder && units.contains(asciiT)) else { return text }
     var result: [UInt8] = []
     result.reserveCapacity(units.count)
     var index = 0
@@ -97,7 +100,7 @@ public func _wsuWin32Text(_ text: String) -> String {
             index += 1
             continue
         }
-        if index == 0 || startsAPath(after: units[index - 1]),
+        if includingTemporaryFolder, index == 0 || startsAPath(after: units[index - 1]),
            let end = temporaryFolderEnd(units, at: index, separatorWidth: width) {
             if temporaryFolder == nil { temporaryFolder = Array(_wsuMacTemporaryFolder(forText: true).utf8) }
             result.append(contentsOf: temporaryFolder!)

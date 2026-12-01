@@ -115,21 +115,24 @@ final class PathFormTests: DarwinTestCase {
         XCTAssertEqual(_wsuWin32DrivePath("/C:/x"), "C:/x")
     }
 
-    func testAPathInAMacsTemporaryFolderInATextIsInTheUsersTemporaryFolder() {
+    func testAPathInAMacsTemporaryFolderInAChildsTextIsInTheUsersTemporaryFolder() {
         let folder = _wsuMacTemporaryFolder(forText: true)
-        XCTAssertEqual(_wsuWin32Text("/tmp/x"), folder + "/x")
-        XCTAssertEqual(_wsuWin32Text("/tmp"), folder)
-        XCTAssertEqual(_wsuWin32Text("--out=/tmp/x"), "--out=" + folder + "/x")
-        XCTAssertEqual(_wsuWin32Text(#"{"a":"/private/tmp/x","b":"/var/tmp"}"#), #"{"a":""# + folder + #"/x","b":""# + folder + #""}"#)
-        XCTAssertEqual(_wsuWin32Text(#"{"a":"\/tmp\/x"}"#), #"{"a":""# + folder + #"\/x"}"#)
-        XCTAssertEqual(_wsuWin32Text("cat '/tmp/a b' /private/var/tmp;"), "cat '" + folder + "/a b' " + folder + ";")
-        XCTAssertEqual(_wsuWin32Text("(/tmp) [/tmp/x] /tmp:/C:/y"), "(" + folder + ") [" + folder + "/x] " + folder + ":C:/y")
+        func child(_ text: String) -> String { _wsuWin32Text(text, includingTemporaryFolder: true) }
+        XCTAssertEqual(child("/tmp/x"), folder + "/x")
+        XCTAssertEqual(child("/tmp"), folder)
+        XCTAssertEqual(child("--out=/tmp/x"), "--out=" + folder + "/x")
+        XCTAssertEqual(child(#"{"a":"/private/tmp/x","b":"/var/tmp"}"#), #"{"a":""# + folder + #"/x","b":""# + folder + #""}"#)
+        XCTAssertEqual(child(#"{"a":"\/tmp\/x"}"#), #"{"a":""# + folder + #"\/x"}"#)
+        XCTAssertEqual(child("cat '/tmp/a b' /private/var/tmp;"), "cat '" + folder + "/a b' " + folder + ";")
+        XCTAssertEqual(child("(/tmp) [/tmp/x] /tmp:/C:/y"), "(" + folder + ") [" + folder + "/x] " + folder + ":C:/y")
         for unchanged in [
             "/tmpx", "/tmp.x", "a/tmp/x", "file:///tmp/x", "http://host/tmp/x", "x/private/tmp", "/private/tmpx", "tmp",
             #"\tmp\x"#, "/usr/tmp",
         ] {
-            XCTAssertEqual(_wsuWin32Text(unchanged), unchanged, unchanged)
+            XCTAssertEqual(child(unchanged), unchanged, unchanged)
         }
+        // An adapter's message keeps /tmp as written; its drive paths are converted as before.
+        XCTAssertEqual(_wsuWin32Text(#"{"a":"/tmp/x","b":"/C:/y"}"#), #"{"a":"/tmp/x","b":"C:/y"}"#)
     }
 
     func testATemporaryFolderWithASpaceIsGivenToATextByItsShortName() throws {
@@ -150,7 +153,8 @@ final class PathFormTests: DarwinTestCase {
         let short = String(decoding: buffer.prefix(Int(length)), as: UTF16.self).replacingOccurrences(of: "\\", with: "/")
         let expected = length > 0 && !short.contains(" ") ? short : long
         XCTAssertEqual(_wsuMacTemporaryFolder(forText: true).lowercased(), expected.lowercased())
-        XCTAssertEqual(_wsuWin32Text("sh -c 'ls /tmp/x'").lowercased(), "sh -c 'ls \(expected)/x'".lowercased())
+        XCTAssertEqual(_wsuWin32Text("sh -c 'ls /tmp/x'", includingTemporaryFolder: true).lowercased(),
+                       "sh -c 'ls \(expected)/x'".lowercased())
     }
 
     func testDarwinCallsReachAMacsTemporaryFolder() throws {
