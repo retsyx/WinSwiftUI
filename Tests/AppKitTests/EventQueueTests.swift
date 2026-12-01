@@ -129,6 +129,27 @@ final class EventQueueTests: XCTestCase {
         }
     }
 
+    func testEventsPostedBeforeLaunchAreSentOnTheFirstTurn() {
+        onMainActor {
+            let platform = installHeadlessPlatform()
+            var seen: [Int16] = []
+            let monitor = NSEvent.addLocalMonitorForEvents(matching: .applicationDefined) { event in
+                seen.append(event.subtype)
+                return event
+            }
+            defer { monitor.map(NSEvent.removeMonitor) }
+            let application = NSApplication.shared
+            application.postEvent(applicationDefined(1), atStart: false)
+            application.postEvent(applicationDefined(2), atStart: false)
+            platform.runPostedWork()
+            XCTAssertEqual(seen, [], "no loop runs yet")
+
+            platform.launch(delegate: application._platformDelegate)
+            platform.simulateLoopTurn()
+            XCTAssertEqual(seen, [1, 2])
+        }
+    }
+
     func testTheLoopWaitsForAnApplicationWaitingForEvents() {
         onMainActor {
             let (platform, _, view) = makeScene()
