@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "WSUBridge.h"
 
@@ -49,9 +50,10 @@ const char *name_of(void *context)
 
 void print_pointer(const char *what, void *context, const WSUPointerEvent *e)
 {
-    std::printf("%-8s %-12s at (%.1f, %.1f) window (%.1f, %.1f) button %u buttons %u modifiers 0x%x clicks %d device %d\n",
+    std::printf("%-8s %-12s at (%.1f, %.1f) window (%.1f, %.1f) button %u buttons %u modifiers 0x%x clicks %d device %d%s\n",
                 name_of(context), what, e->location.x, e->location.y, e->window_location.x, e->window_location.y, e->button,
-                e->buttons, e->modifiers, e->click_count, static_cast<int>(e->device));
+                e->buttons, e->modifiers, e->click_count, static_cast<int>(e->device),
+                e->activated_window ? " ACTIVATED THE WINDOW" : "");
     std::fflush(stdout);
 }
 
@@ -65,8 +67,9 @@ WSUInputCallbacks callbacks_for(const char *name, bool handles)
         callbacks.pointer_up = [](void *c, const WSUPointerEvent *e) { print_pointer("up", c, e); return true; };
         callbacks.pointer_moved = [](void *c, const WSUPointerEvent *e) { print_pointer("moved", c, e); return true; };
         callbacks.scrolled = [](void *c, const WSUScrollEvent *e) {
-            std::printf("%-8s scrolled     dx %.1f dy %.1f precise %d modifiers 0x%x\n", name_of(c), e->delta_x, e->delta_y,
-                        e->is_precise, e->modifiers);
+            std::printf("%-8s scrolled     dx %.1f dy %.1f precise %d modifiers 0x%x phase %d momentum %d\n", name_of(c),
+                        e->delta_x, e->delta_y, e->is_precise, e->modifiers, static_cast<int>(e->phase),
+                        static_cast<int>(e->momentum_phase));
             std::fflush(stdout);
             return true;
         };
@@ -100,7 +103,8 @@ WSUInputCallbacks callbacks_for(const char *name, bool handles)
         std::fflush(stdout);
     };
     callbacks.magnified = [](void *c, const WSUMagnifyEvent *e) {
-        std::printf("%-8s magnified    %.3f at (%.1f, %.1f)\n", name_of(c), e->magnification, e->location.x, e->location.y);
+        std::printf("%-8s magnified    %.3f at (%.1f, %.1f) phase %d\n", name_of(c), e->magnification, e->location.x,
+                    e->location.y, static_cast<int>(e->phase));
         std::fflush(stdout);
         return true;
     };
@@ -455,6 +459,10 @@ void launched(void *)
         std::printf("window   resized to %.1f x %.1f\n", size.width, size.height);
         std::fflush(stdout);
     };
+    window_callbacks.live_resize_changed = [](void *, bool resizing) {
+        std::printf("window   live resize %s\n", resizing ? "began" : "ended");
+        std::fflush(stdout);
+    };
     WSUWindow window = wsu_window_create(WSUWindowStyleTitled | WSUWindowStyleClosable | WSUWindowStyleMinimizable |
                                              WSUWindowStyleResizable,
                                          &window_callbacks);
@@ -481,7 +489,33 @@ void launched(void *)
         },
         nullptr);
 
+    // Version 2: the user's limits (300 x 200 to 900 x 600: drag the border,
+    // and maximize), the app's icon (a blue square) and badge ("7") on the
+    // taskbar, and the panel's context menu for the context-menu key and
+    // Shift+F10 (with the blue box focused).
+    wsu_window_set_min_content_size(window, {300, 200});
+    wsu_window_set_max_content_size(window, {900, 600});
+    std::vector<uint8_t> blue(64 * 64 * 4);
+    for (size_t i = 0; i < blue.size(); i += 4)
+    {
+        blue[i] = 220;
+        blue[i + 1] = 110;
+        blue[i + 2] = 30;
+        blue[i + 3] = 255;
+    }
+    WSUImage icon = wsu_image_create_pixels(blue.data(), 64, 64, 64 * 4, WSUPixelFormatBGRA8Premultiplied, 1);
+    wsu_application_set_icon(icon);
+    wsu_release(icon);
+    wsu_application_set_badge("7");
+    WSUMenu panel_menu = logged_menu("panel-menu");
+    WSUMenuItem panel_items[] = {menu_item("Panel item", 1)};
+    wsu_menu_set_items(panel_menu, panel_items, 1);
+    wsu_element_set_context_menu(panel, panel_menu);
+
     std::printf("Manual input test. Press, drag, scroll and type over the boxes; close the window twice to end.\n");
+    std::printf("Version 2: click this window from another app (the press says ACTIVATED THE WINDOW), drag its border\n"
+                "(live resize began, resizes, ended; 300 x 200 to 900 x 600), maximize it (900 x 600 at the work area's\n"
+                "top-left), press the context-menu key or Shift+F10 (the panel's menu), switch apps (app inactive).\n");
     std::fflush(stdout);
     wsu_window_show(window, true);
     wsu_element_focus(focusable);
@@ -505,6 +539,10 @@ int main()
     options.display_name = "WSU manual input";
     WSUApplicationCallbacks callbacks{};
     callbacks.launched = launched;
+    callbacks.active_changed = [](void *, bool active) {
+        std::printf("app      %s\n", active ? "active" : "inactive");
+        std::fflush(stdout);
+    };
     const WSUStatus status = wsu_application_run(&options, &callbacks);
     std::printf("wsu_application_run failed: 0x%08X %s\n", static_cast<unsigned>(status), wsu_last_error_message());
     return 1;
