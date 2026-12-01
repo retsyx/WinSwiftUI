@@ -309,6 +309,52 @@ final class HostingTests: XCTestCase {
         XCTAssertEqual(view.label, "dismantled")
     }
 
+    private struct SheetWithScrollView: View {
+        let log: ProbeLog
+        let capture: Capture<Bool>
+        @State private var isShown = false
+        var body: some View {
+            capture.binding = $isShown
+            return Text("under").sheet(isPresented: $isShown) {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(0..<10, id: \.self) { Text("row\($0)").frame(maxWidth: .infinity).frame(height: 30) }
+                    }
+                        .background(Probe(label: "in the scroll view", log: log))
+                }
+                .frame(width: 80, height: 100)
+            }
+        }
+    }
+
+    /// A sheet's content is built before its view exists; when the view
+    /// comes, its scroll views become `NSScrollView`s in it.
+    func testAScrollViewInsideASheetIsAnNSScrollViewInTheSheet() throws {
+        let platform = install()
+        let log = ProbeLog(), capture = Capture<Bool>()
+        let shown = host(SheetWithScrollView(log: log, capture: capture))
+        let window = shown.window._platformWindow as! HeadlessWindow
+
+        try XCTUnwrap(capture.binding).wrappedValue = true
+        shown.hosting.layoutSubtreeIfNeeded()
+        platform.simulateLoopTurn()
+        shown.hosting.layoutSubtreeIfNeeded()
+        let sheet = try XCTUnwrap(window.currentSheet)
+        let view = try XCTUnwrap(log.view)
+        let scroll = try XCTUnwrap(view.enclosingScrollView, "the representable is inside an NSScrollView")
+        XCTAssertTrue(scroll.superview is _PresentedContentView, "which is in the sheet's view")
+        XCTAssertTrue(view.superview === scroll.documentView)
+        XCTAssertEqual(scroll.frame, NSRect(x: 0, y: 0, width: 80, height: 100))
+        XCTAssertEqual(scroll.documentView?.frame, NSRect(x: 0, y: 0, width: 80, height: 300))
+        // On the platform: the scroll view's element and the view's are in
+        // the sheet, and the only scroll element is AppKit's.
+        let scrollElement = try XCTUnwrap(scroll._platformElement as? HeadlessElement)
+        let element = try XCTUnwrap(view._platformElement as? HeadlessElement)
+        XCTAssertTrue(sheet.content.subtree.contains { $0 === scrollElement })
+        XCTAssertTrue(scrollElement.subtree.contains { $0 === element })
+        XCTAssertEqual(sheet.content.subtree.filter { $0 is HeadlessScrollElement }.count, 1)
+    }
+
     // MARK: AppKit views inside SwiftUI
 
     func testARepresentablesViewIsASubviewPlacedAmongSwiftUIsElements() throws {
