@@ -48,8 +48,16 @@ public final class HeadlessWindow: PlatformWindow {
 
     public private(set) var isVisible = false
     public private(set) var isMinimized = false
-    public private(set) var isMaximized = false
+    /// False while the window is in full screen, which keeps the maximized
+    /// state to give back when it leaves.
+    public var isMaximized: Bool { maximized && !isFullScreen }
+    private var maximized = false
     public private(set) var isClosed = false
+    /// In full screen: the frame is the screen's, and the insets hold the
+    /// menu bar alone (`setFullScreen(_:)`).
+    public private(set) var isFullScreen = false
+    /// The frame to give back when full screen ends.
+    private var frameBeforeFullScreen: CGRect?
     /// The last occlusion state reported to the delegate.
     public private(set) var isOcclusionVisible = true
     private var frameBeforeMaximizing: CGRect?
@@ -64,7 +72,7 @@ public final class HeadlessWindow: PlatformWindow {
             // The frame grows or shrinks by the bar, since it is derived from
             // the content size; a maximized window keeps its frame instead.
             let change = (menuBar != nil ? 1.0 : 0) - (oldValue != nil ? 1.0 : 0)
-            if change != 0, isMaximized, platform.menuBarHeight > 0 {
+            if change != 0, isMaximized || isFullScreen, platform.menuBarHeight > 0 {
                 setGeometry(origin: origin, size: CGSize(width: Double(size.width),
                                                          height: max(0, Double(size.height) - change * platform.menuBarHeight)))
             }
@@ -121,11 +129,16 @@ public final class HeadlessWindow: PlatformWindow {
     /// The title area: `contentInsets.top`.
     public var titleBarHeight: Double { contentInsets.top }
 
-    /// The platform's insets for the window's style, with its menu bar if it has one.
+    /// The platform's insets for the window's style, with its menu bar if it
+    /// has one; in full screen, the menu bar's alone.
     public var contentInsets: PlatformInsets {
-        platform.windowContentInsets(for: style, hasMenuBar: menuBar != nil)
+        if isFullScreen {
+            return PlatformInsets(top: menuBar != nil ? platform.menuBarHeight : 0, leading: 0, bottom: 0, trailing: 0)
+        }
+        return platform.windowContentInsets(for: style, hasMenuBar: menuBar != nil)
     }
 
+    /// Setting it does nothing while the window is in full screen.
     public var frame: CGRect {
         get {
             let insets = contentInsets
@@ -134,6 +147,7 @@ public final class HeadlessWindow: PlatformWindow {
                           height: Double(size.height) + insets.top + insets.bottom)
         }
         set {
+            guard !isFullScreen else { return }
             let standard = newValue.standardized
             let insets = contentInsets
             setGeometry(origin: standard.origin,
@@ -142,9 +156,13 @@ public final class HeadlessWindow: PlatformWindow {
         }
     }
 
+    /// Setting it does nothing while the window is in full screen.
     public var contentSize: CGSize {
         get { size }
-        set { setGeometry(origin: origin, size: CGSize(width: max(0, newValue.width), height: max(0, newValue.height))) }
+        set {
+            guard !isFullScreen else { return }
+            setGeometry(origin: origin, size: CGSize(width: max(0, newValue.width), height: max(0, newValue.height)))
+        }
     }
 
     /// The top-left of the content area in screen coordinates.
@@ -219,9 +237,9 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     /// Cancels the press in the window, dismisses its popovers, deactivates
-    /// it and minimizes it.
+    /// it and minimizes it. Does nothing in full screen.
     public func minimize() {
-        guard !isMinimized else { return }
+        guard !isMinimized, !isFullScreen else { return }
         cancelPress()
         dismissPopovers()
         deactivate()
@@ -229,8 +247,9 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     /// Un-minimizes (and activates) a minimized window; otherwise returns a
-    /// maximized window to its earlier frame.
+    /// maximized window to its earlier frame. Does nothing in full screen.
     public func restore() {
+        guard !isFullScreen else { return }
         if isMinimized {
             setMinimized(false)
             if isVisible { activate() }
@@ -241,14 +260,15 @@ public final class HeadlessWindow: PlatformWindow {
 
     /// Maximizing sets the frame to the primary screen's work area, or as
     /// much of it, from its top-left, as the maximum content size allows;
-    /// toggling again restores the earlier frame.
+    /// toggling again restores the earlier frame. Does nothing in full screen.
     public func toggleMaximize() {
+        guard !isFullScreen else { return }
         if isMinimized { setMinimized(false) }
         if isMaximized {
             unmaximize()
         } else {
             frameBeforeMaximizing = frame
-            isMaximized = true
+            maximized = true
             let screen = platform.screens.first(where: \.isPrimary) ?? platform.screens.first
             if let screen {
                 let insets = contentInsets
@@ -263,9 +283,56 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     private func unmaximize() {
-        isMaximized = false
+        maximized = false
         if let previous = frameBeforeMaximizing { frame = previous }
         frameBeforeMaximizing = nil
+    }
+
+    // MARK: Full screen
+
+    /// Entering: the frame becomes that of the screen that shows most of the
+    /// window (the primary one when none does), and the insets the menu
+    /// bar's alone; the move and resize are reported, then
+    /// `didChangeFullScreen(true)`. Leaving gives back the frame the window
+    /// had, as its style's insets now make it, and its maximized state, then
+    /// reports `didChangeFullScreen(false)`. Asking for the state the window
+    /// is in does nothing, and so does entering while closed, hidden or
+    /// minimized.
+    public func setFullScreen(_ fullScreen: Bool) {
+        guard fullScreen != isFullScreen, !isClosed else { return }
+        if fullScreen {
+            guard isVisible, !isMinimized else { return }
+            let before = frame
+            let screen = screenShowingMost(of: before)
+            frameBeforeFullScreen = before
+            isFullScreen = true
+            let top = contentInsets.top
+            let area = screen?.frame ?? before
+            setGeometry(origin: area.origin,
+                        size: CGSize(width: Double(area.width), height: max(0, Double(area.height) - top)))
+        } else {
+            isFullScreen = false
+            let previous = frameBeforeFullScreen ?? frame
+            frameBeforeFullScreen = nil
+            let insets = contentInsets
+            setGeometry(origin: previous.origin,
+                        size: CGSize(width: max(0, Double(previous.width) - insets.leading - insets.trailing),
+                                     height: max(0, Double(previous.height) - insets.top - insets.bottom)))
+        }
+        delegate?.window(self, didChangeFullScreen: fullScreen)
+    }
+
+    /// The screen whose frame shares the most area with `rect`, or the
+    /// primary screen when none shares any.
+    private func screenShowingMost(of rect: CGRect) -> ScreenInfo? {
+        var best: (ScreenInfo, CGFloat)?
+        for screen in platform.screens {
+            let overlap = screen.frame.intersection(rect)
+            guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { continue }
+            let area = overlap.width * overlap.height
+            if best == nil || area > best!.1 { best = (screen, area) }
+        }
+        return best?.0 ?? platform.screens.first(where: \.isPrimary) ?? platform.screens.first
     }
 
     private func setMinimized(_ minimized: Bool) {

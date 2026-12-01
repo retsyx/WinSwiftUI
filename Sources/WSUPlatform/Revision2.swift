@@ -54,6 +54,14 @@ extension PlatformWindow {
         unimplemented()
     }
 
+    /// The second amendment to version 2 (`wsu_window_set_full_screen`).
+    public var isFullScreen: Bool { unimplemented() }
+
+    /// The second amendment to version 2 (`wsu_window_set_full_screen`).
+    public func setFullScreen(_ fullScreen: Bool) {
+        unimplemented()
+    }
+
     public func setSheetSize(_ size: CGSize, for content: any PlatformElement) {
         unimplemented()
     }

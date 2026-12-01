@@ -255,11 +255,18 @@ public protocol PlatformWindowDelegate: AnyObject {
     /// its border, as AppKit's live resize. The resizes of the drag come
     /// between the two.
     func window(_ window: any PlatformWindow, didChangeLiveResize isResizing: Bool)
+    /// The window entered (true) or left (false) full screen, whatever made
+    /// it (`setFullScreen(_:)`). Called once the new frame and insets hold,
+    /// which the delegate reads again then; before `setFullScreen(_:)`
+    /// returns when that call made the change.
+    func window(_ window: any PlatformWindow, didChangeFullScreen isFullScreen: Bool)
 }
 
 extension PlatformWindowDelegate {
     /// A delegate that does not care is not required to say so.
     public func window(_ window: any PlatformWindow, didChangeLiveResize isResizing: Bool) {}
+    /// A delegate that does not care is not required to say so.
+    public func window(_ window: any PlatformWindow, didChangeFullScreen isFullScreen: Bool) {}
 }
 
 @MainActor
@@ -313,6 +320,20 @@ public protocol PlatformWindow: AnyObject {
     var isActive: Bool { get }
     var isMinimized: Bool { get }
     var isMaximized: Bool { get }
+    /// Whether the window is in full screen: covering its monitor with no
+    /// title bar or border, its menu bar kept at the top.
+    var isFullScreen: Bool { get }
+    /// Puts the window in full screen or takes it out, as
+    /// `NSWindow.toggleFullScreen(_:)` does (`wsu_window_set_full_screen`).
+    /// The frame becomes the monitor's and the content insets the menu
+    /// bar's alone; leaving gives back the style, frame and maximized state
+    /// the window had. The delegate hears `didChangeFullScreen` before this
+    /// returns; asking for the state the window is in does nothing, and a
+    /// hidden or minimized window cannot enter. While in full screen the
+    /// window is not minimized, maximized, restored, moved or resized, by
+    /// the user or by these members, and a style set meanwhile waits until
+    /// it leaves.
+    func setFullScreen(_ fullScreen: Bool)
 
     /// A window that floats above its owner and closes with it.
     var owner: (any PlatformWindow)? { get set }

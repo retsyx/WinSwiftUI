@@ -304,9 +304,21 @@ The design for SwiftUI content seen from AppKit (`Docs/design/swiftui-seen-from-
 - **Borrowed.** The element belongs to the window's tree, which keeps it alive; the Swift platform over the bridge maps the handle to the element's Swift object, making one that takes its own reference for an element it has not seen (`BridgeElement.object(for:)`).
 - **An amendment, not version 3.** Version 2 landed the day this was ruled, and every build script copies the DLL it builds, so `WSU_BRIDGE_VERSION` stays 2. `BridgeTableTests` stays strict: a DLL without the function is refused by name.
 
+## Second amendment to version 2: full screen (3.19)
+
+Revision 2 left full screen out (below). LAD reaches `NSWindow.toggleFullScreen(_:)` (`WorkspaceHeaderTests`), which trapped, and the lead's ruling for work package 3.19 is to add it as an amendment to version 2, as `wsu_window_element_at` was.
+
+| Item | Header | Swift | Rule in brief |
+| --- | --- | --- | --- |
+| C2 full screen | `wsu_window_set_full_screen(window, bool)`; `WSUWindowCallbacks.full_screen_changed(context, is_full_screen)`, at the end of the struct | `PlatformWindow.isFullScreen { get }`, `setFullScreen(_:)`; `PlatformWindowDelegate.window(_:didChangeFullScreen:)`, with an empty default | In full screen the window covers its monitor with no title bar or border, its menu bar kept at the top (the insets are the bar's height above and nothing else); leaving gives back the style, frame and maximized state it had. The callback comes once the new frame and insets hold, before a call that caused it returns. Meanwhile the window cannot be minimized, maximized, restored, moved or resized, by the user or by calls; a style set meanwhile waits until it leaves. A hidden or minimized window cannot enter. |
+
+- **The bridge** implements it with `AppWindow`'s full-screen presenter (`AppWindowPresenterKind::FullScreen`), keeping the window's overlapped presenter to set back when it leaves. *Headless:* the window takes the frame of the screen most of it is on, with the insets of its menu bar alone, and reports the move and resize before `didChangeFullScreen`.
+- **What AppKit makes of it.** `toggleFullScreen(_:)` announces "will enter" or "will exit", asks the platform, and announces "did" when the platform reports the change; `styleMask` holds `.fullScreen` from the platform's report until the platform reports leaving. `collectionBehavior`'s full-screen flags decide whether a window may enter.
+- **An amendment, not version 3**, for the reason the first one gave. The callback is the struct's last field, so a DLL built before the amendment reads the struct it knew (a struct passed singly by pointer grows only at its end, "Compatibility" above) and never calls it; the function is refused by name as `wsu_window_element_at` is.
+
 ## Not in this revision
 
-- **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it.
+- **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it. *Superseded by the second amendment above (3.19), which adds full screen through WinUI's full-screen presenter.*
 - **A screens-changed callback.** The shim can read `wsu_screen_info` again when a window's scale or position changes; nothing needs monitors' arrival on its own yet.
 - **Hiding the cursor.** `NSCursor.hide()` needs a process-wide count kept in step with WinUI's own cursor handling; no caller needs it yet.
 - **The double-click interval.** The bridge counts clicks itself (note 15); `NSEvent.doubleClickInterval` can read the system setting without the seam.
