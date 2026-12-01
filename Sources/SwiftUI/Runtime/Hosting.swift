@@ -129,6 +129,38 @@ internal final class _HostingCore {
         prepare()
         host.size = view.bounds.size
         host.update()
+        traceLayout()
+    }
+
+    // MARK: Tracing
+
+    /// `WSU_TRACE_LAYOUT=1` prints the tree of nodes with their frames, in
+    /// the host's coordinates, to standard error after each of a hosting
+    /// view's first passes at a new size: what layout decided, on any
+    /// platform.
+    private static let tracesLayout = ProcessInfo.processInfo.environment["WSU_TRACE_LAYOUT"] == "1"
+    private var tracedSizes: [CGSize] = []
+
+    private func traceLayout() {
+        guard Self.tracesLayout, tracedSizes.count < 4, !tracedSizes.contains(host.size) else { return }
+        tracedSizes.append(host.size)
+        var lines = ["WinSwiftUI layout of \(view.map { "\(type(of: $0))" } ?? "?") at \(host.size)"]
+        func visit(_ node: _ViewNode, depth: Int) {
+            guard lines.count < 2000 else { return }
+            // A wrapper has no frame of its own: the frame of the item it
+            // presents its content as is the one that tells.
+            var frame = node.frame
+            if frame == .zero {
+                var items: [any _LayoutItem] = []
+                node.appendItems(to: &items)
+                if items.count == 1 { frame = items[0].frame }
+            }
+            lines.append(String(repeating: "  ", count: depth) + "\(node.debugName) "
+                + "(\(Int(frame.minX)), \(Int(frame.minY))) \(Int(frame.width)) x \(Int(frame.height))")
+            for child in node.children { visit(child, depth: depth + 1) }
+        }
+        visit(host.root, depth: 0)
+        FileHandle.standardError.write(Data((lines.joined(separator: "\n") + "\n").utf8))
     }
 
     private func applyEnvironment() {

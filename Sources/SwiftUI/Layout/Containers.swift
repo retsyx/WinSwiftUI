@@ -70,15 +70,30 @@ public struct HStackLayout: Layout, Sendable {
     }
 
     /// The stack's own alignment guide is the line its children's guides
-    /// meet on. Any other guide is left to the children that set it.
+    /// meet on, and it is explicit only where a child's is: a stack of views
+    /// whose guides are all implicit has an implicit guide too, or a frame
+    /// around a column holding the stack would align the column by it. Any
+    /// other guide is left to the children that set it.
     public func explicitAlignment(
         of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
     ) -> CGFloat? {
         guard guide == alignment, !subviews.isEmpty else { return nil }
         let alignment = alignment
         let engine = _StackEngine(axis: .horizontal, spacing: spacing)
-        return bounds.minY + engine.solve(ProposedViewSize(bounds.size), subviews) { $0[alignment] }.line
+        let solution = engine.solve(ProposedViewSize(bounds.size), subviews) { $0[alignment] }
+        guard _anySubview(subviews, sizes: solution.sizes, hasExplicit: { $0[explicit: alignment] }) else { return nil }
+        return bounds.minY + solution.line
     }
+}
+
+/// Whether any of the subviews, at the size it was given, sets a guide
+/// explicitly.
+internal func _anySubview(_ subviews: LayoutSubviews, sizes: [CGSize],
+                          hasExplicit explicit: (ViewDimensions) -> CGFloat?) -> Bool {
+    for (subview, size) in zip(subviews, sizes) where explicit(subview.dimensions(in: ProposedViewSize(size))) != nil {
+        return true
+    }
+    return false
 }
 
 /// The layout of a `VStack`, usable as a `Layout` value.
@@ -108,14 +123,17 @@ public struct VStackLayout: Layout, Sendable {
     }
 
     /// The stack's own alignment guide is the line its children's guides
-    /// meet on. Any other guide is left to the children that set it.
+    /// meet on, explicit only where a child's is (see `HStackLayout`). Any
+    /// other guide is left to the children that set it.
     public func explicitAlignment(
         of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
     ) -> CGFloat? {
         guard guide == alignment, !subviews.isEmpty else { return nil }
         let alignment = alignment
         let engine = _StackEngine(axis: .vertical, spacing: spacing)
-        return bounds.minX + engine.solve(ProposedViewSize(bounds.size), subviews) { $0[alignment] }.line
+        let solution = engine.solve(ProposedViewSize(bounds.size), subviews) { $0[alignment] }
+        guard _anySubview(subviews, sizes: solution.sizes, hasExplicit: { $0[explicit: alignment] }) else { return nil }
+        return bounds.minX + solution.line
     }
 }
 
@@ -135,11 +153,15 @@ public struct ZStackLayout: Layout, Sendable {
         _OverlayEngine(alignment: alignment).place(in: bounds, subviews)
     }
 
-    /// The stack's own alignment guides are where its children's coincide.
+    /// The stack's own alignment guides are where its children's coincide,
+    /// explicit only where a child's is (see `HStackLayout`).
     public func explicitAlignment(
         of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
     ) -> CGFloat? {
         guard guide == alignment.horizontal, !subviews.isEmpty else { return nil }
+        let horizontal = alignment.horizontal
+        let sizes = subviews.map { $0.sizeThatFits(ProposedViewSize(bounds.size)) }
+        guard _anySubview(subviews, sizes: sizes, hasExplicit: { $0[explicit: horizontal] }) else { return nil }
         return bounds.minX + _OverlayEngine(alignment: alignment).anchor(in: bounds.size, subviews).x
     }
 
@@ -147,6 +169,9 @@ public struct ZStackLayout: Layout, Sendable {
         of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
     ) -> CGFloat? {
         guard guide == alignment.vertical, !subviews.isEmpty else { return nil }
+        let vertical = alignment.vertical
+        let sizes = subviews.map { $0.sizeThatFits(ProposedViewSize(bounds.size)) }
+        guard _anySubview(subviews, sizes: sizes, hasExplicit: { $0[explicit: vertical] }) else { return nil }
         return bounds.minY + _OverlayEngine(alignment: alignment).anchor(in: bounds.size, subviews).y
     }
 }
