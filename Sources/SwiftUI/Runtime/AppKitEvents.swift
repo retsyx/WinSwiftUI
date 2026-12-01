@@ -162,6 +162,8 @@ internal final class _AppKitMouseDispatcher {
     func mouseDown(_ event: NSEvent) -> Bool {
         guard !event._record.isFromPlatform, let button = Self.button(event.buttonNumber),
               let point = windowPoint(of: event) else { return false }
+        // A press of the same button whose release never came ends first.
+        if let earlier = presses.removeValue(forKey: event.buttonNumber) { cancel(earlier) }
         let press = _AppKitPress(buttonNumber: event.buttonNumber, button: button)
         presses[event.buttonNumber] = press
         guard let start = target(at: point) else { return false }

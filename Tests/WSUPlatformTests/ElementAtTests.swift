@@ -64,6 +64,7 @@ final class ElementAtTests: XCTestCase {
         let f = Fixture()
         let behind = f.target("behind", rect(0, 0, 400, 300))
         let sheet = f.platform.makeContainer() as! HeadlessElement
+        sheet.frame = rect(0, 0, 200, 100)
         f.logPointer(sheet, "sheet")
         XCTAssertTrue(f.window.showSheet(sheet, size: CGSize(width: 200, height: 100)))
         // The sheet is at the top, centred: (100, 0) to (300, 100).
@@ -74,6 +75,7 @@ final class ElementAtTests: XCTestCase {
 
         let anchor = f.container(rect(100, 100, 50, 20))
         let content = f.platform.makeContainer() as! HeadlessElement
+        content.frame = rect(0, 0, 80, 40)
         f.logPointer(content, "popover")
         XCTAssertTrue(f.platform.showPopover(content, size: CGSize(width: 80, height: 40), anchor: anchor,
                                              anchorRect: rect(0, 0, 50, 20), preferredEdge: .bottom) {})

@@ -326,7 +326,12 @@ final class AppKitEventTests: XCTestCase {
 
     func testAScrollWheelSentThroughAppKitScrollsContentInAPopover() throws {
         let shown = host(PopoverScrollHost())
-        shown.hosting.layoutSubtreeIfNeeded()
+        // A presentation follows its binding after the pass, from the
+        // platform's queue.
+        for _ in 0..<10 {
+            shown.hosting.layoutSubtreeIfNeeded()
+            if platform.runPostedWork() == 0 { break }
+        }
         let popover = try XCTUnwrap(shown.platformWindow.popovers.first, "the popover is shown")
         let scroll = try XCTUnwrap(popover.content.first { $0 is HeadlessScrollElement } as? HeadlessScrollElement)
         let region = popover.frameInWindow
