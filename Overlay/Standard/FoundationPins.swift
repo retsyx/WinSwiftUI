@@ -354,6 +354,11 @@ extension FileManager {
     func moveItem(at srcURL: URL, to dstURL: URL) throws { try _wsuMoveItem(at: srcURL, to: dstURL) }
 }
 
+// The six initialisers also open the file so that it can be removed and
+// renamed while it is open, by this app or another program, as on a Mac:
+// through WSUDarwin's `open`, which shares deletion. See
+// Docs/mac-file-semantics.md, "A file held open", and
+// FoundationCompat/FileHandleOpening.swift.
 extension FileHandle {
     /// A file handle for reading a file.
     convenience init?(forReadingAtPath path: String) { self.init(_wsuForReadingAtPath: path) }
@@ -382,6 +387,53 @@ extension URL {
 
     /// Whether the item the URL names can be reached.
     func checkResourceIsReachable() throws -> Bool { try _wsuCheckResourceIsReachable() }
+}
+
+// Replacing an item safely, as Mac code saves a document. Windows Foundation
+// declares it and traps. See Docs/mac-file-semantics.md, "Replacing an item",
+// and FoundationCompat/ItemReplacement.swift.
+
+extension FileManager {
+    /// Puts the new item in the original's place, keeping a backup if asked.
+    func replaceItemAt(
+        _ originalItemURL: URL, withItemAt newItemURL: URL, backupItemName: String? = nil,
+        options: FileManager.ItemReplacementOptions = []
+    ) throws -> URL? {
+        try _wsuReplaceItemAt(originalItemURL, withItemAt: newItemURL, backupItemName: backupItemName, options: options)
+    }
+}
+
+// AppKit's event-tracking and modal-panel run-loop modes are common modes on
+// a Mac, and cannot be made so on Windows Foundation. Here running the loop
+// in either runs the default mode, so that what was added for `.common` runs,
+// and what is added for either is added for the default mode; `currentMode`
+// says the mode that was asked for. Apple's `acceptInput(forMode:before:)`
+// takes a mode, where Windows Foundation's takes its name. See
+// Docs/mac-file-semantics.md, "Run-loop modes", and
+// FoundationCompat/RunLoopModes.swift.
+
+extension RunLoop {
+    /// The mode the loop is running in, or nil when it is not running.
+    var currentMode: RunLoop.Mode? { _wsuCurrentMode }
+
+    /// Runs the loop once in a mode, waiting until the date at most.
+    @available(*, noasync)
+    func run(mode: RunLoop.Mode, before limitDate: Date) -> Bool { _wsuRun(mode: mode, before: limitDate) }
+
+    /// Runs the loop once in a mode, accepting input until the date at most.
+    @available(*, noasync)
+    func acceptInput(forMode mode: RunLoop.Mode, before limitDate: Date) { _wsuAcceptInput(forMode: mode, before: limitDate) }
+
+    /// Performs one pass in a mode and gives the date of the next timer.
+    func limitDate(forMode mode: RunLoop.Mode) -> Date? { _wsuLimitDate(forMode: mode) }
+
+    /// Adds a timer for a mode.
+    func add(_ timer: Timer, forMode mode: RunLoop.Mode) { _wsuAdd(timer, forMode: mode) }
+
+    /// Runs a block the next time the loop runs in one of the modes.
+    func perform(inModes modes: [RunLoop.Mode], block: @escaping @Sendable () -> Void) {
+        _wsuPerform(inModes: modes, block: block)
+    }
 }
 
 extension NotificationCenter {
