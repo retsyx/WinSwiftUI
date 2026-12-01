@@ -1360,6 +1360,9 @@ extern "C" WSU_API void wsu_element_set_accessibility(WSUElement handle, const W
     if (!element) return;
     guarded_void(__func__, [&] {
         auto &a = element->accessibility;
+        const bool was_selected = a.is_selected;
+        const size_t had_actions = a.actions.size();
+        const bool stood_for_children = a.stands_for_children;
         a = {};
         if (info)
         {
@@ -1376,8 +1379,23 @@ extern "C" WSU_API void wsu_element_set_accessibility(WSUElement handle, const W
             a.range_value = info->range_value;
             a.range_minimum = info->range_minimum;
             a.range_maximum = info->range_maximum;
+            a.is_selected = info->is_selected;
+            // The names are valid only during the call.
+            if (info->action_names)
+                for (int32_t i = 0; i < info->action_count; ++i) a.actions.push_back(widen(info->action_names[i]));
+            a.stands_for_children = info->stands_for_children;
         }
         auto &host = element->host;
+        // Assistive technology hears of what changed, where it is listening.
+        if (auto peer = muxap::FrameworkElementAutomationPeer::FromElement(host))
+        {
+            if (was_selected != a.is_selected &&
+                muxap::AutomationPeer::ListenerExists(muxap::AutomationEvents::PropertyChanged))
+                peer.RaisePropertyChangedEvent(muxa::SelectionItemPatternIdentifiers::IsSelectedProperty(),
+                                               box_value(was_selected), box_value(a.is_selected));
+            if (had_actions != a.actions.size() || stood_for_children != a.stands_for_children)
+                peer.RaiseStructureChangedEvent(muxap::AutomationStructureChangeType::ChildrenInvalidated, peer);
+        }
         if (element->control)
         {
             // A control is what assistive technology finds: its own peer has
