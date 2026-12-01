@@ -267,6 +267,17 @@ Task scenario_full_screen()
     const bool maximized_after = wsu_window_is_maximized(w);
     wsu_window_restore(w);
     const WSURect frame_after_calls = wsu_window_frame(w);
+    // Nor do the system's commands (the taskbar's, the keyboard's), sent to
+    // the test's own window. (Not SC_MOVE or SC_SIZE: were they let through,
+    // they would wait for the user in a modal loop.)
+    without_activation([&] {
+        send_to_own(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        send_to_own(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+        send_to_own(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
+    });
+    const WSURect frame_after_commands = wsu_window_frame(w);
+    const bool minimized_by_command = wsu_window_is_minimized(w) || IsIconic(hwnd);
+    const bool maximized_by_command = IsZoomed(hwnd) != FALSE;
     // Always-on-top is not refused.
     mark_error();
     const std::string marker = wsu_last_error_message();
@@ -299,6 +310,8 @@ Task scenario_full_screen()
     check(!minimized_after && !maximized_after && same_rect(frame_after_calls, monitor),
           "minimize, set_frame, set_content_size, toggle_maximize and restore do nothing: %s",
           describe(frame_after_calls).c_str());
+    check(!minimized_by_command && !maximized_by_command && same_rect(frame_after_commands, monitor),
+          "nor do the system's minimize, maximize and restore commands: %s", describe(frame_after_commands).c_str());
     check(after_on_top == marker, "always-on-top is taken in full screen without an error (%s)", after_on_top.c_str());
     check(left == 1 && p.heard == "full(on),full(off),", "leaving is reported once, before the call returns (%d, %s)", left,
           p.heard.c_str());
@@ -381,6 +394,31 @@ Task scenario_full_screen()
     file.enabled = true;
     file.tag = 1;
     wsu_menu_set_items(bar, &file, 1);
+
+    // A menu bar set in full screen cannot grow the frame: the content
+    // shrinks. Leaving gives back the frame, the bar now in it.
+    p.heard.clear();
+    set_full(p, true);
+    wsu_window_set_menu_bar(w, bar);
+    const WSURect bar_added_frame = wsu_window_frame(w);
+    const WSUInsets bar_added_insets = wsu_window_content_insets(w);
+    const WSUSize bar_added_content = wsu_window_content_size(w);
+    set_full(p, false);
+    make_sure_it_left(p, monitor);
+    const WSURect bar_added_back = wsu_window_frame(w);
+    const WSUSize bar_added_content_back = wsu_window_content_size(w);
+    check(same_rect(bar_added_frame, monitor) && about(bar_added_insets.top, bar_height, 0.02) &&
+              about(bar_added_content.height, monitor.height - bar_height),
+          "a menu bar set in full screen shrinks the content, not the frame: %s, %s", describe(bar_added_frame).c_str(),
+          describe(bar_added_insets).c_str());
+    check(p.heard == "full(on),full(off)," && same_rect(bar_added_back, before) &&
+              about(bar_added_content_back.height, content_before.height - bar_height),
+          "leaving gives back the frame, and the content makes room for the bar: %s, %.1f x %.1f",
+          describe(bar_added_back).c_str(), bar_added_content_back.width, bar_added_content_back.height);
+    wsu_window_set_menu_bar(w, nullptr);
+    wsu_window_set_content_size(w, content_before);
+    co_await NextTurn{};
+
     wsu_window_set_menu_bar(w, bar);
     co_await NextTurn{};
     const WSURect barred_before = wsu_window_frame(w);
