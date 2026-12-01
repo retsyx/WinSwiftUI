@@ -764,15 +764,15 @@ Task scenario_context_menu_key()
         SetKeyboardState(saved);
     };
     co_await key(VK_APPS, false);
-    std::string log = take_log();
-    check(log == "owner.key,menu.open", "the context-menu key shows the context menu of the focused element's nearest ancestor (%s)",
-          log.c_str());
+    std::string seen = take_log();
+    check(seen == "owner.key,menu.open", "the context-menu key shows the context menu of the focused element's nearest ancestor (%s)",
+          seen.c_str());
     testing_menu(nullptr, 2, 0);
     co_await Delay{300};
     take_log();
     co_await key(VK_F10, true);
-    log = take_log();
-    check(log == "owner.key,menu.open", "so does Shift+F10 (%s)", log.c_str());
+    seen = take_log();
+    check(seen == "owner.key,menu.open", "so does Shift+F10 (%s)", seen.c_str());
     testing_menu(nullptr, 2, 0);
     co_await Delay{300};
     take_log();
@@ -783,6 +783,24 @@ Task scenario_context_menu_key()
     check(take_log() == "owner.key", "a context-menu key a callback handles shows nothing");
     testing_menu(nullptr, 2, 0);
     co_await Delay{200};
+    owner->handled_key = 0;
+
+    // In a text field, WinUI's text box has a context menu of its own for
+    // the key (cut, copy, paste); which one shows is noted, not checked.
+    WSUElement field = wsu_element_create(WSUElementTextField);
+    wsu_element_set_frame(field, {10, 50, 120, 32});
+    wsu_element_insert_child(owner->element, field, -1);
+    co_await Delay{200};
+    wsu_element_focus(field);
+    co_await Delay{300};
+    take_log();
+    co_await key(VK_APPS, false);
+    seen = take_log();
+    bridge_tests::log("  note in a focused text field the context-menu key gives \"%s\"%s\n", seen.c_str(),
+        seen.find("menu.open") != std::string::npos ? ": the owner's menu" : ": the text box's own handling");
+    testing_menu(nullptr, 2, 0);
+    co_await Delay{200};
+    wsu_release(field);
 
     wsu_element_set_context_menu(owner->element, nullptr);
     wsu_release(menu);

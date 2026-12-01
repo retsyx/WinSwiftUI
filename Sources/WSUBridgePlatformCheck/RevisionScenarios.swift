@@ -171,7 +171,9 @@ func revisionTwoScenario(_ h: Harness, _ runner: Runner) async {
     await h.turns(1)
     h.check(window.contentSize == CGSize(width: 240, height: 160), "setting the limits resizes nothing: \(window.contentSize)")
 
-    // B4: live resize.
+    // B4: live resize, in a window shown but not activated.
+    window.show(activating: false)
+    await h.waitUntil { window.isVisible }
     log.entries.removeAll()
     user.liveResize(window, through: [CGSize(width: 320, height: 220), CGSize(width: 350, height: 250)])
     await h.waitUntil { log.entries.contains("w.live(false)") }
@@ -179,8 +181,6 @@ func revisionTwoScenario(_ h: Harness, _ runner: Runner) async {
             "a drag of the border is one live resize around its resizes (\(log.entries))")
 
     // B5, B13: the press that activates a window, and the app's activation.
-    window.show(activating: false)
-    await h.waitUntil { window.isVisible }
     let target = h.platform.makeContainer()
     target.frame = CGRect(x: 0, y: 0, width: 200, height: 100)
     var presses: [Bool] = []
