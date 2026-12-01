@@ -32,23 +32,6 @@ final class ExtendedAttributeTests: DarwinTestCase {
         }
     }
 
-    func testDebugListing() throws {
-        try make("file")
-        XCTAssertEqual(set("file", "attr", [1]), 0)
-        let size = listxattr(path("file"), nil, 0, 0)
-        print("DEBUG size \(size) errno \(errno)")
-        let handle = path("file").withCString(encodedAs: UTF16.self) {
-            CreateFileW($0, DWORD(FILE_READ_ATTRIBUTES), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
-                        DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS), nil)
-        }!
-        defer { CloseHandle(handle) }
-        let buffer = UnsafeMutableRawPointer.allocate(byteCount: 4096, alignment: 8)
-        defer { buffer.deallocate() }
-        let ok = GetFileInformationByHandleEx(handle, FileStreamInfo, buffer, 4096)
-        print("DEBUG ok \(ok) error \(GetLastError()) first next \(buffer.load(as: FILE_STREAM_INFO.self).NextEntryOffset)")
-        print("DEBUG name \(attributeName(forStream: "attr") ?? "nil")")
-    }
-
     func testAValueIsSetReadAndSizedAsDarwinDocuments() throws {
         try make("file", containing: "contents")
         let info: [UInt8] = Array(repeating: 0, count: 8) + [0x04, 0x10] + Array(repeating: 0, count: 22)

@@ -398,12 +398,14 @@ private func removeAttribute(of file: AttributeFile, name: UnsafePointer<CChar>?
 private func listAttributes(of file: AttributeFile, into buffer: UnsafeMutablePointer<CChar>?, size: Int) -> Int {
     guard size >= 0 else { return Int(fail(EINVAL)) }
     guard let names = attributeNames(of: file.handle) else { return -1 }
-    let bytes = names.flatMap { Array($0.utf8) + [0] }
+    var bytes: [UInt8] = []
+    for name in names {
+        bytes += name.utf8
+        bytes.append(0)
+    }
     guard let buffer, !bytes.isEmpty else { return bytes.count }
     guard bytes.count <= size else { return Int(fail(ERANGE)) }
-    bytes.withUnsafeBufferPointer { source in
-        source.withMemoryRebound(to: CChar.self) { buffer.update(from: $0.baseAddress!, count: $0.count) }
-    }
+    bytes.withUnsafeBytes { UnsafeMutableRawPointer(buffer).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
     return bytes.count
 }
 
