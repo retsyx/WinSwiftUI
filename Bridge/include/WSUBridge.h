@@ -30,6 +30,7 @@
 //   view and a line's rectangle, and the same rectangle for laid-out text;
 //   clipping truncation; destructive menu items, section headers, menu
 //   titles, `wsu_menu_dismiss`, and replaceable window and menu callbacks;
+//   a window's own theme (`wsu_window_set_theme`);
 //   alerts the app can dismiss, with disabled buttons, button shortcuts, a
 //   starting suppression state and a window title; resizable sheets; the
 //   selected state, custom actions and child-combining of accessibility;
@@ -200,7 +201,8 @@ WSU_API WSUStatus wsu_application_run(const WSUApplicationOptions *options,
                                       const WSUApplicationCallbacks *callbacks);
 /// Asks the app to quit, consulting `should_terminate` unless `force`.
 WSU_API void wsu_application_terminate(bool force);
-/// Changes the theme of every window's content and title bar.
+/// Changes the theme of every window's content and title bar, except those
+/// of windows with a theme of their own (`wsu_window_set_theme`).
 WSU_API void wsu_application_set_theme(WSUTheme theme);
 /// The app's icon, as `NSApp.applicationIconImage` sets it: shown by the
 /// taskbar for the app's windows, present and later, and in their title
@@ -361,6 +363,16 @@ WSU_API void wsu_window_set_callbacks(WSUWindow window, const WSUWindowCallbacks
 WSU_API WSUElement wsu_window_root(WSUWindow window);
 WSU_API void wsu_window_set_title(WSUWindow window, const char *title);
 WSU_API void wsu_window_set_style(WSUWindow window, uint32_t style);
+/// Since version 2. The window's own theme, as `NSWindow.appearance` (and
+/// SwiftUI's `preferredColorScheme` on a scene's window) gives one. It
+/// applies to the window's chrome (its title bar with the caption buttons,
+/// its frame's colour, and the menu bar in it) and is the default theme of
+/// its content, as the root's requested theme. `WSUThemeSystem`, the
+/// default, follows the application's theme (`wsu_application_set_theme`,
+/// or the system's when that is System too); a window with a theme of its
+/// own keeps it when the application's changes. Popovers and sheets in the
+/// window take its theme; an alert shown over it does too.
+WSU_API void wsu_window_set_theme(WSUWindow window, WSUTheme theme);
 /// The frame of the window as the user sees it, in screen coordinates, in
 /// points. The invisible border Windows adds around a window for resizing is
 /// not part of it.
@@ -422,7 +434,10 @@ WSU_API void wsu_window_set_opacity(WSUWindow window, double opacity);
 /// area. NULL removes it. Adding it grows the frame by its height and
 /// removing it shrinks the frame, so that the content size stays and no
 /// `resized` is called; a maximized window cannot grow, so its content
-/// shrinks instead, and `resized` is called. The content size, the content
+/// shrinks instead, and `resized` is called. Either way the new frame and
+/// insets are in effect when the call returns: no callback reports a frame
+/// that only grew, so a shim that keeps its own copy of the frame reads it
+/// again then. The content size, the content
 /// insets, the minimum and maximum content sizes, the drag region and the
 /// root's render all leave the menu bar out.
 WSU_API void wsu_window_set_menu_bar(WSUWindow window, WSUMenu menu);

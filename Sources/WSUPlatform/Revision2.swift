@@ -33,6 +33,11 @@ extension PlatformServices {
 }
 
 extension PlatformWindow {
+    public var theme: PlatformTheme {
+        get { unimplemented() }
+        set { unimplemented() }
+    }
+
     public var maximumContentSize: CGSize {
         get { unimplemented() }
         set { unimplemented() }

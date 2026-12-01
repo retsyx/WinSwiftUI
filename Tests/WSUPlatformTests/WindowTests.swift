@@ -168,7 +168,9 @@ final class WindowTests: XCTestCase {
         XCTAssertEqual(w.frame.origin, point(5, 6))
         w.style = [.titled]
         XCTAssertFalse(w.userResizes(to: CGSize(width: 900, height: 900)))
-        XCTAssertEqual(log.entries, ["w.resize((300, 500))", "w.move((5, 6))"])
+        // Seam version 2 (B4): the user's resize is a live resize.
+        XCTAssertEqual(log.entries, ["w.liveResize(true)", "w.resize((300, 500))", "w.liveResize(false)",
+                                     "w.move((5, 6))"])
     }
 
     func testTheTitleBarHeightDependsOnTheStyle() {
@@ -347,7 +349,8 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(f.log.entries, ["File.open", "File.chosen(5)", "File.closed"])
         f.log.clear()
         XCTAssertFalse(f.window.userPressesKey(0x50, modifiers: .control), "a disabled item's shortcut does nothing")
-        XCTAssertEqual(f.log.entries, ["root.key(80)"])
+        // Seam version 2: the menus on the way hear willOpen, which could have enabled it.
+        XCTAssertEqual(f.log.entries, ["File.open", "File.closed", "root.key(80)"])
         f.log.clear()
         file.willOpen = { [log = f.log] in
             log.add("File.open")

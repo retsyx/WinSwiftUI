@@ -270,6 +270,12 @@ public protocol PlatformWindow: AnyObject {
     var root: any PlatformElement { get }
     var title: String { get set }
     var style: WindowStyle { get set }
+    /// The window's own theme, as `NSWindow.appearance` gives one: it applies
+    /// to the window's chrome (title bar, caption buttons, frame, menu bar)
+    /// and is the default theme of its content, its popovers and sheets.
+    /// `.system`, the default, follows the application's theme; a window
+    /// with a theme of its own keeps it when the application's changes.
+    var theme: PlatformTheme { get set }
     /// The window's outer frame in screen coordinates, in points: the
     /// content size plus `contentInsets`.
     var frame: CGRect { get set }

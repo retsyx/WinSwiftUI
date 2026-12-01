@@ -36,6 +36,7 @@ static const char *const names[] = {
     "wsu_window_root",
     "wsu_window_set_title",
     "wsu_window_set_style",
+    "wsu_window_set_theme",
     "wsu_window_frame",
     "wsu_window_set_frame",
     "wsu_window_content_size",
@@ -246,6 +247,7 @@ MISSING(wsu_window_set_callbacks)
 MISSING(wsu_window_root)
 MISSING(wsu_window_set_title)
 MISSING(wsu_window_set_style)
+MISSING(wsu_window_set_theme)
 MISSING(wsu_window_frame)
 MISSING(wsu_window_set_frame)
 MISSING(wsu_window_content_size)
@@ -445,6 +447,7 @@ static void (*const stubs[])(void) = {
     missing_wsu_window_root,
     missing_wsu_window_set_title,
     missing_wsu_window_set_style,
+    missing_wsu_window_set_theme,
     missing_wsu_window_frame,
     missing_wsu_window_set_frame,
     missing_wsu_window_content_size,

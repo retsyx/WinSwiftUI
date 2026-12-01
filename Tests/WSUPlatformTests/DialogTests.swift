@@ -269,7 +269,10 @@ final class ServicesTests: XCTestCase {
         let icon = platform.makeFileIcon(forPath: "C:\\a.txt", pointSize: 16)!
         let pixels = platform.makeImage(pixels: Data(count: 4), width: 1, height: 1, bytesPerRow: 4,
                                         format: .bgra8Premultiplied, scale: 1)!
-        let snapshot = (platform.makeCanvas() as! HeadlessCanvasElement).snapshot(scale: 1)!
+        // Seam version 2 (note 103): only a canvas drawn with an area has a snapshot.
+        let canvas = platform.makeCanvas() as! HeadlessCanvasElement
+        canvas.draw([], size: CGSize(width: 4, height: 4))
+        let snapshot = canvas.snapshot(scale: 1)!
         XCTAssertTrue(symbol.isTemplate)
         XCTAssertEqual([icon, pixels, snapshot].map { $0.isTemplate }, [false, false, false])
         pixels.isTemplate = true

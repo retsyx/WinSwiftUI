@@ -32,6 +32,11 @@ public final class HeadlessWindow: PlatformWindow {
     public var root: any PlatformElement { rootElement }
     public var title = ""
     public var style: WindowStyle
+    /// As set; `.system` by default.
+    public var theme: PlatformTheme = .system
+    /// The theme the window shows: its own, or for `.system` the
+    /// application's (which may itself be `.system`, the system's).
+    public var effectiveTheme: PlatformTheme { theme == .system ? platform.theme : theme }
 
     private var origin: CGPoint
     private var size: CGSize

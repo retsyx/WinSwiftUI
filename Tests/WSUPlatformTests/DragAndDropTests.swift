@@ -146,6 +146,9 @@ final class DragAndDropTests: XCTestCase {
         let detached = f.platform.makeContainer()
         XCTAssertFalse(detached.beginDrag(items: [text], preview: nil, allowed: .copy) { _ in })
         let source = f.container(rect(0, 0, 10, 10))
+        // Seam version 2 (note 133): a drag needs a held button.
+        XCTAssertFalse(source.beginDrag(items: [text], preview: nil, allowed: .copy) { _ in }, "no button is held")
+        f.window.userPointerDown(at: point(5, 5))
         XCTAssertTrue(source.beginDrag(items: [text], preview: nil, allowed: .copy) { _ in })
         XCTAssertFalse(source.beginDrag(items: [text], preview: nil, allowed: .copy) { _ in })
         XCTAssertFalse(f.container(rect(0, 0, 1, 1)).beginDrag(items: [], preview: nil, allowed: .copy) { _ in })
