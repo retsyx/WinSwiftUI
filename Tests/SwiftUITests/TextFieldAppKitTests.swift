@@ -627,6 +627,19 @@ final class TextFieldAppKitTests: XCTestCase {
         XCTAssertEqual(element.placeholder, "Password")
     }
 
+    /// LAD's "New Folder" alert: the field of an alert's actions is shown in
+    /// the alert, not in place, so it has no view in the hosting view.
+    func testAFieldAmongAnAlertsActionsHasNoView() throws {
+        let shown = show(Text("Parts").alert("New Folder", isPresented: .constant(false)) {
+            TextField("Name", text: .constant("New Folder"))
+            Button("Create") {}
+        })
+        XCTAssertTrue(shown.textFields.isEmpty)
+        XCTAssertTrue(shown.platformFields.isEmpty)
+        let node = try XCTUnwrap(shown.host.layoutNodes(of: _TextFieldNode<Text>.self).first)
+        XCTAssertFalse(node.showsAppKitView)
+    }
+
     func testAVerticalFieldStaysAnEditorElement() throws {
         let shown = show(TextField("Notes", text: .constant("one"), axis: .vertical))
         XCTAssertTrue(shown.textFields.isEmpty)

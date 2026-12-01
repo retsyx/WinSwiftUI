@@ -785,9 +785,12 @@ internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _Focu
     /// Shows the field as an AppKit view when the host has an owner view,
     /// and as an element of its own when it has none. A change lets go of
     /// what the other mode showed and carries the selection and the focus
-    /// over; the text is the binding's in both.
+    /// over; the text is the binding's in both. A field in the content of a
+    /// menu, a picker or an alert's actions is an item that is never shown
+    /// in place (an alert shows its fields in its accessory), and has no
+    /// AppKit view.
     private func updateMode() {
-        let wanted = host?.ownerView != nil && source?.axis != .vertical
+        let wanted = host?.ownerView != nil && source?.axis != .vertical && !environment._isMenuContent
         guard wanted != showsAppKitView else { return }
         isSwitchingMode = true
         defer { isSwitchingMode = false }
