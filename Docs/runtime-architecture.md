@@ -187,7 +187,9 @@ The update and layout steps leave every node with a frame in the host's coordina
 | Text | A text element, with runs resolved from the environment | no |
 | Shapes, `Color`, `Divider`, style backgrounds | A shape element: path, fill and stroke | no |
 | Opacity, clip, scale, rotation, hidden, hit testing | A container around the content (`_EffectElementNode`) | yes |
-| `Image`, `Canvas`, stock controls, `ScrollView` | The matching platform element | not yet built |
+| `Image`, `Canvas`, stock controls | The matching platform element | no |
+| `ScrollView` in a host without an owner view (a popover, a test host) | A scroll element and a content container | yes |
+| `ScrollView` in a host with an owner view (a hosting view, a sheet) | None of its own: an `NSScrollView` (below) | yes, in its document view's hosted element |
 
 **The pass.** The host walks the nodes in drawing order with a cursor: the element that is currently the parent, that element's origin in host coordinates, and the children gathered for it so far.
 
@@ -211,6 +213,8 @@ The update and layout steps leave every node with a frame in the host's coordina
 
 A leaf's frame is the node's `frame`. An effect's is `layoutBounds`: the union of its content's items.
 
-**Representables (not yet built).** An `NSViewRepresentable` node owns no element of its own. Its `NSView` is a subview of the `NSHostingView`, and the view's own element, which AppKit makes, is placed by the commit step at the node's place in the drawing order (`NSView._elementIsPlacedByHost`). An effect around a representable therefore applies to it.
+**Representables.** An `NSViewRepresentable` node owns no element of its own. Its `NSView` is a subview of its nearest **AppKit container**: the document view of the closest enclosing `ScrollView` in AppKit mode, else the host's owner view. The view's own element, which AppKit makes, is placed by the commit step at the node's place in the drawing order (`NSView._elementIsPlacedByHost`), and the commit step keeps each container's subviews in drawing order. An effect around a representable therefore applies to it; a transform around one moves its element but not its AppKit frame.
 
-**Input (not yet built).** A node that handles gestures installs input handlers on its element and returns "handled" for what it consumes. Everything else bubbles to the window's root element, where AppKit dispatches it (see "AppKit runtime").
+**`ScrollView` as AppKit sees it** (work package 3.18B; `Docs/design/swiftui-seen-from-appkit.md`, section 3). In a host with an owner view a `ScrollView` is a real `NSScrollView` (`_HostingScrollView`), with a clip view that reports its bounds and a flipped document view whose hosted element holds the content's elements, so that a representable inside finds its `enclosingScrollView` and app code can watch and move the clip view's bounds as on a Mac. AppKit owns the platform scroll element and the offset: the clip view's bounds origin is the truth, the node records it and invalidates when it moves, and moves the node makes itself (`ScrollViewReader`) go through `scroll(to:)` and `reflectScrolledClipView`, with the echo ignored. In a host without an owner view the node keeps its own scroll element; one `measure` and one `place` serve both modes, and a change of owner switches mode, keeping the offset.
+
+**Input.** A node that handles gestures installs input handlers on its element and returns "handled" for what it consumes. Everything else bubbles to the window's root element, where AppKit dispatches it (see "AppKit runtime"). A mouse event an app sends through AppKit (`NSApp.sendEvent`, `postEvent`) rather than one the platform sent reaches an `NSHostingView`, which asks the platform which element a press there would reach (`PlatformWindow.element(at:)`), finds the node that made it, and delivers as the platform would, running a stock control's own response (`Runtime/AppKitEvents.swift`, work package 3.18C). Nothing it does reaches the platform as input: pointer capture is kept in-process, and a drag started this way traps by name.
