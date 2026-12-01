@@ -391,8 +391,15 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         didSet { _pushSizeLimits() }
     }
 
+    /// The window's own appearance, which its platform window shows as its
+    /// theme (title bar, menu bar, frame, and the default of its content):
+    /// dark or light, or the application's when it has none.
     open var appearance: NSAppearance? {
-        didSet { if appearance != oldValue { _effectiveAppearanceDidChange() } }
+        didSet {
+            guard appearance != oldValue else { return }
+            _platformWindow?.theme = _platformTheme
+            _effectiveAppearanceDidChange()
+        }
     }
     open weak var windowController: NSWindowController?
     open weak var initialFirstResponder: NSView?

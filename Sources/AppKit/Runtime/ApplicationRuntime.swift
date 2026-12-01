@@ -15,6 +15,7 @@ final class _NSApplicationPlatformDelegate: PlatformApplicationDelegate {
     func applicationDidReopen() { NSApplication.shared._platformDidReopen() }
     func applicationAppearanceDidChange() { NSApplication.shared._effectiveAppearanceDidChange() }
     func applicationWillWait() { NSApplication.shared._platformWillWait() }
+    func applicationDidChangeActive(_ isActive: Bool) { NSApplication.shared._setActive(isActive) }
 }
 
 extension NSApplication {
@@ -36,7 +37,17 @@ extension NSApplication {
 
     func _platformDidLaunch() {
         _didStartPlatform = true
+        // What was set before the platform started reaches it now.
+        if applicationIconImage != nil { _pushApplicationIcon() }
+        if dockTile.badgeLabel != nil { dockTile._pushBadge() }
         finishLaunching()
+    }
+
+    /// The application icon as the platform shows it, once the platform has
+    /// started; until then it waits for launch.
+    func _pushApplicationIcon() {
+        guard _didStartPlatform else { return }
+        Platform.current.applicationIcon = applicationIconImage?._platformImage()
     }
 
     /// The application is asked to open URLs: files chosen in Explorer, or
@@ -154,31 +165,24 @@ extension NSApplication {
     /// windows. The platform has one active window; AppKit has a key window,
     /// which takes key events, and a main window, the frontmost document
     /// window. An activated window becomes key if it can and main if it can,
-    /// so a panel that becomes key leaves the main window as it is.
+    /// so a panel that becomes key leaves the main window as it is. Whether
+    /// the application is active is the platform's to say
+    /// (`applicationDidChangeActive`): before the window's activation when
+    /// it becomes active, after the window's deactivation when it stops.
     func _windowActivationChanged(_ window: NSWindow, isActive: Bool) {
         if isActive {
-            _setActive(true)
             // Key before main, and on the way out key before main too. The
             // order is GNUstep's; Apple documents none.
             if window.canBecomeKey { _setKeyWindow(window) }
             if window.canBecomeMain { _setMainWindow(window) }
         } else {
             if _keyWindow === window { _setKeyWindow(nil) }
-            // Switching between two of the application's windows reports the
-            // old one's loss before the new one's gain. Whether the
-            // application itself lost activation is known only afterwards.
-            guard !_activeCheckScheduled else { return }
-            _activeCheckScheduled = true
-            Platform.current.post {
-                let application = NSApplication.shared
-                application._activeCheckScheduled = false
-                if !application.windows.contains(where: { $0._platformWindow?.isActive == true }) {
-                    application._setActive(false)
-                }
-            }
         }
     }
 
+    /// The application became or stopped being active, as the platform
+    /// reports it: the delegate and observers hear "will" and "did", with
+    /// `isActive` changing between them.
     func _setActive(_ active: Bool) {
         guard active != _isActive else { return }
         if active {
@@ -256,7 +260,6 @@ extension NSApplication {
         _didStartPlatform = false
         _didFinishLaunching = false
         _isAwaitingTerminationReply = false
-        _activeCheckScheduled = false
         _lastWindowCheckScheduled = false
         _eventsSinceUpdate = false
         _currentEvent = nil

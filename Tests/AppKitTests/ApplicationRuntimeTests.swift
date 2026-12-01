@@ -70,14 +70,17 @@ final class ApplicationRuntimeTests: XCTestCase {
             CFRunLoopObserverInvalidate(observer)
             XCTAssertEqual(turns, 2)
 
-            // Activation follows the windows.
+            // Activation is the platform's to report: the application is
+            // active while one of its windows is.
             log.events = []
             let window = makeShownWindow()
             XCTAssertEqual(log.events, ["willBecomeActive", "didBecomeActive"])
             XCTAssertTrue(NSApp.isActive)
+            let other = makeShownWindow()
+            XCTAssertTrue(other.isKeyWindow)
+            XCTAssertEqual(log.events.count, 2, "moving between the application's windows changes nothing")
+            other.orderOut(nil)
             window.orderOut(nil)
-            XCTAssertTrue(NSApp.isActive, "decided on a later turn")
-            platform.runPostedWork()
             XCTAssertEqual(log.events, ["willBecomeActive", "didBecomeActive", "willResignActive", "didResignActive"])
             XCTAssertFalse(NSApp.isActive)
         }

@@ -120,7 +120,6 @@ import WSUPlatform
     var _didStartPlatform = false
     var _didFinishLaunching = false
     var _isAwaitingTerminationReply = false
-    var _activeCheckScheduled = false
     var _lastWindowCheckScheduled = false
     /// Whether an event was dispatched since the windows were last updated.
     var _eventsSinceUpdate = false
@@ -174,7 +173,11 @@ import WSUPlatform
     open var windowsMenu: NSMenu?
     open var helpMenu: NSMenu?
     open var servicesMenu: NSMenu?
-    open var applicationIconImage: NSImage!
+    /// The application's icon, which the taskbar shows for its windows and
+    /// their title bars show. Nil goes back to the executable's own.
+    open var applicationIconImage: NSImage! {
+        didSet { if applicationIconImage !== oldValue { _pushApplicationIcon() } }
+    }
     open var appearance: NSAppearance? {
         didSet {
             guard appearance != oldValue else { return }
@@ -453,17 +456,35 @@ extension NSApplicationDelegate {
 
 /// The application's icon in the Dock; on Windows, its taskbar button.
 @preconcurrency @MainActor open class NSDockTile: NSObject {
-    open var badgeLabel: String?
+    /// A short label over the taskbar button, as over the Dock icon. Nil or
+    /// empty for none.
+    open var badgeLabel: String? {
+        didSet { if badgeLabel != oldValue { _pushBadge() } }
+    }
+
     open var contentView: NSView?
-    open var showsApplicationBadge: Bool = true
+
+    /// Whether the badge is shown.
+    open var showsApplicationBadge: Bool = true {
+        didSet { if showsApplicationBadge != oldValue { _pushBadge() } }
+    }
+
     open var size: NSSize { unimplemented() }
 
     /// Redraws the tile from the application icon or the content view.
     ///
-    /// There is no Dock. The taskbar shows the icon the executable carries,
-    /// and the platform has no way to change it, so the tile's image is kept
-    /// (`NSApp.applicationIconImage`, `contentView`) and redrawing does nothing.
+    /// There is no Dock. The taskbar button shows the application icon,
+    /// which reaches the platform when it is set; a content view is not
+    /// shown, so redrawing has nothing more to do.
     open func display() {}
+
+    /// The badge as the platform shows it, once the platform has started;
+    /// until then it waits for `_pushBadge()` at launch.
+    func _pushBadge() {
+        guard NSApplication.shared._didStartPlatform else { return }
+        let label = showsApplicationBadge ? badgeLabel : nil
+        Platform.current.badgeLabel = label?.isEmpty == false ? label : nil
+    }
 }
 
 /// Access to system services: opening files, icons, power and accessibility

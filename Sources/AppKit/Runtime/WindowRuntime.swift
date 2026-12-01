@@ -112,6 +112,8 @@ extension NSWindow {
         _frame = _NSGeometry.appKitScreenRect(platformWindow.frame, primary: primary)
         _frameView.frame = NSRect(origin: .zero, size: _frame.size)
         platformWindow.opacity = Double(alphaValue)
+        // A new platform window follows the application's theme.
+        if _platformTheme != .system { platformWindow.theme = _platformTheme }
         platformWindow.isAlwaysOnTop = level > .normal
         platformWindow.isDocumentEdited = isDocumentEdited
         platformWindow.owner = _parent?._platformWindow
@@ -378,6 +380,15 @@ extension NSWindow {
 
     func _effectiveAppearanceDidChange() {
         _frameView._effectiveAppearanceDidChangeInSubtree()
+    }
+
+    /// The platform window's theme: the window's own appearance, dark or
+    /// light, or `.system`, which follows the application's theme, when it
+    /// has none. A high-contrast or vibrant appearance is shown as the dark
+    /// or light theme it is a kind of.
+    var _platformTheme: PlatformTheme {
+        guard let appearance else { return .system }
+        return appearance._isDark ? .dark : .light
     }
 
     // MARK: The display pass
