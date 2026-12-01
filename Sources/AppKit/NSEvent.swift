@@ -153,9 +153,14 @@ open class NSEvent: NSObject {
         /// event an app made itself. What matches keyboard shortcuts by
         /// the key pressed, as the platform's menus do, reads it.
         public var platformKey: KeyEvent?
-        /// The event was made from input the platform delivered; false for
-        /// an event an app made itself and sent through AppKit.
-        public var isFromPlatform = false
+        /// The event was made from the platform's input: a press, release,
+        /// move, wheel, pinch or key the platform reported, or what AppKit
+        /// makes in answer to one (the drags of a held button, the release
+        /// it sends when the platform cancels a press, the entries and exits
+        /// of tracking areas). The platform has offered that input to its
+        /// own elements first. False for an event an app made itself, with
+        /// `NSEvent.mouseEvent(with:...)` and the like.
+        public var isFromPlatform: Bool = false
         public init() {}
     }
 
@@ -206,6 +211,14 @@ open class NSEvent: NSObject {
     open var data1: Int { _record.data1 }
     open var data2: Int { _record.data2 }
     open var trackingArea: NSTrackingArea? { _trackingArea }
+
+    /// Whether the event was made from the platform's input
+    /// (`_Record.isFromPlatform`). SPI for the SwiftUI runtime: the
+    /// platform has already offered such an event to SwiftUI's elements,
+    /// so a hosting view delivers into its content only the events that
+    /// did not come from the platform, such as those an app or a test
+    /// sends through `NSApplication.sendEvent(_:)`.
+    public var _isFromPlatform: Bool { _record.isFromPlatform }
 
     /// The window the event belongs to.
     @preconcurrency @MainActor open var window: NSWindow? { _window }

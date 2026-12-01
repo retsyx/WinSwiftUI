@@ -160,7 +160,7 @@ internal final class _AppKitMouseDispatcher {
 
     /// A mouse-down of any button.
     func mouseDown(_ event: NSEvent) -> Bool {
-        guard !event._record.isFromPlatform, let button = Self.button(event.buttonNumber),
+        guard !event._isFromPlatform, let button = Self.button(event.buttonNumber),
               let point = windowPoint(of: event) else { return false }
         // A press of the same button whose release never came ends first.
         if let earlier = presses.removeValue(forKey: event.buttonNumber) { cancel(earlier) }
@@ -175,7 +175,7 @@ internal final class _AppKitMouseDispatcher {
 
     /// A mouse-dragged of any button.
     func mouseDragged(_ event: NSEvent) -> Bool {
-        guard !event._record.isFromPlatform, let button = Self.button(event.buttonNumber),
+        guard !event._isFromPlatform, let button = Self.button(event.buttonNumber),
               let point = windowPoint(of: event) else { return false }
         let press = presses[event.buttonNumber] ?? _AppKitPress(buttonNumber: event.buttonNumber, button: button)
         guard let start = pressTarget(press, at: point) else { return false }
@@ -184,7 +184,7 @@ internal final class _AppKitMouseDispatcher {
 
     /// A mouse-up of any button. The press ends here, whoever takes it.
     func mouseUp(_ event: NSEvent) -> Bool {
-        guard !event._record.isFromPlatform, let button = Self.button(event.buttonNumber),
+        guard !event._isFromPlatform, let button = Self.button(event.buttonNumber),
               let point = windowPoint(of: event) else { return false }
         let press = presses[event.buttonNumber] ?? _AppKitPress(buttonNumber: event.buttonNumber, button: button)
         guard let start = pressTarget(press, at: point) else {
@@ -201,7 +201,7 @@ internal final class _AppKitMouseDispatcher {
     /// no handler took it from scrolls itself if it can, as the platform's
     /// does.
     func scrollWheel(_ event: NSEvent) -> Bool {
-        guard !event._record.isFromPlatform, let point = windowPoint(of: event), let start = target(at: point) else {
+        guard !event._isFromPlatform, let point = windowPoint(of: event), let start = target(at: point) else {
             return false
         }
         // AppKit reports a wheel in lines and a touchpad in points; the

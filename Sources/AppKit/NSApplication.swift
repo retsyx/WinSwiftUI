@@ -130,6 +130,16 @@ import WSUPlatform
     var _eventWentUnhandled = false
     var _eventNumber = 0
     var _dragSequenceNumber = 0
+    /// The events posted with `postEvent(_:atStart:)` that nobody has
+    /// taken yet, front first.
+    var _postedEvents: [NSEvent] = []
+    /// A turn of the loop that sends the posted events is scheduled.
+    var _postedEventDeliveryScheduled = false
+    /// How many `nextEvent` calls are waiting, one inside another.
+    var _eventWaits = 0
+    /// Changes when the application is reset, so that a turn scheduled for
+    /// an earlier platform sends nothing.
+    var _postedEventGeneration = 0
     let _platformBridge = _NSApplicationPlatformDelegate()
 
     /// The object through which the platform reports the application's life
@@ -280,10 +290,39 @@ import WSUPlatform
         window.sendEvent(event)
     }
 
-    open func postEvent(_ event: NSEvent, atStart: Bool) { unimplemented() }
+    /// Adds an event to the application's queue of posted events: at the
+    /// front with `atStart`, otherwise at the back.
+    ///
+    /// The queue holds only what is posted here. `nextEvent(matching:until:inMode:dequeue:)`
+    /// takes events from it; whatever nobody takes, the loop sends through
+    /// `sendEvent(_:)` on its next turn, in order. Apple allows posting from
+    /// other threads; here, as for the rest of the application, it is done
+    /// on the main thread.
+    open func postEvent(_ event: NSEvent, atStart: Bool) {
+        if atStart { _postedEvents.insert(event, at: 0) } else { _postedEvents.append(event) }
+        _schedulePostedEventDelivery()
+    }
 
+    /// The first event in the application's queue of posted events whose
+    /// type is in `mask`, taken out of the queue if `deqFlag` is set, or nil
+    /// if there is none by `expiration`. Events of other types stay where
+    /// they are. An event taken out becomes `currentEvent`.
+    ///
+    /// This finds only events posted with `postEvent(_:atStart:)`. On a Mac
+    /// the queue also holds the input the window server sends, and this is
+    /// how a view can track the mouse by itself; here the platform's input
+    /// arrives by callback, through `sendEvent(_:)`, and never reaches the
+    /// queue, so this cannot return it.
+    ///
+    /// While nothing matches, the main run loop runs in `mode` until
+    /// `expiration`: the timers and sources of that mode fire, and anything
+    /// they post can end the wait. The loop's own turns, and with them its
+    /// sending of posted events, wait until this returns. A nil expiration
+    /// is `Date.distantPast`: no wait. A wait with no end, until
+    /// `Date.distantFuture`, with nothing matching queued, traps: only the
+    /// platform's input could end it, and that cannot reach it.
     open func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?, inMode mode: RunLoop.Mode, dequeue deqFlag: Bool) -> NSEvent? {
-        unimplemented()
+        _nextPostedEvent(matching: mask, until: expiration, inMode: mode, dequeue: deqFlag)
     }
 
     /// Redisplays the windows whose views need it and tells observers that
