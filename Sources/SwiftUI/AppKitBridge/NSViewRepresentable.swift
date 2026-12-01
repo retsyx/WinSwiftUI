@@ -135,7 +135,65 @@ open class NSHostingView<Content: View>: NSView {
         if window != nil {
             _core.attach()
             needsLayout = true
+        } else {
+            // A press sent through AppKit whose release can no longer come
+            // here ends, as the platform ends a press whose element leaves
+            // its window.
+            _mouseEvents.cancelPresses()
         }
+    }
+
+    // MARK: Mouse events sent through AppKit
+
+    /// Delivers the mouse events an app sends through AppKit into the
+    /// content (Runtime/AppKitEvents.swift).
+    internal lazy var _mouseEvents = _AppKitMouseDispatcher(view: self)
+
+    // As Apple's hosting view, which "coordinates event delivery", this
+    // takes the mouse events AppKit sends it, and those its subviews pass up
+    // the responder chain. One an app made and sent through AppKit goes into
+    // the content where the platform would have sent a real one. What the
+    // content does not take, and every event the platform delivered (which
+    // has been offered to the content already), goes on up the chain.
+
+    open override func mouseDown(with event: NSEvent) {
+        if !_mouseEvents.mouseDown(event) { super.mouseDown(with: event) }
+    }
+
+    open override func mouseDragged(with event: NSEvent) {
+        if !_mouseEvents.mouseDragged(event) { super.mouseDragged(with: event) }
+    }
+
+    open override func mouseUp(with event: NSEvent) {
+        if !_mouseEvents.mouseUp(event) { super.mouseUp(with: event) }
+    }
+
+    open override func rightMouseDown(with event: NSEvent) {
+        if !_mouseEvents.mouseDown(event) { super.rightMouseDown(with: event) }
+    }
+
+    open override func rightMouseDragged(with event: NSEvent) {
+        if !_mouseEvents.mouseDragged(event) { super.rightMouseDragged(with: event) }
+    }
+
+    open override func rightMouseUp(with event: NSEvent) {
+        if !_mouseEvents.mouseUp(event) { super.rightMouseUp(with: event) }
+    }
+
+    open override func otherMouseDown(with event: NSEvent) {
+        if !_mouseEvents.mouseDown(event) { super.otherMouseDown(with: event) }
+    }
+
+    open override func otherMouseDragged(with event: NSEvent) {
+        if !_mouseEvents.mouseDragged(event) { super.otherMouseDragged(with: event) }
+    }
+
+    open override func otherMouseUp(with event: NSEvent) {
+        if !_mouseEvents.mouseUp(event) { super.otherMouseUp(with: event) }
+    }
+
+    open override func scrollWheel(with event: NSEvent) {
+        if !_mouseEvents.scrollWheel(event) { super.scrollWheel(with: event) }
     }
 
     /// A key pressed in the window is first offered here, as a key

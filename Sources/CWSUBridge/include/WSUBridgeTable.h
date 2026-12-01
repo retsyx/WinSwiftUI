@@ -97,6 +97,7 @@ typedef struct WSUBridgeFunctions {
     __typeof__(wsu_element_focus) *_Nonnull wsu_element_focus;
     __typeof__(wsu_window_focused_element) *_Nonnull wsu_window_focused_element;
     __typeof__(wsu_window_clear_focus) *_Nonnull wsu_window_clear_focus;
+    __typeof__(wsu_window_element_at) *_Nonnull wsu_window_element_at;
     __typeof__(wsu_window_set_key_preview) *_Nonnull wsu_window_set_key_preview;
     __typeof__(wsu_font_create) *_Nonnull wsu_font_create;
     __typeof__(wsu_font_metrics) *_Nonnull wsu_font_metrics;
@@ -211,7 +212,7 @@ typedef struct WSUBridgeFunctions {
     __typeof__(wsu_element_render) *_Nonnull wsu_element_render;
 } WSUBridgeFunctions;
 
-/// How many functions the table has: 198.
+/// How many functions the table has: 199.
 int32_t WSUBridgeFunctionCount(void);
 /// The name of the table's function at `index`, or NULL past the end.
 const char *_Nullable WSUBridgeFunctionName(int32_t index);

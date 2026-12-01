@@ -49,6 +49,11 @@ extension PlatformWindow {
         unimplemented()
     }
 
+    /// The amendment to version 2 (`wsu_window_element_at`).
+    public func element(at point: CGPoint) -> (any PlatformElement)? {
+        unimplemented()
+    }
+
     public func setSheetSize(_ size: CGSize, for content: any PlatformElement) {
         unimplemented()
     }

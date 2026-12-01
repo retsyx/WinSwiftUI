@@ -1895,6 +1895,8 @@ Task scenario_menus_v2();
 Task scenario_alerts_v2();
 Task scenario_accessibility_v2();
 Task scenario_render_image();
+// ElementAtTests.cpp (3.18C, the amendment to version 2)
+Task scenario_element_at();
 } // namespace bridge_tests
 
 namespace {
@@ -1958,6 +1960,7 @@ const Scenario scenarios[] = {
     {"alerts-2", scenario_alerts_v2},
     {"accessibility-2", scenario_accessibility_v2},
     {"render-image", scenario_render_image},
+    {"element-at", scenario_element_at},
     {"errors", scenario_errors},
 };
 

@@ -91,6 +91,7 @@ static const char *const names[] = {
     "wsu_element_focus",
     "wsu_window_focused_element",
     "wsu_window_clear_focus",
+    "wsu_window_element_at",
     "wsu_window_set_key_preview",
     "wsu_font_create",
     "wsu_font_metrics",
@@ -302,6 +303,7 @@ MISSING(wsu_element_set_focusable)
 MISSING(wsu_element_focus)
 MISSING(wsu_window_focused_element)
 MISSING(wsu_window_clear_focus)
+MISSING(wsu_window_element_at)
 MISSING(wsu_window_set_key_preview)
 MISSING(wsu_font_create)
 MISSING(wsu_font_metrics)
@@ -502,6 +504,7 @@ static void (*const stubs[])(void) = {
     missing_wsu_element_focus,
     missing_wsu_window_focused_element,
     missing_wsu_window_clear_focus,
+    missing_wsu_window_element_at,
     missing_wsu_window_set_key_preview,
     missing_wsu_font_create,
     missing_wsu_font_metrics,

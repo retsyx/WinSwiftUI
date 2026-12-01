@@ -37,6 +37,13 @@
 //   the application's icon, badge and activation; a synchronous render of
 //   an element to an image; and `wsu_bridge_version`.
 //
+// Amendment to version 2 (work package 3.18C; the lead's ruling is section 9
+// of Docs/design/swiftui-seen-from-appkit.md): `wsu_window_element_at`, the
+// element a press at a point would reach. It amends version 2 rather than
+// making a version 3, so `WSU_BRIDGE_VERSION` stays 2; a DLL built before the
+// amendment does not export the function, and the shim's table of functions
+// refuses such a DLL by the function's name.
+//
 // Compatibility. From version 2 on, a struct that is passed as an array
 // (`WSUMenuItem`, `WSUAlertButton`, `WSUTextRun`, ...) or by value keeps its
 // size, so that arrays keep their stride; a struct passed singly by pointer
@@ -863,6 +870,22 @@ WSU_API WSUElement wsu_window_focused_element(WSUWindow window);
 /// ends), `wsu_window_focused_element` is NULL at once, and keys go to the
 /// root as with nothing focused. Does nothing when nothing is focused.
 WSU_API void wsu_window_clear_focus(WSUWindow window);
+/// Amendment to version 2. The element a press at `point`, in the window's
+/// content coordinates, would reach under the press rule (A1): the target of
+/// the press hit test stated at `wsu_element_set_hit_testable`, found through
+/// the window's layers as a press is (the popovers, the latest first, then
+/// the sheet, then the root; while a sheet is shown, a point outside it and
+/// outside every popover reaches nothing). NULL when nothing there takes
+/// presses, or when the window is closed. Borrowed; do not release.
+///
+/// It is the hit test alone, and changes nothing: no callback is called, and
+/// hover, focus, capture and popovers stay as they are. A real press there
+/// would go to the element that holds the pointer captured, if one does, and
+/// a press outside every shown popover would dismiss them and reach nothing;
+/// neither is considered here. The shim asks it about input that did not
+/// come from the platform (a mouse event an app sends through AppKit), so
+/// that one rule, the platform's, decides where real and synthetic presses go.
+WSU_API WSUElement wsu_window_element_at(WSUWindow window, WSUPoint point);
 
 /// A window-level hook that sees key presses before any element. Return true
 /// to consume the event. Used for menu shortcuts and event monitors.
