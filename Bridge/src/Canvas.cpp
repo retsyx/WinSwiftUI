@@ -727,10 +727,15 @@ void canvas_draw_coverage(Element *element, ID2D1RenderTarget *target)
 void canvas_replay_into(ID2D1DeviceContext *context, Element *element)
 {
     if (!element->canvas || !element->canvas->shown) return;
+    auto &list = *element->canvas->shown;
     D2D1_MATRIX_3X2_F base{};
     context->GetTransform(&base);
-    replay(context, *element->canvas->shown, base, false);
+    // Nothing outside the canvas size is drawn (note 102).
+    context->PushAxisAlignedClip(D2D1::RectF(0, 0, static_cast<float>(list.size.width), static_cast<float>(list.size.height)),
+                                 D2D1_ANTIALIAS_MODE_ALIASED);
+    replay(context, list, base, false);
     context->SetTransform(base);
+    context->PopAxisAlignedClip();
 }
 
 Image *draw_image(int32_t width, int32_t height, double scale, std::function<void(ID2D1DeviceContext *)> const &draw)
