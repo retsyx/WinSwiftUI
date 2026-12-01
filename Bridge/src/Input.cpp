@@ -5,9 +5,13 @@
 // (Sources/WSUPlatform/Headless/HeadlessWindow.swift). To keep them exact,
 // XAML routes nothing itself: each window's root host takes every pointer,
 // key and focus event; the bridge finds the target with the headless
-// platform's hit test over its own model (frames, transforms, clips and the
+// platform's hit tests over its own model (frames, transforms, clips and the
 // stated rules), delivers to the target and up its ancestors, keeps hover,
-// capture and the press, and cancels a press whose element went away.
+// capture and the press, and cancels a press whose element went away. There
+// are two hit tests (A1): presses, releases, moves with a button held,
+// scrolls and pinches go to elements that take presses; enters, exits and
+// moves with no button held also to elements that track hover. Drop targets
+// are found by the same walk (DragDrop.cpp).
 //
 // XAML's own hit testing still decides where WinUI shows cursors and
 // tooltips and what UI Automation finds at a point, so
