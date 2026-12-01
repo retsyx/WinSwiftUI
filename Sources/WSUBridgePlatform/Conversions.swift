@@ -54,12 +54,6 @@ extension WSUInsets {
     }
 }
 
-extension PlatformInsets {
-    init(_ insets: WSUInsets) {
-        self.init(top: insets.top, leading: insets.leading, bottom: insets.bottom, trailing: insets.trailing)
-    }
-}
-
 extension WSUKeyShortcut {
     init(_ shortcut: KeyShortcut?) {
         self.init(key: shortcut?.virtualKey ?? 0, modifiers: shortcut?.modifiers.rawValue ?? 0)
