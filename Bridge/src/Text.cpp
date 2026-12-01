@@ -661,6 +661,10 @@ extern "C" WSU_API void wsu_text_set(WSUElement handle, const char *text, const 
     }
     guarded_void(__func__, [&] {
         element->text = make_text_spec(text, runs, run_count, options);
+        // Text with no runs is in its window's text colour, or the
+        // application's for an element in no window yet (note 149).
+        if ((!runs || run_count <= 0) && element->text.runs.size() == 1)
+            element->text.runs[0].color = element_is_dark(element) ? WSUColor{1, 1, 1, 1} : WSUColor{0, 0, 0, 1};
         text_element_update(element);
     });
 }

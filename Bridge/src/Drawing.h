@@ -58,6 +58,14 @@ void canvas_replay_into(ID2D1DeviceContext *context, Element *element);
 /// context, cleared, with an identity transform.
 Image *draw_image(int32_t width, int32_t height, double scale, std::function<void(ID2D1DeviceContext *)> const &draw);
 
+/// Whether the element is shown dark: its window's theme, or the
+/// application's for an element in no window (note 149). (Graphics.cpp)
+bool element_is_dark(Element const *element);
+/// The solid a material paint falls back to, in the element's theme.
+WSUColor material_color_for(int32_t thickness, Element const *element);
+/// A material paint as that solid, for the element; any other paint as it is.
+PaintSpec paint_for(PaintSpec const &paint, Element const *element);
+
 /// What a shape, image, container or canvas element covers, blurred and
 /// tinted as its drop shadow, at `scale`: BGRA8 premultiplied pixels whose
 /// top-left corner is `origin` in the element's coordinates (Graphics.cpp).

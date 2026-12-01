@@ -51,15 +51,6 @@ Palette palette(bool dark)
             {0.77f, 0.17f, 0.11f, 1}};
 }
 
-bool is_dark(Element const *element)
-{
-    WSUTheme theme = WSUThemeSystem;
-    if (Window *window = element_window(element)) theme = window->theme;
-    if (theme == WSUThemeSystem) theme = app().theme;
-    if (theme == WSUThemeDark) return true;
-    if (theme == WSUThemeLight) return false;
-    return system_is_dark();
-}
 
 /// The system font at a size, kept for the life of the process.
 Font *system_font(double size, int32_t weight = 400)
@@ -468,13 +459,14 @@ void draw_element(Painter &p, Element *element, M const &to_target)
         {
             auto geometry = make_d2d_geometry(*element->shape_path.get(), element->even_odd);
             if (element->fill.kind != WSUPaintNone)
-                if (auto brush = make_d2d_brush(p.dc, element->fill, size)) p.dc->FillGeometry(geometry.get(), brush.get());
+                if (auto brush = make_d2d_brush(p.dc, paint_for(element->fill, element), size))
+                    p.dc->FillGeometry(geometry.get(), brush.get());
             if (element->stroke.kind != WSUPaintNone)
             {
                 auto style = make_d2d_stroke_style(element->stroke_style, element->dashes);
                 auto outline = make_d2d_geometry(*element->shape_path.get(), false);
                 if (style)
-                    if (auto brush = make_d2d_brush(p.dc, element->stroke, size))
+                    if (auto brush = make_d2d_brush(p.dc, paint_for(element->stroke, element), size))
                         p.dc->DrawGeometry(outline.get(), brush.get(), static_cast<float>(element->stroke_style.line_width),
                                            style.get());
             }
@@ -554,7 +546,7 @@ extern "C" WSU_API WSUImage wsu_element_render_image(WSUElement handle, double s
             return nullptr;
         }
         Ref<Element> keep(element);
-        const bool dark = is_dark(element);
+        const bool dark = element_is_dark(element);
         Image *image = draw_image(width, height, scale, [&](ID2D1DeviceContext *dc) {
             dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);

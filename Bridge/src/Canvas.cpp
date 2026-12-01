@@ -985,7 +985,8 @@ extern "C" WSU_API void wsu_canvas_fill(WSUElement handle, WSUPath path_handle, 
     if (!path) return;
     guarded_void(__func__, [&] {
         Command command{Command::Fill};
-        command.paint = make_paint_spec(paint);
+        // A material in its window's theme (note 149).
+        command.paint = paint_for(make_paint_spec(paint), from_handle<Element>(handle, __func__));
         if (command.paint.kind == WSUPaintNone) return;
         command.geometry = make_d2d_geometry(*path, even_odd);
         add(list, std::move(command));
@@ -1004,7 +1005,7 @@ extern "C" WSU_API void wsu_canvas_stroke(WSUElement handle, WSUPath path_handle
         // A shape element's rules: no style is a solid line 1 point wide.
         const WSUStrokeStyle style = style_in ? *style_in : WSUStrokeStyle{1, WSULineCapButt, WSULineJoinMiter, 10, nullptr, 0, 0};
         Command command{Command::Stroke};
-        command.paint = make_paint_spec(paint);
+        command.paint = paint_for(make_paint_spec(paint), from_handle<Element>(handle, __func__));
         const double width = std::isfinite(style.line_width) ? std::max(0.0, style.line_width) : 0;
         if (command.paint.kind == WSUPaintNone || width <= 0) return;
         command.line_width = static_cast<float>(width);
@@ -1076,6 +1077,10 @@ extern "C" WSU_API void wsu_canvas_draw_text(WSUElement handle, const char *text
     guarded_void(__func__, [&] {
         auto spec = make_text_spec(text, runs, run_count, options);
         if (spec.empty()) return;
+        // Text with no runs is in its window's text colour (note 149).
+        if ((!runs || run_count <= 0) && spec.runs.size() == 1)
+            spec.runs[0].color = element_is_dark(from_handle<Element>(handle, __func__)) ? WSUColor{1, 1, 1, 1}
+                                                                                       : WSUColor{0, 0, 0, 1};
         auto drawing = text_layout(spec, bounds);
         if (!drawing) return;
         Command command{Command::DrawText};

@@ -314,6 +314,22 @@ ControlState *field_of(WSUElement handle, const char *function)
 template <typename Box> void wire_common(Box const &box, std::shared_ptr<ControlState> const &state)
 {
     box.LostFocus(user_handler(state, [](ControlState &s, auto &&...) { end_editing(s); }));
+    // The context-menu key, Shift+F10 and a right-click make a text box open
+    // its own menu, which would close the shim's at once (note 152): where
+    // the field or an ancestor has a context menu of the shim's, that one is
+    // the menu.
+    box.ContextRequested([weak = std::weak_ptr<ControlState>(state)](auto &&, muxi::ContextRequestedEventArgs const &args) {
+        auto s = weak.lock();
+        if (!s || !s->element) return;
+        for (Element *e = s->element; e; e = e->parent)
+        {
+            if (e->context_menu)
+            {
+                args.Handled(true);
+                return;
+            }
+        }
+    });
     // The keys the shim may want first, before the field's own editing.
     box.PreviewKeyDown(user_handler(state, [](ControlState &s, auto &&, muxi::KeyRoutedEventArgs const &args) {
         if (!is_command_key(args.Key()) || !s.callbacks.command) return;

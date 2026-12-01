@@ -631,7 +631,11 @@ void set_menu_bar_shown(Window *window, bool shown)
     if (!maximized)
     {
         const int32_t bar = static_cast<int32_t>(std::lround(state->height * scale));
+        // A size set by the bridge itself, not held to the user's limits
+        // (note 145).
+        ++window->sizing_by_call;
         window->app_window.ResizeClient({client.Width, std::max(0, client.Height + (shown ? bar : -bar))});
+        --window->sizing_by_call;
     }
     else if (window->callbacks.resized)
     {

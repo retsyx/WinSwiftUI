@@ -369,14 +369,38 @@ std::vector<uint8_t> angular_gradient_pixels(PaintSpec const &paint, WSUSize bou
     return result;
 }
 
-WSUColor material_color(int32_t thickness)
+bool element_is_dark(Element const *element)
+{
+    // A window's theme is the one it shows: its own, or the application's.
+    WSUTheme theme = app().theme;
+    if (Window *window = element ? element_window(element) : nullptr) theme = window->theme;
+    if (theme == WSUThemeDark) return true;
+    if (theme == WSUThemeLight) return false;
+    return system_is_dark();
+}
+
+WSUColor material_color_for(int32_t thickness, Element const *element)
 {
     // Fallback until materials are implemented: a translucent solid in
     // the theme's background colour, thicker materials more opaque.
     static const float alphas[] = {0.45f, 0.6f, 0.72f, 0.82f, 0.9f};
-    const bool dark = app().theme == WSUThemeDark || (app().theme == WSUThemeSystem && system_is_dark());
+    const bool dark = element_is_dark(element);
     const float alpha = alphas[std::clamp(thickness, 0, 4)];
     return dark ? WSUColor{0.13f, 0.13f, 0.14f, alpha} : WSUColor{0.97f, 0.97f, 0.97f, alpha};
+}
+
+WSUColor material_color(int32_t thickness)
+{
+    return material_color_for(thickness, nullptr);
+}
+
+PaintSpec paint_for(PaintSpec const &paint, Element const *element)
+{
+    if (paint.kind != WSUPaintMaterial) return paint;
+    PaintSpec solid;
+    solid.kind = WSUPaintColor;
+    solid.color = material_color_for(paint.material_thickness, element);
+    return solid;
 }
 
 muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds, WSUPoint origin)
@@ -467,8 +491,9 @@ void shape_element_update(Element *element)
         if (widened.left <= widened.right && widened.top <= widened.bottom)
             box = {widened.left, widened.top, widened.right - widened.left, widened.bottom - widened.top};
     }
-    shape.Fill(make_brush(element->fill, bounds, {box.x, box.y}));
-    auto stroke_brush = make_brush(element->stroke, bounds, {box.x, box.y});
+    // A material in its window's theme (note 149).
+    shape.Fill(make_brush(paint_for(element->fill, element), bounds, {box.x, box.y}));
+    auto stroke_brush = make_brush(paint_for(element->stroke, element), bounds, {box.x, box.y});
     for (auto brush : {shape.Fill(), stroke_brush})
     {
         // An image brush stretches over the geometry's bounds; scale and
