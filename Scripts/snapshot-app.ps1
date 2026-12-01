@@ -158,7 +158,9 @@ function Invoke-Action([Diagnostics.Process]$process, [string]$action) {
                     $kind = $element.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
                     if ($element.Current.Name -or $kind -notin 'Pane', 'Group', 'Custom') {
                         $r = $element.Current.BoundingRectangle
-                        "  $kind `"$($element.Current.Name)`" at ($([int]$r.X), $([int]$r.Y)) $([int]$r.Width) x $([int]$r.Height) px"
+                        $where = if ([double]::IsInfinity($r.Width) -or [double]::IsInfinity($r.X) -or $r.IsEmpty) { 'nowhere on screen' }
+                                 else { "at ($([int]$r.X), $([int]$r.Y)) $([int]$r.Width) x $([int]$r.Height) px" }
+                        "  $kind `"$($element.Current.Name)`" $where"
                     }
                 }
             }
