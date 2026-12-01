@@ -68,14 +68,14 @@ extension JSONSerialization {
     /// that member to forward to: inside an app module the pin would find itself.
     ///
     /// Not Apple API.
-    public class func _wsuData(withJSONObject object: Any, options: WritingOptions = []) throws -> Data {
+    public static func _wsuData(withJSONObject object: Any, options: WritingOptions = []) throws -> Data {
         try data(withJSONObject: object, options: options)
     }
 
     /// Foundation's `jsonObject(with:options:)`, likewise.
     ///
     /// Not Apple API.
-    public class func _wsuJSONObject(with data: Data, options: ReadingOptions = []) throws -> Any {
+    public static func _wsuJSONObject(with data: Data, options: ReadingOptions = []) throws -> Any {
         try jsonObject(with: data, options: options)
     }
 }

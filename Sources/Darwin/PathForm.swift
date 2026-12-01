@@ -41,7 +41,9 @@ public func _wsuWin32Path(_ path: String) -> String {
 /// end of the text, whose `/` is at the start of the text or follows
 /// whitespace, `"`, `'`, `=`, `,`, `(`, `[`, `{` or `:`. That occurrence
 /// loses its `/`; at the end of the text it becomes `X:/`, the drive's root,
-/// as `_wsuWin32Path` reads it. JSON's escaped slash counts as a slash: `\/X:`
+/// as `_wsuWin32Path` reads it. The separator after the drive is the path's
+/// own, and does not start another (`/C:/a:/D:/b` is `C:/a:D:/b`, not
+/// `C:a:D:/b`). JSON's escaped slash counts as a slash: `\/X:`
 /// followed by `\/` loses its `\/` under the same condition on what comes
 /// before the `\`. A `/` that follows a letter, a digit or another `/` is
 /// left alone, so `file:///C:/x` and `http://host/C:/x` are not changed.
@@ -71,9 +73,16 @@ public func _wsuWin32Text(_ text: String) -> String {
            index == 0 || startsAPath(after: units[index - 1]) {
             result.append(units[letter])
             result.append(colon)
-            if after == units.count { result.append(slash) }
-            index = after
             changed = true
+            guard after < units.count else {
+                result.append(slash)
+                break
+            }
+            // The path's own separator goes with it: after the drive's colon it
+            // would otherwise read as the start of another (`/C:/a:/D:/b`).
+            let separator = units[after] == backslash && after + 1 < units.count && units[after + 1] == slash ? 2 : 1
+            result.append(contentsOf: units[after..<(after + separator)])
+            index = after + separator
             continue
         }
         result.append(contentsOf: units[index..<(index + width)])

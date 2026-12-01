@@ -59,12 +59,12 @@ import FoundationCompat
 
 extension JSONSerialization {
     @_disfavoredOverload
-    class func data(withJSONObject obj: Any, options opt: JSONSerialization.WritingOptions = []) throws -> Data {
+    static func data(withJSONObject obj: Any, options opt: JSONSerialization.WritingOptions = []) throws -> Data {
         try _wsuData(withJSONObject: WSUAgentMessageShape.isAgentMessage(obj) ? _wsuWindowsFormStrings(in: obj) : obj, options: opt)
     }
 
     @_disfavoredOverload
-    class func jsonObject(with data: Data, options opt: JSONSerialization.ReadingOptions = []) throws -> Any {
+    static func jsonObject(with data: Data, options opt: JSONSerialization.ReadingOptions = []) throws -> Any {
         let object = try _wsuJSONObject(with: data, options: opt)
         return WSUAgentMessageShape.isAgentReply(object) ? _wsuMacFormPaths(in: object) : object
     }

@@ -220,6 +220,35 @@ final class PathFormTests: XCTestCase {
         XCTAssertTrue(ProcessLaunch.isMacPath("/usr/bin/env"))
     }
 
+    // MARK: JSON that crosses to or from a Windows program
+
+    func testAJSONMessagesStringsAreConvertedEachWay() throws {
+        let outgoing: [String: Any] = [
+            "id": 3, "method": "turn/start",
+            "params": ["cwd": "/C:/ws", "sandboxPolicy": ["writableRoots": ["/C:/ws"], "networkAccess": false],
+                       "input": [["type": "text", "text": "TASK WORKSPACE: /C:/ws\nsee file:///C:/x"], ["type": "localImage", "path": "/C:/ws/a.png"]],
+                       "effort": NSNull()],
+        ]
+        let converted = try XCTUnwrap(_wsuWindowsFormStrings(in: outgoing) as? [String: Any])
+        let params = try XCTUnwrap(converted["params"] as? [String: Any])
+        XCTAssertEqual(params["cwd"] as? String, "C:/ws")
+        XCTAssertEqual((params["sandboxPolicy"] as? [String: Any])?["writableRoots"] as? [String], ["C:/ws"])
+        XCTAssertEqual((params["sandboxPolicy"] as? [String: Any])?["networkAccess"] as? Bool, false)
+        let input = try XCTUnwrap(params["input"] as? [[String: Any]])
+        XCTAssertEqual(input[0]["text"] as? String, "TASK WORKSPACE: C:/ws\nsee file:///C:/x")
+        XCTAssertEqual(input[1]["path"] as? String, "C:/ws/a.png")
+        XCTAssertTrue(params["effort"] is NSNull)
+        XCTAssertEqual(converted["id"] as? Int, 3)
+        // Encodes as JSON, as a pin would.
+        XCTAssertNoThrow(try JSONSerialization._wsuData(withJSONObject: converted, options: [.sortedKeys]))
+
+        let incoming = try JSONSerialization._wsuJSONObject(with: Data(#"{"method":"item/completed","params":{"item":{"type":"imageView","path":"C:\\ws\\a.png","text":"saved C:\\ws\\a.png"}}}"#.utf8))
+        let item = try XCTUnwrap(((_wsuMacFormPaths(in: incoming) as? [String: Any])?["params"] as? [String: Any])?["item"] as? [String: Any])
+        XCTAssertEqual(item["path"] as? String, "/C:/ws/a.png")
+        XCTAssertEqual(item["text"] as? String, #"saved C:\ws\a.png"#, "text that mentions a path is kept")
+        XCTAssertEqual(item["type"] as? String, "imageView")
+    }
+
     // MARK: A real child
 
     func testAChildPrintsWindowsPathsForWhatItWasGivenInTheMacForm() throws {

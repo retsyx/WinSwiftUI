@@ -119,12 +119,13 @@ def mac_form(text):
 # A path in a Mac app's form embedded in a text: /X: (or JSON's \/X:) followed by a separator or the
 # end, at the start or after whitespace, a quote, =, a comma, an opening bracket or a colon. The
 # same rule as WinSwiftUI's launcher (_wsuWin32Text, Sources/Darwin/PathForm.swift).
-_EMBEDDED = re.compile(r"""(?<![^ \t\n\v\f\r"'=,(\[{:])(?:\\/|/)([A-Za-z]):(?=[/\\]|\Z)""")
+# The path's own separator is taken with it, so that it cannot start another after the drive's colon.
+_EMBEDDED = re.compile(r"""(?<![^ \t\n\v\f\r"'=,(\[{:])(?:\\/|/)([A-Za-z]):(\\/|/|\\|\Z)""")
 
 
 def windows_form(text):
     """A text with every path in a Mac app's form in it without its first slash; /X: at the end becomes X:/."""
-    return _EMBEDDED.sub(lambda match: match.group(1) + ":" + ("/" if match.end() == len(text) else ""), text)
+    return _EMBEDDED.sub(lambda match: match.group(1) + ":" + (match.group(2) or "/"), text)
 
 
 def _each_string(value, change):
