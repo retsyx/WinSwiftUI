@@ -34,20 +34,37 @@ extension _ViewHost {
     }
 }
 
-/// A node that shows an AppKit view: a representable's, or a scroll view's
-/// `NSScrollView`.
+/// A node that shows an AppKit view: a representable's, a scroll view's
+/// `NSScrollView`, or a text field's `NSTextField`.
 @MainActor
 internal protocol _HostedViewNode: _ViewNode {
     /// The AppKit view, once made, while the node shows it.
     var hostedView: NSView? { get }
 
+    /// Whether the node is shown as its AppKit view now. A node that can
+    /// also show itself through elements of its own (a scroll view or a text
+    /// field in a host with no owner view) answers false meanwhile, and is
+    /// committed as an element node. True by default.
+    var showsAppKitView: Bool { get }
+
     /// Puts the view in its AppKit container. The host calls it on every
     /// such node, parents first, when its owner view changes. Safe to call
     /// again.
     func attachHostedView()
+
+    /// Called by the commit step as it reaches the view, in drawing order,
+    /// with what the content around the node says: whether it is hidden
+    /// (`hidden()` above it), and whether it takes hits (false under
+    /// `allowsHitTesting(false)`). A node pushes what its view shows here,
+    /// as an element node does in `updateElement`. Nothing by default.
+    func hostedViewWillCommit(hidden: Bool, takesHits: Bool)
 }
 
 extension _HostedViewNode {
+    var showsAppKitView: Bool { true }
+
+    func hostedViewWillCommit(hidden: Bool, takesHits: Bool) {}
+
     func attachHostedView() {
         attachToAppKitContainer()
     }

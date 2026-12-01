@@ -381,4 +381,58 @@ final class ControlTests: XCTestCase {
             XCTAssertTrue(window.firstResponder === button)
         }
     }
+
+    /// A view records each time the first responder moves to or from it or
+    /// a view inside it (SPI for the SwiftUI runtime).
+    private final class ResponderWatcher: NSView {
+        var log: [String] = []
+        override func _firstResponderDidChange() {
+            let inside = (window?.firstResponder as? NSView)?.isDescendant(of: self) ?? false
+            log.append(inside ? "in" : "out")
+        }
+    }
+
+    func testAViewIsToldWhenTheFirstResponderEntersOrLeavesIt() {
+        onMainActor {
+            installHeadlessPlatform()
+            let window = makeShownWindow()
+            let watcher = ResponderWatcher(frame: rect(0, 0, 300, 200))
+            let other = ResponderWatcher(frame: rect(0, 200, 300, 50))
+            window.contentView?.addSubview(watcher)
+            window.contentView?.addSubview(other)
+            let field = NSTextField(string: "ab")
+            field.frame = rect(10, 10, 200, 24)
+            watcher.addSubview(field)
+            let button = NSButton(title: "Go", target: nil, action: nil)
+            other.addSubview(button)
+
+            // Into the field: its field editor takes the role, once.
+            XCTAssertTrue(window.makeFirstResponder(field))
+            XCTAssertEqual(watcher.log, ["in"])
+            XCTAssertEqual(other.log, [])
+            // Across to the button: out of one, into the other.
+            XCTAssertTrue(window.makeFirstResponder(button))
+            XCTAssertEqual(watcher.log, ["in", "out"])
+            XCTAssertEqual(other.log, ["in"])
+            // The same again tells nobody.
+            XCTAssertTrue(window.makeFirstResponder(button))
+            XCTAssertEqual(other.log, ["in"])
+            // A first responder that leaves its window: told before it goes.
+            button.removeFromSuperview()
+            XCTAssertEqual(other.log, ["in", "out"])
+            XCTAssertTrue(window.firstResponder === window)
+        }
+    }
+
+    func testAFieldEditorFollowsItsFieldsSize() {
+        onMainActor {
+            installHeadlessPlatform()
+            let (window, field, _, _, _) = makeField()
+            XCTAssertTrue(window.makeFirstResponder(field))
+            let editor = field.currentEditor()!
+            XCTAssertEqual(editor.frame, field.bounds)
+            field.frame = rect(10, 10, 320, 30)
+            XCTAssertEqual(editor.frame, rect(0, 0, 320, 30))
+        }
+    }
 }

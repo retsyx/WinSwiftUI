@@ -797,7 +797,23 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     // MARK: The first responder
 
-    private weak var _firstResponder: NSResponder?
+    private weak var _firstResponder: NSResponder? {
+        didSet { if _firstResponder !== oldValue { _firstResponderDidChange(from: oldValue) } }
+    }
+
+    /// Tells the views that held the first responder or hold it now, and
+    /// the views around them, that it moved (`NSView._firstResponderDidChange`).
+    /// Each is told once, the old responder's first.
+    private func _firstResponderDidChange(from old: NSResponder?) {
+        var told = Set<ObjectIdentifier>()
+        for responder in [old, _firstResponder] {
+            var view = responder as? NSView
+            while let current = view {
+                if told.insert(ObjectIdentifier(current)).inserted { current._firstResponderDidChange() }
+                view = current.superview
+            }
+        }
+    }
 
     /// The responder that receives key events and untargeted actions first.
     /// The window itself when no view has taken the role.

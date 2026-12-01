@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import WSUAppKit
 import WSUPlatform
 
 // Stock controls: toggles, sliders, progress views, text fields and pickers,
@@ -644,22 +645,45 @@ extension ProgressView {
     @MainActor func _makeNode() -> _ViewNode { _ProgressNode<Label, CurrentValueLabel>() }
 }
 
-// MARK: - TextField
+// MARK: - TextField and SecureField
 
-/// The node of a `TextField`: a stock field. The prompt, or failing that the
-/// title, is its placeholder; macOS shows no separate label outside a form.
-/// A field on the vertical axis is an editor that grows with its text.
+/// What a text field shows, from its view: a `TextField` or a `SecureField`.
+internal struct _TextFieldSource {
+    var view: any View
+    var text: Binding<String>
+    /// Called when editing ends, to replace the text with the value's canonical form.
+    var commitFormat: (() -> Void)?
+    /// The title, as plain text, when the label is a `Text`.
+    var title: String?
+    var prompt: Text?
+    var axis: Axis?
+    var isSecure: Bool
+}
+
+/// The node of a `TextField` or a `SecureField`: a stock field. The prompt,
+/// or failing that the title, is its placeholder; macOS shows no separate
+/// label outside a form. A text field on the vertical axis is an editor that
+/// grows with its text.
+///
+/// In a host with an owner view the field is an `NSTextField` (an
+/// `NSSecureTextField` for a secure field) of the node's own, hosted as a
+/// representable's view is; in a host without one, the platform's field is
+/// the node's element. One `measure` serves both. See
+/// Runtime/TextFieldViews.swift. A field on the vertical axis stays an
+/// element in both: AppKit's text field here edits one line only.
 @MainActor
-internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _FocusableControlNode {
-    private(set) var field: TextField<Label>?
-    private(set) var text = ""
-    private var placeholder = ""
-    private var font = FontDescription(size: 13)
-    private var color = PlatformColor.black
-    private var alignment = WSUPlatform.TextAlignment.leading
-    private var isPlain = false
-    private(set) var isEnabled = true
-    private var size: WSUPlatform.ControlSize = .regular
+internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _FocusableControlNode,
+    _ResponderControlNode, _HostedViewNode, _TextFieldViewOwner {
+    private(set) var source: _TextFieldSource?
+    /// What the field shows, as last read from the view and environment.
+    private(set) var look = _TextFieldLook()
+
+    var text: String { look.text }
+    var isEnabled: Bool { look.isEnabled }
+    /// The view, for an alert's text fields.
+    var field: (any View)? { source?.view }
+
+    // MARK: Element mode
 
     private struct Pushed {
         var text: String?
@@ -674,58 +698,255 @@ internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _Focu
 
     private var pushed = Pushed()
 
-    private var kind: ControlKind { field?._axis == .vertical ? .textEditor : .textField }
+    /// The selection to give the element when it is next committed: the
+    /// field's when the node left AppKit mode with focus.
+    private var carriedSelection: NSRange?
+
+    private var kind: ControlKind {
+        if source?.isSecure == true { return .secureField }
+        return source?.axis == .vertical ? .textEditor : .textField
+    }
+
+    // MARK: AppKit mode
+
+    /// Whether the field is shown as an `NSTextField` now.
+    private(set) var showsAppKitView = false
+    /// The AppKit view, made the first time the node is in AppKit mode.
+    private(set) var textField: (any _HostingTextFieldView)?
+    /// What was last pushed to the AppKit view.
+    private var viewLook: _TextFieldLook?
+    /// Set while the node changes mode, so that the old mode's loss of focus
+    /// is not taken for the user's.
+    private var isSwitchingMode = false
+
+    var hostedView: NSView? { showsAppKitView ? textField : nil }
+
+    // MARK: Update
 
     override func update(_ view: any View) {
-        field = view as? TextField<Label>
+        if let field = view as? TextField<Label> {
+            source = _TextFieldSource(view: field, text: field._text, commitFormat: field._commitFormat,
+                                      title: (field._label as? Text)?._plainString, prompt: field._prompt,
+                                      axis: field._axis, isSecure: false)
+        } else if let field = view as? SecureField<Label> {
+            source = _TextFieldSource(view: field, text: field._text, commitFormat: nil,
+                                      title: (field._label as? Text)?._plainString, prompt: field._prompt,
+                                      axis: nil, isSecure: true)
+        }
         read()
+        updateMode()
+        pushToView()
     }
 
     /// Reads the binding again: the user edited the text, or editing ended
     /// and a formatted field's text is its value's canonical form again.
     override func refresh() {
         read()
+        pushToView()
     }
 
     private func read() {
-        guard let field else { return }
-        text = field._text.wrappedValue
-        placeholder = field._prompt?._plainString ?? (field._label as? Text)?._plainString ?? ""
+        guard let source else { return }
+        var look = _TextFieldLook()
+        look.text = source.text.wrappedValue
+        look.placeholder = source.prompt?._plainString ?? source.title ?? ""
         // The field's text is drawn as a `Text` would be in this environment.
         if let run = Text(verbatim: "M")._resolve(in: environment).runs.first {
-            font = run.font
-            color = run.color
+            look.font = run.font
+            look.color = run.color
         }
         switch environment.multilineTextAlignment {
-        case .leading: alignment = .leading
-        case .center: alignment = .center
-        case .trailing: alignment = .trailing
+        case .leading: look.alignment = .leading
+        case .center: look.alignment = .center
+        case .trailing: look.alignment = .trailing
         }
-        isPlain = environment._textFieldStyle is PlainTextFieldStyle
-        isEnabled = environment.isEnabled
-        size = environment.controlSize._platformSize
+        look.isPlain = environment._textFieldStyle is PlainTextFieldStyle
+        look.isRoundedBezel = environment._textFieldStyle is RoundedBorderTextFieldStyle
+        look.isEnabled = environment.isEnabled
+        look.size = environment.controlSize._platformSize
+        self.look = look
     }
 
-    private var look: _ControlLook { _ControlLook(size: size, font: font) }
+    private var measuringLook: _ControlLook { _ControlLook(size: look.size, font: look.font) }
 
     override func measure(_ proposal: ProposedViewSize) -> CGSize {
         guard let platform = _controlPlatform else { return .zero }
-        let field = _ControlMeasurer.size(of: .textField, look: look, proposal: proposal, platform: platform)
+        let fieldKind: ControlKind = source?.isSecure == true ? .secureField : .textField
+        let field = _ControlMeasurer.size(of: fieldKind, look: measuringLook, proposal: proposal, platform: platform)
         guard kind == .textEditor else { return field }
         // An editor is one line high at least, and as high as its text.
-        let height = _ControlMeasurer.contentHeight(of: .textEditor, text: text, look: look, width: field.width,
-                                                    platform: platform)
+        let height = _ControlMeasurer.contentHeight(of: .textEditor, text: text, look: measuringLook,
+                                                    width: field.width, platform: platform)
         return CGSize(width: field.width, height: max(field.height, height))
     }
 
+    // MARK: Choosing the mode
+
+    /// Shows the field as an AppKit view when the host has an owner view,
+    /// and as an element of its own when it has none. A change lets go of
+    /// what the other mode showed and carries the selection and the focus
+    /// over; the text is the binding's in both. A field in the content of a
+    /// menu, a picker or an alert's actions is an item that is never shown
+    /// in place (an alert shows its fields in its accessory), and has no
+    /// AppKit view.
+    private func updateMode() {
+        let wanted = host?.ownerView != nil && source?.axis != .vertical && !environment._isMenuContent
+        guard wanted != showsAppKitView else { return }
+        isSwitchingMode = true
+        defer { isSwitchingMode = false }
+        var hadFocus = false
+        var selection: NSRange?
+        if showsAppKitView, let view = textField {
+            hadFocus = _TextFieldLink.hasKeyboardFocus(view)
+            selection = (view.currentEditor() as? NSTextView)?.selectedRange()
+            view._platformElementDidChange = nil
+            // Leaving the window resigns the first responder.
+            view.removeFromSuperview()
+            if host?.dataFlow.focusedResponderControl === self { host?.dataFlow.focusedResponderControl = nil }
+        } else if let element = element as? any PlatformField {
+            hadFocus = element.window?.focusedElement === element
+            selection = element.selection
+            // The element leaves the platform's tree at the next commit;
+            // until then it must not report the focus it loses.
+            element.handlers = ControlHandlers()
+            element.input.focusChanged = nil
+            if host?.dataFlow.focusedControlElement === element { host?.dataFlow.focusedControlElement = nil }
+        }
+        element = nil
+        committed = _CommittedState()
+        pushed = Pushed()
+        showsAppKitView = wanted
+        if wanted {
+            let view = textField ?? makeTextField()
+            viewLook = nil
+            pushToView()
+            attachToAppKitContainer()
+            if hadFocus {
+                if takeKeyboardFocus() {
+                    if let selection, let editor = view.currentEditor() as? NSTextView { editor.setSelectedRange(selection) }
+                } else {
+                    host?.dataFlow.pendingElementFocus = self
+                }
+            }
+        } else if hadFocus {
+            carriedSelection = selection
+            host?.dataFlow.pendingElementFocus = self
+        }
+        host?.setNeedsLayout()
+    }
+
+    private func makeTextField() -> any _HostingTextFieldView {
+        let view: any _HostingTextFieldView = source?.isSecure == true
+            ? _HostingSecureTextField(owner: self) : _HostingTextField(owner: self)
+        textField = view
+        return view
+    }
+
+    /// The host's owner view changed: the mode follows, and the field goes
+    /// to its container.
+    func attachHostedView() {
+        updateMode()
+        attachToAppKitContainer()
+    }
+
+    override func willUnmount() {
+        guard let view = textField else { return }
+        textField = nil
+        view._platformElementDidChange = nil
+        // Leaving the window resigns the first responder, which the host
+        // hears as a loss of focus while the node is still in the tree.
+        view.removeFromSuperview()
+        view.link.owner = nil
+        if host?.dataFlow.focusedResponderControl === self { host?.dataFlow.focusedResponderControl = nil }
+    }
+
+    // MARK: Layout
+
+    /// Where layout put the node; in AppKit mode the view's frame follows,
+    /// in its container's coordinates (flipped, the host's moved to the
+    /// container's origin).
+    override func place(at origin: CGPoint, size: CGSize) {
+        super.place(at: origin, size: size)
+        updateMode()
+        guard showsAppKitView, let view = textField else { return }
+        let container = _appKitContainer(of: self)?.origin ?? .zero
+        let frame = NSRect(x: origin.x - container.x, y: origin.y - container.y, width: size.width, height: size.height)
+        if view.frame != frame { view.frame = frame }
+    }
+
+    // MARK: The AppKit view (AppKit mode)
+
+    /// Gives the AppKit view what the field shows now. The text is compared
+    /// with the view's own, so that an edit the binding did not take is
+    /// undone.
+    private func pushToView() {
+        guard showsAppKitView, let view = textField else { return }
+        look.push(to: view, previous: viewLook)
+        viewLook = look
+    }
+
+    func hostedViewWillCommit(hidden: Bool, takesHits: Bool) {
+        guard let view = textField else { return }
+        if view.isHidden != hidden { view.isHidden = hidden }
+        view.link.takesHits = takesHits
+        host?.takePendingFocus(for: self)
+    }
+
+    func fieldTextDidChange(_ text: String) {
+        guard let source, source.text.wrappedValue != text else { return }
+        source.text.wrappedValue = text
+        // A binding that does not take the text brings the field back to
+        // what it holds at the next update.
+        invalidate()
+    }
+
+    func fieldDidEndEditing() {
+        source?.commitFormat?()
+        invalidate()
+    }
+
+    func fieldFocusDidChange(_ hasFocus: Bool) {
+        guard let host, isMounted else { return }
+        if hasFocus {
+            host.dataFlow.focusedResponderControl = self
+            host.requestFocus(self)
+        } else {
+            if host.dataFlow.focusedResponderControl === self { host.dataFlow.focusedResponderControl = nil }
+            if !isSwitchingMode { host.controlLostFocus(self) }
+        }
+    }
+
+    func fieldDidSubmit() {
+        environment._submit(.text)
+    }
+
+    var fieldExitAction: (() -> Void)? { _commandAction(.exit, for: self) }
+
+    // MARK: Focus
+
     var acceptsElementFocus: Bool { isEnabled }
+
+    func takeKeyboardFocus() -> Bool {
+        guard showsAppKitView else { return _focusElement(of: self) }
+        guard let view = textField, let window = view.window else { return false }
+        if !_TextFieldLink.hasKeyboardFocus(view) { window.makeFirstResponder(view) }
+        return true
+    }
+
+    func resignKeyboardFocus() {
+        guard showsAppKitView, let view = textField, let window = view.window,
+              _TextFieldLink.hasKeyboardFocus(view) else { return }
+        window.makeFirstResponder(nil)
+    }
+
+    // MARK: The platform's field (element mode)
 
     func makeElement(_ platform: any PlatformServices) -> any PlatformElement {
         let element = platform.makeField(kind)
         element.handlers.textChanged = { [weak self] newText in self?.userEdited(newText) }
         element.handlers.editingChanged = { [weak self] isEditing in
             guard let self, !isEditing else { return }
-            self.field?._commitFormat?()
+            self.source?.commitFormat?()
             self.invalidate()
         }
         element.handlers.activated = { [weak self] in
@@ -739,48 +960,56 @@ internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _Focu
     private func userEdited(_ newText: String) {
         // The field shows the text already; pushing it again would echo.
         pushed.text = newText
-        field?._text.wrappedValue = newText
+        source?.text.wrappedValue = newText
         invalidate()
     }
 
     func updateElement(_ element: any PlatformElement, size: CGSize) {
         guard let element = element as? any PlatformField else { return }
-        if pushed.size != self.size {
-            element.controlSize = self.size
-            pushed.size = self.size
+        if pushed.size != look.size {
+            element.controlSize = look.size
+            pushed.size = look.size
         }
-        if pushed.font != font || pushed.color != color {
-            element.setFont(font, color: color)
-            pushed.font = font
-            pushed.color = color
+        if pushed.font != look.font || pushed.color != look.color {
+            element.setFont(look.font, color: look.color)
+            pushed.font = look.font
+            pushed.color = look.color
         }
-        if pushed.placeholder != placeholder {
-            element.placeholder = placeholder
-            pushed.placeholder = placeholder
+        if pushed.placeholder != look.placeholder {
+            element.placeholder = look.placeholder
+            pushed.placeholder = look.placeholder
         }
-        if pushed.alignment != alignment {
-            element.alignment = alignment
-            pushed.alignment = alignment
+        if pushed.alignment != look.alignment {
+            element.alignment = look.alignment
+            pushed.alignment = look.alignment
         }
-        if pushed.isPlain != isPlain {
-            element.isPlain = isPlain
-            pushed.isPlain = isPlain
+        if pushed.isPlain != look.isPlain {
+            element.isPlain = look.isPlain
+            pushed.isPlain = look.isPlain
         }
-        if pushed.text != text {
-            element.text = text
-            pushed.text = text
+        if pushed.text != look.text {
+            element.text = look.text
+            pushed.text = look.text
         }
-        if pushed.isEnabled != isEnabled {
-            element.isEnabled = isEnabled
-            pushed.isEnabled = isEnabled
+        if pushed.isEnabled != look.isEnabled {
+            element.isEnabled = look.isEnabled
+            pushed.isEnabled = look.isEnabled
+        }
+        if let selection = carriedSelection {
+            carriedSelection = nil
+            element.selection = selection
         }
         host?.takePendingElementFocus(for: self, element: element)
     }
 
-    override var debugName: String { "TextField" }
+    override var debugName: String { source?.isSecure == true ? "SecureField" : "TextField" }
 }
 
 extension TextField {
+    @MainActor func _makeNode() -> _ViewNode { _TextFieldNode<Label>() }
+}
+
+extension SecureField {
     @MainActor func _makeNode() -> _ViewNode { _TextFieldNode<Label>() }
 }
 

@@ -11,7 +11,9 @@ import WSUPlatform
 // in line with it in both directions, and the focused values follow it. The
 // platform layer only has to call the same two methods when the user moves
 // focus. When the app moves focus, the host moves the platform's to the
-// control's element, or clears it (`moveElementFocus`).
+// control's element, or clears it (`moveElementFocus`). A control shown as an
+// AppKit view (a text field's `NSTextField`) holds focus as its window's
+// first responder instead, both ways.
 
 /// A weak reference to a node, for lists of nodes that must not keep them alive.
 @MainActor
@@ -61,12 +63,43 @@ internal protocol _FocusBinding: _ViewNode {
 internal protocol _FocusableControlNode: _ViewNode {
     /// Whether the control can take focus now: it is enabled.
     var acceptsElementFocus: Bool { get }
+
+    /// Gives the control keyboard focus: the platform's focus on its
+    /// element, or, for a control shown as an AppKit view, its window's
+    /// first responder. Returns false, changing nothing, while the control
+    /// has no element (or no view in a window) to take it; it takes it when
+    /// it is next committed.
+    func takeKeyboardFocus() -> Bool
+}
+
+extension _FocusableControlNode {
+    func takeKeyboardFocus() -> Bool { _focusElement(of: self) }
+}
+
+/// Gives the platform's focus to `node`'s element. False when it has none yet.
+@MainActor
+internal func _focusElement(of node: _ViewNode) -> Bool {
+    guard let element = node.element else { return false }
+    if element.window?.focusedElement !== element { element.focus() }
+    return true
+}
+
+/// A control that holds keyboard focus as an AppKit view does, as its
+/// window's first responder, while it is shown as one: a text field shown as
+/// an `NSTextField` (Runtime/TextFieldViews.swift). It reports the first
+/// responder entering and leaving it to the host, as an element reports the
+/// platform's focus.
+@MainActor
+internal protocol _ResponderControlNode: _FocusableControlNode {
+    /// Makes the window first responder if the control is: the app cleared
+    /// focus.
+    func resignKeyboardFocus()
 }
 
 /// The first control at or under `node`, in drawing order, that can take
 /// focus. Menu and picker content is not drawn and is not searched.
 @MainActor
-internal func _firstFocusableControl(at node: _ViewNode) -> _ViewNode? {
+internal func _firstFocusableControl(at node: _ViewNode) -> (any _FocusableControlNode)? {
     if let control = node as? any _FocusableControlNode, control.acceptsElementFocus { return control }
     for child in node.drawingChildren {
         if let found = _firstFocusableControl(at: child) { return found }
@@ -145,30 +178,36 @@ internal final class _HostDataFlow {
     /// the elements report it (`_reportFocus`); nil while none has.
     weak var focusedControlElement: (any PlatformElement)?
 
-    /// Gives the platform's focus to the element of the first control at or
-    /// under `node`, in drawing order, that can take it: focus on a view
-    /// bound with `focused(_:)` is focus on the control inside it. A control
-    /// whose element is not made yet takes focus when it is committed.
+    /// The control of this tree that is its window's first responder, as an
+    /// AppKit view, as it reports it; nil while none is.
+    weak var focusedResponderControl: (any _ResponderControlNode)?
+
+    /// Gives keyboard focus to the first control at or under `node`, in
+    /// drawing order, that can take it: focus on a view bound with
+    /// `focused(_:)` is focus on the control inside it. A control whose
+    /// element (or AppKit view) is not in its window yet takes focus when it
+    /// is committed.
     ///
     /// Clearing focus takes the platform's focus from this tree's control
     /// that has it, so that its window focuses nothing, as
-    /// `NSWindow.makeFirstResponder(nil)` leaves it. Focus that is on an
-    /// element of no control of this tree (the user moved it there, and the
-    /// control that lost it already said so) is left alone.
+    /// `NSWindow.makeFirstResponder(nil)` leaves it; a control shown as an
+    /// AppKit view that is first responder hands the role to the window.
+    /// Focus that is on an element of no control of this tree (the user
+    /// moved it there, and the control that lost it already said so) is
+    /// left alone.
     private func moveElementFocus(to node: _ViewNode?) {
         pendingElementFocus = nil
         guard let node else {
             if let element = focusedControlElement, let window = element.window, window.focusedElement === element {
                 window.clearFocus()
             }
+            focusedResponderControl?.resignKeyboardFocus()
             return
         }
         guard let target = _firstFocusableControl(at: node) else { return }
-        guard let element = target.element else {
+        if !target.takeKeyboardFocus() {
             pendingElementFocus = target
-            return
         }
-        if element.window?.focusedElement !== element { element.focus() }
     }
 
     /// Clears focus left on a node that has since been unmounted, so that the
@@ -350,6 +389,22 @@ extension _ViewHost {
             guard let element = reference.element, element.window?.focusedElement !== element else { return }
             element.focus()
         }
+    }
+
+    /// Called by a focusable control shown as an AppKit view each time it is
+    /// committed: if focus moved to it before its view was in a window, the
+    /// view takes it now, if it can.
+    func takePendingFocus(for node: any _FocusableControlNode) {
+        guard dataFlow.pendingElementFocus === node else { return }
+        if node.takeKeyboardFocus() { dataFlow.pendingElementFocus = nil }
+    }
+
+    /// Focus left `control`, as the control reports it: the host's focus is
+    /// cleared if it is on the control or on a view whose control it is.
+    /// Focus that has moved elsewhere in the tree already stays there.
+    func controlLostFocus(_ control: any _FocusableControlNode) {
+        guard let focused = focusedNode else { return }
+        if focused === control || _firstFocusableControl(at: focused) === control { resignFocus() }
     }
 
     /// The values published by the scene and by the focused part of the tree,

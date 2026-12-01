@@ -154,8 +154,10 @@ final class StandInTests: XCTestCase {
         XCTAssertEqual(standIns.map { ($0 as? any _StandInView)?.control?.debugName ?? "?" },
                        ["Button", "Button", "Button", "Button", "Button", "Toggle", "Toggle", "Toggle", "Slider",
                         "Picker", "Picker", "Picker", "Menu", "DisclosureGroup"])
-        // Nothing else is an AppKit view: the content's other views are layers.
-        XCTAssertEqual(descendants(of: shown.hosting).count, 1 + standIns.count)
+        // Nothing else is an AppKit view but the text field, which is a real
+        // `NSTextField` (3.18E): the content's other views are layers.
+        XCTAssertEqual(descendants(of: shown.hosting).count, 1 + standIns.count + 1)
+        XCTAssertEqual(descendants(of: shown.hosting).filter { $0 is NSTextField }.count, 1)
         XCTAssertTrue(standIns.allSatisfy { $0.superview === shown.hosting && $0.subviews.isEmpty })
         // The borderless and link buttons are NSButtons; the rest plain views.
         let buttons = standIns.compactMap { $0 as? NSButton }
