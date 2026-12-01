@@ -169,17 +169,20 @@ final class StandInTests: XCTestCase {
     /// background, in a lazy stack in a scroll view. Exactly two leaves per
     /// row, the first more than twice as wide as the second.
     func testARowOfTwoButtonsHasExactlyTwoLeaves() throws {
+        let log = StandInLog()
         let shown = show(ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 ForEach(0..<3, id: \.self) { index in
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark").frame(width: 14).opacity(index == 1 ? 1 : 0)
-                        Button {} label: {
+                        Button { log.add("select \(index)") } label: {
                             Text("Version \(index)").frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        Button {} label: { Image(systemName: "pencil").frame(width: 22, height: 26) }
+                        Button { log.add("rename \(index)") } label: {
+                            Image(systemName: "pencil").frame(width: 22, height: 26)
+                        }
                             .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 6).padding(.vertical, 3)
@@ -209,6 +212,18 @@ final class StandInTests: XCTestCase {
             XCTAssertGreaterThan(row[0].width, row[1].width * 2)
             XCTAssertEqual(row[1].size, NSSize(width: 22, height: 26))
         }
+        guard rows.count == 3, rows.allSatisfy({ $0.count == 2 }) else { return }
+        // LAD's click: a press and a release sent straight to the window, at
+        // the centre of the first row's name, then of the last row's pencil.
+        for point in [NSPoint(x: rows[0][0].midX, y: rows[0][0].midY), NSPoint(x: rows[2][1].midX, y: rows[2][1].midY)] {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: type, location: shown.hosting.convert(point, to: nil), modifierFlags: [],
+                                               timestamp: 0, windowNumber: shown.window.windowNumber, context: nil,
+                                               eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!
+                shown.window.sendEvent(event)
+            }
+        }
+        XCTAssertEqual(log.entries, ["select 0", "rename 2"])
     }
 
     // MARK: Frames
