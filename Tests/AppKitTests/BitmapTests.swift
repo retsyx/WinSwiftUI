@@ -42,10 +42,7 @@ private func sampleBitmap(alpha: [Int]? = nil) throws -> NSBitmapImageRep {
 }
 
 private func expectedSample(_ index: Int, alpha: [Int]? = nil) -> [Int] {
-    let a = alpha?[index] ?? 255
-    // A transparent pixel has no colour to keep.
-    if a == 0 { return [0, 0, 0, 0] }
-    return [20 * index, 255 - 17 * index, (60 + 40 * index) % 256, a]
+    [20 * index, 255 - 17 * index, (60 + 40 * index) % 256, alpha?[index] ?? 255]
 }
 
 final class BitmapTests: XCTestCase {
@@ -75,7 +72,7 @@ final class BitmapTests: XCTestCase {
             XCTAssertTrue(decoded.bitmapFormat.contains(.alphaNonpremultiplied), "\(type)")
             for index in 0..<12 {
                 let x = index % 4, y = index / 4
-                // A pixel's colour is kept where its alpha is not zero.
+                // Straight alpha keeps a pixel's colour even where it is transparent.
                 XCTAssertEqual(pixel(decoded, x, y), expectedSample(index, alpha: alpha), "\(type) pixel \(index)")
             }
         }
@@ -185,7 +182,9 @@ final class BitmapTests: XCTestCase {
             for x in 0..<width {
                 let (c, a) = straight(x, y)
                 let rgb = gray ? [c[0], c[0], c[0]] : c
-                let want = (a == 0 ? [0, 0, 0] : rgb.map { Int(($0 * 255).rounded()) }) + [Int((a * 255).rounded())]
+                // A premultiplied transparent pixel has no colour left; a straight one keeps it.
+                let want = (a == 0 && premultiplied ? [0, 0, 0] : rgb.map { Int(($0 * 255).rounded()) })
+                    + [Int((a * 255).rounded())]
                 let place = "\(label) at \(x), \(y)"
                 let color = try XCTUnwrap(rep.colorAt(x: x, y: y), place, file: file, line: line)
                 XCTAssertEqual(color.colorSpace, gray ? .deviceGray : .deviceRGB, place, file: file, line: line)
@@ -625,7 +624,7 @@ final class BitmapTests: XCTestCase {
         image.lockFocus()
         NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1).setFill()
         NSRect(x: 0, y: 0, width: 4, height: 3).fill()
-        XCTAssertTrue(rep.draw(in: NSRect(x: 0, y: 0, width: 2, height: 3)))
+        XCTAssertTrue(rep.draw(in: NSRect(x: 0, y: 0, width: 4, height: 3)))
         // Copy replaces: the right half becomes the bitmap's half-transparent pixels.
         NSImage(cgImage: try XCTUnwrap(rep.cgImage), size: .zero)
             .draw(in: NSRect(x: 2, y: 0, width: 2, height: 3), from: NSRect(x: 2, y: 0, width: 2, height: 3),
