@@ -128,6 +128,26 @@ final class AppKitEventTests: XCTestCase {
         XCTAssertNil(shown.platformWindow.capturedElement)
     }
 
+    /// LAD's click: the release is posted first and fetched back with
+    /// `nextEvent`, the press is sent, then the release.
+    func testAClickWhoseReleaseWasPostedAndFetchedBackReachesTheButton() throws {
+        let log = EventsLog()
+        let shown = host(Button("Go") { log.add("go") }.buttonStyle(.plain))
+        let location = shown.hosting.convert(center(of: try text("Go", in: shown.platformWindow)), to: nil)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: 0,
+                                             windowNumber: shown.window.windowNumber, context: nil, eventNumber: 0,
+                                             clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+        }
+        let down = try event(.leftMouseDown), up = try event(.leftMouseUp)
+        NSApplication.shared.postEvent(up, atStart: false)
+        NSApplication.shared.sendEvent(down)
+        let release = try XCTUnwrap(NSApplication.shared.nextEvent(matching: .leftMouseUp, until: Date(),
+                                                                    inMode: .default, dequeue: true))
+        NSApplication.shared.sendEvent(release)
+        XCTAssertEqual(log.entries, ["go"])
+    }
+
     func testAClickThroughTheWindowReachesASystemButton() throws {
         let log = EventsLog()
         let shown = host(Button("Save") { log.add("save") })
