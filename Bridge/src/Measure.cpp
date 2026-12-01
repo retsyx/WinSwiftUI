@@ -221,7 +221,10 @@ WSUInsets template_insets(ControlState &twin, WSUSize size)
         return {};
     }
     if (!box) return {};
-    return {box->y, box->x, size.height - (box->y + box->height), size.width - (box->x + box->width)};
+    // Content larger than the frame overflows it: no space is left there.
+    auto space = [](double value) { return std::max(0.0, value); };
+    return {space(box->y), space(box->x), space(size.height - (box->y + box->height)),
+            space(size.width - (box->x + box->width))};
 }
 
 } // namespace

@@ -1171,7 +1171,13 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_control(WSUElement handle
             if (auto combo = s->view.try_as<muxc::ComboBox>()) item = combo.Items().GetAt(index).as<mux::UIElement>();
             else if (auto bar = s->view.try_as<muxc::SelectorBar>()) item = bar.Items().GetAt(index);
             if (!item) break;
-            pattern(item, muxap::PatternInterface::SelectionItem).as<muxapr::ISelectionItemProvider>().Select();
+            auto provider = pattern(item, muxap::PatternInterface::SelectionItem);
+            if (!provider)
+            {
+                set_error(E_NOT_VALID_STATE, "wsu_testing_control: item %u offers no SelectionItem pattern", index);
+                return E_NOT_VALID_STATE;
+            }
+            provider.as<muxapr::ISelectionItemProvider>().Select();
             return 0;
         }
         default:

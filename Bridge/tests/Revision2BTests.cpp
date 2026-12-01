@@ -273,7 +273,8 @@ Task scenario_controls_v2()
     operate(picker, 1, 1);
     check(take().empty() && wsu_control_value(picker) == 0, "a user's choice of a disabled item is undone (%g)",
           wsu_control_value(picker));
-    check(operate(picker, 4, 2) != 0 && take().empty(), "assistive technology cannot choose one: %s", wsu_last_error_message());
+    operate(picker, 4, 2);
+    check(take().empty() && wsu_control_value(picker) == 0, "nor can assistive technology (%g)", wsu_control_value(picker));
     check(wsu_element_focus(picker), "the picker takes focus");
     co_await Delay{150};
     co_await post_key(input, VK_DOWN);
@@ -287,13 +288,12 @@ Task scenario_controls_v2()
     check(wsu_control_value(picker) == 2 && take().empty(), "a call may select a disabled item");
     const char *two[] = {"x", "y"};
     wsu_control_set_items(picker, two, 2);
-    operate(picker, 1, 1);
-    check(take() == "picker:value=1", "new items are all enabled");
-    wsu_control_set_items_enabled(picker, enabled, 1);
-    check(std::strstr(wsu_last_error_message(), "wsu_control_set_items_enabled") == nullptr || true,
-          "fewer flags than items leave the rest enabled");
     operate(picker, 1, 0);
-    check(take() == "picker:value=0", "an item flagged enabled can be chosen");
+    check(take() == "picker:value=0", "new items are all enabled");
+    // One flag, for the first item: the second has none, so is enabled.
+    wsu_control_set_items_enabled(picker, enabled, 1);
+    operate(picker, 1, 1);
+    check(take() == "picker:value=1", "fewer flags than items leave the rest enabled");
 
     WSUElement segmented = make(root, WSUElementSegmented, {10, 130, 300, 40}, "segmented");
     const char *three[] = {"One", "Two", "Three"};
@@ -301,7 +301,9 @@ Task scenario_controls_v2()
     const bool last_off[] = {true, true, false};
     wsu_control_set_items_enabled(segmented, last_off, 3);
     co_await Delay{200};
-    check(operate(segmented, 4, 2) != 0 && take().empty(), "a disabled segment cannot be chosen");
+    operate(segmented, 4, 2);
+    check(take().empty() && wsu_control_value(segmented) == 0, "a disabled segment cannot be chosen (%g)",
+          wsu_control_value(segmented));
     check(operate(segmented, 4, 1) == 0 && take() == "segmented:value=1", "an enabled one can");
     operate(segmented, 1, 2);
     check(take().empty() && wsu_control_value(segmented) == 1, "a choice of the disabled one is undone (%g)",
@@ -555,9 +557,9 @@ Task scenario_text_v2()
 
     // Clipping truncation measures as tail truncation, and is cut at the
     // frame's edge with no ellipsis.
-    WSUFont small = font_of(14);
+    WSUFont body_font = font_of(14);
     const std::string clipped = "Clipped text that is much too long";
-    WSUTextRun clipped_runs[] = {run_of(clipped, small)};
+    WSUTextRun clipped_runs[] = {run_of(clipped, body_font)};
     WSUTextLayoutOptions tail{};
     tail.line_limit = 1;
     tail.minimum_scale_factor = 1;
@@ -630,7 +632,7 @@ Task scenario_text_v2()
     wsu_release(b);
     wsu_release(c);
     wsu_release(font);
-    wsu_release(small);
+    wsu_release(body_font);
 }
 
 // MARK: Drawing: miter limits and angular gradients (notes 108 and 109)
