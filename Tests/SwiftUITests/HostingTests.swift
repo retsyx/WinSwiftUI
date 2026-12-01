@@ -140,6 +140,61 @@ final class HostingTests: XCTestCase {
         XCTAssertEqual(dark.runs[0].color, PlatformColor(red: 1, green: 1, blue: 1, alpha: 0.85))
     }
 
+    private struct Schemed: View {
+        @State private var scheme: ColorScheme? = .dark
+        let capture: Capture<ColorScheme?>
+        var body: some View {
+            capture.binding = $scheme
+            return Text("a").preferredColorScheme(scheme)
+        }
+    }
+
+    func testAPreferredColourSchemeSetsTheWindowsAppearanceAndTheme() throws {
+        // As LAD's help window has it: the hosting view inside a plain
+        // content view, in a window with no appearance of its own.
+        _ = install()
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 200, width: 400, height: 300),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let capture = Capture<ColorScheme?>()
+        let hosting = NSHostingView(rootView: Schemed(capture: capture).font(.system(size: 10)))
+        hosting.frame = container.bounds
+        container.addSubview(hosting)
+        window.contentView = container
+        window.makeKeyAndOrderFront(nil)
+        hosting.layoutSubtreeIfNeeded()
+        let platformWindow = try XCTUnwrap(window._platformWindow as? HeadlessWindow)
+        let content = (hosting._platformElement as! HeadlessElement).children[0]
+
+        XCTAssertEqual(window.appearance?.name, .darkAqua)
+        XCTAssertEqual(platformWindow.theme, .dark)
+        // The content sees the scheme it asked for.
+        let text = try XCTUnwrap(content.children.first as? HeadlessTextElement)
+        XCTAssertEqual(text.runs[0].color, PlatformColor(red: 1, green: 1, blue: 1, alpha: 0.85))
+
+        capture.binding?.wrappedValue = .light
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(window.appearance?.name, .aqua)
+        XCTAssertEqual(platformWindow.theme, .light)
+
+        // With no preference the window gets back the appearance it had.
+        capture.binding?.wrappedValue = nil
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertNil(window.appearance)
+        XCTAssertEqual(platformWindow.theme, .system)
+    }
+
+    func testAHostingViewWithNoPreferenceLeavesTheWindowAlone() throws {
+        _ = install()
+        let shown = host(Text("a"))
+        shown.window.appearance = NSAppearance(named: .darkAqua)
+        shown.hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(shown.window.appearance?.name, .darkAqua, "the app's own appearance stays")
+        shown.window.appearance = nil
+        shown.hosting.layoutSubtreeIfNeeded()
+        XCTAssertNil(shown.window.appearance)
+    }
+
     func testAHostingViewsSizesComeFromItsContent() {
         _ = install()
         let hosting = NSHostingView(rootView: Text("hello").font(.system(size: 10)).padding(5))

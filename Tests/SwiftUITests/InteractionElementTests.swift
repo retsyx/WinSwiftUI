@@ -151,12 +151,38 @@ final class AccessibilityElementTests: XCTestCase {
         XCTAssertEqual(try only(button).accessibility.role, .button)
         let plain = elementsShow(Text("x").accessibilityRemoveTraits(.isStaticText))
         XCTAssertEqual(try only(plain).accessibility.role, AccessibilityRole.none)
-        // Selected has no counterpart: the role stays.
+        // Selected is a state, not a role: the role stays.
         let selected = elementsShow(Text("x").accessibilityAddTraits(.isSelected))
         XCTAssertEqual(try only(selected).accessibility.role, .text)
+        XCTAssertTrue(try only(selected).accessibility.isSelected)
         // Removed further out than added: the inner addition is undone.
         let undone = elementsShow(Text("x").accessibilityAddTraits(.isButton).accessibilityRemoveTraits(.isButton))
         XCTAssertEqual(try only(undone).accessibility.role, .text)
+        XCTAssertFalse(try only(undone).accessibility.isSelected)
+        let unselected = elementsShow(Text("x").accessibilityAddTraits(.isSelected).accessibilityRemoveTraits(.isSelected))
+        XCTAssertFalse(try only(unselected).accessibility.isSelected)
+    }
+
+    func testASelectedRowFollowsItsState() throws {
+        // As LAD's part rows do: the trait is added only while selected.
+        struct Row: View {
+            @State var isCurrent = false
+            let capture: ControlCapture<Bool>
+            var body: some View {
+                capture.binding = $isCurrent
+                return HStack { Text("Steel"); Text("Brushed") }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(isCurrent ? .isSelected : [])
+            }
+        }
+        let capture = ControlCapture<Bool>()
+        let shown = elementsShow(Row(capture: capture))
+        let row = try only(shown)
+        XCTAssertFalse(row.accessibility.isSelected)
+        capture.binding?.wrappedValue = true
+        shown.host.update()
+        XCTAssertTrue(row.accessibility.isSelected)
+        XCTAssertEqual(row.accessibility.label, "Steel, Brushed")
     }
 
     func testTheDefaultActionIsOfferedAndInvoked() throws {
@@ -166,9 +192,57 @@ final class AccessibilityElementTests: XCTestCase {
         XCTAssertTrue(text.accessibility.hasAction)
         XCTAssertTrue(text.userActivatesAccessibility())
         XCTAssertEqual(log.take(), ["open"])
-        // A named action has no counterpart and is not offered.
+        // A named action is a custom action, not the default one.
         let named = elementsShow(Text("Row").accessibilityAction(named: "Move earlier") { log.add("earlier") })
         XCTAssertFalse(try only(named).accessibility.hasAction)
+        XCTAssertEqual(try only(named).accessibility.customActions, ["Move earlier"])
+    }
+
+    func testNamedActionsAreCustomActionsInTheOrderWritten() throws {
+        // As LAD's request queue's drag handle has them.
+        let log = ElementLog()
+        let shown = elementsShow(Image(systemName: "line.3.horizontal")
+            .accessibilityLabel("Reorder queued request")
+            .accessibilityAction(named: Text("Move earlier")) { log.add("earlier") }
+            .accessibilityAction(named: Text("Move later")) { log.add("later") }
+            .accessibilityAction { log.add("default") })
+        let handle = try only(shown)
+        XCTAssertEqual(handle.accessibility.customActions, ["Move earlier", "Move later"])
+        XCTAssertTrue(handle.accessibility.hasAction)
+        XCTAssertTrue(handle.userPerformsAccessibilityAction(named: "Move later"))
+        XCTAssertTrue(handle.userPerformsAccessibilityAction(named: "Move earlier"))
+        XCTAssertTrue(handle.userActivatesAccessibility())
+        XCTAssertEqual(log.take(), ["later", "earlier", "default"])
+        XCTAssertFalse(handle.takesPresses, "the actions take no presses")
+
+        // On a container, and the outer of two with one name wins in place.
+        let container = elementsShow(HStack { Text("a"); Text("b") }
+            .accessibilityAction(named: "Open") { log.add("inner open") }
+            .accessibilityAction(named: "Close") { log.add("close") }
+            .accessibilityAction(named: "Open") { log.add("outer open") })
+        let group = try only(container)
+        XCTAssertEqual(group.accessibility.customActions, ["Open", "Close"])
+        XCTAssertTrue(group.userPerformsAccessibilityAction(named: "Open"))
+        XCTAssertEqual(log.take(), ["outer open"])
+    }
+
+    func testANamedActionRunsTheCurrentHandler() throws {
+        struct Counter: View {
+            @State var count = 0
+            let log: ElementLog
+            var body: some View {
+                Text("n\(count)").accessibilityAction(named: "Add") {
+                    log.add("add at \(count)")
+                    count += 1
+                }
+            }
+        }
+        let log = ElementLog()
+        let shown = elementsShow(Counter(log: log))
+        XCTAssertTrue(try only(shown).userPerformsAccessibilityAction(named: "Add"))
+        shown.host.update()
+        XCTAssertTrue(try only(shown).userPerformsAccessibilityAction(named: "Add"))
+        XCTAssertEqual(log.take(), ["add at 0", "add at 1"])
     }
 
     // MARK: On several views
@@ -192,7 +266,7 @@ final class AccessibilityElementTests: XCTestCase {
         XCTAssertEqual(container.children.map(\.accessibility.isHidden), [false, false])
     }
 
-    func testCombineJoinsTheChildrensLabelsAndHidesThem() throws {
+    func testCombineJoinsTheChildrensLabelsAndStandsForThem() throws {
         let shown = elementsShow(HStack(spacing: 0) {
             Text("Width")
             Text("10 mm").accessibilityValue("ten")
@@ -200,8 +274,11 @@ final class AccessibilityElementTests: XCTestCase {
         }
         .accessibilityElement(children: .combine))
         let container = try only(shown)
-        XCTAssertEqual(container.accessibility, PlatformAccessibility(label: "Width, 10 mm", value: "ten"))
-        XCTAssertEqual(container.children.map(\.accessibility.isHidden), [true, true, true])
+        XCTAssertEqual(container.accessibility,
+                       PlatformAccessibility(label: "Width, 10 mm", value: "ten", standsForChildren: true))
+        // The platform keeps them from assistive technology; their own
+        // accessibility is left as it is.
+        XCTAssertEqual(container.children.map(\.accessibility.isHidden), [false, false, true])
 
         // A label of its own wins over the combined one.
         let labelled = elementsShow(HStack { Text("Width"); Text("10 mm") }
@@ -209,15 +286,17 @@ final class AccessibilityElementTests: XCTestCase {
         XCTAssertEqual(try only(labelled).accessibility.label, "Size")
     }
 
-    func testIgnoreHidesTheChildrenAndKeepsTheModifiersLabel() throws {
+    func testIgnoreStandsForTheChildrenAndKeepsTheModifiersLabel() throws {
         let shown = elementsShow(HStack { Text("-"); Text("+") }
             .accessibilityElement(children: .ignore).accessibilityLabel("Speed"))
         let container = try only(shown)
-        XCTAssertEqual(container.accessibility, PlatformAccessibility(label: "Speed"))
-        XCTAssertEqual(container.children.map(\.accessibility.isHidden), [true, true])
+        XCTAssertEqual(container.accessibility, PlatformAccessibility(label: "Speed", standsForChildren: true))
         // On a single leaf, ignoring its children leaves it no label of its own.
         let leaf = elementsShow(Text("x").accessibilityElement())
-        XCTAssertEqual(try only(leaf).accessibility, PlatformAccessibility())
+        XCTAssertEqual(try only(leaf).accessibility, PlatformAccessibility(standsForChildren: true))
+        // Containing keeps the children visible.
+        let contained = elementsShow(HStack { Text("-"); Text("+") }.accessibilityElement(children: .contain))
+        XCTAssertFalse(try only(contained).accessibility.standsForChildren)
     }
 
     func testHiddenAndActionsOnAContainer() throws {

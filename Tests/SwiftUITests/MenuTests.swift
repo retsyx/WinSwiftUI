@@ -45,14 +45,18 @@ private struct MenuHost: View {
     }
 }
 
-/// The items of a menu as short strings: separators as "---", disabled
-/// items with "(off)", checked ones with "(on)", submenus with their items.
+/// The items of a menu as short strings: separators as "---", section
+/// headers as "## " and their titles, disabled items with "(off)",
+/// destructive ones with "(destructive)", checked ones with "(on)",
+/// submenus with their items.
 @MainActor
 private func outline(_ menu: any PlatformMenu) -> [String] {
     menu.items.map { item in
+        if item.isSectionHeader { return "## " + item.title }
         if item.isSeparator { return "---" }
         var text = item.title
         if !item.isEnabled { text += " (off)" }
+        if item.isDestructive { text += " (destructive)" }
         if item.state == .on { text += " (on)" }
         if let submenu = item.submenu { text += " [" + outline(submenu).joined(separator: ", ") + "]" }
         return text
@@ -88,8 +92,8 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(button.userPresses())
         XCTAssertTrue(menu.isOpen)
         XCTAssertEqual(outline(menu), [
-            "Copy", "Delete (off)", "---", "Grid", "More [Deep]", "Mode [One (on), Two]", "---",
-            "Inline (off)", "S (on)", "L", "---", "Note (off)",
+            "Copy", "Delete (off) (destructive)", "---", "Grid", "More [Deep]", "Mode [One (on), Two]", "---",
+            "## Inline", "S (on)", "L", "---", "Note (off)",
         ])
         XCTAssertEqual(menu.items[0].shortcut, KeyShortcut(virtualKey: 0x43, modifiers: [.control]))
         XCTAssertTrue(menu.items[3].isToggle, "a toggle is a checked item")
@@ -121,8 +125,8 @@ final class MenuTests: XCTestCase {
         stage.update()
         button.userPresses()
         XCTAssertEqual(outline(menu), [
-            "Copy", "Delete (off)", "---", "Grid (on)", "More [Deep]", "Mode [One, Two (on)]", "---",
-            "Inline (off)", "S", "L (on)", "---", "Note (off)",
+            "Copy", "Delete (off) (destructive)", "---", "Grid (on)", "More [Deep]", "Mode [One, Two (on)]", "---",
+            "## Inline", "S", "L (on)", "---", "Note (off)",
         ])
     }
 
@@ -231,5 +235,79 @@ final class MenuTests: XCTestCase {
         menu.userOpens()
         // Separators at the ends and in a row are dropped.
         XCTAssertEqual(outline(menu), ["Labelled (off)", "Button", "---", "Only text (off)"])
+    }
+
+    // MARK: Sections and roles
+
+    /// As LAD's agent settings menu is built: titled sections of inline
+    /// pickers and buttons, and an untitled one of notes.
+    private struct SectionedMenu: View {
+        @State private var agent = "a"
+        @State private var model = "m1"
+        let showsEmpty: Bool
+        let log: DataFlowLog
+
+        var body: some View {
+            Menu("Settings") {
+                Section("Agent") {
+                    Picker("Agent", selection: $agent) {
+                        Text("Alpha").tag("a")
+                        Text("Beta").tag("b")
+                    }
+                    .pickerStyle(.inline).labelsHidden()
+                }
+                Section("Model") {
+                    Picker("Model", selection: $model) {
+                        Text("Choose a model").tag("").disabled(true)
+                        Text("M1").tag("m1")
+                    }
+                    .pickerStyle(.inline).labelsHidden()
+                    Button("Custom model…") { log.add("custom") }
+                }
+                if showsEmpty { Section("Nothing") { EmptyView() } }
+                Section {
+                    Text("Loading models…").disabled(true)
+                } header: {
+                    Label("", systemImage: "star")
+                }
+                Section {
+                    Button("Revoke", role: .destructive) { log.add("revoke") }
+                } header: {
+                    Label("Access", systemImage: "lock")
+                }
+            }
+        }
+    }
+
+    func testATitledSectionIsASectionHeaderAndADestructiveButtonIsDestructive() throws {
+        let log = DataFlowLog()
+        let stage = controlStage(SectionedMenu(showsEmpty: true, log: log))
+        let button = try stage.control(.button)
+        let menu = try XCTUnwrap(button.menu as? HeadlessMenu)
+        menu.userOpens()
+        XCTAssertEqual(outline(menu), [
+            "## Agent", "Alpha (on)", "Beta", "---",
+            "## Model", "Choose a model (off)", "M1 (on)", "Custom model…", "---",
+            "Loading models… (off)", "---",
+            "## Access", "Revoke (destructive)",
+        ], "a header leads its section; an empty section and a header with no text show nothing")
+        XCTAssertTrue(menu.items[0].isSeparator, "a header is a separator with a title, as the platform's are")
+        XCTAssertEqual(menu.items[0].tag, 0)
+
+        menu.userChooses(tag: try XCTUnwrap(tag(of: "Revoke", in: menu)))
+        XCTAssertEqual(log.take(), ["revoke"])
+    }
+
+    func testAContextMenusSectionsAndRolesAreBuiltAlike() throws {
+        let stage = controlStage(Text("x").contextMenu {
+            Button("Open") {}
+            Section("Danger") {
+                Button("Delete", role: .destructive) {}
+                Button("Keep", role: .cancel) {}
+            }
+        })
+        let menu = try XCTUnwrap(stage.root.children.first?.contextMenu as? HeadlessMenu)
+        menu.userOpens()
+        XCTAssertEqual(outline(menu), ["Open", "---", "## Danger", "Delete (destructive)", "Keep"])
     }
 }

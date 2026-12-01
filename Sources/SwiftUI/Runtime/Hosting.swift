@@ -129,7 +129,52 @@ internal final class _HostingCore {
         prepare()
         host.size = view.bounds.size
         host.update()
+        if applyPreferredColorScheme() {
+            // The content is shown in the scheme it asked for from its first
+            // pass, not one display pass later.
+            prepare()
+            host.update()
+        }
         traceLayout()
+    }
+
+    // MARK: The window's appearance
+
+    /// Whether the content's `preferredColorScheme` sets the window's
+    /// appearance. A scene's window sets it from its content itself.
+    var setsWindowAppearance = true
+    /// The window whose appearance the content's preferred colour scheme
+    /// set, and the appearance the window had before.
+    private weak var schemeWindow: NSWindow?
+    private var appearanceBeforeScheme: NSAppearance?
+
+    /// Apple applies a preferred colour scheme to the nearest enclosing
+    /// presentation; for content in a hosting view that is the view's
+    /// window, whose appearance it sets, so that the window's chrome and all
+    /// of its content take the scheme. When the content no longer states
+    /// one, the window gets back the appearance it had. Apple does not say
+    /// what happens when two hosting views in one window state different
+    /// schemes; the last laid out wins. Returns whether the window's
+    /// appearance changed.
+    private func applyPreferredColorScheme() -> Bool {
+        guard setsWindowAppearance, let window = view?.window else { return false }
+        guard let scheme = host.preferredColorScheme else {
+            guard schemeWindow === window else { return false }
+            schemeWindow = nil
+            let changed = window.appearance != appearanceBeforeScheme
+            window.appearance = appearanceBeforeScheme
+            _pushPlatformTheme(of: window)
+            return changed
+        }
+        if schemeWindow !== window {
+            schemeWindow = window
+            appearanceBeforeScheme = window.appearance
+        }
+        let wanted: NSAppearance.Name = scheme == .dark ? .darkAqua : .aqua
+        let changed = window.appearance?.name != wanted
+        if changed { window.appearance = NSAppearance(named: wanted) }
+        _pushPlatformTheme(of: window)
+        return changed
     }
 
     // MARK: Tracing
@@ -188,6 +233,25 @@ internal final class _HostingCore {
         guard rootElement != nil else { return false }
         return host.routeKeyShortcut(key) == .performed
     }
+}
+
+/// Gives a window's platform window the theme of the window's appearance:
+/// dark, light, or the application's when it has none.
+///
+/// Work package 3.17A makes AppKit pass every window's appearance to its
+/// platform window. Until it does, SwiftUI passes it for the windows whose
+/// appearance it sets from a preferred colour scheme; afterwards this is a
+/// second, harmless setting of the same theme, and can go.
+@MainActor
+internal func _pushPlatformTheme(of window: NSWindow) {
+    guard let platformWindow = window.contentView?._platformElement?.window else { return }
+    let theme: PlatformTheme
+    if let appearance = window.appearance {
+        theme = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light
+    } else {
+        theme = .system
+    }
+    if platformWindow.theme != theme { platformWindow.theme = theme }
 }
 
 /// What became of a key offered to a tree as a keyboard shortcut.

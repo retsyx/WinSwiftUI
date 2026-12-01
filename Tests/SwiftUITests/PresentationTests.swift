@@ -226,10 +226,18 @@ final class PresentationTests: XCTestCase {
         stage.update()
         let text = try XCTUnwrap(sheet.content.children.first as? HeadlessTextElement)
         XCTAssertEqual(text.string, "n12")
-        // "n12" is 30 wide: the content is laid out at its new ideal size.
+        // "n12" is 30 wide: the content is laid out at its new ideal size,
+        // and the sheet on screen takes it.
         XCTAssertEqual(text.frame, CGRect(x: 0, y: 0, width: 30, height: 20))
         XCTAssertEqual(sheet.content.frame, CGRect(x: 0, y: 0, width: 30, height: 20))
         XCTAssertTrue(stage.window.currentSheet === sheet, "the same sheet stays up")
+        XCTAssertEqual(sheet.sizes, [CGSize(width: 20, height: 20), CGSize(width: 30, height: 20)])
+        XCTAssertEqual(sheet.frameInWindow, CGRect(x: 185, y: 0, width: 30, height: 20), "centred at the top")
+
+        // A change that keeps the size resizes nothing.
+        probe.count?.wrappedValue = 34
+        stage.update()
+        XCTAssertEqual(sheet.sizes.count, 2)
     }
 
     func testDismissFromInsideEndsTheSheetAndWritesTheBinding() throws {
@@ -471,25 +479,44 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(log.take(), ["cancel false"])
     }
 
-    func testADisabledButtonClosesTheAlertAndRunsNothing() throws {
+    func testADisabledButtonIsShownDisabled() throws {
         let (stage, flag, deletable, log) = alertStage()
         deletable.binding?.wrappedValue = false
         flag.binding?.wrappedValue = true
         settle(stage)
-        try XCTUnwrap(stage.platform.pendingAlerts.first).respond(buttonTitled: "Remove")
+        let shown = try XCTUnwrap(stage.platform.pendingAlerts.first)
+        XCTAssertEqual(shown.alert.buttons.map(\.isEnabled), [true, false, true])
+        // Enter would choose the first default button, which is enabled.
+        XCTAssertTrue(shown.userPressesKey(0x0D))
+        XCTAssertEqual(log.take(), ["keep false"])
+    }
+
+    func testAButtonDisabledWhileTheAlertIsUpRunsNothing() throws {
+        let (stage, flag, deletable, log) = alertStage()
+        flag.binding?.wrappedValue = true
+        settle(stage)
+        let shown = try XCTUnwrap(stage.platform.pendingAlerts.first)
+        XCTAssertEqual(shown.alert.buttons.map(\.isEnabled), [true, true, true])
+        deletable.binding?.wrappedValue = false
+        stage.update()
+        shown.respond(buttonTitled: "Remove")
         XCTAssertEqual(log.take(), [])
         XCTAssertEqual(flag.binding?.wrappedValue, false)
     }
 
-    func testClearingTheFlagWhileTheAlertIsUpEndsIt() throws {
+    func testClearingTheFlagWhileTheAlertIsUpClosesIt() throws {
         let (stage, flag, _, log) = alertStage()
         flag.binding?.wrappedValue = true
         settle(stage)
         let first = try XCTUnwrap(stage.platform.pendingAlerts.first)
         flag.binding?.wrappedValue = false
+        stage.update()
+        XCTAssertNil(first.result, "the alert closes after the pass")
         settle(stage)
-        // The platform cannot take the alert back; answering it does nothing.
-        first.respond(buttonTitled: "Keep")
+        // The app closed it with no button, and nothing ran.
+        XCTAssertTrue(first.wasDismissedByApp)
+        XCTAssertEqual(first.result?.button, -1)
+        XCTAssertTrue(stage.platform.pendingAlerts.isEmpty)
         XCTAssertEqual(log.take(), [])
         XCTAssertEqual(flag.binding?.wrappedValue, false)
 
@@ -498,6 +525,33 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(stage.platform.alerts.count, 2)
         try XCTUnwrap(stage.platform.pendingAlerts.last).respond(buttonTitled: "Keep")
         XCTAssertEqual(log.take(), ["keep false"])
+    }
+
+    func testAnAlertWhosePresenterLeavesIsClosed() throws {
+        struct Host: View {
+            @State var hasPresenter = true
+            let presenter: ControlCapture<Bool>
+            let log: DataFlowLog
+            var body: some View {
+                presenter.binding = $hasPresenter
+                return VStack {
+                    if hasPresenter {
+                        Text("base").alert("Gone?", isPresented: .constant(true)) {
+                            Button("OK") { log.add("ok") }
+                        }
+                    }
+                }
+            }
+        }
+        let presenter = ControlCapture<Bool>(), log = DataFlowLog()
+        let stage = controlStage(Host(presenter: presenter, log: log))
+        settle(stage)
+        let shown = try XCTUnwrap(stage.platform.pendingAlerts.first)
+        presenter.binding?.wrappedValue = false
+        settle(stage)
+        XCTAssertTrue(shown.wasDismissedByApp)
+        XCTAssertTrue(stage.platform.pendingAlerts.isEmpty)
+        XCTAssertEqual(log.take(), [])
     }
 
     func testAnAlertWithoutActionsHasOneOKButton() throws {
@@ -520,10 +574,36 @@ final class PresentationTests: XCTestCase {
         let shown = try XCTUnwrap(stage.platform.pendingAlerts.first)
         XCTAssertEqual(shown.alert.buttons.map(\.title), ["Save", "Later", "Discard"])
         XCTAssertEqual(shown.alert.buttons.map(\.role), [.default, .default, .cancel])
+        // The shortcuts reach the alert's buttons: Return for the default
+        // action, Escape for the cancel action.
+        XCTAssertEqual(shown.alert.buttons.map(\.shortcut),
+                       [KeyShortcut(virtualKey: 0x0D, modifiers: []), nil, KeyShortcut(virtualKey: 0x1B, modifiers: [])])
         shown.respond(buttonTitled: "Save")
         XCTAssertEqual(log.take(), ["save"])
         // The buttons' shortcuts are the alert's, not the window's.
         XCTAssertFalse(stage.host.performKeyShortcut(KeyEvent(virtualKey: 0x0D)))
+    }
+
+    func testAButtonsOwnShortcutChoosesItInTheAlert() throws {
+        struct Host: View {
+            @State var isShown = true
+            let log: DataFlowLog
+            var body: some View {
+                Text("base").alert("Replace?", isPresented: $isShown) {
+                    Button("Replace") { log.add("replace") }
+                    Button("Keep Both") { log.add("both") }.keyboardShortcut("b", modifiers: .command)
+                    Button("Cancel", role: .cancel) { log.add("cancel") }
+                }
+            }
+        }
+        let log = DataFlowLog()
+        let stage = controlStage(Host(log: log))
+        settle(stage)
+        let shown = try XCTUnwrap(stage.platform.pendingAlerts.first)
+        XCTAssertEqual(shown.alert.buttons[1].shortcut, KeyShortcut(virtualKey: 0x42, modifiers: .control))
+        XCTAssertFalse(shown.userPressesKey(0x42), "the shortcut needs its modifier")
+        XCTAssertTrue(shown.userPressesKey(0x42, modifiers: .control))
+        XCTAssertEqual(log.take(), ["both"])
     }
 
     func testAnAlertsTextFieldsAreItsAccessory() throws {
@@ -584,9 +664,11 @@ final class PresentationTests: XCTestCase {
         XCTAssertTrue(hosting.needsLayout)
         hosting.layoutSubtreeIfNeeded()
         // In an AppKit window the sheet is an AppKit sheet: its content view's
-        // element holds the content's.
+        // element holds the content's. The sheet takes the content's new size.
         XCTAssertEqual(sheet.content.subtree.compactMap { $0 as? HeadlessTextElement }.first?.string, "n12")
         XCTAssertNotNil(window.attachedSheet)
+        XCTAssertEqual(sheet.size, CGSize(width: 30, height: 20))
+        XCTAssertEqual(window.attachedSheet?.contentLayoutRect.size, NSSize(width: 30, height: 20))
 
         probe.dismiss?()
         XCTAssertNil(window.attachedSheet)

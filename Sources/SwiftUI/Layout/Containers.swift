@@ -441,6 +441,60 @@ nonisolated public struct ScrollView<Content: View>: View, _PrimitiveView {
     }
 }
 
+/// Whether scrollable views show their scroll indicators.
+public struct ScrollIndicatorVisibility: Hashable, Sendable, CustomStringConvertible {
+    internal enum _Kind: Hashable, Sendable { case automatic, visible, hidden, never }
+    internal let _kind: _Kind
+
+    /// As the scrollable view chooses.
+    public static var automatic: ScrollIndicatorVisibility { ScrollIndicatorVisibility(_kind: .automatic) }
+    /// Shown, within the platform's conventions.
+    public static var visible: ScrollIndicatorVisibility { ScrollIndicatorVisibility(_kind: .visible) }
+    /// Hidden.
+    public static var hidden: ScrollIndicatorVisibility { ScrollIndicatorVisibility(_kind: .hidden) }
+    /// Hidden, even where a scrollable view would keep them.
+    public static var never: ScrollIndicatorVisibility { ScrollIndicatorVisibility(_kind: .never) }
+
+    public var description: String { "\(_kind)" }
+
+    /// Whether indicators with this visibility are hidden.
+    internal var _hides: Bool { _kind == .hidden || _kind == .never }
+}
+
+extension EnvironmentValues {
+    private enum HorizontalScrollIndicatorVisibilityKey: EnvironmentKey {
+        static var defaultValue: ScrollIndicatorVisibility { .automatic }
+    }
+
+    private enum VerticalScrollIndicatorVisibilityKey: EnvironmentKey {
+        static var defaultValue: ScrollIndicatorVisibility { .automatic }
+    }
+
+    /// The visibility of horizontal scroll indicators in the view.
+    public var horizontalScrollIndicatorVisibility: ScrollIndicatorVisibility {
+        get { self[HorizontalScrollIndicatorVisibilityKey.self] }
+        set { self[HorizontalScrollIndicatorVisibilityKey.self] = newValue }
+    }
+
+    /// The visibility of vertical scroll indicators in the view.
+    public var verticalScrollIndicatorVisibility: ScrollIndicatorVisibility {
+        get { self[VerticalScrollIndicatorVisibilityKey.self] }
+        set { self[VerticalScrollIndicatorVisibilityKey.self] = newValue }
+    }
+}
+
+nonisolated extension View {
+    /// Sets the visibility of the scroll indicators of the scrollable views
+    /// inside this view, along the given axes.
+    public func scrollIndicators(_ visibility: ScrollIndicatorVisibility,
+                                 axes: Axis.Set = [.vertical, .horizontal]) -> some View {
+        modifier(_EnvironmentTransformModifier { values in
+            if axes.contains(.horizontal) { values.horizontalScrollIndicatorVisibility = visibility }
+            if axes.contains(.vertical) { values.verticalScrollIndicatorVisibility = visibility }
+        })
+    }
+}
+
 /// What the runtime knows about the scroll views inside a `ScrollViewReader`.
 /// The runtime subclasses this for the reader's node.
 internal class _ScrollProxyTarget {

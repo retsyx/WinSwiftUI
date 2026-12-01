@@ -125,6 +125,11 @@ final class SceneRuntimeTests: XCTestCase {
         // size the content can take.
         XCTAssertEqual(window.title, "Untitled")
         XCTAssertEqual(window.appearance?.name, .darkAqua)
+        // The platform window's own theme is dark: its title bar and menu bar too.
+        let platformWindow = try XCTUnwrap(window._platformWindow as? HeadlessWindow)
+        XCTAssertEqual(platformWindow.theme, .dark)
+        platform.setTheme(.light)
+        XCTAssertEqual(platformWindow.effectiveTheme, .dark, "the window keeps its own when the application's changes")
         XCTAssertEqual(window.contentMinSize, NSSize(width: 200, height: 100))
         // The content sees the scheme it asked for.
         settle(runtime)

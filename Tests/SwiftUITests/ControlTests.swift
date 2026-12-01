@@ -149,15 +149,43 @@ final class ControlTests: XCTestCase {
         XCTAssertEqual(capture.binding?.wrappedValue, true)
     }
 
-    func testAButtonStyleToggleIsProminentWhileOn() throws {
+    func testAButtonStyleToggleIsAToggleButton() throws {
         let capture = ControlCapture<Bool>()
         let stage = controlStage(ToggleHost(capture: capture, style: .button))
-        let button = try stage.control(.button)
+        XCTAssertTrue(stage.controls(.button).isEmpty)
+        let button = try stage.control(.toggleButton)
+        XCTAssertEqual(button.value, 0)
         XCTAssertEqual(button.prominence, .standard)
+        // The label is drawn on top, and names the control.
+        XCTAssertEqual(try stage.text("Grid").runs.first?.color, controlLabelColor(alpha: 0.85))
+        XCTAssertEqual(button.accessibility.label, "Grid")
+
         XCTAssertTrue(button.userPresses())
+        XCTAssertEqual(capture.binding?.wrappedValue, true, "the user's flip is written through the binding")
+        XCTAssertEqual(button.value, 1)
         stage.update()
+        XCTAssertEqual(button.value, 1)
+        XCTAssertEqual(try stage.text("Grid").runs.first?.color, .white, "white on the pressed button")
+
+        // The app turns it off: the control follows.
+        capture.binding?.wrappedValue = false
+        stage.update()
+        XCTAssertEqual(button.value, 0)
+        XCTAssertTrue(try stage.control(.toggleButton) === button, "the same control")
+
+        // Space flips it too.
+        XCTAssertTrue(button.focus())
+        stage.window.userPressesKey(0x20, characters: " ")
         XCTAssertEqual(capture.binding?.wrappedValue, true)
-        XCTAssertEqual(button.prominence, .prominent)
+    }
+
+    func testAToggleButtonWhoseBindingRefusesComesBack() throws {
+        let stage = controlStage(Toggle("Fixed", isOn: Binding(get: { false }, set: { _ in })).toggleStyle(.button))
+        let button = try stage.control(.toggleButton)
+        XCTAssertTrue(button.userPresses())
+        XCTAssertEqual(button.value, 1)
+        stage.update()
+        XCTAssertEqual(button.value, 0)
     }
 
     func testAToggleWhoseBindingRefusesComesBack() throws {
@@ -273,11 +301,58 @@ final class ControlTests: XCTestCase {
         stage.update()
         XCTAssertTrue(stage.window.focusedHeadlessElement === fields[1], "the state agreeing moves nothing")
 
-        // The app clears focus: the host's focus goes; the platform has no
-        // way to take it from the element.
+        // The app clears focus: the host's focus goes, and so does the
+        // platform's, as `makeFirstResponder(nil)` leaves a window.
+        var reports: [Bool] = []
+        let reportFocus = fields[1].input.focusChanged
+        fields[1].input.focusChanged = { reports.append($0); reportFocus?($0) }
         capture.binding?.wrappedValue = nil
         stage.update()
         XCTAssertNil(stage.host.focusedNode)
+        XCTAssertNil(stage.window.focusedHeadlessElement)
+        XCTAssertEqual(reports, [false])
+        XCTAssertNil(capture.binding?.wrappedValue)
+
+        // Focus can be given again afterwards.
+        capture.binding?.wrappedValue = .name
+        stage.update()
+        XCTAssertTrue(stage.window.focusedHeadlessElement === fields[0])
+    }
+
+    func testClearingFocusLeavesFocusTheUserMovedOutOfTheTree() throws {
+        let capture = ControlCapture<Field?>(), shows = ControlCapture<Bool>()
+        let stage = controlStage(FocusForm(capture: capture, shows: shows))
+        let fields = stage.fields
+        // A field of the window's own, outside the tree, made by this test.
+        let outside = stage.platform.makeField(.textField) as! HeadlessField
+        outside.frame = controlRect(0, 0, 100, 32)
+        stage.root.insertChild(outside, at: nil)
+
+        capture.binding?.wrappedValue = .name
+        stage.update()
+        XCTAssertTrue(stage.window.focusedHeadlessElement === fields[0])
+        // The user moves focus out of the tree: the state follows, and the
+        // host's clearing of its own focus leaves the outside field focused.
+        XCTAssertTrue(outside.focus())
+        XCTAssertNil(capture.binding?.wrappedValue)
+        stage.update()
+        XCTAssertTrue(stage.window.focusedHeadlessElement === outside)
+        capture.binding?.wrappedValue = nil
+        stage.update()
+        XCTAssertTrue(stage.window.focusedHeadlessElement === outside, "focus outside the tree is not cleared")
+    }
+
+    func testAFocusedFieldThatDisappearsTakesThePlatformsFocusWithIt() throws {
+        let capture = ControlCapture<Field?>(), shows = ControlCapture<Bool>()
+        let stage = controlStage(FocusForm(capture: capture, shows: shows))
+        capture.binding?.wrappedValue = .email
+        stage.update()
+        XCTAssertTrue(stage.window.focusedHeadlessElement === stage.fields[1])
+        shows.binding?.wrappedValue = false
+        stage.update()
+        XCTAssertNil(capture.binding?.wrappedValue)
+        XCTAssertNil(stage.window.focusedHeadlessElement)
+        XCTAssertEqual(stage.fields.count, 1)
     }
 
     func testAFieldThatAppearsWithFocusTakesItOnceItIsInTheWindow() throws {
@@ -404,27 +479,93 @@ final class ControlTests: XCTestCase {
         XCTAssertEqual(capture.binding?.wrappedValue, 2)
     }
 
-    func testAnInlinePickerIsAColumnOfCheckBoxes() throws {
+    func testAnInlinePickerIsAColumnOfRadioButtons() throws {
         let capture = ControlCapture<Int>()
         let stage = controlStage(PickerHost(capture: capture, style: .inline))
-        var boxes = stage.controls(.checkBox)
-        XCTAssertEqual(boxes.map(\.value), [1, 0, 0])
+        XCTAssertTrue(stage.controls(.checkBox).isEmpty)
+        var radios = stage.controls(.radioButton)
+        XCTAssertEqual(radios.map(\.value), [1, 0, 0])
         XCTAssertEqual(stage.texts, ["Mode", "One", "Two", "Three"])
+        XCTAssertEqual(radios.map(\.accessibility.label), ["One", "Two", "Three"], "each named by its option")
+        XCTAssertTrue(try stage.text("Two").accessibility.isHidden)
 
-        XCTAssertTrue(boxes[1].userPresses())
+        XCTAssertTrue(radios[1].userPresses())
         XCTAssertEqual(capture.binding?.wrappedValue, 2)
         stage.update()
-        boxes = stage.controls(.checkBox)
-        XCTAssertEqual(boxes.map(\.value), [0, 1, 0])
+        radios = stage.controls(.radioButton)
+        XCTAssertEqual(radios.map(\.value), [0, 1, 0], "the pass turns the others off")
 
-        // Unchecking the selected option leaves it selected.
-        XCTAssertTrue(boxes[1].userPresses())
+        // Pressing the selected option again changes nothing.
+        XCTAssertTrue(radios[1].userPresses())
         stage.update()
-        XCTAssertEqual(boxes.map(\.value), [0, 1, 0])
+        XCTAssertEqual(radios.map(\.value), [0, 1, 0])
 
         // Clicking an option's title selects it.
         stage.window.userClick(at: stage.centre(of: try stage.text("Three")))
         XCTAssertEqual(capture.binding?.wrappedValue, 3)
+        stage.update()
+        XCTAssertEqual(radios.map(\.value), [0, 0, 1])
+    }
+
+    func testARadioGroupWhoseSelectionRefusesTurnsTheButtonOffAgain() throws {
+        let stage = controlStage(Picker("P", selection: .constant(1)) {
+            Text("On").tag(1)
+            Text("Off").tag(2)
+        }.pickerStyle(.radioGroup))
+        let radios = stage.controls(.radioButton)
+        XCTAssertTrue(radios[1].userPresses())
+        XCTAssertEqual(radios.map(\.value), [1, 1])
+        stage.update()
+        XCTAssertEqual(radios.map(\.value), [1, 0])
+    }
+
+    func testADisabledOptionOfADropDownOrSegmentedPickerCannotBeChosen() throws {
+        let capture = ControlCapture<Int>()
+        struct Host: View {
+            @State var mode = 1
+            @State var allowsThree = false
+            let capture: ControlCapture<Int>
+            let allows: ControlCapture<Bool>
+            var body: some View {
+                capture.binding = $mode
+                allows.binding = $allowsThree
+                return VStack {
+                    Picker("Mode", selection: $mode) {
+                        Text("One").tag(1)
+                        Text("Two").tag(2).disabled(true)
+                        Text("Three").tag(3).disabled(!allowsThree)
+                    }
+                    Picker("Mode", selection: $mode) {
+                        Text("One").tag(1)
+                        Text("Two").tag(2).disabled(true)
+                        Text("Three").tag(3).disabled(!allowsThree)
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+        }
+        let allows = ControlCapture<Bool>()
+        let stage = controlStage(Host(capture: capture, allows: allows))
+        let picker = try stage.control(.picker), segmented = try stage.control(.segmented)
+        XCTAssertEqual(picker.items, ["One", "Two", "Three"], "a disabled option is still shown")
+        XCTAssertEqual(picker.disabledItems, [1, 2])
+        XCTAssertEqual(segmented.disabledItems, [1, 2])
+        XCTAssertFalse(picker.userSelects(index: 1))
+        XCTAssertFalse(segmented.userSelects(index: 2))
+        XCTAssertEqual(capture.binding?.wrappedValue, 1)
+
+        // The option becomes enabled with the state around it.
+        allows.binding?.wrappedValue = true
+        stage.update()
+        XCTAssertEqual(picker.disabledItems, [1])
+        XCTAssertTrue(picker.userSelects(index: 2))
+        XCTAssertEqual(capture.binding?.wrappedValue, 3)
+
+        // The app may still select a disabled option.
+        capture.binding?.wrappedValue = 2
+        stage.update()
+        XCTAssertEqual(picker.value, 1)
+        XCTAssertEqual(segmented.value, 1)
     }
 
     func testPickerOptionsChangeWithTheStateAroundThem() throws {
@@ -455,8 +596,8 @@ final class ControlTests: XCTestCase {
             Text("On").tag(1)
             Text("Off").tag(2).disabled(true)
         }.pickerStyle(.radioGroup))
-        let boxes = stage.controls(.checkBox)
-        XCTAssertEqual(boxes.map(\.isEnabled), [true, false])
-        XCTAssertFalse(boxes[1].userPresses())
+        let radios = stage.controls(.radioButton)
+        XCTAssertEqual(radios.map(\.isEnabled), [true, false])
+        XCTAssertFalse(radios[1].userPresses())
     }
 }

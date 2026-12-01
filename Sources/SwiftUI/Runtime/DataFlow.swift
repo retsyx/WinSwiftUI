@@ -10,8 +10,8 @@ import WSUPlatform
 // taken away with `resignFocus()`. The `focused(_:)` nodes keep `@FocusState`
 // in line with it in both directions, and the focused values follow it. The
 // platform layer only has to call the same two methods when the user moves
-// focus, and move its own focus when `_HostDataFlow.focusDidChange` reports
-// that the app moved it.
+// focus. When the app moves focus, the host moves the platform's to the
+// control's element, or clears it (`moveElementFocus`).
 
 /// A weak reference to a node, for lists of nodes that must not keep them alive.
 @MainActor
@@ -141,18 +141,29 @@ internal final class _HostDataFlow {
     /// it is next committed: focus moved to it before it had an element.
     weak var pendingElementFocus: _ViewNode?
 
+    /// The element of this tree's controls that has the platform's focus, as
+    /// the elements report it (`_reportFocus`); nil while none has.
+    weak var focusedControlElement: (any PlatformElement)?
+
     /// Gives the platform's focus to the element of the first control at or
     /// under `node`, in drawing order, that can take it: focus on a view
     /// bound with `focused(_:)` is focus on the control inside it. A control
     /// whose element is not made yet takes focus when it is committed.
     ///
-    /// Clearing focus leaves the platform's focus where it is: the platform
-    /// has no way to take focus from an element without giving it to
-    /// another. The element's focus and the host's agree again when the user
-    /// next moves focus.
+    /// Clearing focus takes the platform's focus from this tree's control
+    /// that has it, so that its window focuses nothing, as
+    /// `NSWindow.makeFirstResponder(nil)` leaves it. Focus that is on an
+    /// element of no control of this tree (the user moved it there, and the
+    /// control that lost it already said so) is left alone.
     private func moveElementFocus(to node: _ViewNode?) {
         pendingElementFocus = nil
-        guard let node, let target = _firstFocusableControl(at: node) else { return }
+        guard let node else {
+            if let element = focusedControlElement, let window = element.window, window.focusedElement === element {
+                window.clearFocus()
+            }
+            return
+        }
+        guard let target = _firstFocusableControl(at: node) else { return }
         guard let element = target.element else {
             pendingElementFocus = target
             return

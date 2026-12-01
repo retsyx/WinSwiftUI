@@ -432,6 +432,9 @@ internal final class _SceneWindow {
     /// The window's menu bar and the commands it is built from; nil once
     /// the window has closed. See CommandsRuntime.swift.
     private(set) var commands: _WindowCommands?
+    /// Whether the content's colour scheme has been passed to the platform
+    /// window's theme, after which every change is.
+    private var hasPushedTheme = false
 
     init(runtime: _AppRuntime, scene: _WindowSceneDescription, sceneIndex: Int, value: (any Hashable)?) {
         self.runtime = runtime
@@ -461,6 +464,8 @@ internal final class _SceneWindow {
         environment.dismiss = DismissAction(_target: _WindowDismissTarget(origin: self))
         environment._windowValue = valueBox
         hosting._core.baseEnvironment = environment
+        // The window follows its content's preferred colour scheme here.
+        hosting._core.setsWindowAppearance = false
         hosting._core.host.didUpdate = { [weak self] in self?.contentDidUpdate() }
         // The commands read the content's focused values.
         hosting._core.host.dataFlow.focusedValuesDidChange = { [weak self] in
@@ -556,10 +561,17 @@ internal final class _SceneWindow {
         if let title = host.navigationTitle?._plainString, title != window.title {
             window.title = title
         }
+        // The content's preferred colour scheme is the window's appearance,
+        // and through it the platform window's theme (see `_pushPlatformTheme`).
+        // A window whose content never stated a scheme is left alone.
         let scheme = host.preferredColorScheme
         let wanted: NSAppearance.Name? = scheme.map { $0 == .dark ? .darkAqua : .aqua }
         if window.appearance?.name != wanted {
             window.appearance = wanted.flatMap { NSAppearance(named: $0) }
+        }
+        if scheme != nil || hasPushedTheme {
+            _pushPlatformTheme(of: window)
+            hasPushedTheme = true
         }
         // The window cannot be made smaller than its content can be.
         let minimum = minimumContentSize()

@@ -44,7 +44,12 @@ internal protocol _ScrollableNode: _ViewNode {
 internal final class _ScrollViewNode<Content: View>: _ViewNode, _ScrollableNode, _ElementNode {
     private var content: _ViewNode?
     private(set) var axes: Axis.Set = .vertical
-    private(set) var showsIndicators = true
+    /// Whether each axis shows its indicator: the view's `showsIndicators`,
+    /// unless `scrollIndicators` hides the axis's. Apple says `visible`
+    /// shows indicators within the platform's conventions, which the
+    /// platform's scroll element keeps; `automatic` is the view's choice.
+    private(set) var showsHorizontalIndicator = true
+    private(set) var showsVerticalIndicator = true
     private(set) var contentOffset: CGPoint = .zero
     /// The size of the content at the last layout.
     private(set) var contentSize: CGSize = .zero
@@ -55,14 +60,15 @@ internal final class _ScrollViewNode<Content: View>: _ViewNode, _ScrollableNode,
     /// Set while the node moves the platform's offset, so that the report
     /// of that move is not taken for the user's.
     private var isSettingOffset = false
-    private var pushed: (horizontal: Bool, vertical: Bool, showsIndicators: Bool)?
+    private var pushed: (horizontal: Bool, vertical: Bool, showsHorizontal: Bool, showsVertical: Bool)?
 
     override var children: [_ViewNode] { content.map { [$0] } ?? [] }
 
     override func update(_ view: any View) {
         guard let scrollView = view as? ScrollView<Content> else { return }
         axes = scrollView.axes
-        showsIndicators = scrollView.showsIndicators
+        showsHorizontalIndicator = scrollView.showsIndicators && !environment.horizontalScrollIndicatorVisibility._hides
+        showsVerticalIndicator = scrollView.showsIndicators && !environment.verticalScrollIndicatorVisibility._hides
         let stack: any View
         if axes == .horizontal {
             stack = HStack { scrollView.content }
@@ -94,8 +100,11 @@ internal final class _ScrollViewNode<Content: View>: _ViewNode, _ScrollableNode,
         if pushed?.horizontal != horizontal || pushed?.vertical != vertical {
             setting { scroll.setAxes(horizontal: horizontal, vertical: vertical) }
         }
-        if pushed?.showsIndicators != showsIndicators { scroll.showsIndicators = showsIndicators }
-        pushed = (horizontal, vertical, showsIndicators)
+        if pushed?.showsHorizontal != showsHorizontalIndicator {
+            scroll.showsHorizontalIndicator = showsHorizontalIndicator
+        }
+        if pushed?.showsVertical != showsVerticalIndicator { scroll.showsVerticalIndicator = showsVerticalIndicator }
+        pushed = (horizontal, vertical, showsHorizontalIndicator, showsVerticalIndicator)
     }
 
     /// Moves the platform's offset to the node's, if they differ. Called
