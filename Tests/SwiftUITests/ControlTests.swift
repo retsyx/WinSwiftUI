@@ -65,6 +65,20 @@ private struct PickerHost<Style: PickerStyle>: View {
     }
 }
 
+/// Options from a `ForEach` with no tags: each takes its element's identifier.
+private struct ImplicitTagPicker: View {
+    @State private var flavour = "Chocolate"
+    let capture: ControlCapture<String>
+    var body: some View {
+        capture.binding = $flavour
+        return Picker("Flavour", selection: $flavour) {
+            ForEach(["Vanilla", "Chocolate", "Pistachio"], id: \.self) { Text($0) }
+            // An explicit tag inside an element wins over the identifier.
+            ForEach([7], id: \.self) { _ in Text("Seven").tag("Mint") }
+        }
+    }
+}
+
 private struct DynamicOptions: View {
     @State private var names = ["a", "b"]
     @State private var pick = "a"
@@ -364,6 +378,18 @@ final class ControlTests: XCTestCase {
         capture.binding?.wrappedValue = 2
         stage.update()
         XCTAssertEqual(picker.value, 1)
+    }
+
+    func testAForEachTagsItsElementsWithTheirIdentifiers() throws {
+        let capture = ControlCapture<String>()
+        let stage = controlStage(ImplicitTagPicker(capture: capture))
+        let picker = try stage.control(.picker)
+        XCTAssertEqual(picker.items, ["Vanilla", "Chocolate", "Pistachio", "Seven"])
+        XCTAssertEqual(picker.value, 1, "the selection matches the identifier")
+        XCTAssertTrue(picker.userSelects(index: 2))
+        XCTAssertEqual(capture.binding?.wrappedValue, "Pistachio")
+        XCTAssertTrue(picker.userSelects(index: 3))
+        XCTAssertEqual(capture.binding?.wrappedValue, "Mint", "the explicit tag")
     }
 
     func testTheDefaultPickerIsADropDownAndASegmentedOneIsSegmented() throws {

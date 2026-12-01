@@ -106,35 +106,7 @@ WSUElement make(WSUElement parent, WSUElementKind kind, WSURect frame, Logger *l
 /// The test window's own input window, which keys can be posted to.
 HWND input_site(const wchar_t *title)
 {
-    struct Search
-    {
-        const wchar_t *title;
-        HWND top = nullptr, input = nullptr;
-    } search{title};
-    EnumWindows(
-        [](HWND hwnd, LPARAM data) -> BOOL {
-            auto s = reinterpret_cast<Search *>(data);
-            DWORD process = 0;
-            GetWindowThreadProcessId(hwnd, &process);
-            wchar_t text[128] = {};
-            GetWindowTextW(hwnd, text, 128);
-            if (process != GetCurrentProcessId() || std::wcscmp(text, s->title) != 0) return TRUE;
-            s->top = hwnd;
-            return FALSE;
-        },
-        reinterpret_cast<LPARAM>(&search));
-    if (!search.top) return nullptr;
-    EnumChildWindows(
-        search.top,
-        [](HWND child, LPARAM data) -> BOOL {
-            wchar_t name[64];
-            GetClassNameW(child, name, 64);
-            if (std::wcscmp(name, L"InputSiteWindowClass") != 0) return TRUE;
-            reinterpret_cast<Search *>(data)->input = child;
-            return FALSE;
-        },
-        reinterpret_cast<LPARAM>(&search));
-    return search.input;
+    return own_input_site(find_own_window(nullptr, title));
 }
 
 /// Posts a key press to this process's own window: not system input. The
@@ -144,8 +116,8 @@ void post_key(HWND input, UINT key)
     const UINT scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
     const LPARAM down = 1 | (static_cast<LPARAM>(scan) << 16);
     const LPARAM up = down | (1LL << 30) | (1LL << 31);
-    PostMessageW(input, WM_KEYDOWN, key, down);
-    PostMessageW(input, WM_KEYUP, key, up);
+    post_to_own(input, WM_KEYDOWN, key, down);
+    post_to_own(input, WM_KEYUP, key, up);
 }
 
 /// Pixels within `points` of the backdrop colour's opposite: what was drawn

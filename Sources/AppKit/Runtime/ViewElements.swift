@@ -201,6 +201,32 @@ extension NSView {
         guard let element = _element, !(self is _NSWindowFrameView) else { return }
         let identifier = _accessibility.identifier ?? self.identifier?.rawValue
         if element.accessibility.identifier != identifier { element.accessibility.identifier = identifier }
+        _syncElementAccessibility()
+    }
+
+    /// What a view that presents itself to assistive technology says about
+    /// itself, pushed to its element: its role, label, value and help, and
+    /// whether it is hidden. A view does so when it is an accessibility
+    /// element or was given a role or a label. The accessor methods are
+    /// read, so that a subclass's overrides count. A view that shows a
+    /// platform control (its hosted element) leaves accessibility to that
+    /// control, which has its own; its container stays silent, so that
+    /// assistive technology does not find the control twice.
+    func _syncElementAccessibility() {
+        guard let element = _element, !(self is _NSWindowFrameView), _hostedElement == nil else { return }
+        guard isAccessibilityElement() || _accessibility.role != nil || _accessibility.label != nil else { return }
+        var wanted = element.accessibility
+        wanted.role = _NSAccessibilityRoles.platformRole(accessibilityRole())
+        wanted.label = accessibilityLabel() ?? accessibilityTitle()
+        wanted.hint = accessibilityHelp()
+        switch accessibilityValue() {
+        case let string as String: wanted.value = string
+        case let number as NSNumber: wanted.value = number.stringValue
+        case nil: wanted.value = nil
+        case let other?: wanted.value = String(describing: other)
+        }
+        wanted.isHidden = isAccessibilityHidden()
+        if element.accessibility != wanted { element.accessibility = wanted }
     }
 
     // MARK: Layers

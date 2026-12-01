@@ -429,8 +429,7 @@ internal final class _WindowCommands {
         let collected = _CollectedCommands(root: host.root)
         var entries: [(title: String, menu: any PlatformMenu)] = []
         for (position, spec) in _menuBarLayout(collected).enumerated() {
-            let menu = self.menu(for: spec.key)
-            if menu.title != spec.title { menu.title = spec.title }
+            let menu = self.menu(for: spec.key, title: spec.title)
             // Each menu has tags of its own range, so that no two items of
             // the bar share one, and a menu rebuilt with the same items keeps
             // its tags.
@@ -449,9 +448,12 @@ internal final class _WindowCommands {
     }
 
     /// The menu kept under `key`, made the first time it is asked for.
-    private func menu(for key: String) -> any PlatformMenu {
-        if let menu = menus[key] { return menu }
-        let menu = platform.makeMenu(title: "")
+    /// The platform menu for a menu of the bar, made with its title. A
+    /// platform menu is given its title when it is made (a native menu
+    /// cannot always be renamed), so a menu whose title changes is a new one.
+    private func menu(for key: String, title: String) -> any PlatformMenu {
+        if let menu = menus[key], menu.title == title { return menu }
+        let menu = platform.makeMenu(title: title)
         menu.willOpen = { [weak self] in self?.menuWillOpen() }
         menus[key] = menu
         return menu

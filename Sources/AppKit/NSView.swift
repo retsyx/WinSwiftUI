@@ -113,6 +113,10 @@ import WSUPlatform
         view.viewWillMove(toSuperview: self)
         if let old = view._superview {
             old.willRemoveSubview(view)
+            // Constraints held outside the view that name it go with it, as
+            // in AppKit; a view only moved among its superview's subviews
+            // keeps them.
+            if old !== self { view._deactivateConstraintsLeaving(old) }
             old._subviews.removeAll { $0 === view }
             old.needsDisplay = true
             // A host that was placing the view's element loses it with the view.
@@ -146,6 +150,7 @@ import WSUPlatform
         }
         viewWillMove(toSuperview: nil)
         parent.willRemoveSubview(self)
+        _deactivateConstraintsLeaving(parent)
         parent._subviews.removeAll { $0 === self }
         _superview = nil
         _linkResponder(to: nil)
@@ -774,36 +779,76 @@ import WSUPlatform
     /// Whether `layout()` is to be called. Setting it lays out nothing: the
     /// window does that in its next display pass, before drawing.
     open var needsLayout: Bool = false {
-        didSet { if needsLayout { _window?._scheduleDisplayPass() } }
-    }
-
-    /// Positions subviews. A view with constraints needs the Auto Layout
-    /// solver, which does not exist yet.
-    open func layout() {
-        needsLayout = false
-        if _subviews.contains(where: { !$0.translatesAutoresizingMaskIntoConstraints }) {
-            unimplemented("Auto Layout")
+        didSet {
+            guard needsLayout else { return }
+            _NSLayoutEngine.noteChange()
+            _window?._scheduleDisplayPass()
         }
     }
 
-    open func layoutSubtreeIfNeeded() {
-        if needsLayout { layout() }
-        for view in _subviews { view.layoutSubtreeIfNeeded() }
+    /// Sets the frames of the subviews, and layout guides, that Auto Layout
+    /// places, from the solution of the constraints of the view's tree.
+    /// Subviews that translate their autoresizing masks are left to
+    /// autoresizing. See AutoLayout/NSViewAutoLayout.swift.
+    open func layout() {
+        needsLayout = false
+        _layoutSubviewsFromEngine()
     }
 
-    open var translatesAutoresizingMaskIntoConstraints: Bool = true
+    /// Updates the constraints of the view's tree, then lays out this view
+    /// and those of its descendants that need it, superviews first.
+    open func layoutSubtreeIfNeeded() { _layoutSubtreeIfNeeded() }
+
+    var _autoLayout = _NSViewLayoutState()
+
+    /// Whether `updateConstraints()` is to be called before the next layout.
+    open var needsUpdateConstraints: Bool {
+        get { _autoLayout.needsUpdateConstraints }
+        set {
+            _autoLayout.needsUpdateConstraints = newValue
+            guard newValue else { return }
+            _NSLayoutEngine.noteChange()
+            _window?._scheduleDisplayPass()
+        }
+    }
+
+    /// Called before layout, subviews before superviews, when
+    /// `needsUpdateConstraints` is set. An override changes constraints and
+    /// calls `super` last; this implementation takes the view's intrinsic
+    /// content size again.
+    open func updateConstraints() {
+        _autoLayout.intrinsicSize = nil
+        _NSLayoutEngine.noteChange()
+    }
+
+    open var translatesAutoresizingMaskIntoConstraints: Bool = true {
+        didSet { if translatesAutoresizingMaskIntoConstraints != oldValue { _superview?.needsLayout = true } }
+    }
+
     open var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
-    open func invalidateIntrinsicContentSize() { _superview?.needsLayout = true }
-    open var fittingSize: NSSize { unimplemented() }
+
+    open func invalidateIntrinsicContentSize() {
+        _autoLayout.intrinsicSize = nil
+        needsUpdateConstraints = true
+        _superview?.needsLayout = true
+    }
+
+    /// The smallest size that satisfies the constraints the view and its
+    /// descendants hold, with its intrinsic content size.
+    open var fittingSize: NSSize { _fittingSize() }
     open var userInterfaceLayoutDirection: NSUserInterfaceLayoutDirection = .leftToRight
 
     private var _constraints: [NSLayoutConstraint] = []
 
     open var constraints: [NSLayoutConstraint] { _constraints }
 
+    /// Holds `constraint`, which makes it active. A constraint is held by one
+    /// view at a time.
     open func addConstraint(_ constraint: NSLayoutConstraint) {
         guard !_constraints.contains(where: { $0 === constraint }) else { return }
+        constraint._host?.removeConstraint(constraint)
         _constraints.append(constraint)
+        constraint._host = self
         needsLayout = true
     }
 
@@ -813,12 +858,17 @@ import WSUPlatform
 
     open func removeConstraint(_ constraint: NSLayoutConstraint) {
         _constraints.removeAll { $0 === constraint }
+        if constraint._host === self { constraint._host = nil }
         needsLayout = true
     }
 
     open func removeConstraints(_ constraints: [NSLayoutConstraint]) {
         for constraint in constraints { removeConstraint(constraint) }
     }
+
+    open var layoutGuides: [NSLayoutGuide] { _autoLayout.guides }
+    open func addLayoutGuide(_ guide: NSLayoutGuide) { _addLayoutGuide(guide) }
+    open func removeLayoutGuide(_ guide: NSLayoutGuide) { _removeLayoutGuide(guide) }
 
     open var leadingAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(_item: self, attribute: .leading) }
     open var trailingAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(_item: self, attribute: .trailing) }
@@ -917,21 +967,39 @@ import WSUPlatform
     var _accessibility = _NSAccessibilityStore()
 
     open func isAccessibilityElement() -> Bool { _accessibility.isElement }
-    open func setAccessibilityElement(_ accessibilityElement: Bool) { _accessibility.isElement = accessibilityElement }
+    open func setAccessibilityElement(_ accessibilityElement: Bool) {
+        _accessibility.isElement = accessibilityElement
+        _syncElementAccessibility()
+    }
     open func accessibilityRole() -> NSAccessibility.Role? { _accessibility.role }
-    open func setAccessibilityRole(_ accessibilityRole: NSAccessibility.Role?) { _accessibility.role = accessibilityRole }
+    open func setAccessibilityRole(_ accessibilityRole: NSAccessibility.Role?) {
+        _accessibility.role = accessibilityRole
+        _syncElementAccessibility()
+    }
     open func accessibilitySubrole() -> NSAccessibility.Subrole? { _accessibility.subrole }
     open func setAccessibilitySubrole(_ accessibilitySubrole: NSAccessibility.Subrole?) { _accessibility.subrole = accessibilitySubrole }
     open func accessibilityRoleDescription() -> String? { _accessibility.roleDescription }
     open func setAccessibilityRoleDescription(_ accessibilityRoleDescription: String?) { _accessibility.roleDescription = accessibilityRoleDescription }
     open func accessibilityLabel() -> String? { _accessibility.label }
-    open func setAccessibilityLabel(_ accessibilityLabel: String?) { _accessibility.label = accessibilityLabel }
+    open func setAccessibilityLabel(_ accessibilityLabel: String?) {
+        _accessibility.label = accessibilityLabel
+        _syncElementAccessibility()
+    }
     open func accessibilityTitle() -> String? { _accessibility.title }
-    open func setAccessibilityTitle(_ accessibilityTitle: String?) { _accessibility.title = accessibilityTitle }
+    open func setAccessibilityTitle(_ accessibilityTitle: String?) {
+        _accessibility.title = accessibilityTitle
+        _syncElementAccessibility()
+    }
     open func accessibilityValue() -> Any? { _accessibility.value }
-    open func setAccessibilityValue(_ accessibilityValue: Any?) { _accessibility.value = accessibilityValue }
+    open func setAccessibilityValue(_ accessibilityValue: Any?) {
+        _accessibility.value = accessibilityValue
+        _syncElementAccessibility()
+    }
     open func accessibilityHelp() -> String? { _accessibility.help }
-    open func setAccessibilityHelp(_ accessibilityHelp: String?) { _accessibility.help = accessibilityHelp }
+    open func setAccessibilityHelp(_ accessibilityHelp: String?) {
+        _accessibility.help = accessibilityHelp
+        _syncElementAccessibility()
+    }
     open func accessibilityIdentifier() -> String { _accessibility.identifier ?? identifier?.rawValue ?? "" }
     open func setAccessibilityIdentifier(_ accessibilityIdentifier: String?) {
         _accessibility.identifier = accessibilityIdentifier
@@ -944,7 +1012,10 @@ import WSUPlatform
     open func isAccessibilitySelected() -> Bool { _accessibility.isSelected }
     open func setAccessibilitySelected(_ accessibilitySelected: Bool) { _accessibility.isSelected = accessibilitySelected }
     open func isAccessibilityHidden() -> Bool { _accessibility.isHidden ?? isHiddenOrHasHiddenAncestor }
-    open func setAccessibilityHidden(_ accessibilityHidden: Bool) { _accessibility.isHidden = accessibilityHidden }
+    open func setAccessibilityHidden(_ accessibilityHidden: Bool) {
+        _accessibility.isHidden = accessibilityHidden
+        _syncElementAccessibility()
+    }
 
     /// The view's frame in screen coordinates, unless one was set.
     open func accessibilityFrame() -> NSRect {

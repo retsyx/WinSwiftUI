@@ -4,9 +4,10 @@
 // cameras, lights and transactions are plain objects with real bookkeeping.
 // So does everything that needs no GPU: cameras' projections, the renderer's
 // projection and frustum queries, hit testing on the CPU, and the built-in
-// shapes' vertices. Rendering and resource preparation trap with their names
-// until the renderer exists (DESIGN.md section 6.4).
-// Owners: work packages 1.5B (scene graph) and 4.2 (geometry and queries).
+// shapes' vertices. SCNRenderer draws scenes into the caller's Metal render
+// passes and prepares their resources (Renderer/, DESIGN.md section 6.4).
+// Owners: work packages 1.5B (scene graph), 4.2 (geometry and queries) and
+// 4.3 (the renderer).
 //
 // Files:
 //   SceneKit.swift        this file: re-exports and constants
@@ -22,6 +23,7 @@
 //   SCNHitTesting.swift   hit-test options, the triangle hierarchy, the search
 //   SCNTransaction.swift  SCNTransaction
 //   SCNParametricGeometry.swift  SCNBoundingVolume, SCNPlane, SCNBox, SCNSphere
+//   Renderer/             the renderer: frame, surface shader, resources, prepare
 //
 // On macOS `import SceneKit` also makes AppKit, QuartzCore, Metal and simd
 // visible, and so does this module.

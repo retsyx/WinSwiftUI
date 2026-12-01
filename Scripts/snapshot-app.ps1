@@ -1,7 +1,20 @@
 # Runs a built app for a few seconds, saves a picture of each of its windows,
-# and stops it.
+# and stops it. Between two pictures it can operate the app as a user would.
 #
 #   .\Scripts\snapshot-app.ps1 -Exe <path to exe> -Out <folder> [-Seconds 8] [-Profile <folder>]
+#                              [-Actions 'invoke:Greet', 'wait:500', 'shot:after']
+#
+# Actions, in order, after the first picture:
+#   invoke:<name>         press the control with that accessible name
+#   toggle:<name>         flip the check box or switch with that name
+#   set:<name>=<text>     set the value of the field with that name
+#   list                  print the names and kinds of the window's controls
+#   wait:<milliseconds>
+#   shot:<label>          save window-<n>-<label>.png for each window
+# Controls are found through UI Automation **inside the windows of the process
+# this script started, and nowhere else**: never the focused element, never the
+# window in front. No pointer or key input is synthesized, so nothing the user
+# is doing is disturbed, and the app need not be in front.
 #
 # The picture is taken with PrintWindow, which asks the window to draw itself
 # into a bitmap: it shows the app's own window and nothing else that is on the
@@ -16,7 +29,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Out,
     [int]$Seconds = 8,
     [string]$Profile,
-    [hashtable]$Environment = @{}
+    [hashtable]$Environment = @{},
+    [string[]]$Actions = @()
 )
 $ErrorActionPreference = 'Stop'
 # The app needs the Swift runtime's DLLs, which are found through PATH.
@@ -102,6 +116,74 @@ public static class WSUSnapshot {
 }
 '@
 
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+
+# The control with an accessible name, among the descendants of the windows
+# of the process this script started. Nothing outside those windows is looked at.
+function Find-OwnControl([Diagnostics.Process]$process, [string]$name) {
+    $condition = New-Object Windows.Automation.PropertyCondition(
+        [Windows.Automation.AutomationElement]::NameProperty, $name)
+    foreach ($window in [WSUSnapshot]::Windows([uint32]$process.Id)) {
+        $root = [Windows.Automation.AutomationElement]::FromHandle($window)
+        if ($root.Current.ProcessId -ne $process.Id) { continue }
+        $found = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+        if ($found -and $found.Current.ProcessId -eq $process.Id) { return $found }
+    }
+    return $null
+}
+
+function Save-Windows([Diagnostics.Process]$process, [string]$label) {
+    $index = 0
+    foreach ($window in [WSUSnapshot]::Windows([uint32]$process.Id)) {
+        $suffix = if ($label) { "-$label" } else { '' }
+        $file = Join-Path $Out ("window-{0}{1}.png" -f $index, $suffix)
+        $size = [WSUSnapshot]::Save($window, $file)
+        "window $index`: `"$([WSUSnapshot]::Title($window))`" $size pixels -> $file"
+        $index += 1
+    }
+    if ($index -eq 0) { 'the app is running and shows no window' }
+}
+
+function Invoke-Action([Diagnostics.Process]$process, [string]$action) {
+    $verb, $rest = $action -split ':', 2
+    switch ($verb) {
+        'wait' { Start-Sleep -Milliseconds ([int]$rest); return }
+        'shot' { Save-Windows $process $rest; return }
+        'list' {
+            foreach ($window in [WSUSnapshot]::Windows([uint32]$process.Id)) {
+                $root = [Windows.Automation.AutomationElement]::FromHandle($window)
+                if ($root.Current.ProcessId -ne $process.Id) { continue }
+                $all = $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+                foreach ($element in $all) {
+                    $kind = $element.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+                    if ($element.Current.Name -or $kind -notin 'Pane', 'Group', 'Custom') {
+                        "  $kind `"$($element.Current.Name)`""
+                    }
+                }
+            }
+            return
+        }
+    }
+    $name, $value = $rest -split '=', 2
+    $control = Find-OwnControl $process $name
+    if (-not $control) { "action $action`: no control named `"$name`" in the app's windows"; return }
+    switch ($verb) {
+        'invoke' {
+            $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            "action $action`: done"
+        }
+        'toggle' {
+            $control.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+            "action $action`: done"
+        }
+        'set' {
+            $control.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
+            "action $action`: done"
+        }
+        default { "action $action`: unknown" }
+    }
+}
+
 $info = New-Object Diagnostics.ProcessStartInfo $Exe
 $info.UseShellExecute = $false
 $info.RedirectStandardOutput = $true
@@ -128,14 +210,11 @@ try {
     if ($exited) {
         "the app exited by itself with code $($process.ExitCode) before the picture"
     } else {
-        $index = 0
-        foreach ($window in [WSUSnapshot]::Windows([uint32]$process.Id)) {
-            $file = Join-Path $Out ("window-{0}.png" -f $index)
-            $size = [WSUSnapshot]::Save($window, $file)
-            "window $index`: `"$([WSUSnapshot]::Title($window))`" $size pixels -> $file"
-            $index += 1
+        Save-Windows $process ''
+        foreach ($action in $Actions) {
+            if ($process.HasExited) { "the app exited with code $($process.ExitCode) before action $action"; break }
+            try { Invoke-Action $process $action } catch { "action $action`: failed: $($_.Exception.Message)" }
         }
-        if ($index -eq 0) { 'the app is running and shows no window' }
         & taskkill /PID $process.Id /T /F | Out-Null
         $process.WaitForExit(5000) | Out-Null
     }
