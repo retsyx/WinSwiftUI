@@ -28,6 +28,58 @@ public func _wsuIsMacDrivePath(_ path: String) -> Bool {
     _wsuWin32Path(path) != path
 }
 
+// MARK: JSON that crosses to or from a Windows program
+
+/// A JSON value (as `JSONSerialization` takes and gives it) with every
+/// string in it, at any depth, in the form a Windows program takes: each
+/// path in a Mac app's form embedded in a string loses its first slash
+/// (`_wsuWin32Text`). Dictionary keys and values of other kinds are kept.
+///
+/// For an app adapter whose app writes paths into a message for another
+/// program, through a pipe the launcher does not see (Docs/path-form.md).
+///
+/// Not Apple API.
+public func _wsuWindowsFormStrings(in value: Any) -> Any {
+    switch value {
+    case let text as String: return _wsuWin32Text(text)
+    case let dictionary as [String: Any]: return dictionary.mapValues(_wsuWindowsFormStrings(in:))
+    case let array as [Any]: return array.map(_wsuWindowsFormStrings(in:))
+    default: return value
+    }
+}
+
+/// A JSON value with every string in it that is, as a whole, an absolute
+/// drive or UNC path in a Windows form (`C:\x`, `C:/x`, `\\server\share`) in
+/// a Mac app's form (`_wsuMacPath`). For what another program sends an app
+/// back. Text that merely contains a path is kept.
+///
+/// Not Apple API.
+public func _wsuMacFormPaths(in value: Any) -> Any {
+    switch value {
+    case let text as String: return _wsuMacPath(text)
+    case let dictionary as [String: Any]: return dictionary.mapValues(_wsuMacFormPaths(in:))
+    case let array as [Any]: return array.map(_wsuMacFormPaths(in:))
+    default: return value
+    }
+}
+
+extension JSONSerialization {
+    /// Foundation's `data(withJSONObject:options:)`, for an adapter's pin of
+    /// that member to forward to: inside an app module the pin would find itself.
+    ///
+    /// Not Apple API.
+    public class func _wsuData(withJSONObject object: Any, options: WritingOptions = []) throws -> Data {
+        try data(withJSONObject: object, options: options)
+    }
+
+    /// Foundation's `jsonObject(with:options:)`, likewise.
+    ///
+    /// Not Apple API.
+    public class func _wsuJSONObject(with data: Data, options: ReadingOptions = []) throws -> Any {
+        try jsonObject(with: data, options: options)
+    }
+}
+
 // MARK: What the standard overlay pins
 
 extension URL {

@@ -31,6 +31,68 @@ public func _wsuWin32Path(_ path: String) -> String {
     return String(path.dropFirst())
 }
 
+/// A text with every path in a Mac app's form that it holds in the form a
+/// Windows program takes: what the launcher passes a child for each argument
+/// and environment value (Docs/path-form.md, "A child process is a Windows
+/// program").
+///
+/// A path is recognised where it is embedded, not only as the whole text:
+/// an occurrence of `/X:` (X one ASCII letter) followed by `/`, `\` or the
+/// end of the text, whose `/` is at the start of the text or follows
+/// whitespace, `"`, `'`, `=`, `,`, `(`, `[`, `{` or `:`. That occurrence
+/// loses its `/`; at the end of the text it becomes `X:/`, the drive's root,
+/// as `_wsuWin32Path` reads it. JSON's escaped slash counts as a slash: `\/X:`
+/// followed by `\/` loses its `\/` under the same condition on what comes
+/// before the `\`. A `/` that follows a letter, a digit or another `/` is
+/// left alone, so `file:///C:/x` and `http://host/C:/x` are not changed.
+/// Nothing else in the text is changed.
+public func _wsuWin32Text(_ text: String) -> String {
+    let units = Array(text.utf8)
+    guard units.contains(colon) else { return text }
+    var result: [UInt8] = []
+    result.reserveCapacity(units.count)
+    var index = 0
+    var changed = false
+    while index < units.count {
+        // A slash, written plainly or as JSON's escape `\/`.
+        let width: Int
+        if units[index] == slash {
+            width = 1
+        } else if units[index] == backslash, index + 1 < units.count, units[index + 1] == slash {
+            width = 2
+        } else {
+            result.append(units[index])
+            index += 1
+            continue
+        }
+        let letter = index + width, after = index + width + 2
+        if after <= units.count, isASCIILetter(units[letter]), units[letter + 1] == colon,
+           after == units.count || isPathSeparator(units[after]),
+           index == 0 || startsAPath(after: units[index - 1]) {
+            result.append(units[letter])
+            result.append(colon)
+            if after == units.count { result.append(slash) }
+            index = after
+            changed = true
+            continue
+        }
+        result.append(contentsOf: units[index..<(index + width)])
+        index += width
+    }
+    return changed ? String(decoding: result, as: UTF8.self) : text
+}
+
+/// Whether a path in a Mac app's form may begin after this byte, inside a
+/// longer text: whitespace, or a character that opens or separates a value.
+private func startsAPath(after unit: UInt8) -> Bool {
+    switch unit {
+    case 0x20, 0x09, 0x0A, 0x0B, 0x0C, 0x0D: return true
+    case UInt8(ascii: "\""), UInt8(ascii: "'"), UInt8(ascii: "="), UInt8(ascii: ","), UInt8(ascii: "("),
+         UInt8(ascii: "["), UInt8(ascii: "{"), UInt8(ascii: ":"): return true
+    default: return false
+    }
+}
+
 /// The path in a Mac app's form, if it is an absolute drive or UNC path.
 ///
 /// `C:\Users\me` and `C:/Users/me` become `/C:/Users/me`; `/C:\Users\me`

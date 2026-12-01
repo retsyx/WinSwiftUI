@@ -154,7 +154,7 @@ final class PathFormTests: XCTestCase {
             ProcessLaunch.windowsArguments([
                 "/C:/x/request.json", "--output", #"/C:\y"#, "/C:", "/usr/bin/x", "-D", "OUT=/C:/z", "/c/Users", "--x=/C:/y", "plain",
             ]),
-            ["C:/x/request.json", "--output", #"C:\y"#, "C:/", "/usr/bin/x", "-D", "OUT=/C:/z", "/c/Users", "--x=/C:/y", "plain"])
+            ["C:/x/request.json", "--output", #"C:\y"#, "C:/", "/usr/bin/x", "-D", "OUT=C:/z", "/c/Users", "--x=C:/y", "plain"])
     }
 
     func testAChildsEnvironmentValuesInTheMacFormLoseTheirFirstSlash() throws {
@@ -173,8 +173,8 @@ final class PathFormTests: XCTestCase {
         XCTAssertEqual(child["LANG"], "en_US.UTF-8")
         // PATH keeps its own translation; a Mac-form path joined into it is put back together.
         XCTAssertEqual(child["PATH"], #"C:\Users\me\.local\bin;C:\tools;C:\Windows\System32"#)
-        // Only a value that is a path is changed: one that merely starts like one loses its slash and nothing else.
-        XCTAssertEqual(child["LIST"], "C:/a:/C:/b")
+        // Every path embedded in a value loses its first slash: here two, after the start and after a colon.
+        XCTAssertEqual(child["LIST"], "C:/a:C:/b")
 
         // An inherited environment that holds such a value is passed explicitly, converted.
         let inherited = try XCTUnwrap(ProcessLaunch.childEnvironment(
@@ -246,7 +246,7 @@ final class PathFormTests: XCTestCase {
 
         XCTAssertEqual(
             Array(report.arguments.dropFirst()),
-            [windows + "/dir/file.txt", #"C:\Windows"#, "C:/", "--output=" + mac, "/usr/bin/env", "plain"])
+            [windows + "/dir/file.txt", #"C:\Windows"#, "C:/", "--output=" + windows, "/usr/bin/env", "plain"])
         XCTAssertEqual(report.environment["HOME"], windows)
         XCTAssertEqual(report.environment["USERPROFILE"], Probe.windows(folder))
         XCTAssertEqual(report.environment["TMPDIR"], windows + "/dir/sub")
@@ -255,6 +255,28 @@ final class PathFormTests: XCTestCase {
         let systemDirectory = ProcessLaunch.systemDirectory(ProcessInfo.processInfo.environment)
         XCTAssertEqual(report.environment["PATH"]?.lowercased(), (Probe.windows(folder) + #"\dir;"# + systemDirectory).lowercased())
         XCTAssertEqual(report.workingDirectory?.lowercased(), (Probe.windows(folder) + #"\dir"#).lowercased())
+    }
+
+    /// Paths embedded in an argument, as LAD gives Claude Code its MCP
+    /// server's configuration, and in an environment value: converted where
+    /// they are, and a URL left as it is.
+    func testPathsEmbeddedInArgumentsAndValuesReachTheChildConverted() throws {
+        let configuration = #"{"mcpServers":{"lad":{"args":["\#(mac)/dir/agent_server.py","--workspace","\#(mac)/dir"],"command":"\#(mac)/python","type":"stdio"}}}"#
+        let (report, process) = try Probe.run(try Probe.location(), [
+            // The probe reports one argument per line, so the prompt has none.
+            "--mcp-config", configuration, "--append-system-prompt", "TASK WORKSPACE: \(mac)/dir; RUNTIME: \(mac)/python",
+            "--output=\(mac)/dir", "file://\(mac)/dir", "'\(mac)'",
+        ]) {
+            $0.environment = ["PATH": "/usr/bin:/bin", "LAD_JSON": #"{"cwd":"\/\#(mac.dropFirst().replacingOccurrences(of: "/", with: "\\/"))"}"#]
+        }
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(Array(report.arguments.dropFirst()), [
+            "--mcp-config",
+            #"{"mcpServers":{"lad":{"args":["\#(windows)/dir/agent_server.py","--workspace","\#(windows)/dir"],"command":"\#(windows)/python","type":"stdio"}}}"#,
+            "--append-system-prompt", "TASK WORKSPACE: \(windows)/dir; RUNTIME: \(windows)/python",
+            "--output=\(windows)/dir", "file://\(mac)/dir", "'\(windows)'",
+        ])
+        XCTAssertEqual(report.environment["LAD_JSON"], #"{"cwd":"\#(windows.replacingOccurrences(of: "/", with: "\\/"))"}"#)
     }
 
     func testAnInheritedVariableInTheMacFormReachesTheChildConverted() throws {

@@ -41,6 +41,35 @@ final class PathFormTests: DarwinTestCase {
         }
     }
 
+    func testAPathEmbeddedInATextLosesItsFirstSlash() {
+        // Claude Code's --mcp-config, as LAD writes it with `.withoutEscapingSlashes`.
+        XCTAssertEqual(
+            _wsuWin32Text(#"{"mcpServers":{"lad":{"args":["/C:/LAD/Engine/agent_server.py","--workspace","/C:/Users/me/ws"],"command":"/C:/rt/venv/bin/python","type":"stdio"}}}"#),
+            #"{"mcpServers":{"lad":{"args":["C:/LAD/Engine/agent_server.py","--workspace","C:/Users/me/ws"],"command":"C:/rt/venv/bin/python","type":"stdio"}}}"#)
+        // JSON's escaped slashes, as JSONSerialization writes them by default.
+        XCTAssertEqual(_wsuWin32Text(#"{"cwd":"\/C:\/Users\/me","roots":["\/D:\/x"]}"#), #"{"cwd":"C:\/Users\/me","roots":["D:\/x"]}"#)
+        // Quoted, after `=`, after `:`, in a list, in brackets, after whitespace, at the start, alone.
+        XCTAssertEqual(_wsuWin32Text("--output=/C:/out"), "--output=C:/out")
+        XCTAssertEqual(_wsuWin32Text("'/C:/a b' \"/D:\\x\""), "'C:/a b' \"D:\\x\"")
+        XCTAssertEqual(_wsuWin32Text("a=/C:/x,b=/C:/y"), "a=C:/x,b=C:/y")
+        XCTAssertEqual(_wsuWin32Text("list:/C:/a:/D:/b"), "list:C:/a:D:/b")
+        XCTAssertEqual(_wsuWin32Text("(/C:/a) [/C:/b] {/C:/c}"), "(C:/a) [C:/b] {C:/c}")
+        XCTAssertEqual(_wsuWin32Text("TASK WORKSPACE: /C:/Users/me/ws\nLAD PYTHON RUNTIME:\t/C:/rt/python"),
+                       "TASK WORKSPACE: C:/Users/me/ws\nLAD PYTHON RUNTIME:\tC:/rt/python")
+        XCTAssertEqual(_wsuWin32Text("/C:/x"), "C:/x")
+        XCTAssertEqual(_wsuWin32Text("/C:"), "C:/")
+        XCTAssertEqual(_wsuWin32Text("root=/C:"), "root=C:/")
+        // Left alone: a URL, a slash after a letter, digit or slash, no drive, a longer name, a colon not followed by a separator.
+        for unchanged in [
+            "file:///C:/x", "http://host/C:/x", "a/C:/x", "1/C:/x", "//C:/x", "/usr/bin:/bin", "/c/Users/me", "/CD:/x",
+            "/C:name", "x /C:y", "C:/already", #"C:\already"#, "", "no path here", "/é:/x", #"x\/C:x"#, #"a\/C:\/x"#,
+        ] {
+            XCTAssertEqual(_wsuWin32Text(unchanged), unchanged, unchanged)
+        }
+        // Text that is not ASCII around a path is kept.
+        XCTAssertEqual(_wsuWin32Text("Ø /C:/ü/ß ×"), "Ø C:/ü/ß ×")
+    }
+
     func testTheTwoUndoEachOther() {
         for path in ["C:/Users/me/a b", "D:/x", "C:/", "z:/lower"] {
             XCTAssertEqual(_wsuWin32Path(_wsuMacPath(path)), path)

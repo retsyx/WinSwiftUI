@@ -251,13 +251,13 @@ internal enum ProcessLaunch {
 
     // MARK: Paths in a Mac app's form
 
-    /// The arguments a Windows child is given for the app's: each that is a
-    /// path in a Mac app's form, exactly `/C:` or starting `/C:/` or `/C:\`,
-    /// loses its first slash (`_wsuWin32Path`, PathForm.swift). The child is
-    /// a Windows program, and such a string cannot be anything else to it.
-    /// Every other argument is passed as it is.
+    /// The arguments a Windows child is given for the app's: every path in a
+    /// Mac app's form in an argument, the whole of it (`/C:/x`) or embedded in
+    /// it (`--output=/C:/x`, a JSON configuration, a prompt), loses its first
+    /// slash (`_wsuWin32Text`, Sources/Darwin/PathForm.swift). The child is a
+    /// Windows program, and cannot open that form. Nothing else is changed.
     static func windowsArguments(_ arguments: [String]) -> [String] {
-        arguments.map(_wsuWin32Path)
+        arguments.map(_wsuWin32Text)
     }
 
     /// An environment with every value but `PATH`'s in the same form.
@@ -265,7 +265,7 @@ internal enum ProcessLaunch {
     static func windowsValues(_ environment: [String: String]) -> [String: String] {
         var result = environment
         for (name, value) in environment where name.caseInsensitiveCompare("PATH") != .orderedSame {
-            let converted = _wsuWin32Path(value)
+            let converted = _wsuWin32Text(value)
             if converted != value { result[name] = converted }
         }
         return result
