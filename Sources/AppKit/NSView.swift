@@ -113,6 +113,10 @@ import WSUPlatform
         view.viewWillMove(toSuperview: self)
         if let old = view._superview {
             old.willRemoveSubview(view)
+            // Constraints held outside the view that name it go with it, as
+            // in AppKit; a view only moved among its superview's subviews
+            // keeps them.
+            if old !== self { view._deactivateConstraintsLeaving(old) }
             old._subviews.removeAll { $0 === view }
             old.needsDisplay = true
             // A host that was placing the view's element loses it with the view.
@@ -146,6 +150,7 @@ import WSUPlatform
         }
         viewWillMove(toSuperview: nil)
         parent.willRemoveSubview(self)
+        _deactivateConstraintsLeaving(parent)
         parent._subviews.removeAll { $0 === self }
         _superview = nil
         _linkResponder(to: nil)
@@ -962,21 +967,39 @@ import WSUPlatform
     var _accessibility = _NSAccessibilityStore()
 
     open func isAccessibilityElement() -> Bool { _accessibility.isElement }
-    open func setAccessibilityElement(_ accessibilityElement: Bool) { _accessibility.isElement = accessibilityElement }
+    open func setAccessibilityElement(_ accessibilityElement: Bool) {
+        _accessibility.isElement = accessibilityElement
+        _syncElementAccessibility()
+    }
     open func accessibilityRole() -> NSAccessibility.Role? { _accessibility.role }
-    open func setAccessibilityRole(_ accessibilityRole: NSAccessibility.Role?) { _accessibility.role = accessibilityRole }
+    open func setAccessibilityRole(_ accessibilityRole: NSAccessibility.Role?) {
+        _accessibility.role = accessibilityRole
+        _syncElementAccessibility()
+    }
     open func accessibilitySubrole() -> NSAccessibility.Subrole? { _accessibility.subrole }
     open func setAccessibilitySubrole(_ accessibilitySubrole: NSAccessibility.Subrole?) { _accessibility.subrole = accessibilitySubrole }
     open func accessibilityRoleDescription() -> String? { _accessibility.roleDescription }
     open func setAccessibilityRoleDescription(_ accessibilityRoleDescription: String?) { _accessibility.roleDescription = accessibilityRoleDescription }
     open func accessibilityLabel() -> String? { _accessibility.label }
-    open func setAccessibilityLabel(_ accessibilityLabel: String?) { _accessibility.label = accessibilityLabel }
+    open func setAccessibilityLabel(_ accessibilityLabel: String?) {
+        _accessibility.label = accessibilityLabel
+        _syncElementAccessibility()
+    }
     open func accessibilityTitle() -> String? { _accessibility.title }
-    open func setAccessibilityTitle(_ accessibilityTitle: String?) { _accessibility.title = accessibilityTitle }
+    open func setAccessibilityTitle(_ accessibilityTitle: String?) {
+        _accessibility.title = accessibilityTitle
+        _syncElementAccessibility()
+    }
     open func accessibilityValue() -> Any? { _accessibility.value }
-    open func setAccessibilityValue(_ accessibilityValue: Any?) { _accessibility.value = accessibilityValue }
+    open func setAccessibilityValue(_ accessibilityValue: Any?) {
+        _accessibility.value = accessibilityValue
+        _syncElementAccessibility()
+    }
     open func accessibilityHelp() -> String? { _accessibility.help }
-    open func setAccessibilityHelp(_ accessibilityHelp: String?) { _accessibility.help = accessibilityHelp }
+    open func setAccessibilityHelp(_ accessibilityHelp: String?) {
+        _accessibility.help = accessibilityHelp
+        _syncElementAccessibility()
+    }
     open func accessibilityIdentifier() -> String { _accessibility.identifier ?? identifier?.rawValue ?? "" }
     open func setAccessibilityIdentifier(_ accessibilityIdentifier: String?) {
         _accessibility.identifier = accessibilityIdentifier
@@ -989,7 +1012,10 @@ import WSUPlatform
     open func isAccessibilitySelected() -> Bool { _accessibility.isSelected }
     open func setAccessibilitySelected(_ accessibilitySelected: Bool) { _accessibility.isSelected = accessibilitySelected }
     open func isAccessibilityHidden() -> Bool { _accessibility.isHidden ?? isHiddenOrHasHiddenAncestor }
-    open func setAccessibilityHidden(_ accessibilityHidden: Bool) { _accessibility.isHidden = accessibilityHidden }
+    open func setAccessibilityHidden(_ accessibilityHidden: Bool) {
+        _accessibility.isHidden = accessibilityHidden
+        _syncElementAccessibility()
+    }
 
     /// The view's frame in screen coordinates, unless one was set.
     open func accessibilityFrame() -> NSRect {

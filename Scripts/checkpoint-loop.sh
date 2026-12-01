@@ -14,7 +14,7 @@ for _ in $(seq "$ITERATIONS"); do
 
 Automatic checkpoint of work in progress.
 
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" >/dev/null 2>&1 &&
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>" >/dev/null 2>&1 &&
       echo "checkpoint $(date '+%H:%M') $(git rev-parse --short HEAD)"
   fi
 done

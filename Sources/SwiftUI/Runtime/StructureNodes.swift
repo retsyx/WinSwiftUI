@@ -117,14 +117,25 @@ extension _ConditionalContent where TrueContent: View, FalseContent: View {
     @MainActor func _makeNode() -> _ViewNode { _ConditionalNode<TrueContent, FalseContent>() }
 }
 
+/// A `ForEach`'s node seen without its types: its elements' nodes with their
+/// identifiers, in order.
+@MainActor
+internal protocol _AnyForEachNode: _ViewNode {
+    var identifiedChildren: [(id: AnyHashable, node: _ViewNode)] { get }
+}
+
 /// The node of a `ForEach`: one child per element, kept by identifier so that
 /// an element that stays keeps its node, and with it its state.
 @MainActor
-internal final class _ForEachNode<Data: RandomAccessCollection, ID: Hashable, Content: View>: _ViewNode {
+internal final class _ForEachNode<Data: RandomAccessCollection, ID: Hashable, Content: View>: _ViewNode, _AnyForEachNode {
     private var order: [ID] = []
     private var nodes: [ID: _ViewNode] = [:]
 
     override var children: [_ViewNode] { order.compactMap { nodes[$0] } }
+
+    var identifiedChildren: [(id: AnyHashable, node: _ViewNode)] {
+        order.compactMap { id in nodes[id].map { (AnyHashable(id), $0) } }
+    }
     override var isStructural: Bool { true }
 
     override func update(_ view: any View) {

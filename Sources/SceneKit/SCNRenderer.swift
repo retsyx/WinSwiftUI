@@ -1,9 +1,11 @@
 // Rendering a scene, and finding what a point or a segment hits in it.
 //
-// The renderer's settings are stored, and its geometric queries work on the
-// CPU: projecting and unprojecting points, the frustum queries and hit
-// testing (SCNProjection.swift, SCNHitTesting.swift). Drawing and resource
-// preparation trap with their names until the renderer exists.
+// The renderer draws into render passes the caller makes, with Metal
+// (Renderer/: the frame in FrameEncoder.swift, the surface shader in
+// SurfaceShader.swift, what is built once in RenderResources.swift,
+// `prepare` in Preparation.swift). Its geometric queries work on the CPU:
+// projecting and unprojecting points, the frustum queries and hit testing
+// (SCNProjection.swift, SCNHitTesting.swift).
 
 import ShimSupport
 
@@ -242,16 +244,80 @@ open class SCNRenderer: NSObject, SCNSceneRenderer {
 
     // MARK: Rendering
 
-    /// Renders the scene at its current time into a render pass.
+    /// Renders the scene at its current time into a render pass of the
+    /// caller's command buffer, which the renderer does not commit.
+    ///
+    /// `viewport` is in pixels of the pass's attachments, with its origin at
+    /// the bottom left, as the points of `projectPoint` are. The pass's load
+    /// actions decide what is under the scene: the scene's background is
+    /// not drawn into a pass the caller made.
     open func render(withViewport viewport: CGRect, commandBuffer: any MTLCommandBuffer,
                      passDescriptor renderPassDescriptor: MTLRenderPassDescriptor) {
-        unimplemented()
+        _renderFrame(viewport: viewport, commandBuffer: commandBuffer, pass: renderPassDescriptor)
     }
 
-    /// Renders the scene as it is at `time` into a render pass.
+    /// Renders the scene as it is at `time` into a render pass. With no
+    /// actions or animations, the scene at `time` is the scene as it is;
+    /// `time` becomes `sceneTime`, which shader modifiers read.
     open func render(atTime time: TimeInterval, viewport: CGRect, commandBuffer: any MTLCommandBuffer,
                      passDescriptor renderPassDescriptor: MTLRenderPassDescriptor) {
-        unimplemented()
+        sceneTime = time
+        _renderFrame(viewport: viewport, commandBuffer: commandBuffer, pass: renderPassDescriptor)
+    }
+
+    /// The uniform buffers of this renderer's frames.
+    let _uniformPool = UniformBufferPool()
+
+    private struct CurrentFrame {
+        var encoder: any MTLRenderCommandEncoder
+        var pass: MTLRenderPassDescriptor
+        var configuration: PassConfiguration
+    }
+
+    private let frameLock = NSLock()
+    private var currentFrame: CurrentFrame?
+
+    func _beginFrame(encoder: any MTLRenderCommandEncoder, pass: MTLRenderPassDescriptor, configuration: PassConfiguration) {
+        frameLock.withLock { currentFrame = CurrentFrame(encoder: encoder, pass: pass, configuration: configuration) }
+    }
+
+    func _endFrame() {
+        frameLock.withLock {
+            if let frame = currentFrame { lastPass = frame.pass }
+            currentFrame = nil
+        }
+    }
+
+    /// The encoder of the frame being rendered: set during
+    /// `render(withViewport:commandBuffer:passDescriptor:)`, and so inside a
+    /// node renderer delegate's call; nil otherwise.
+    open var currentRenderCommandEncoder: (any MTLRenderCommandEncoder)? {
+        frameLock.withLock { currentFrame?.encoder }
+    }
+
+    /// The render pass of the frame being rendered, or of the last one.
+    open var currentRenderPassDescriptor: MTLRenderPassDescriptor {
+        frameLock.withLock { currentFrame?.pass ?? lastPass }
+    }
+
+    private var lastPass = MTLRenderPassDescriptor()
+
+    /// The pixel format of the first colour attachment of the frame being
+    /// rendered; `invalid` outside a frame.
+    open var colorPixelFormat: MTLPixelFormat {
+        frameLock.withLock { currentFrame?.configuration.colorFormats[0] ?? .invalid }
+    }
+
+    /// The pixel format of the depth attachment of the frame being rendered;
+    /// `invalid` outside a frame or without one.
+    open var depthPixelFormat: MTLPixelFormat {
+        frameLock.withLock { currentFrame?.configuration.depthFormat ?? .invalid }
+    }
+
+    /// The pixel format of the stencil attachment of the frame being
+    /// rendered; `invalid` outside a frame or without one.
+    open var stencilPixelFormat: MTLPixelFormat {
+        frameLock.withLock { currentFrame?.configuration.stencilFormat ?? .invalid }
     }
 
     /// Advances actions, animations and physics to `time` without drawing.
@@ -265,20 +331,60 @@ open class SCNRenderer: NSObject, SCNSceneRenderer {
         unimplemented()
     }
 
-    /// An image of the scene as it is at `time`, `size` points in extent.
+    /// An image of the scene as it is at `time`, `size` points in extent
+    /// (a renderer has no screen: a point is a pixel), over the scene's
+    /// background colour, with as many samples per pixel as the mode asks
+    /// and the device has. See Renderer/Snapshot.swift.
     open func snapshot(atTime time: TimeInterval, with size: CGSize,
                        antialiasingMode: SCNAntialiasingMode) -> NSImage {
-        unimplemented()
+        _snapshot(atTime: time, size: size, antialiasingMode: antialiasingMode)
+    }
+
+    private var snapshotQueue: (any MTLCommandQueue)?
+
+    /// The queue snapshots are drawn on, made on first use.
+    func _snapshotQueue(_ device: any MTLDevice) -> any MTLCommandQueue {
+        frameLock.withLock {
+            if let snapshotQueue { return snapshotQueue }
+            guard let queue = device.makeCommandQueue() else { fatalError("WSUSceneKit: no command queue for a snapshot") }
+            snapshotQueue = queue
+            return queue
+        }
     }
 
     // MARK: Preparing resources
 
+    /// Builds, on the calling thread, everything a first frame showing
+    /// `object` (a scene, a node and what is below it, a geometry or a
+    /// material) would otherwise build: buffers, the shaders translated and
+    /// compiled, pipelines. `block` is polled between objects and stops the
+    /// work by returning true. Returns whether the work completed. See
+    /// Renderer/Preparation.swift.
     open func prepare(_ object: Any, shouldAbortBlock block: (() -> Bool)? = nil) -> Bool {
-        unimplemented()
+        guard let device else { return false }
+        SCNTransaction.lock()
+        let items = Self._preparationItems([object])
+        SCNTransaction.unlock()
+        return Self._prepare(items, resources: SceneRenderResources.shared(for: device), abort: block)
     }
 
+    /// Builds what `prepare(_:shouldAbortBlock:)` builds, for several
+    /// objects, in the background, then calls the handler once, on a
+    /// background thread, with whether the work completed. The objects are
+    /// read before this returns.
     open func prepare(_ objects: [Any], completionHandler: (@Sendable (Bool) -> Void)? = nil) {
-        unimplemented()
+        guard let device else {
+            DispatchQueue.global(qos: .userInitiated).async { completionHandler?(false) }
+            return
+        }
+        SCNTransaction.lock()
+        let work = PreparationWork(Self._preparationItems(objects))
+        SCNTransaction.unlock()
+        let resources = SceneRenderResources.shared(for: device)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let completed = Self._prepare(work.items, resources: resources, abort: nil)
+            completionHandler?(completed)
+        }
     }
 
     /// Readies objects for rendering in the background. Returns whether the

@@ -253,29 +253,40 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
     }
 
     /// The image as the platform draws it. A `CGImage` is handed over the
-    /// first time: its pixels must be 8 bits a channel with premultiplied
-    /// alpha, in RGBA or BGRA order, which is what the platform takes.
+    /// first time. Pixels of 8 bits a channel with premultiplied alpha, in
+    /// RGBA or BGRA order, are what the platform takes, and go as they are;
+    /// any other layout Core Graphics can read (grey, straight alpha, 16-bit
+    /// or float channels, other orders) is converted to premultiplied BGRA.
     func _platformImage() -> (any PlatformImage)? {
         if let _platform { return _platform }
         guard let cgImage = _cgImage else { return nil }
-        guard cgImage.bitsPerComponent == 8, cgImage.bitsPerPixel == 32, let pixels = cgImage.dataProvider?.data else {
-            unimplemented("drawing a CGImage that is not 8 bits a channel in 32-bit pixels")
+        var format: PixelFormat?
+        if cgImage.bitsPerComponent == 8, cgImage.bitsPerPixel == 32 {
+            switch (cgImage.alphaInfo, cgImage.byteOrderInfo) {
+            case (.premultipliedLast, .orderDefault), (.premultipliedLast, .order32Big),
+                 (.noneSkipLast, .orderDefault), (.noneSkipLast, .order32Big):
+                format = .rgba8Premultiplied
+            case (.premultipliedFirst, .order32Little), (.noneSkipFirst, .order32Little):
+                format = .bgra8Premultiplied
+            default:
+                format = nil
+            }
         }
-        let format: PixelFormat
-        switch (cgImage.alphaInfo, cgImage.byteOrderInfo) {
-        case (.premultipliedLast, .orderDefault), (.premultipliedLast, .order32Big), (.noneSkipLast, .orderDefault),
-             (.noneSkipLast, .order32Big):
-            format = .rgba8Premultiplied
-        case (.premultipliedFirst, .order32Little), (.noneSkipFirst, .order32Little):
+        let pixels: Data, bytesPerRow: Int
+        if format != nil, let data = cgImage.dataProvider?.data {
+            pixels = data as Data
+            bytesPerRow = cgImage.bytesPerRow
+        } else {
+            pixels = Data(cgImage.pixels(in: .pbgra))
+            bytesPerRow = cgImage.width * 4
             format = .bgra8Premultiplied
-        default:
-            unimplemented("drawing a CGImage whose pixels are neither premultiplied RGBA nor premultiplied BGRA")
         }
-        let (width, height, bytesPerRow) = (cgImage.width, cgImage.height, cgImage.bytesPerRow)
+        let (width, height) = (cgImage.width, cgImage.height)
+        let platformFormat = format ?? .bgra8Premultiplied
         // One pixel per point: the size the image is drawn at is the caller's.
         _platform = _onMain {
             Platform.current.makeImage(pixels: pixels as Data, width: width, height: height, bytesPerRow: bytesPerRow,
-                                       format: format, scale: 1)
+                                       format: platformFormat, scale: 1)
         }
         return _platform
     }

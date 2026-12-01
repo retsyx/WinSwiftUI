@@ -781,13 +781,34 @@ internal final class _PickerNode<Label: View, SelectionValue: Hashable, Content:
         if currentOptions() != options { invalidate() }
     }
 
-    /// The options the content's nodes give now.
+    /// The options the content's nodes give now: each view with a `tag`, and
+    /// each element of a `ForEach` that has none inside it, tagged with the
+    /// element's identifier, as Apple documents for pickers ("ForEach
+    /// automatically applies a tag to each enumerated view using the id
+    /// parameter"). An identifier of another type than the selection's is
+    /// still an option, which no selection matches, as on macOS.
     func currentOptions() -> [_PickerOption] {
         var found: [_PickerOption] = []
+        func hasTag(_ node: _ViewNode) -> Bool {
+            var tagged = false
+            node.walk { if $0 is any _AnyTagNode { tagged = true } }
+            return tagged
+        }
         func visit(_ node: _ViewNode) {
             if let tagged = node as? any _AnyTagNode {
                 found.append(_PickerOption(tag: tagged.anyTag, title: _textTitle(of: tagged),
                                            isEnabled: tagged.environment.isEnabled))
+                return
+            }
+            if let forEach = node as? any _AnyForEachNode {
+                for (id, element) in forEach.identifiedChildren {
+                    if hasTag(element) {
+                        visit(element)
+                    } else {
+                        found.append(_PickerOption(tag: id, title: _textTitle(of: element),
+                                                   isEnabled: element.environment.isEnabled))
+                    }
+                }
                 return
             }
             for child in node.children { visit(child) }

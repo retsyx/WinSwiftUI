@@ -19,12 +19,27 @@ struct ControlState
 {
     WSUElementKind kind = WSUElementButton;
     /// The element this belongs to. The state lives exactly as long as it.
+    /// Null for a twin (below).
     Element *element = nullptr;
     /// The XAML control, the element's content.
     mux::FrameworkElement view{nullptr};
     WSUControlCallbacks callbacks{};
     /// Greater than zero while the interface changes the control.
     int programmatic = 0;
+
+    // Measuring (Measure.cpp). A control is measured through its twin: a
+    // second XAML control of the same kind and look, kept in the measuring
+    // host, a live tree that is never shown, so that WinUI's style and
+    // template apply whether or not the control is in a window.
+    /// Bumped by every change that can change the control's size.
+    uint64_t look = 1;
+    std::shared_ptr<ControlState> twin;
+    /// The look the twin was last brought up to.
+    uint64_t twin_look = 0;
+    /// The last measurement, valid while `look` is `measured_look`.
+    uint64_t measured_look = 0;
+    WSUSize measured_proposal{}, measured_size{};
+    ~ControlState();
 
     // Common to the controls.
     std::wstring title;
@@ -58,6 +73,7 @@ struct ControlState
     bool has_text_color = false;
     bool editable = true;
     bool plain = false;
+    std::wstring placeholder;
     WSUTextAlignment alignment = WSUTextAlignmentLeading;
 
     // Scroll elements.
@@ -107,8 +123,25 @@ void control_apply_size(ControlState &state);
 /// first: WinUI's lightweight styling, applied after the control loaded.
 void reread_theme_resources(muxc::Control const &control);
 
+/// Makes the XAML control for the state's kind, its events wired to the state.
+mux::FrameworkElement control_make_view(std::shared_ptr<ControlState> const &state);
+/// Brings a twin's look up to its control's: what Controls.cpp shows.
+void control_sync_twin(ControlState &twin, ControlState const &state);
+
+// Measure.cpp
+/// The panel twins live in: in a window that is never shown.
+muxc::Panel control_measuring_host();
+/// The control's twin, in the measuring host, brought up to the control's look.
+ControlState &control_twin(ControlState &state);
+/// Takes the twin's control out of the measuring host.
+void control_twin_discard(ControlState &twin) noexcept;
+
 // Fields.cpp
-mux::FrameworkElement field_create(Element *element, std::shared_ptr<ControlState> const &state);
+mux::FrameworkElement field_create(std::shared_ptr<ControlState> const &state);
+/// The field part of `control_sync_twin`.
+void field_sync_twin(ControlState &twin, ControlState const &state);
+/// The text the field shows, as the shim sees it.
+std::wstring field_text(ControlState const &state);
 
 // Scroll.cpp
 mux::FrameworkElement scroll_create(Element *element, std::shared_ptr<ControlState> const &state);

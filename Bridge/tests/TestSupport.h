@@ -286,6 +286,149 @@ inline WSUPaint solid(WSUColor color)
     return paint;
 }
 
+// MARK: The test's own windows
+//
+// A test acts only on windows, dialogs and processes it created itself:
+// never the focused element, the foreground window, or real pointer or
+// keyboard input. Every window a test looks up goes through these helpers,
+// which return only windows of this process (or of a child process the test
+// started and names), and every message and every UI Automation search goes
+// to such a window. A window of another process asked for is refused and
+// counted; the run fails if any was (BridgeTests.cpp, run_all).
+
+/// Windows of other processes the helpers were asked for and refused.
+inline std::atomic<int> g_foreign_windows{0};
+
+/// `hwnd` when it belongs to this process, or to `process` when given (a
+/// child the test started); otherwise NULL, and the refusal is counted.
+inline HWND owned(HWND hwnd, DWORD process = 0)
+{
+    if (!hwnd) return nullptr;
+    DWORD owner = 0;
+    GetWindowThreadProcessId(hwnd, &owner);
+    if (owner != 0 && owner == (process ? process : GetCurrentProcessId())) return hwnd;
+    ++g_foreign_windows;
+    log("  refused window %p of process %lu: not the test's own\n", static_cast<void *>(hwnd), owner);
+    return nullptr;
+}
+
+/// A top-level or message-only window of this process (or of `process`)
+/// with the class and title given (either may be NULL).
+inline HWND find_own_window(const wchar_t *class_name, const wchar_t *title, bool visible_only = false, DWORD process = 0)
+{
+    struct Search
+    {
+        const wchar_t *class_name, *title;
+        bool visible_only;
+        DWORD process;
+        HWND found = nullptr;
+        bool matches(HWND hwnd) const
+        {
+            DWORD owner = 0;
+            GetWindowThreadProcessId(hwnd, &owner);
+            if (owner != process || (visible_only && !IsWindowVisible(hwnd))) return false;
+            wchar_t text[256] = {};
+            if (class_name && (GetClassNameW(hwnd, text, 256), std::wcscmp(text, class_name) != 0)) return false;
+            if (title && (GetWindowTextW(hwnd, text, 256), std::wcscmp(text, title) != 0)) return false;
+            return true;
+        }
+    } search{class_name, title, visible_only, process ? process : GetCurrentProcessId()};
+    EnumWindows(
+        [](HWND hwnd, LPARAM data) -> BOOL {
+            auto s = reinterpret_cast<Search *>(data);
+            if (!s->matches(hwnd)) return TRUE;
+            s->found = hwnd;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&search));
+    for (HWND hwnd = nullptr; !search.found && (hwnd = FindWindowExW(HWND_MESSAGE, hwnd, class_name, title)) != nullptr;)
+        if (search.matches(hwnd)) search.found = hwnd;
+    return search.found;
+}
+
+/// This process's top-level windows, visible ones only when asked.
+inline std::vector<HWND> own_top_level_windows(bool visible_only)
+{
+    struct Search
+    {
+        bool visible_only;
+        std::vector<HWND> found;
+    } search{visible_only};
+    EnumWindows(
+        [](HWND hwnd, LPARAM data) -> BOOL {
+            auto s = reinterpret_cast<Search *>(data);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(hwnd, &owner);
+            if (owner == GetCurrentProcessId() && (!s->visible_only || IsWindowVisible(hwnd))) s->found.push_back(hwnd);
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&search));
+    return search.found;
+}
+
+/// The first descendant of an own window with the class given.
+inline HWND own_child_window(HWND parent, const wchar_t *class_name)
+{
+    if (!owned(parent)) return nullptr;
+    struct Search
+    {
+        const wchar_t *class_name;
+        HWND found = nullptr;
+    } search{class_name};
+    EnumChildWindows(
+        parent,
+        [](HWND child, LPARAM data) -> BOOL {
+            auto s = reinterpret_cast<Search *>(data);
+            wchar_t name[64];
+            GetClassNameW(child, name, 64);
+            if (std::wcscmp(name, s->class_name) != 0) return TRUE;
+            s->found = child;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&search));
+    return owned(search.found);
+}
+
+/// An own window's input site, where WinUI takes its keys.
+inline HWND own_input_site(HWND top)
+{
+    return own_child_window(top, L"InputSiteWindowClass");
+}
+
+/// Posts a message to an own window only; false otherwise.
+inline bool post_to_own(HWND hwnd, UINT message, WPARAM w, LPARAM l)
+{
+    return owned(hwnd) && PostMessageW(hwnd, message, w, l);
+}
+
+/// Sends a message to an own window only; 0 otherwise.
+inline LRESULT send_to_own(HWND hwnd, UINT message, WPARAM w, LPARAM l)
+{
+    return owned(hwnd) ? SendMessageW(hwnd, message, w, l) : 0;
+}
+
+/// Where every UI Automation search starts: an own window, never the
+/// desktop's root or the focused element. Released by the caller.
+inline IUIAutomationElement *own_automation_root(IUIAutomation *automation, HWND hwnd)
+{
+    IUIAutomationElement *element = nullptr;
+    if (!automation || !owned(hwnd) || FAILED(automation->ElementFromHandle(hwnd, &element))) return nullptr;
+    return element;
+}
+
+/// An element UI Automation found some other way (at a point) only when it
+/// is this process's; otherwise it is released, refused and counted.
+inline IUIAutomationElement *own_automation_element(IUIAutomationElement *element)
+{
+    if (!element) return nullptr;
+    int process = 0;
+    element->get_CurrentProcessId(&process);
+    if (static_cast<DWORD>(process) == GetCurrentProcessId()) return element;
+    element->Release();
+    ++g_foreign_windows;
+    log("  refused an element of process %d: not the test's own\n", process);
+    return nullptr;
+}
 } // namespace bridge_tests
 
 using namespace bridge_tests;
