@@ -213,8 +213,10 @@ internal enum _StandIns {
 
     private static var entries: [ObjectIdentifier: Entry] = [:]
     private static var hosts: [ObjectIdentifier: HostRecord] = [:]
-    /// The size at which entries whose node or view has gone are dropped.
+    /// The sizes at which entries whose node or view has gone, and records
+    /// whose host has gone, are dropped.
     private static var pruneAt = 256
+    private static var prunesHostsAt = 64
 
     /// The stand-in of `control`, made if it has none or has one of the
     /// other class.
@@ -269,7 +271,10 @@ internal enum _StandIns {
         if let owner {
             if hosts[key]?.host !== host || hosts[key]?.owner !== owner {
                 hosts[key] = HostRecord(host: host, owner: owner)
-                if hosts.count > 64 { hosts = hosts.filter { $0.value.host != nil } }
+                if hosts.count >= prunesHostsAt {
+                    hosts = hosts.filter { $0.value.host != nil }
+                    prunesHostsAt = max(64, hosts.count * 2)
+                }
             }
         } else {
             hosts[key] = nil
