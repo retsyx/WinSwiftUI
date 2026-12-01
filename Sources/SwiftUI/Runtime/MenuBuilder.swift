@@ -14,20 +14,26 @@ import WSUPlatform
 // leaves them out of its layout items and its drawing children. Controls
 // under the flag make no elements; the builder reads them:
 //
-// - `Button` is an item, with its shortcut, enabled as the button is;
+// - `Button` is an item, with its shortcut, enabled as the button is, and
+//   drawn as destructive for the destructive role;
 // - `Toggle` is a checked item;
 // - `Picker` is its options as checked items: in a submenu titled by its
 //   label for the menu style (macOS's default in a menu), and in line,
 //   after its label as a disabled item unless labels are hidden, for the
 //   others (put it in a `Section` to set it apart);
 // - `Menu` is a submenu;
-// - `Divider` is a separator, and `Section` has a separator on each side;
+// - `Divider` is a separator; `Section` has a separator on each side, and
+//   its header, if it has text, is a section header after the first one;
 // - `Label`, or any label, gives an item its title (its text) and image;
-// - `Text` alone is a disabled item, as a section's header is;
+// - `Text` alone is a disabled item;
 // - `help` gives the items inside it their tooltip;
 // - anything else is looked through for these, and shows nothing itself.
 //
-// Separators at the ends of a menu, and repeated ones, are dropped.
+// Separators at the ends of a menu, repeated ones and those right after a
+// section header are dropped, and so is a section header with no items
+// under it. Apple does not say how a titled section is set apart on macOS;
+// a separator before its header is this runtime's choice, as NSMenu's
+// documentation shows sections apart.
 
 /// A node the menu builder turns into items itself.
 @MainActor
@@ -117,11 +123,17 @@ internal struct _MenuBuilder {
         menu.chosen = { tag in actions.perform(tag) }
     }
 
-    /// The items built so far, without separators at the ends or in a row.
+    /// The items built so far, without separators at the ends, in a row or
+    /// right after a section header, and without section headers that have
+    /// no items under them.
     var items: [MenuItem] {
         var result: [MenuItem] = []
         for entry in entries {
-            if entry.isSeparator && (result.last?.isSeparator ?? true) { continue }
+            if entry.isSeparator {
+                // A header followed by a separator or another header heads nothing.
+                if result.last?.isSectionHeader == true { result.removeLast() }
+                if !entry.isSectionHeader, result.last?.isSeparator ?? true { continue }
+            }
             result.append(entry)
         }
         while result.last?.isSeparator == true { result.removeLast() }
@@ -163,14 +175,21 @@ internal struct _MenuBuilder {
         entries.append(.separator)
     }
 
+    /// Adds a section header: a title over the items that follow, which
+    /// cannot be chosen. An empty title adds nothing.
+    mutating func sectionHeader(_ title: String) {
+        guard !title.isEmpty else { return }
+        entries.append(.sectionHeader(title))
+    }
+
     /// Adds an item. One with an action runs it when chosen.
     mutating func item(title: String, image: (any PlatformImage)? = nil, isEnabled: Bool, state: MenuItemState = .off,
-                       isToggle: Bool = false, shortcut: KeyShortcut? = nil,
+                       isToggle: Bool = false, shortcut: KeyShortcut? = nil, isDestructive: Bool = false,
                        action: (@MainActor () -> Void)? = nil) {
         let tag = actions.nextTag()
         if let action { actions.set(action, for: tag) }
         entries.append(MenuItem(title: title, tag: tag, isEnabled: isEnabled, state: state, isToggle: isToggle,
-                                shortcut: shortcut, image: image, tooltip: tooltip))
+                                shortcut: shortcut, image: image, tooltip: tooltip, isDestructive: isDestructive))
     }
 
     /// Adds an item that opens a submenu of the items `build` adds.
@@ -208,13 +227,39 @@ internal struct _MenuBuilder {
 
 extension _ButtonNode: _MenuItemSource {
     /// A button is an item with its label's title and image and its
-    /// shortcut. A menu item has no place for the button's role.
+    /// shortcut; one of the destructive role is drawn as destructive, as a
+    /// SwiftUI menu shows it. The cancel role changes nothing in a menu.
     func appendMenuItems(to builder: inout _MenuBuilder) {
         let label = builder.labelParts(of: child)
         builder.item(title: label.title, image: label.image, isEnabled: isEnabled,
                      shortcut: environment.keyboardShortcut.flatMap(_platformShortcut),
+                     isDestructive: role == .destructive,
                      action: { [weak self] in self?.perform() })
     }
+}
+
+/// A section's header inside a menu: the builder makes it a section header
+/// titled by its text. The header's views are built here, as the rest of
+/// the menu's are, and never shown.
+internal struct _MenuSectionHeader: View, _PrimitiveView {
+    typealias Body = Never
+    var header: any View
+
+    @MainActor func _makeNode() -> _ViewNode { _MenuSectionHeaderNode() }
+}
+
+@MainActor
+internal final class _MenuSectionHeaderNode: _ForwardingNode, _MenuItemSource {
+    override func update(_ view: any View) {
+        guard let header = view as? _MenuSectionHeader else { return }
+        child = reconcile(child, with: header.header, environment: environment)
+    }
+
+    func appendMenuItems(to builder: inout _MenuBuilder) {
+        builder.sectionHeader(builder.labelParts(of: child).title)
+    }
+
+    override var debugName: String { "MenuSectionHeader" }
 }
 
 extension _ToggleNode: _MenuItemSource {

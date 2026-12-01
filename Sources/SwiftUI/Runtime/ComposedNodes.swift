@@ -59,11 +59,15 @@ extension Label {
 /// A section is its header, its content and its footer, which join the
 /// enclosing container as a group's members do. In a plain stack that is
 /// what SwiftUI shows; inside a form the header is not given a style of its
-/// own yet.
+/// own yet. In a menu the header is the section's header item
+/// (`Runtime/MenuBuilder.swift`).
 extension Section where Parent: View, Content: View, Footer: View {
     @MainActor func _makeNode() -> _ViewNode {
-        _ComposedNode(name: "Section") { view, _ in
+        _ComposedNode(name: "Section") { view, environment in
             guard let section = view as? Section<Parent, Content, Footer> else { return nil }
+            if environment._isMenuContent {
+                return Group { _MenuSectionHeader(header: section._header); section._content; section._footer }
+            }
             return Group { section._header; section._content; section._footer }
         }
     }
