@@ -221,7 +221,7 @@ struct _NSTextLayout {
         case .byTruncatingTail: (options.lineLimit, options.truncation) = (1, .tail)
         case .byTruncatingHead: (options.lineLimit, options.truncation) = (1, .head)
         case .byTruncatingMiddle: (options.lineLimit, options.truncation) = (1, .middle)
-        case .byClipping: options.lineLimit = 1
+        case .byClipping: (options.lineLimit, options.truncation) = (1, .clip)
         case .byWordWrapping, .byCharWrapping: break
         }
     }

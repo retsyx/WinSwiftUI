@@ -139,14 +139,14 @@ final class ControlTests: XCTestCase {
             XCTAssertEqual(box.state, .off)
             XCTAssertEqual(target.log, ["clicked(For 3D printing,0)"])
 
-            // With a mixed state: off, mixed (shown checked), on.
+            // With a mixed state: off, mixed (shown as the platform's -1), on.
             box.allowsMixedState = true
             control.userPresses()
             XCTAssertEqual(box.state, .mixed)
-            XCTAssertEqual(control.value, 1)
+            XCTAssertEqual(control.value, -1, "the platform's flip to on is overruled")
             control.userPresses()
             XCTAssertEqual(box.state, .on)
-            XCTAssertEqual(control.value, 1, "the platform's flip to off is overruled")
+            XCTAssertEqual(control.value, 1)
             XCTAssertEqual(target.log.count, 3)
 
             // Radio buttons with one action in one superview are a group.
@@ -158,16 +158,18 @@ final class ControlTests: XCTestCase {
             window.contentView?.addSubview(a)
             window.contentView?.addSubview(b)
             let controlA: HeadlessControl = shown(a), controlB: HeadlessControl = shown(b)
-            XCTAssertEqual(controlA.controlKind, .checkBox, "the platform has no radio button")
+            XCTAssertEqual(controlA.controlKind, .radioButton)
             controlA.userPresses()
             controlB.userPresses()
             XCTAssertEqual(a.state, .off)
             XCTAssertEqual(b.state, .on)
-            XCTAssertEqual(controlA.value, 0)
+            XCTAssertEqual(controlA.value, 0, "the platform's radio buttons are not grouped; AppKit's are")
             controlB.userPresses()
             XCTAssertEqual(b.state, .on, "clicking a radio button that is on leaves it on")
             XCTAssertEqual(controlB.value, 1)
-            XCTAssertEqual(target.log, ["clicked(A,1)", "clicked(B,1)", "clicked(B,1)"])
+            // The platform reports no click on a radio button that is on, so
+            // the action AppKit would send again is not sent.
+            XCTAssertEqual(target.log, ["clicked(A,1)", "clicked(B,1)"])
 
             // Changing the type replaces the element.
             a.setButtonType(.momentaryPushIn)

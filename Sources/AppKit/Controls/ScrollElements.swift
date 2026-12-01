@@ -39,6 +39,8 @@ extension NSClipView {
     /// document view call for one, and shows the scroll bars the scroll
     /// view asks for.
     func _syncScrollElement() {
+        // A text view scrolls itself, with its editor's own scroll bars.
+        (documentView as? NSTextView)?._pushEditorState()
         let wanted = _element != nil && documentView != nil && !_documentScrollsItself
         if wanted, _scrollElement == nil {
             let scroll = Platform.current.makeScroll()
@@ -51,8 +53,13 @@ extension NSClipView {
             _releaseScrollElement()
         }
         guard let scroll = _scrollElement else { return }
-        let showsScrollers = enclosingScrollView.map { $0.hasVerticalScroller || $0.hasHorizontalScroller } ?? false
-        if scroll.showsIndicators != showsScrollers { scroll.showsIndicators = showsScrollers }
+        // Each axis shows its scroller as the scroll view asks. A hidden
+        // scroller does not stop scrolling, as in AppKit, where a document
+        // larger than the clip view scrolls with or without one.
+        let horizontal = enclosingScrollView?.hasHorizontalScroller ?? false
+        let vertical = enclosingScrollView?.hasVerticalScroller ?? false
+        if scroll.showsHorizontalIndicator != horizontal { scroll.showsHorizontalIndicator = horizontal }
+        if scroll.showsVerticalIndicator != vertical { scroll.showsVerticalIndicator = vertical }
         _placeDocumentElement()
     }
 

@@ -179,9 +179,12 @@ extension NSTextDelegate {
         }
     }
 
-    /// The platform's field has no inset: the text is shown from the
-    /// editor's edges. The value is kept and used in measurements.
-    open var textContainerInset: NSSize = .zero
+    /// The space between the view's edges and its text container: above
+    /// and below the text, and at each side, where the container's line
+    /// fragment padding is added (see `_platformTextInsets`).
+    open var textContainerInset: NSSize = .zero {
+        didSet { if textContainerInset != oldValue { _pushEditorState() } }
+    }
     open var textContainerOrigin: NSPoint { NSPoint(x: textContainerInset.width, y: textContainerInset.height) }
 
     // MARK: The delegate
@@ -542,6 +545,43 @@ extension NSTextDelegate {
         if font != nil || textColor !== NSColor.textColor {
             editor.setFont(_shownFont._platformFont, color: (textColor ?? .textColor)._platformColor)
         }
+        let insets = _platformTextInsets
+        if editor.textInsets != insets { editor.textInsets = insets }
+        let wraps = _wrapsLines
+        if editor.wrapsLines != wraps { editor.wrapsLines = wraps }
+        let scrollers = _shownScrollers
+        if editor.showsHorizontalScroller != scrollers.horizontal { editor.showsHorizontalScroller = scrollers.horizontal }
+        if editor.showsVerticalScroller != scrollers.vertical { editor.showsVerticalScroller = scrollers.vertical }
+    }
+
+    /// Where the editor's text sits, as AppKit lays a text view out: the
+    /// text container's inset on each side, and at each end of a line the
+    /// container's line fragment padding as well. These replace the
+    /// platform's own padding, whatever their values.
+    var _platformTextInsets: PlatformInsets {
+        let padding = Double(textContainer?.lineFragmentPadding ?? 0)
+        let inset = textContainerInset
+        return PlatformInsets(top: Double(inset.height), leading: Double(inset.width) + padding,
+                              bottom: Double(inset.height), trailing: Double(inset.width) + padding)
+    }
+
+    /// Whether lines wrap. AppKit wraps them at the text container's width,
+    /// which is the view's when the container tracks it, and a container as
+    /// wide as can be does not wrap; `isHorizontallyResizable` only lets the
+    /// view grow. The platform's editor wraps at its own width, so a
+    /// container of a fixed width that does not track the view wraps at the
+    /// view's width here.
+    var _wrapsLines: Bool {
+        guard let container = textContainer else { return true }
+        return container.widthTracksTextView || container.size.width < CGFloat.greatestFiniteMagnitude / 2
+    }
+
+    /// The editor's own scroll bars. A scroll view's document view shows
+    /// those the scroll view has, since the editor scrolls its text itself;
+    /// any other text view shows none, as in AppKit.
+    var _shownScrollers: (horizontal: Bool, vertical: Bool) {
+        guard _isScrollViewDocument, let scrollView = enclosingScrollView else { return (false, false) }
+        return (scrollView.hasHorizontalScroller, scrollView.hasVerticalScroller)
     }
 
     open override var isEditable: Bool {
@@ -951,9 +991,16 @@ extension NSTextDelegate {
         textColor = color
     }
 
-    /// Scrolls the editor to show a range, by selecting it for the moment
-    /// the platform scrolls to its selection.
+    /// Scrolls the text the least that shows the range. A text view's own
+    /// editor scrolls its text itself, in a scroll view or not. A field
+    /// editor's single-line field cannot be asked to, so the range is
+    /// selected for the moment the platform scrolls to its selection. A
+    /// view in no window shows nothing to scroll.
     open override func scrollRangeToVisible(_ range: NSRange) {
+        if let editor = _ownEditor {
+            editor.scrollRangeToVisible(range)
+            return
+        }
         guard let field = _editorField else { return }
         let selection = field.selection
         field.selection = range
