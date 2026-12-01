@@ -622,8 +622,9 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
 
     // MARK: Drawing
     //
-    // These set the colours of the current graphics context. With no
-    // context, or one that does not record, they do nothing, as on macOS.
+    // These set the colours of the current graphics context: its CGContext's
+    // in a bitmap context, its recorder's in a view's. With no context they
+    // do nothing, as on macOS.
 
     /// Makes this the fill and stroke colour of the current graphics context.
     open func set() {
@@ -632,11 +633,13 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
     }
 
     open func setFill() {
+        if let (context, _) = NSGraphicsContext._drawingCG { return context.setFillColor(cgColor) }
         guard let (recorder, _) = NSGraphicsContext._recording else { return }
         recorder.state.fill = _platformColor
     }
 
     open func setStroke() {
+        if let (context, _) = NSGraphicsContext._drawingCG { return context.setStrokeColor(cgColor) }
         guard let (recorder, _) = NSGraphicsContext._recording else { return }
         recorder.state.stroke = _platformColor
     }

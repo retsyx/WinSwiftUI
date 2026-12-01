@@ -409,6 +409,7 @@ extension NSAttributedString {
     /// Draws the string, unwrapped, with the corner of its box at `point`:
     /// the bottom-left corner, or the top-left in a flipped context.
     public func draw(at point: NSPoint) {
+        NSAttributedString._refuseCoreGraphics()
         guard let (recorder, isFlipped) = NSGraphicsContext._recording else { return }
         let layout = _NSTextLayout(self)
         let rect = NSRect(origin: point, size: layout.size(proposed: _NSTextLayout.unconstrained))
@@ -417,6 +418,7 @@ extension NSAttributedString {
 
     /// Draws the string, wrapped, inside `rect`, starting at its top.
     public func draw(in rect: NSRect) {
+        NSAttributedString._refuseCoreGraphics()
         guard let (recorder, isFlipped) = NSGraphicsContext._recording else { return }
         let layout = _NSTextLayout(self)
         recorder.appendUpright(in: rect, contextIsFlipped: isFlipped, .text(layout.runs, options: layout.options, in: rect))
@@ -427,6 +429,7 @@ extension NSAttributedString {
     /// to its width, when that is not zero. Without it the origin is the
     /// start of the baseline of a single line.
     public func draw(with rect: NSRect, options: NSStringDrawingOptions = [], context: NSStringDrawingContext? = nil) {
+        NSAttributedString._refuseCoreGraphics()
         guard let (recorder, isFlipped) = NSGraphicsContext._recording else { return }
         var layout = _NSTextLayout(self)
         if options.contains(.truncatesLastVisibleLine) { layout.options.truncation = .tail }

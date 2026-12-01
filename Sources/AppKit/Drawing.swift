@@ -433,21 +433,31 @@ open class NSBezierPath: NSObject, NSCopying {
 
     // MARK: Drawing
     //
-    // These record into the current graphics context. With no context, or
-    // one that does not record, they draw nothing, as on macOS.
+    // These draw into the current graphics context: through Core Graphics in
+    // a bitmap context, by recording in a view's. With no context they draw
+    // nothing, as on macOS.
 
     open func stroke() {
+        if let (context, _) = NSGraphicsContext._drawingCG {
+            if !isEmpty { _stroke(in: context) }
+            return
+        }
         guard let (recorder, _) = NSGraphicsContext._recording, !isEmpty else { return }
         recorder.append(.stroke(_platformPath, .color(recorder.state.stroke), _strokeStyle))
     }
 
     open func fill() {
+        if let (context, _) = NSGraphicsContext._drawingCG {
+            if !isEmpty { _fill(in: context) }
+            return
+        }
         guard let (recorder, _) = NSGraphicsContext._recording, !isEmpty else { return }
         recorder.append(.fill(_platformPath, .color(recorder.state.fill), usesEvenOddRule: windingRule == .evenOdd))
     }
 
     /// Intersects the current clipping path with this path.
     open func addClip() {
+        if let (context, _) = NSGraphicsContext._drawingCG { return _addClip(in: context) }
         guard let (recorder, _) = NSGraphicsContext._recording else { return }
         recorder.append(.clip(_platformPath, usesEvenOddRule: windingRule == .evenOdd))
     }
@@ -485,7 +495,8 @@ open class NSBezierPath: NSObject, NSCopying {
 /// A destination for drawing, with a stack of saved graphics states.
 ///
 /// The context a view draws in records the platform's draw commands for the
-/// view's canvas. It has no Core Graphics context behind it.
+/// view's canvas; it has no Core Graphics context behind it. A context made
+/// over a `CGContext` or a bitmap draws through Core Graphics.
 open class NSGraphicsContext: NSObject {
     public init(cgContext graphicsPort: CGContext, flipped initialFlippedState: Bool) {
         _cgContext = graphicsPort
@@ -502,20 +513,43 @@ open class NSGraphicsContext: NSObject {
         super.init()
     }
 
-    private let _cgContext: CGContext?
+    /// The Core Graphics context of a context made over one or over a
+    /// bitmap; the drawing classes draw through it (Images/BitmapGraphicsContext.swift).
+    let _cgContext: CGContext?
     let _recorder: _NSDrawingRecorder?
+    /// What the context draws into and must keep: the bitmap of a bitmap context.
+    var _drawingTarget: AnyObject?
 
     /// The Core Graphics context this one draws through. A view's drawing
-    /// context has none: Core Graphics has no drawing backend here yet.
+    /// context records the platform's draw commands and has none.
     public var cgContext: CGContext {
         guard let _cgContext else { unimplemented("the Core Graphics context of a view's drawing context") }
         return _cgContext
     }
 
     public let isFlipped: Bool
-    open var shouldAntialias: Bool = true
+    /// Whether drawing is antialiased. In a Core Graphics context it is set
+    /// on the `CGContext` too.
+    open var shouldAntialias: Bool = true {
+        didSet { _cgContext?.setShouldAntialias(shouldAntialias) }
+    }
     open var compositingOperation: NSCompositingOperation = .sourceOver
     open var patternPhase: NSPoint = .zero
+
+    private var _recordedInterpolation: NSImageInterpolation = .default
+
+    /// How images are resampled when drawn. In a Core Graphics context this
+    /// is the `CGContext`'s interpolation quality, part of its graphics state.
+    open var imageInterpolation: NSImageInterpolation {
+        get {
+            guard let _cgContext else { return _recordedInterpolation }
+            return NSImageInterpolation(rawValue: UInt(_cgContext.interpolationQuality.rawValue)) ?? .default
+        }
+        set {
+            guard let _cgContext else { return _recordedInterpolation = newValue }
+            _cgContext.interpolationQuality = CGInterpolationQuality(rawValue: Int32(newValue.rawValue)) ?? .default
+        }
+    }
 
     /// The context that drawing on this thread goes to.
     open class var current: NSGraphicsContext? {
@@ -548,6 +582,10 @@ open class NSGraphicsContext: NSObject {
 extension NSAffineTransform {
     /// Appends this transform to the current graphics context's.
     public func concat() {
+        if let (context, _) = NSGraphicsContext._drawingCG {
+            let m = transformStruct
+            return context.concatenate(CGAffineTransform(a: m.m11, b: m.m12, c: m.m21, d: m.m22, tx: m.tX, ty: m.tY))
+        }
         guard let (recorder, _) = NSGraphicsContext._recording else { return }
         let matrix = transformStruct
         recorder.append(.concatenate(PlatformTransform(a: Double(matrix.m11), b: Double(matrix.m12), c: Double(matrix.m21),

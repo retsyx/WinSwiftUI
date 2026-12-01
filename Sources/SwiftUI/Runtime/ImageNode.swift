@@ -327,17 +327,15 @@ internal enum _ImageKey: Equatable {
 
 /// The platform image of an `NSImage`.
 ///
-/// WSUAppKit's `NSImage` keeps a `CGImage` when it is made from one, and
-/// image representations otherwise; decoding files and data into it is not
-/// written yet. So an image made from a `CGImage` is shown, at the image's
-/// size in points; an empty image shows nothing; and an image whose pixels
-/// are in representations stops, naming what is missing.
+/// WSUAppKit's `NSImage` gives a `CGImage` of its picture: its bitmap
+/// representations (an image made from a `CGImage`, or decoded), its drawing
+/// handler drawn, or the pixels of an image the platform made. So the image
+/// is shown at its size in points, and an empty image shows nothing.
 @MainActor
 internal func _platformImage(of nsImage: NSImage, services: any PlatformServices) -> (any PlatformImage)? {
     guard nsImage.isValid else { return nil }
-    guard nsImage.representations.isEmpty,
-          let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-        unimplemented("Image(nsImage:) of an NSImage whose pixels are in image representations")
+    guard let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        unimplemented("Image(nsImage:) of an NSImage that gives no CGImage")
     }
     let width = nsImage.size.width
     let scale = width > 0 ? CGFloat(cgImage.width) / width : 1
