@@ -28,6 +28,15 @@
 // box, and check that will_open comes before each menu opens and that what
 // is printed matches.
 //
+// Version 2 (work package 3.16A): the first window prints its activation, the
+// app's, live resizes, and which press activated it (click it from another
+// app); it can be resized between 300 x 200 and 900 x 600, and maximized to
+// 900 x 600; the panel has a context menu for the context-menu key and
+// Shift+F10; the app has a blue icon and a "7" badge on the taskbar; a
+// hover-only box over the second window's button and toggle prints enters
+// and exits while they keep working; scroll and pinch events print their
+// phases.
+//
 // The program waits for the automated tests' lock (Global\WSUBridgeTests),
 // since it activates its windows.
 #include <windows.h>
@@ -210,6 +219,18 @@ void show_controls()
     wsu_element_set_frame(content, {0, 0, 400, 600});
     WSUElement progress = control(panel, WSUElementProgress, {10, 300, 200, 8}, "progress");
     wsu_progress_set_style(progress, true, false);
+    // Version 2 (A1): a hover-only box over the button and the toggle. It
+    // prints enters and exits, and the button and toggle still work under it.
+    WSUElement hover = wsu_element_create(WSUElementContainer);
+    wsu_element_set_frame(hover, {5, 5, 280, 50});
+    WSUInputCallbacks hover_callbacks{};
+    hover_callbacks.context = const_cast<char *>("hover");
+    hover_callbacks.pointer_entered = [](void *c, const WSUPointerEvent *e) { print_pointer("entered", c, e); };
+    hover_callbacks.pointer_exited = [](void *c, const WSUPointerEvent *e) { print_pointer("exited", c, e); };
+    wsu_element_set_input_callbacks(hover, &hover_callbacks);
+    wsu_element_set_tracks_pointer(hover, true);
+    wsu_element_insert_child(panel, hover, -1);
+    wsu_release(hover);
     wsu_window_show(window, false);
 }
 
