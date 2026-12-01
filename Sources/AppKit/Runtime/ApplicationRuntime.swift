@@ -1,3 +1,4 @@
+import ShimSupport
 import WSUCoreFoundation
 import WSUPlatform
 
@@ -44,10 +45,23 @@ extension NSApplication {
     }
 
     /// The application icon as the platform shows it, once the platform has
-    /// started; until then it waits for launch.
+    /// started; until then it waits for launch. An image drawn by a handler
+    /// is drawn into a bitmap of its size first.
     func _pushApplicationIcon() {
         guard _didStartPlatform else { return }
-        Platform.current.applicationIcon = applicationIconImage?._platformImage()
+        guard let icon = applicationIconImage else {
+            Platform.current.applicationIcon = nil
+            return
+        }
+        var shown = icon._platformImage()
+        if shown == nil, icon._drawingHandler != nil, icon.size.width >= 1, icon.size.height >= 1 {
+            let bitmap = icon._rendered(pixelsWide: Int(icon.size.width.rounded(.up)), pixelsHigh: Int(icon.size.height.rounded(.up)))
+            let drawn = NSImage(size: icon.size)
+            drawn.addRepresentation(bitmap)
+            shown = drawn._platformImage()
+        }
+        guard let shown else { unimplemented("NSApp.applicationIconImage with an image that has no pixels to show") }
+        Platform.current.applicationIcon = shown
     }
 
     /// The application is asked to open URLs: files chosen in Explorer, or

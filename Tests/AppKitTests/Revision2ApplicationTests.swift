@@ -1,4 +1,3 @@
-import CoreGraphics
 @testable import WSUAppKit
 import WSUPlatform
 import XCTest
