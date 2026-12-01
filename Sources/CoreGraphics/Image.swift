@@ -89,7 +89,8 @@ public final class CGImage: Sendable {
     public let shouldInterpolate: Bool
     public let renderingIntent: CGColorRenderingIntent
     /// Two values, a minimum and a maximum, for each colour component.
-    let decodeArray: [CGFloat]?
+    /// Package-visible for AppKit's bitmaps, which hold pixels as stored.
+    package let decodeArray: [CGFloat]?
 
     /// Every image is made here, once its description has been checked.
     init(checkedWidth width: Int, height: Int, bitsPerComponent: Int, bitsPerPixel: Int, bytesPerRow: Int,
