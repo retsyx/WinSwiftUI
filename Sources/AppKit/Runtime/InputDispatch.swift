@@ -98,6 +98,7 @@ extension NSWindow {
         record.timestamp = timestamp
         record.windowNumber = windowNumber
         record.eventNumber = NSApplication.shared._nextEventNumber()
+        record.isFromPlatform = true
         fill(&record)
         return NSEvent(_record: record, window: self)
     }
@@ -395,8 +396,10 @@ extension NSWindow {
                 return
             }
             _input.mouseTargets[event.buttonNumber] = _WeakView(target)
-            // Moves and the release now come to the root wherever the pointer goes.
-            _platformWindow?.root.capturePointer()
+            // Moves and the release now come to the root wherever the pointer
+            // goes. Only for a press the platform sent: one an app sent holds
+            // no button the platform knows of.
+            if event._record.isFromPlatform { _platformWindow?.root.capturePointer() }
             _input.delivered = true
             if event.type == .leftMouseDown, firstResponder !== target, target.acceptsFirstResponder {
                 makeFirstResponder(target)
@@ -414,7 +417,7 @@ extension NSWindow {
             }
             let target = _input.mouseTargets[event.buttonNumber]?.view ?? _hitView(at: event.locationInWindow)
             _input.mouseTargets[event.buttonNumber] = nil
-            if _input.mouseTargets.isEmpty { _platformWindow?.root.releasePointer() }
+            if _input.mouseTargets.isEmpty, event._record.isFromPlatform { _platformWindow?.root.releasePointer() }
             guard let target else { return }
             _input.delivered = true
             switch event.type {

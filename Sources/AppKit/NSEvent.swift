@@ -153,6 +153,9 @@ open class NSEvent: NSObject {
         /// event an app made itself. What matches keyboard shortcuts by
         /// the key pressed, as the platform's menus do, reads it.
         public var platformKey: KeyEvent?
+        /// The event was made from input the platform delivered; false for
+        /// an event an app made itself and sent through AppKit.
+        public var isFromPlatform = false
         public init() {}
     }
 
