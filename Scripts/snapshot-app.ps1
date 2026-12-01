@@ -7,10 +7,13 @@
 # Actions, in order, after the first picture:
 #   invoke:<name>         press the control with that accessible name
 #   toggle:<name>         flip the check box or switch with that name
+#   expand:<name>         open the menu, combo box or other expandable control with that name
 #   set:<name>=<text>     set the value of the field with that name
 #   list                  print the names and kinds of the window's controls
 #   wait:<milliseconds>
 #   shot:<label>          save window-<n>-<label>.png for each window
+# A menu or other popup comes out black in a picture: WinUI composes it outside
+# what PrintWindow captures. List it instead.
 # Controls are found through UI Automation **inside the windows of the process
 # this script started, and nowhere else**: never the focused element, never the
 # window in front. No pointer or key input is synthesized, so nothing the user
@@ -173,6 +176,10 @@ function Invoke-Action([Diagnostics.Process]$process, [string]$action) {
     switch ($verb) {
         'invoke' {
             $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            "action $action`: done"
+        }
+        'expand' {
+            $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
             "action $action`: done"
         }
         'toggle' {
