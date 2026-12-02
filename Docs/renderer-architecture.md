@@ -70,7 +70,7 @@ A Metal buffer does not say what it is for when it is made, and Direct3D wants t
 ### `CAMetalLayer`
 
 - The layer owns a flip-model swap chain made for composition on the Metal device (`CreateSwapChainForComposition`), in pixels: `drawableSize`. It gives the swap chain to its view's platform element with `PlatformSwapChainElement.setSwapChain(_:)`, on the main thread; the element only shows it. A layer in no window renders to a texture instead, so tests and off-screen use work.
-- `nextDrawable()` returns the back buffer as an `MTLTexture`. `present()` is registered with the command buffer and runs on the submission queue after its commands. A change of `drawableSize` resizes the buffers on the submission queue, between frames.
+- `nextDrawable()` returns the back buffer as an `MTLTexture`. `present()` is registered with the command buffer and runs on the submission queue after its commands. A change of `drawableSize` resizes the buffers on the submission queue, between frames. Direct3D resizes them only when nothing holds one, and Metal lets a drawable's texture outlive its frame (SceneKit's renderer keeps the last pass it drew into, and with it the texture it resolved into); so when the buffers cannot be resized, a new swap chain of the new size takes the old one's place and goes to the element, and the next drawable has the new size either way.
 - The swap chain is stretched to the element's frame by the platform; the layer sets the inverse scale transform so that pixels map one to one at the window's scale.
 
 ### What is not built until something needs it

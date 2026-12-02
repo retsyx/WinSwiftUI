@@ -84,6 +84,8 @@ open class CAMetalLayer: CALayer {
     private let lock = NSLock()
     private var store: _MTLDrawableStore?
     private var element: (any PlatformSwapChainElement)?
+    /// The swap chain the element was last given, by the store's count.
+    private var handedGeneration: Int?
     private var drawableCount = 0
 
     /// Waits for a drawable to become available and returns it, or nil when
@@ -91,7 +93,10 @@ open class CAMetalLayer: CALayer {
     /// became free within a second while `allowsNextDrawableTimeout` is set.
     open func nextDrawable() -> (any CAMetalDrawable)? {
         guard let store = prepareStore() else { return nil }
-        guard let texture = store.acquire(timeout: allowsNextDrawableTimeout ? 1 : nil) else { return nil }
+        let texture = store.acquire(timeout: allowsNextDrawableTimeout ? 1 : nil)
+        // Resizing may have made a new swap chain.
+        handNewSwapChain(of: store)
+        guard let texture else { return nil }
         lock.lock()
         drawableCount += 1
         let identifier = drawableCount
@@ -112,12 +117,26 @@ open class CAMetalLayer: CALayer {
         let store = self.store!
         let element = self.element
         lock.unlock()
-        let changed = store.configure(_MTLDrawableStore.Configuration(
+        store.configure(_MTLDrawableStore.Configuration(
             width: width, height: height, pixelFormat: pixelFormat, framebufferOnly: framebufferOnly,
             bufferCount: max(2, min(3, maximumDrawableCount)), opaque: isOpaque, swapChain: element != nil,
             scale: Double(contentsScale)))
-        if changed, let element { hand(store.retainedSwapChain(), to: element) }
+        handNewSwapChain(of: store)
         return store
+    }
+
+    /// Hands the store's swap chain to the element when the element has not
+    /// been given that one yet.
+    private func handNewSwapChain(of store: _MTLDrawableStore) {
+        lock.lock()
+        let generation = store.swapChainGeneration
+        guard let element, handedGeneration != generation, let swapChain = store.retainedSwapChain() else {
+            lock.unlock()
+            return
+        }
+        handedGeneration = generation
+        lock.unlock()
+        hand(swapChain, to: element)
     }
 
     /// Gives `swapChain` (a reference the caller added, or nil) to the
@@ -141,6 +160,7 @@ open class CAMetalLayer: CALayer {
         lock.lock()
         let previous = self.element
         self.element = element
+        handedGeneration = nil
         lock.unlock()
         if let previous, previous !== element { previous.setSwapChain(nil) }
         // Make the swap chain now when the layer can, so that the element

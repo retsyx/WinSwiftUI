@@ -119,6 +119,11 @@ mux::FrameworkElement scroll_create(Element *element, std::shared_ptr<ControlSta
     s.document = muxc::Canvas();
     // Hit by WinUI over its whole extent, so that touch pans anywhere.
     s.document.Background(muxm::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
+    // At the top left when smaller than the viewport, where the model has it
+    // (hit testing, `element_child_shift`): the viewer would centre content of
+    // a fixed size.
+    s.document.HorizontalAlignment(mux::HorizontalAlignment::Left);
+    s.document.VerticalAlignment(mux::VerticalAlignment::Top);
     s.viewer.Content(s.document);
     s.viewer.IsTabStop(false);
     s.viewer.ZoomMode(muxc::ZoomMode::Disabled);

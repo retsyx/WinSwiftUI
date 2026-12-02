@@ -667,6 +667,22 @@ Task scenario_scroll()
     check(animated.find("offset=0,200") != std::string::npos && animated.find("began") == std::string::npos,
           "it is reported, without interaction_changed (%s)", animated.c_str());
 
+    // Content smaller than the viewport is drawn at the viewport's top left,
+    // where the model (hit testing, coordinates) has it, as a scroll view's
+    // document sits on a Mac. WinUI centres content of a fixed size in a
+    // ScrollViewer that is larger: LAD's Parts list showed its one row in
+    // the middle of the list.
+    WSUElement roomy = make(root, WSUElementScroll, {150, 20, 100, 100});
+    WSUElement shorter = make(roomy, WSUElementContainer, {0, 0, 60, 30});
+    WSUElement band = container({0, 0, 60, 30}, red);
+    wsu_element_insert_child(shorter, band, -1);
+    wsu_release(band);
+    co_await Delay{200};
+    pixels = co_await Render{root, 300};
+    check(close_to(pixels.at(170, 30), 255, 0, 0), "small content is at the viewport's top (%s)", describe(pixels.at(170, 30)).c_str());
+    check(!close_to(pixels.at(170, 75), 255, 0, 0), "not in its middle (%s)", describe(pixels.at(170, 75)).c_str());
+    check(!close_to(pixels.at(225, 30), 255, 0, 0), "and at its left (%s)", describe(pixels.at(225, 30)).c_str());
+
     wsu_window_close(window);
     wsu_release(window);
     co_await Delay{100};

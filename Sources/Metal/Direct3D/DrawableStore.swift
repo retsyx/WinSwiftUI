@@ -56,6 +56,9 @@ public final class _MTLDrawableStore: @unchecked Sendable {
     private var outstanding = 0
     private var presented: Texture?
     private var presentCount = 0
+    /// How many swap chains the store has made. Each new one takes the
+    /// place of the one the element shows.
+    private var chainGeneration = 0
 
     public init(device: any MTLDevice) {
         self.device = ours(device, as: Direct3DDevice.self, "The layer's device")
@@ -79,6 +82,15 @@ public final class _MTLDrawableStore: @unchecked Sendable {
         guard let chain else { return nil }
         comAddRef(chain.raw)
         return chain.raw
+    }
+
+    /// Counts the swap chains the store has made: when it changes, the store
+    /// has a new swap chain, which the layer hands to its element. A resize
+    /// can make one as well as `configure(_:)`.
+    public var swapChainGeneration: Int {
+        condition.lock()
+        defer { condition.unlock() }
+        return chainGeneration
     }
 
     /// Gives back a reference `retainedSwapChain()` added.
@@ -244,6 +256,7 @@ public final class _MTLDrawableStore: @unchecked Sendable {
             return
         }
         chain = made
+        chainGeneration += 1
         chainSize = (configuration.width, configuration.height)
         appliedScale = 1
         if configuration.scale != 1 { applyScale(configuration.scale) }
@@ -260,11 +273,18 @@ public final class _MTLDrawableStore: @unchecked Sendable {
                              height: configuration.height, framebufferOnly: configuration.framebufferOnly)
     }
 
-    /// Resizes the buffers between frames, on the submission queue. Every
-    /// reference to the old buffers must be gone; while a drawable from
-    /// before is still held, the resize waits for the next acquisition.
-    /// Lets go of the lock while it waits for the queue, since what runs
-    /// there (presenting, dropping drawables) takes it.
+    /// Resizes the buffers between frames, on the submission queue. Lets go
+    /// of the lock while it waits for the queue, since what runs there
+    /// (presenting, dropping drawables) takes it.
+    ///
+    /// Direct3D resizes a swap chain's buffers only when nothing holds one.
+    /// Metal lets a drawable's texture outlive its frame (a renderer may keep
+    /// the last pass it drew, and with it the texture it resolved into), and
+    /// after `drawableSize` changes the next drawable has the new size
+    /// whatever still holds an old one. So when the buffers cannot be
+    /// resized, a new swap chain of the new size takes the old one's place,
+    /// and the layer hands it to its element (`swapChainGeneration`). The old
+    /// one lives on while anything holds its buffer.
     private func resizeSwapChain(_ configuration: Configuration) {
         guard let chain else { return }
         // The store's own reference goes first.
@@ -279,15 +299,16 @@ public final class _MTLDrawableStore: @unchecked Sendable {
         }
         condition.lock()
         guard self.chain === chain else { return }
+        resizePending = false
         if resized {
-            resizePending = false
             chainSize = (configuration.width, configuration.height)
+            wrapBackBuffer(configuration)
+            return
         }
-        // On failure a drawable of the old size is still held somewhere: the
-        // buffers keep their size until a later acquisition.
-        var current = configuration
-        (current.width, current.height) = chainSize
-        wrapBackBuffer(current)
+        // Released on the submission queue, after any frame that presents it.
+        self.chain = nil
+        device.submission.async { _ in withExtendedLifetime(chain) {} }
+        makeSwapChain(configuration)
     }
 
     private func applyScale(_ scale: Double) {

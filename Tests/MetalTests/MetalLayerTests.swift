@@ -170,6 +170,48 @@ final class MetalLayerTests: MetalTestCase {
         XCTAssertTrue(layer._lastPresentedTexture === offScreen.texture)
     }
 
+    /// After `drawableSize` changes, the next drawable has the new size, even
+    /// while an earlier drawable's texture is still held, as SceneKit's
+    /// renderer holds the last pass it drew into. Direct3D cannot resize the
+    /// buffers then, so the element is given a new swap chain, and frames go
+    /// on being shown. LAD's viewport, which resolves its scene into the
+    /// drawable and draws only into a drawable of the size it asked for,
+    /// showed its first frames and nothing after.
+    @MainActor
+    func testResizingWhileAnEarlierDrawableTextureIsHeld() throws {
+        let platform = HeadlessPlatform()
+        let element = platform.makeSwapChain() as! HeadlessSwapChainElement
+        let layer = layer(width: 32, height: 16)
+        layer.framebufferOnly = false
+        layer._attach(to: element)
+        let first = try XCTUnwrap(layer.nextDrawable())
+        let held = first.texture
+        draw(first, color: MTLClearColor(red: 0, green: 1, blue: 0, alpha: 1))
+        // Kept alive, so that a new swap chain cannot have its address.
+        let swapChain = try XCTUnwrap(element.swapChain)
+        comAddRef(swapChain)
+        defer { comRelease(swapChain) }
+
+        layer.drawableSize = CGSize(width: 20, height: 24)
+        let resized = try XCTUnwrap(layer.nextDrawable())
+        XCTAssertEqual(resized.texture.width, 20)
+        XCTAssertEqual(resized.texture.height, 24)
+        draw(resized, color: MTLClearColor(red: 0, green: 0, blue: 1, alpha: 1))
+        XCTAssertNotEqual(element.swapChain, swapChain, "the element shows the new swap chain")
+        XCTAssertEqual(layer._presentationCount, 2)
+
+        // Frames go on, at the new size, and so does a later resize.
+        for _ in 0..<3 {
+            let next = try XCTUnwrap(layer.nextDrawable())
+            XCTAssertEqual(next.texture.width, 20)
+            draw(next, color: MTLClearColor(red: 1, green: 0, blue: 0, alpha: 1))
+        }
+        layer.drawableSize = CGSize(width: 12, height: 10)
+        XCTAssertEqual(try XCTUnwrap(layer.nextDrawable()).texture.width, 12)
+        XCTAssertEqual(held.width, 32, "the held texture is still the old drawable's")
+        layer._attach(to: nil)
+    }
+
     /// LAD's frame: a multisample scene pass resolved into the drawable,
     /// whose swap chain buffer has no sRGB type of its own.
     @MainActor
