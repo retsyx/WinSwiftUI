@@ -286,6 +286,48 @@ final class StandInTests: XCTestCase {
         XCTAssertEqual(shown.frame(of: try shown.standIn("Inside")), shown.frame(of: try shown.text("Inside")))
     }
 
+    /// A click on a disclosure group's indicator expands the group, and
+    /// another collapses it, through its binding or its own state; a click
+    /// on the label does neither.
+    func testClickingADisclosureGroupsIndicatorTogglesIt() throws {
+        let expanded = ControlCapture<Bool>()
+        struct Groups: View {
+            @State var isExpanded = false
+            let capture: ControlCapture<Bool>
+            var body: some View {
+                capture.binding = $isExpanded
+                return VStack(alignment: .leading) {
+                    DisclosureGroup(isExpanded: $isExpanded) { Text("Bound") } label: { Text("First") }
+                    DisclosureGroup("Second") { Text("Own") }
+                }
+            }
+        }
+        let shown = show(Groups(capture: expanded))
+        func indicator(_ index: Int) throws -> NSPoint {
+            let standIns = shown.standIns.filter { ($0 as? any _StandInView)?.control is _DisclosureGroupNode<Text, Text> }
+            return shown.centre(of: try XCTUnwrap(standIns.count > index ? standIns[index] : nil))
+        }
+
+        shown.click(at: try indicator(0))
+        shown.layOut()
+        XCTAssertEqual(expanded.binding?.wrappedValue, true)
+        XCTAssertNoThrow(try shown.text("Bound"))
+
+        shown.click(at: try indicator(1))
+        shown.layOut()
+        XCTAssertNoThrow(try shown.text("Own"))
+
+        shown.click(at: try indicator(0))
+        shown.layOut()
+        XCTAssertEqual(expanded.binding?.wrappedValue, false)
+        XCTAssertNil(shown.platformWindow.firstElement { ($0 as? HeadlessTextElement)?.string == "Bound" })
+
+        let label = shown.frame(of: try shown.text("Second"))
+        shown.click(at: NSPoint(x: label.midX, y: label.midY))
+        shown.layOut()
+        XCTAssertNoThrow(try shown.text("Own"), "the label does not toggle the group")
+    }
+
     /// A radio-group picker is one control: one stand-in over its radio
     /// buttons and their titles, without the picker's label. A menu picker's
     /// covers the drop-down.

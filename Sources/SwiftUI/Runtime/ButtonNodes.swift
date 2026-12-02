@@ -366,10 +366,11 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
     /// with no background until hovered, then fills. A borderless menu,
     /// which drops its menu when pressed, keeps the control's.
     private var chrome: CGSize {
-        guard let button, let platform = _controlPlatform else { return .zero }
+        guard let button else { return .zero }
         if button.prominence == .borderless, button.kind == .button, button.menu == nil || button.menuIsSecondary {
             return .zero
         }
+        guard let platform = _controlPlatform else { return .zero }
         let key = _ChromeKey(kind: button.kind, size: size, prominence: button.prominence,
                              platform: ObjectIdentifier(platform))
         if let cached = chromeCache, cached.key == key { return cached.size }

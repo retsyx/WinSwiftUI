@@ -105,8 +105,11 @@ extension LabeledContent where Label: View, Content: View {
 ///
 /// The group is expanded when its binding says so, or, without a binding,
 /// when its own state does; that state starts collapsed, as in SwiftUI, and
-/// lasts as long as the node. The platform toggles the group with
-/// `setExpanded(_:)` when the indicator is clicked.
+/// lasts as long as the node.
+///
+/// The indicator is a borderless stock button around the chevron, exactly
+/// as large as it, so that a click, Space or Enter toggles the group, as the
+/// Mac's disclosure button does. The label does not toggle it.
 @MainActor
 internal final class _DisclosureGroupNode<Label: View, Content: View>: _ForwardingNode {
     private var group: DisclosureGroup<Label, Content>?
@@ -141,8 +144,13 @@ internal final class _DisclosureGroupNode<Label: View, Content: View>: _Forwardi
     private func compose() {
         guard let group else { return }
         let expanded = isExpanded
+        let toggle: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            self.setExpanded(!self.isExpanded)
+        }
         let built = HStack(alignment: .top) {
-            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            _SystemButton(prominence: .borderless, labelStyle: .standard, action: toggle,
+                          label: Image(systemName: expanded ? "chevron.down" : "chevron.right"))
             VStack(alignment: .leading) {
                 group._label
                 if expanded { group._content() }
