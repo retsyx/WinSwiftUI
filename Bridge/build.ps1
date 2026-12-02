@@ -70,7 +70,7 @@ $obj = Join-Path $out 'obj'
 if ($Clean -and (Test-Path $out)) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force $obj | Out-Null
 
-$common = @('/nologo', '/std:c++20', '/EHsc', '/permissive-', '/bigobj', '/utf-8', '/W3', '/Z7',
+$common = @('/nologo', '/std:c++20', '/EHsc', '/permissive-', '/bigobj', '/utf-8', '/W3', '/WX', '/Z7',
     '/DUNICODE', '/D_UNICODE', '/DNOMINMAX', '/DWIN32_LEAN_AND_MEAN',
     "/I$($deps.Generated)", "/I$(Join-Path $deps.Sdk 'include')", "/I$include")
 if ($Configuration -eq 'Debug') {
@@ -139,7 +139,7 @@ $systemLibs = @('WindowsApp.lib', 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'ol
     'shell32.lib', 'shlwapi.lib', 'shcore.lib', 'comctl32.lib', 'dwmapi.lib', 'd2d1.lib', 'dwrite.lib',
     'windowscodecs.lib', 'd3d11.lib', 'dxgi.lib')
 if (-not (Test-Path $dll) -or (Newest $objects) -gt (Get-Item $dll).LastWriteTimeUtc) {
-    Invoke-Tool 'link.exe' (@('/nologo', '/DLL', '/DEBUG', '/INCREMENTAL:NO', "/OUT:$dll", "/IMPLIB:$lib", "/PDB:$(Join-Path $out 'WSUBridge.pdb')") +
+    Invoke-Tool 'link.exe' (@('/nologo', '/DLL', '/WX', '/DEBUG', '/INCREMENTAL:NO', "/OUT:$dll", "/IMPLIB:$lib", "/PDB:$(Join-Path $out 'WSUBridge.pdb')") +
         $objects + @($bootstrapLib) + $systemLibs) 'link WSUBridge.dll'
 }
 Copy-Item (Join-Path $deps.Sdk 'runtimes\win-x64\native\Microsoft.WindowsAppRuntime.Bootstrap.dll') $out -Force
@@ -148,8 +148,8 @@ Copy-Item (Join-Path $deps.Sdk 'runtimes\win-x64\native\Microsoft.WindowsAppRunt
 
 if (-not $NoTests) {
     $manifest = Join-Path $tests 'app.manifest'
-    $testFlags = @('/nologo', '/std:c++20', '/EHsc', '/permissive-', '/utf-8', '/W3', '/Z7', '/DUNICODE', '/D_UNICODE',
-        '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS', "/I$include")
+    $testFlags = @('/nologo', '/std:c++20', '/EHsc', '/permissive-', '/utf-8', '/W3', '/WX', '/Z7', '/DUNICODE', '/D_UNICODE',
+        '/DNOMINMAX', "/I$include")
     if ($Configuration -eq 'Debug') { $testFlags += @('/Od', '/MDd') } else { $testFlags += @('/O2', '/MD') }
     # BridgeTests.exe is every .cpp in tests\ but ManualInput.cpp, which is a
     # program of its own: a new scenario file is picked up by being there.
@@ -164,7 +164,7 @@ if (-not $NoTests) {
         $exe = Join-Path $out "$($program.Name).exe"
         $inputs = @($program.Sources) + @($program.Headers) + @((Join-Path $include 'WSUBridge.h'), $manifest, $lib)
         if (-not (Test-Path $exe) -or (Newest $inputs) -gt (Get-Item $exe).LastWriteTimeUtc) {
-            Invoke-Tool 'cl.exe' ($testFlags + @('/MP') + @($program.Sources) + @("/Fo$testObj\", "/Fe$exe", '/link', '/DEBUG', '/INCREMENTAL:NO',
+            Invoke-Tool 'cl.exe' ($testFlags + @('/MP') + @($program.Sources) + @("/Fo$testObj\", "/Fe$exe", '/link', '/WX', '/DEBUG', '/INCREMENTAL:NO',
                 '/SUBSYSTEM:CONSOLE', '/MANIFEST:EMBED', "/MANIFESTINPUT:$manifest", $lib, 'kernel32.lib', 'user32.lib',
                 'ole32.lib', 'oleaut32.lib', 'uuid.lib', 'psapi.lib', 'shlwapi.lib', 'dwmapi.lib')) "build $($program.Name).exe"
         }

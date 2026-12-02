@@ -1,4 +1,5 @@
 @testable import WSUAppKit
+import Synchronization
 import WSUPlatform
 import XCTest
 
@@ -106,11 +107,11 @@ final class Revision2InputTests: XCTestCase {
             let log = LiveResizeLog()
             log.view = view
             window.delegate = log
-            var notifications: [String] = []
+            let notifications = Mutex<[String]>([])
             let names = [NSWindow.willStartLiveResizeNotification, NSWindow.didEndLiveResizeNotification]
             let tokens = names.map { name in
                 NotificationCenter.default.addObserver(forName: name, object: window, queue: nil) { note in
-                    notifications.append(note.name.rawValue)
+                    notifications.withLock { $0.append(note.name.rawValue) }
                 }
             }
             defer { tokens.forEach(NotificationCenter.default.removeObserver) }
@@ -119,7 +120,7 @@ final class Revision2InputTests: XCTestCase {
             headless.userResizes(through: [CGSize(width: 500, height: 300), CGSize(width: 600, height: 350)])
             XCTAssertEqual(view.log, ["windowWillStart(true)", "viewWillStart(true)", "resize(true)", "resize(true)",
                                       "viewDidEnd(false)", "windowDidEnd(false)"])
-            XCTAssertEqual(notifications, ["NSWindowWillStartLiveResizeNotification", "NSWindowDidEndLiveResizeNotification"])
+            XCTAssertEqual(notifications.withLock { $0 }, ["NSWindowWillStartLiveResizeNotification", "NSWindowDidEndLiveResizeNotification"])
             XCTAssertFalse(window.inLiveResize)
             XCTAssertFalse(view.inLiveResize)
             XCTAssertEqual(window.contentView?.frame.size, NSSize(width: 600, height: 350))

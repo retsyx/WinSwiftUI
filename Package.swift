@@ -186,3 +186,13 @@ let package = Package(
     ] + systemTests,
     swiftLanguageModes: [.v5]
 )
+
+// A warning in our own code fails the build. Vendored zlib is left as it is.
+let ourCTargets: Set = ["CWSUBridge", "wsu-launch-probe"]
+for target in package.targets where target.name != "CWSUZlib" {
+    if ourCTargets.contains(target.name) {
+        target.cSettings = (target.cSettings ?? []) + [.unsafeFlags(["-Werror"])]
+    } else {
+        target.swiftSettings = (target.swiftSettings ?? []) + [.unsafeFlags(["-warnings-as-errors"])]
+    }
+}

@@ -202,6 +202,7 @@ extension FileManager {
     var currentDirectoryPath: String { _wsuCurrentDirectoryPath }
 
     /// Changes the working directory, taking a path in any form.
+    @discardableResult
     func changeCurrentDirectoryPath(_ path: String) -> Bool { _wsuChangeCurrentDirectoryPath(path) }
 
     /// What a symbolic link points at: an absolute destination in a Mac app's form.

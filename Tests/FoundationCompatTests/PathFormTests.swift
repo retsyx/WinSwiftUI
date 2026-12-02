@@ -136,7 +136,7 @@ final class PathFormTests: XCTestCase {
         XCTAssertTrue(arguments.first?.hasPrefix("/") == true, "\(arguments)")
         XCTAssertEqual(Array(arguments.dropFirst()), Array(ProcessInfo.processInfo.arguments.dropFirst()))
 
-        let saved: [(String, String?)] = ["HOME", "TMPDIR"].map { (name: String) in (name, getenv(name).map { String(cString: $0) }) }
+        let saved: [(String, String?)] = ["HOME", "TMPDIR"].map { (name: String) in (name, runtimeValue(of: name)) }
         defer { for (name, value) in saved { if let value { setenv(name, value, 1) } else { unsetenv(name) } } }
         setenv("HOME", windows.replacingOccurrences(of: "/", with: "\\"), 1)
         setenv("TMPDIR", mac + "/tmp", 1)
@@ -318,6 +318,15 @@ final class PathFormTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// The value in the C runtime's table, which `getenv` reads.
+    private func runtimeValue(of name: String) -> String? {
+        var value: UnsafeMutablePointer<CChar>?
+        var length = 0
+        guard _dupenv_s(&value, &length, name) == 0, let value else { return nil }
+        defer { free(value) }
+        return String(cString: value)
+    }
 
     /// Makes a junction, which needs no privilege, at `link` to `target`.
     private func makeJunction(_ link: URL, to target: URL) throws {

@@ -8,15 +8,24 @@ final class EnvironmentTests: XCTestCase {
     /// The value as Foundation and child processes see it.
     private func value(of name: String) -> String? { ProcessInfo.processInfo.environment[name] }
 
+    /// The value in the C runtime's table, which `getenv` reads.
+    private func runtimeValue(of name: String) -> String? {
+        var value: UnsafeMutablePointer<CChar>?
+        var length = 0
+        guard _dupenv_s(&value, &length, name) == 0, let value else { return nil }
+        defer { free(value) }
+        return String(cString: value)
+    }
+
     func testSetenvSetsAndUnsetenvRemoves() {
         let key = name()
         XCTAssertNil(value(of: key))
         XCTAssertEqual(setenv(key, "one", 1), 0)
         XCTAssertEqual(value(of: key), "one")
-        XCTAssertEqual(getenv(key).map { String(cString: $0) }, "one")
+        XCTAssertEqual(runtimeValue(of: key), "one")
         XCTAssertEqual(unsetenv(key), 0)
         XCTAssertNil(value(of: key))
-        XCTAssertNil(getenv(key))
+        XCTAssertNil(runtimeValue(of: key))
     }
 
     func testSetenvWithoutOverwriteKeepsAnExistingValue() {

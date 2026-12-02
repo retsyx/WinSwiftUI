@@ -12,6 +12,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import Network
+import Synchronization
 import UniformTypeIdentifiers
 import XCTest
 import zlib
@@ -545,21 +546,21 @@ final class AppShapedTests: XCTestCase {
     func testRemoveObserverPinTakesBlockTokensAndWholeObservers() {
         let center = NotificationCenter.default
         let name = Notification.Name("WSUOverlayTests.pin")
-        var blockCount = 0
+        let blockCount = Mutex(0)
         var observers: [NSObjectProtocol] = []
-        observers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in blockCount += 1 })
-        observers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in blockCount += 1 })
+        observers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in blockCount.withLock { $0 += 1 } })
+        observers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in blockCount.withLock { $0 += 1 } })
 
         let view = StandInView()
         center.addObserver(view, selector: Selector("windowBecameKey"), name: name, object: nil)
         center.post(name: name, object: nil)
-        XCTAssertEqual(blockCount, 2)
+        XCTAssertEqual(blockCount.withLock { $0 }, 2)
         XCTAssertEqual(view.log, ["key"])
 
         observers.forEach(center.removeObserver)
         center.removeObserver(view)
         center.post(name: name, object: nil)
-        XCTAssertEqual(blockCount, 2)
+        XCTAssertEqual(blockCount.withLock { $0 }, 2)
         XCTAssertEqual(view.log, ["key"])
     }
 

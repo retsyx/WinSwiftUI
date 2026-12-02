@@ -58,10 +58,9 @@ private final class ObservingView: NSView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if let newWindow {
-            // No `MainActor.assumeIsolated`: a warning on macOS, not an error.
             observers.append(NotificationCenter.default.addObserver(
                 forName: NSWindow.didResignKeyNotification, object: newWindow, queue: .main) { [weak self] _ in
-                    self?.clearPress()
+                    MainActor.assumeIsolated { self?.clearPress() }
                 })
             observers.append(NotificationCenter.default.addObserver(
                 forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in

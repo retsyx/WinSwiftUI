@@ -1,4 +1,5 @@
 @testable import FoundationCompat
+import Synchronization
 import WinSDK
 import XCTest
 
@@ -78,29 +79,28 @@ final class GrantRaceTests: XCTestCase {
         XCTAssertEqual(try AccessList.serialized { try AccessList.serialized { 7 } }, 7)
         // Another thread waits for it.
         let holding = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
-        var order: [String] = []
-        let lock = NSLock()
+        let order = Mutex<[String]>([])
         Thread {
             try? AccessList.serialized {
                 holding.signal()
                 release.wait()
-                lock.lock(); order.append("first"); lock.unlock()
+                order.withLock { $0.append("first") }
             }
         }.start()
         holding.wait()
         let second = Thread {
-            try? AccessList.serialized { lock.lock(); order.append("second"); lock.unlock() }
+            try? AccessList.serialized { order.withLock { $0.append("second") } }
         }
         second.start()
         Thread.sleep(forTimeInterval: 0.2)
-        lock.lock(); XCTAssertEqual(order, [], "the second waits while the first holds it"); lock.unlock()
+        XCTAssertEqual(order.withLock { $0 }, [], "the second waits while the first holds it")
         release.signal()
         let deadline = Date().addingTimeInterval(5)
         while Date() < deadline {
-            lock.lock(); let count = order.count; lock.unlock()
+            let count = order.withLock { $0.count }
             if count == 2 { break }
             Thread.sleep(forTimeInterval: 0.01)
         }
-        lock.lock(); XCTAssertEqual(order, ["first", "second"]); lock.unlock()
+        XCTAssertEqual(order.withLock { $0 }, ["first", "second"])
     }
 }

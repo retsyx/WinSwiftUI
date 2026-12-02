@@ -209,7 +209,7 @@ final class EncoderStateTests: MetalTestCase {
         XCTAssertTrue(drawWindingPair(cull: .back, winding: nil) == (true, false), "clockwise is the default front face")
         XCTAssertTrue(drawWindingPair(cull: .front, winding: nil) == (false, true))
         XCTAssertTrue(drawWindingPair(cull: .back, winding: .counterClockwise) == (false, true))
-        XCTAssertTrue(drawWindingPair(cull: .none, winding: .counterClockwise) == (true, true))
+        XCTAssertTrue(drawWindingPair(cull: nil, winding: .counterClockwise) == (true, true))
     }
 
     func testScissorRectangle() {

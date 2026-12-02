@@ -7,7 +7,7 @@ import WSUPlatform
 @MainActor
 public final class BridgeImage: PlatformImage {
     /// The bridge's handle; the image owns one reference.
-    public nonisolated let handle: OpaquePointer
+    public let handle: OpaquePointer
     private var templateFlag: Bool
 
     /// Takes over the caller's reference to `handle`.

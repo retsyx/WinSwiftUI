@@ -1,4 +1,5 @@
 @testable import WSUAppKit
+import Synchronization
 import WSUCoreFoundation
 import WSUPlatform
 import XCTest
@@ -44,15 +45,17 @@ final class ApplicationRuntimeTests: XCTestCase {
 
     func testLaunchingAndTheLoop() {
         onMainActor {
-            var notifications: [String] = []
+            let notifications = Mutex<[String]>([])
             let names = [NSApplication.willFinishLaunchingNotification, NSApplication.didFinishLaunchingNotification]
             let tokens = names.map { name in
-                NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { notifications.append($0.name.rawValue) }
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { note in
+                    notifications.withLock { $0.append(note.name.rawValue) }
+                }
             }
             let (platform, log) = launch()
             tokens.forEach(NotificationCenter.default.removeObserver)
             XCTAssertEqual(log.events, ["willFinishLaunching", "didFinishLaunching"])
-            XCTAssertEqual(notifications, names.map(\.rawValue))
+            XCTAssertEqual(notifications.withLock { $0 }, names.map(\.rawValue))
             NSApp.finishLaunching()
             XCTAssertEqual(log.events.count, 2, "launching finishes once")
 

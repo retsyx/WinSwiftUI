@@ -31,7 +31,7 @@ Task scenario_application()
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
     std::wstring file = std::wstring(temp) + L"wsu-single-instance-test.txt";
-    if (FILE *f = _wfopen(file.c_str(), L"wb")) std::fclose(f);
+    if (FILE *f = nullptr; _wfopen_s(&f, file.c_str(), L"wb") == 0) std::fclose(f);
     std::wstring command = L"\"" + std::wstring(exe) + L"\" --second-instance " +
                            std::wstring(g_instance_key.begin(), g_instance_key.end()) + L" \"" + file +
                            L"\" https://example.com/path?q=1";

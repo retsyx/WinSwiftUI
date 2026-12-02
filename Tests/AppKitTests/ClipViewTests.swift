@@ -1,4 +1,5 @@
 @testable import WSUAppKit
+import Synchronization
 import WSUPlatform
 import XCTest
 
@@ -150,11 +151,11 @@ final class ClipViewTests: XCTestCase {
             let clip = scroll.contentView
             clip.scroll(to: NSPoint(x: 0, y: 900))
             let requested = NSPoint(x: 0, y: 900)
-            var calls = 0
-            let handler: (Notification) -> Void = { _ in
+            let calls = Mutex(0)
+            let handler: @Sendable (Notification) -> Void = { _ in
                 MainActor.assumeIsolated {
-                    calls += 1
-                    guard calls < 20 else { return }
+                    let count = calls.withLock { $0 += 1; return $0 }
+                    guard count < 20 else { return }
                     let wanted = clip.constrainBoundsRect(NSRect(origin: requested, size: clip.bounds.size)).origin
                     if clip.bounds.origin != wanted {
                         clip.scroll(to: wanted)
@@ -174,7 +175,7 @@ final class ClipViewTests: XCTestCase {
             XCTAssertEqual(clip.bounds.origin.y, 700)
             scroll.setFrameSize(NSSize(width: 200, height: 100))
             XCTAssertEqual(clip.bounds.origin.y, 900, "the requested position comes back")
-            XCTAssertLessThan(calls, 20)
+            XCTAssertLessThan(calls.withLock { $0 }, 20)
         }
     }
 

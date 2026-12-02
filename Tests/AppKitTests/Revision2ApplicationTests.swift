@@ -1,4 +1,5 @@
 @testable import WSUAppKit
+import Synchronization
 import WSUPlatform
 import XCTest
 
@@ -50,10 +51,12 @@ final class Revision2ApplicationTests: XCTestCase {
             NSApp.delegate = log
             defer { NSApp.delegate = nil }
             platform.launch(delegate: NSApp._platformDelegate)
-            var notifications: [String] = []
+            let notifications = Mutex<[String]>([])
             let names = [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification]
             let tokens = names.map { name in
-                NotificationCenter.default.addObserver(forName: name, object: NSApp, queue: nil) { notifications.append($0.name.rawValue) }
+                NotificationCenter.default.addObserver(forName: name, object: NSApp, queue: nil) { note in
+                    notifications.withLock { $0.append(note.name.rawValue) }
+                }
             }
             defer { tokens.forEach(NotificationCenter.default.removeObserver) }
 
@@ -67,8 +70,8 @@ final class Revision2ApplicationTests: XCTestCase {
             XCTAssertEqual(log.events, ["willBecomeActive(false)", "didBecomeActive(true)",
                                         "willResignActive(true)", "didResignActive(false)",
                                         "willBecomeActive(false)", "didBecomeActive(true)"])
-            XCTAssertEqual(notifications, ["NSApplicationDidBecomeActiveNotification", "NSApplicationDidResignActiveNotification",
-                                           "NSApplicationDidBecomeActiveNotification"])
+            XCTAssertEqual(notifications.withLock { $0 }, ["NSApplicationDidBecomeActiveNotification", "NSApplicationDidResignActiveNotification",
+                                                           "NSApplicationDidBecomeActiveNotification"])
         }
     }
 

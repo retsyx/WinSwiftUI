@@ -1,4 +1,5 @@
 @testable import WSUAppKit
+import Synchronization
 import WSUPlatform
 import XCTest
 
@@ -129,10 +130,10 @@ final class SplitViewTests: XCTestCase {
             b.frame = .zero
             let recorder = SplitRecorder()
             split.delegate = recorder
-            var posted: [String] = []
+            let posted = Mutex<[String]>([])
             let observers = [NSSplitView.willResizeSubviewsNotification, NSSplitView.didResizeSubviewsNotification].map { name in
                 NotificationCenter.default.addObserver(forName: name, object: split, queue: nil) { note in
-                    posted.append(note.name == NSSplitView.willResizeSubviewsNotification ? "will" : "did")
+                    posted.withLock { $0.append(note.name == NSSplitView.willResizeSubviewsNotification ? "will" : "did") }
                 }
             }
             defer { observers.forEach(NotificationCenter.default.removeObserver) }
@@ -140,7 +141,7 @@ final class SplitViewTests: XCTestCase {
             // A resize asks the delegate, which adjusts: announced once.
             split.setFrameSize(NSSize(width: 400, height: 299))
             XCTAssertEqual(recorder.log, ["will", "resize(400x300)", "did"])
-            XCTAssertEqual(posted, ["will", "did"])
+            XCTAssertEqual(posted.withLock { $0 }, ["will", "did"])
             XCTAssertEqual(a.frame, rect(0, 0, 400, 149))
             XCTAssertEqual(b.frame, rect(0, 150, 400, 149))
 

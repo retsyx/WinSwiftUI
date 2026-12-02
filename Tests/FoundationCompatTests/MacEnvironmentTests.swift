@@ -1,4 +1,5 @@
 @testable import FoundationCompat
+import Synchronization
 import WinSDK
 import WSUDarwin
 import XCTest
@@ -276,16 +277,15 @@ final class MacEnvironmentTests: XCTestCase {
             try inputPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
             if close { try inputPipe.fileHandleForWriting.close() }
             // Read on a thread of its own, so that a fixture that hangs is ended at the deadline.
-            let collected = NSLock(), seen = DispatchSemaphore(value: 0)
-            var text = ""
+            let collected = Mutex(""), seen = DispatchSemaphore(value: 0)
             Thread {
                 while true {
                     let chunk = output.fileHandleForReading.availableData
                     if chunk.isEmpty { break }
-                    collected.lock()
-                    text += String(decoding: chunk, as: UTF8.self)
-                    let done = text.contains(marker)
-                    collected.unlock()
+                    let done = collected.withLock { text in
+                        text += String(decoding: chunk, as: UTF8.self)
+                        return text.contains(marker)
+                    }
                     if done { seen.signal() }
                 }
                 seen.signal()
@@ -294,10 +294,10 @@ final class MacEnvironmentTests: XCTestCase {
             if !close { try? inputPipe.fileHandleForWriting.close() }
             if timedOut, process.isRunning { process.terminate() }
             process.waitUntilExit()
-            collected.lock()
-            defer { collected.unlock() }
-            XCTAssertFalse(timedOut, "the fixture did not print \(marker) within \(seconds) s: \(text)")
-            return text
+            return collected.withLock { text in
+                XCTAssertFalse(timedOut, "the fixture did not print \(marker) within \(seconds) s: \(text)")
+                return text
+            }
         }
     }
 

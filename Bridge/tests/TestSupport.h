@@ -183,8 +183,8 @@ inline void dump(Pixels const &p)
     if (!GetEnvironmentVariableA("WSU_TEST_DUMP", directory, MAX_PATH)) return;
     char path[MAX_PATH + 64];
     std::snprintf(path, sizeof path, "%s\\%03d-%s.bmp", directory, counter++, g_scenario.c_str());
-    FILE *file = std::fopen(path, "wb");
-    if (!file) return;
+    FILE *file = nullptr;
+    if (fopen_s(&file, path, "wb") != 0 || !file) return;
     BITMAPFILEHEADER header{};
     BITMAPINFOHEADER info{};
     info.biSize = sizeof info;

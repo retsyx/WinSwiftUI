@@ -52,7 +52,7 @@ final class ElementLifetime: @unchecked Sendable {
 @MainActor
 public class BridgeElement: PlatformElement {
     /// The bridge's handle; the element owns one reference.
-    public nonisolated let handle: OpaquePointer
+    public let handle: OpaquePointer
     public let kind: ElementKind
     let lifetime: ElementLifetime
     private lazy var inputBox: CallbackBox<BridgeElement> = makeBox()

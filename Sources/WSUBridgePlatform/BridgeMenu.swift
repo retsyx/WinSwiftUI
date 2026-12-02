@@ -49,7 +49,7 @@ final class MenuLifetime: @unchecked Sendable {
 /// A menu of the bridge.
 @MainActor
 public final class BridgeMenu: PlatformMenu {
-    public nonisolated let handle: OpaquePointer
+    public let handle: OpaquePointer
     let lifetime: MenuLifetime
     private let box: CallbackBox<BridgeMenu>
     /// The menu itself while it pops up, so that its callbacks find it.

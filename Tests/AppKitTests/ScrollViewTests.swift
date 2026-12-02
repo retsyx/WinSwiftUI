@@ -1,4 +1,5 @@
 @testable import WSUAppKit
+import Synchronization
 import WSUPlatform
 import XCTest
 
@@ -55,7 +56,7 @@ final class ScrollViewTests: XCTestCase {
         onMainActor {
             installHeadlessPlatform()
             let (window, scroll, _) = makeScrollView(flippedDocument: true)
-            var posted: [String] = []
+            let posted = Mutex<[String]>([])
             let names: [(NSNotification.Name, String)] = [
                 (NSScrollView.willStartLiveScrollNotification, "willStart"),
                 (NSScrollView.didLiveScrollNotification, "live"),
@@ -64,7 +65,11 @@ final class ScrollViewTests: XCTestCase {
             ]
             let observers = names.map { name, label in
                 NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { note in
-                    if note.object as AnyObject === scroll || note.object as AnyObject === scroll.contentView { posted.append(label) }
+                    MainActor.assumeIsolated {
+                        if note.object as AnyObject === scroll || note.object as AnyObject === scroll.contentView {
+                            posted.withLock { $0.append(label) }
+                        }
+                    }
                 }
             }
             defer { observers.forEach(NotificationCenter.default.removeObserver) }
@@ -72,7 +77,7 @@ final class ScrollViewTests: XCTestCase {
             // A wheel over the scroll view: the content moves up by 30.
             XCTAssertTrue(window.headless.userScroll(at: CGPoint(x: 50, y: 250), delta: CGSize(width: 0, height: -30)))
             XCTAssertEqual(scroll.contentView.bounds.origin, NSPoint(x: 0, y: 30))
-            XCTAssertEqual(posted, ["willStart", "bounds", "live", "didEnd"])
+            XCTAssertEqual(posted.withLock { $0 }, ["willStart", "bounds", "live", "didEnd"])
         }
     }
 

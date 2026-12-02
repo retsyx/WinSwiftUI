@@ -1,4 +1,5 @@
 @testable import WSUAppKit
+import Synchronization
 import WSUPlatform
 import XCTest
 
@@ -183,8 +184,8 @@ final class EventQueueTests: XCTestCase {
         onMainActor {
             installHeadlessPlatform()
             let application = NSApplication.shared
-            var fired = false
-            let timer = Timer(timeInterval: 0.01, repeats: false) { _ in fired = true }
+            let fired = Mutex(false)
+            let timer = Timer(timeInterval: 0.01, repeats: false) { _ in fired.withLock { $0 = true } }
             RunLoop.main.add(timer, forMode: .default)
             defer { timer.invalidate() }
 
@@ -194,12 +195,12 @@ final class EventQueueTests: XCTestCase {
             XCTAssertNil(application.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.1), inMode: .eventTracking,
                                                dequeue: true))
             XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.09)
-            XCTAssertFalse(fired)
+            XCTAssertFalse(fired.withLock { $0 })
 
             // In the default mode it does.
             XCTAssertNil(application.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.1), inMode: .default,
                                                dequeue: true))
-            XCTAssertTrue(fired)
+            XCTAssertTrue(fired.withLock { $0 })
         }
     }
 

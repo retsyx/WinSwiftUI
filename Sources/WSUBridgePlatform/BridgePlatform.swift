@@ -584,7 +584,7 @@ public func wsuBridgePlatformInstall() {
 /// counted reference to it, released with the session.
 @MainActor
 public final class BridgeAlertSession: PlatformAlertSession {
-    public nonisolated let handle: OpaquePointer
+    public let handle: OpaquePointer
 
     init(handle: OpaquePointer) {
         self.handle = handle

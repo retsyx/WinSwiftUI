@@ -407,8 +407,9 @@ final class RunLoopModeForwardingTests: XCTestCase {
         let loop = RunLoop.current
         XCTAssertNil(loop._wsuCurrentMode)
         let timer = Timer(timeInterval: 0.01, repeats: false) { _ in
+            let loop = RunLoop.current
             seen.outer = loop._wsuCurrentMode
-            let inner = Timer(timeInterval: 0.01, repeats: false) { _ in seen.nested = loop._wsuCurrentMode }
+            let inner = Timer(timeInterval: 0.01, repeats: false) { _ in seen.nested = RunLoop.current._wsuCurrentMode }
             loop._wsuAdd(inner, forMode: .default)
             _ = loop._wsuRun(mode: .default, before: Date(timeIntervalSinceNow: 0.2))
             seen.after = loop._wsuCurrentMode

@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 @testable import WSUSceneKit
 
@@ -101,21 +102,19 @@ final class RenderPreparationTests: RenderTestCase {
         let (scene, renderer, _) = freshScene()
         let called = expectation(description: "handler")
         called.assertForOverFulfill = true
-        let lock = NSLock()
-        var onMainThread = true
-        var result = false
+        let seen = Mutex((onMainThread: true, result: false))
         let before = resources.builtCounts
         renderer.prepare([scene], completionHandler: { completed in
-            lock.withLock {
-                onMainThread = Thread.isMainThread
-                result = completed
+            seen.withLock {
+                $0.onMainThread = Thread.isMainThread
+                $0.result = completed
             }
             called.fulfill()
         })
         wait(for: [called], timeout: 60)
-        lock.withLock {
-            XCTAssertFalse(onMainThread, "the handler runs on another thread than the caller's")
-            XCTAssertTrue(result)
+        seen.withLock {
+            XCTAssertFalse($0.onMainThread, "the handler runs on another thread than the caller's")
+            XCTAssertTrue($0.result)
         }
         let prepared = resources.builtCounts
         XCTAssertEqual(prepared.libraries - before.libraries, 1)

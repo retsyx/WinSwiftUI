@@ -1,4 +1,5 @@
 import FoundationCompat
+import Synchronization
 import XCTest
 
 /// A class with methods registered the way the lowering tool registers
@@ -90,7 +91,7 @@ final class FoundationCompatTests: XCTestCase {
         let name = Notification.Name("sender")
         let wanted = NSObject(), other = NSObject()
         var listener: Listener? = Listener()
-        weak var weakListener = listener
+        weak let weakListener = listener
         center.addObserver(listener!, selector: Selector("noted:"), name: name, object: wanted)
 
         center.post(name: name, object: other)
@@ -105,12 +106,12 @@ final class FoundationCompatTests: XCTestCase {
 
     func testBlockObserverTokenStillRemovable() {
         let center = NotificationCenter()
-        var count = 0
-        let token = center.addObserver(forName: Notification.Name("block"), object: nil, queue: nil) { _ in count += 1 }
+        let count = Mutex(0)
+        let token = center.addObserver(forName: Notification.Name("block"), object: nil, queue: nil) { _ in count.withLock { $0 += 1 } }
         center.post(name: Notification.Name("block"), object: nil)
         center._wsuRemoveObserver(token)
         center.post(name: Notification.Name("block"), object: nil)
-        XCTAssertEqual(count, 1)
+        XCTAssertEqual(count.withLock { $0 }, 1)
     }
 
     // MARK: Key-value observing
@@ -213,26 +214,25 @@ final class FoundationCompatTests: XCTestCase {
     func testCoordinationCallsTheAccessorAndExcludesOtherWriters() {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("coordinated-\(UUID().uuidString)")
         var error: NSError?
-        var order: [String] = []
-        let lock = NSLock()
+        let order = Mutex<[String]>([])
         let inside = DispatchSemaphore(value: 0), finished = DispatchSemaphore(value: 0)
 
         DispatchQueue.global().async {
             NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forReplacing, error: nil) { _ in
                 inside.signal()
                 Thread.sleep(forTimeInterval: 0.2)
-                lock.withLock { order.append("first writer done") }
+                order.withLock { $0.append("first writer done") }
             }
             finished.signal()
         }
         inside.wait()
         NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &error) { readable in
             XCTAssertEqual(readable, url)
-            lock.withLock { order.append("reader") }
+            order.withLock { $0.append("reader") }
         }
         finished.wait()
         XCTAssertNil(error)
-        XCTAssertEqual(order, ["first writer done", "reader"])
+        XCTAssertEqual(order.withLock { $0 }, ["first writer done", "reader"])
 
         // One coordinator may nest its own accesses.
         let coordinator = NSFileCoordinator(filePresenter: nil)

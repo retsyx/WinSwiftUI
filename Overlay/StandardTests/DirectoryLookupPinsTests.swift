@@ -35,7 +35,7 @@ final class DirectoryLookupPinsTests: XCTestCase {
 
     /// Runs `body` with environment variables set, as a Mac program sets them, then puts them back.
     private func with<T>(_ values: [String: String], _ body: () throws -> T) rethrows -> T {
-        let saved = values.keys.map { ($0, getenv($0).map { String(cString: $0) }) }
+        let saved = values.keys.map { ($0, runtimeValue(of: $0)) }
         defer {
             for (name, value) in saved {
                 if let value { setenv(name, value, 1) } else { unsetenv(name) }
@@ -43,6 +43,15 @@ final class DirectoryLookupPinsTests: XCTestCase {
         }
         for (name, value) in values { setenv(name, value, 1) }
         return try body()
+    }
+
+    /// The value in the C runtime's table, which `getenv` reads.
+    private func runtimeValue(of name: String) -> String? {
+        var value: UnsafeMutablePointer<CChar>?
+        var length = 0
+        guard _dupenv_s(&value, &length, name) == 0, let value else { return nil }
+        defer { free(value) }
+        return String(cString: value)
     }
 
     /// The folder's path written as Windows writes it, in upper case: a spelling that is not the disk's.

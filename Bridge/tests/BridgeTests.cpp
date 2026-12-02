@@ -1815,7 +1815,8 @@ void check_exports()
     std::string header = path;
     header = header.substr(0, header.find_last_of('\\'));
     header += "\\..\\..\\include\\WSUBridge.h";
-    FILE *file = std::fopen(header.c_str(), "rb");
+    FILE *file = nullptr;
+    fopen_s(&file, header.c_str(), "rb");
     if (!check(file != nullptr, "the header is readable at %s", header.c_str())) return;
     std::string text;
     char buffer[4096];

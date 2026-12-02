@@ -1,4 +1,5 @@
 @testable import WSUAppKit
+import Synchronization
 import XCTest
 
 /// AppKit's run-loop modes.
@@ -13,18 +14,18 @@ import XCTest
 final class RunLoopModeTests: XCTestCase {
     func testEventTrackingIsNotACommonModeOnWindows() {
         onMainActor {
-            var fired = 0
-            let timer = Timer(timeInterval: 0.01, repeats: true) { _ in fired += 1 }
+            let fired = Mutex(0)
+            let timer = Timer(timeInterval: 0.01, repeats: true) { _ in fired.withLock { $0 += 1 } }
             RunLoop.main.add(timer, forMode: .common)
             defer { timer.invalidate() }
             let ran = RunLoop.main.run(mode: .eventTracking, before: Date(timeIntervalSinceNow: 0.1))
             XCTAssertFalse(ran, "the mode has nothing in it: AppKit could not make it common. If this fails, Foundation "
                 + "may now allow it; make .eventTracking and .modalPanel common modes of the main run loop")
-            XCTAssertEqual(fired, 0)
+            XCTAssertEqual(fired.withLock { $0 }, 0)
             // The default mode is common, and the timer fires there.
             let deadline = Date(timeIntervalSinceNow: 1)
-            while fired == 0, Date() < deadline { _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05)) }
-            XCTAssertGreaterThan(fired, 0)
+            while fired.withLock({ $0 }) == 0, Date() < deadline { _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05)) }
+            XCTAssertGreaterThan(fired.withLock { $0 }, 0)
         }
     }
 }

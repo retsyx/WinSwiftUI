@@ -123,8 +123,10 @@ final class RuntimeStorageTests: XCTestCase {
             let host = dataFlowShow(Counter(key: "n", defaults: defaults, capture: capture, evaluations: evaluations))
             _ = evaluations.take()
             let written = DataFlowLog()
+            // UserDefaults is documented as thread-safe, but Windows Foundation marks it not Sendable.
+            nonisolated(unsafe) let shared = defaults
             DispatchQueue.global().async {
-                defaults.set(11, forKey: "n")
+                shared.set(11, forKey: "n")
                 written.add("written")
             }
             await dataFlowWait { !written.peek.isEmpty }
@@ -138,7 +140,7 @@ final class RuntimeStorageTests: XCTestCase {
             // Through @AppStorage on another thread: the refresh is queued
             // on the main actor.
             DispatchQueue.global().async {
-                AppStorage(wrappedValue: 0, "n", store: defaults).wrappedValue = 12
+                AppStorage(wrappedValue: 0, "n", store: shared).wrappedValue = 12
                 written.add("written")
             }
             await dataFlowWait { written.peek.count == 2 }

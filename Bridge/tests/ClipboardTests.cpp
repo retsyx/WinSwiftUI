@@ -162,7 +162,7 @@ Task scenario_clipboard()
     for (const wchar_t *name : {L"wsu clipboard one.txt", L"wsu-clipboard-two.txt"})
     {
         std::wstring path = std::wstring(temp) + name;
-        if (FILE *f = _wfopen(path.c_str(), L"wb")) std::fclose(f);
+        if (FILE *f = nullptr; _wfopen_s(&f, path.c_str(), L"wb") == 0) std::fclose(f);
         wchar_t url[MAX_PATH * 2];
         DWORD length = MAX_PATH * 2;
         UrlCreateFromPathW(path.c_str(), url, &length, 0);

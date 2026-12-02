@@ -15,8 +15,10 @@ private final class HidingLog: NSObject, NSApplicationDelegate {
         for name in [NSApplication.willHideNotification, NSApplication.didHideNotification,
                      NSApplication.willUnhideNotification, NSApplication.didUnhideNotification] {
             tokens.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
-                self?.events.append("note:" + note.name.rawValue.replacingOccurrences(of: "NSApplication", with: "")
-                    .replacingOccurrences(of: "Notification", with: ""))
+                MainActor.assumeIsolated {
+                    self?.events.append("note:" + note.name.rawValue.replacingOccurrences(of: "NSApplication", with: "")
+                        .replacingOccurrences(of: "Notification", with: ""))
+                }
             })
         }
     }
@@ -142,8 +144,10 @@ private final class FullScreenLog: NSObject, NSWindowDelegate {
         for name in [NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification,
                      NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification] {
             tokens.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: nil) { [weak self] note in
-                self?.events.append("note:" + note.name.rawValue.replacingOccurrences(of: "NSWindow", with: "")
-                    .replacingOccurrences(of: "Notification", with: ""))
+                MainActor.assumeIsolated {
+                    self?.events.append("note:" + note.name.rawValue.replacingOccurrences(of: "NSWindow", with: "")
+                        .replacingOccurrences(of: "Notification", with: ""))
+                }
             })
         }
     }

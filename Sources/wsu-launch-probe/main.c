@@ -212,8 +212,7 @@ static void do_write(const wchar_t *path) {
 
 static void do_list(const wchar_t *path) {
     wchar_t pattern[2048];
-    _snwprintf(pattern, 2047, L"%ls\\*", path);
-    pattern[2047] = 0;
+    _snwprintf_s(pattern, 2048, _TRUNCATE, L"%ls\\*", path);
     WIN32_FIND_DATAW found;
     HANDLE search = FindFirstFileW(pattern, &found);
     DWORD error = 0;

@@ -40,7 +40,7 @@ final class WindowLifetime: @unchecked Sendable {
 /// back the last value set.
 @MainActor
 public final class BridgeWindow: PlatformWindow {
-    public nonisolated let handle: OpaquePointer
+    public let handle: OpaquePointer
     let lifetime: WindowLifetime
     unowned let platform: BridgePlatform
     public weak var delegate: (any PlatformWindowDelegate)?

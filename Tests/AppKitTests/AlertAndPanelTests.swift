@@ -1,5 +1,6 @@
 @testable import WSUAppKit
 import WSUObjectiveC
+import Synchronization
 import WSUPlatform
 import WSUUniformTypeIdentifiers
 import XCTest
@@ -159,9 +160,9 @@ final class AlertAndPanelTests: XCTestCase {
             }
             let accessory = NSView(frame: rect(0, 0, 500, 170))
             alert.accessoryView = accessory
-            var closes = 0
+            let closes = Mutex(0)
             let observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification,
-                                                                  object: alert.window, queue: nil) { _ in closes += 1 }
+                                                                  object: alert.window, queue: nil) { _ in closes.withLock { $0 += 1 } }
             defer { NotificationCenter.default.removeObserver(observer) }
 
             alert.window.makeKeyAndOrderFront(nil)
@@ -177,9 +178,9 @@ final class AlertAndPanelTests: XCTestCase {
             XCTAssertEqual(actions.log, ["clicked(Allow)"])
             XCTAssertEqual(alert.suppressionButton?.state, .on, "the check box has its state before the action")
             XCTAssertFalse(alert.window.isVisible)
-            XCTAssertEqual(closes, 0)
+            XCTAssertEqual(closes.withLock { $0 }, 0)
             alert.window.close()
-            XCTAssertEqual(closes, 1)
+            XCTAssertEqual(closes.withLock { $0 }, 1)
         }
     }
 
