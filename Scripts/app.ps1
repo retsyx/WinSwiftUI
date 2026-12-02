@@ -77,8 +77,10 @@ function Sync-Checkout([string]$Url, [string]$Commit, [string]$Destination, [str
             $main = Join-Path (Split-Path $common -Parent) "Apps\$Name\Upstream"
             if ((Test-Path (Join-Path $main '.git')) -and ((Resolve-Path $main).Path -ne [IO.Path]::GetFullPath($Destination))) { $from = $main }
         }
+        # The files exactly as the repository holds them, as on a Mac: Git
+        # for Windows would otherwise turn their line endings into CRLF.
         Write-Host "cloning $from"
-        Invoke-Git clone --quiet $from $Destination | Out-Null
+        Invoke-Git clone --quiet --config core.autocrlf=false $from $Destination | Out-Null
         if ($from -ne $Url) { Invoke-Git -C $Destination remote set-url origin $Url | Out-Null }
     }
     if (-not $Commit) { return }
