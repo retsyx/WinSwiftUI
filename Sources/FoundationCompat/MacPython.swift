@@ -99,7 +99,7 @@ enum MacPython {
                 code: WSUDarwin.EIO, message: "The site folder for a Mac's python3, \(folder), \(what). Nothing was started.", path: folder)
         }
         func isLink(_ path: String) -> Bool {
-            let attributes = path.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+            let attributes = _wsuExtendedPath(path).withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
             return attributes != INVALID_FILE_ATTRIBUTES && attributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0
         }
         /// Whether the folder is a folder, the user's, and open to nobody
@@ -152,10 +152,10 @@ enum MacPython {
             // reads it never finds half of it and the folder never holds a
             // second file.
             let fresh = base + "\\" + folderName + "." + UUID().uuidString + ".new"
-            defer { _ = fresh.withCString(encodedAs: UTF16.self) { DeleteFileW($0) } }
+            defer { _ = _wsuExtendedPath(fresh).withCString(encodedAs: UTF16.self) { DeleteFileW($0) } }
             let moved = (try? text.write(to: URL(fileURLWithPath: fresh))) != nil
-                && fresh.withCString(encodedAs: UTF16.self) { from in
-                    file.withCString(encodedAs: UTF16.self) { MoveFileExW(from, $0, 0) }
+                && _wsuExtendedPath(fresh).withCString(encodedAs: UTF16.self) { from in
+                    _wsuExtendedPath(file).withCString(encodedAs: UTF16.self) { MoveFileExW(from, $0, 0) }
                 }
             // Another launch may have written it in the meantime.
             guard moved || manager.contents(atPath: file) == text else { throw failure("could not be written") }

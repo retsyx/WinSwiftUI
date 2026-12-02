@@ -94,6 +94,15 @@ extension StringProtocol {
         String(scalars: unicodeScalars.lazy.map { $0 == "/" ? "\\" : $0 })
     }
 
+    /// A path without the extended-length prefix, as a message shows it and
+    /// another program takes it: `\\?\C:\x` is `C:\x`, and
+    /// `\\?\UNC\server\share\x` is `\\server\share\x`.
+    var withoutExtendedPrefix: String {
+        if begins(with: "\\\\?\\UNC\\") { return "\\\\" + String(scalars: unicodeScalars.dropFirst(8)) }
+        if begins(with: "\\\\?\\") { return String(scalars: unicodeScalars.dropFirst(4)) }
+        return String(scalars: unicodeScalars)
+    }
+
     /// The text without the scalars `isDropped` picks.
     func dropping(_ isDropped: (Unicode.Scalar) -> Bool) -> String {
         String(scalars: unicodeScalars.filter { !isDropped($0) })
@@ -557,7 +566,7 @@ internal enum ProcessLaunch {
     /// followed, in the drive-letter form (`C:\...`, or `\\server\share\...`).
     /// Nil if it cannot be opened.
     static func finalPath(_ path: String) -> String? {
-        let handle = path.withCString(encodedAs: UTF16.self) {
+        let handle = _wsuExtendedPath(path).withCString(encodedAs: UTF16.self) {
             // FILE_READ_ATTRIBUTES, and the folder flag so that a folder opens too.
             CreateFileW(
                 $0, 0x0080, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil, DWORD(OPEN_EXISTING),
@@ -569,10 +578,7 @@ internal enum ProcessLaunch {
         // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS.
         let length = GetFinalPathNameByHandleW(handle, &buffer, DWORD(buffer.count), 0)
         guard length > 0, Int(length) < buffer.count else { return nil }
-        let text = String(decoding: buffer[..<Int(length)], as: UTF16.self)
-        if text.begins(with: "\\\\?\\UNC\\") { return "\\\\" + String(scalars: text.unicodeScalars.dropFirst(8)) }
-        if text.begins(with: "\\\\?\\") { return String(scalars: text.unicodeScalars.dropFirst(4)) }
-        return text
+        return String(decoding: buffer[..<Int(length)], as: UTF16.self).withoutExtendedPrefix
     }
 
     /// The directories of the `PATH` a child will have, for `#!/usr/bin/env`.

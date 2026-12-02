@@ -956,6 +956,48 @@ final class SandboxTests: XCTestCase {
         XCTAssertEqual(read.data, "{\"options\": 1}")
     }
 
+    // MARK: Past MAX_PATH
+
+    func testAPrivateFilePastMAXPATHInTheOutputFolderIsGrantedForTheLaunch() throws {
+        // A file the app made privately, deeper in the folder the worker may
+        // use than Win32 reaches by a plain path. Its list inherits nothing,
+        // so the launch has to find it and name itself there.
+        var deep = writable!
+        while deep.path.utf16.count < 300 { deep.appendPathComponent(String(repeating: "d", count: 40)) }
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+        defer { Sandbox.removeWithoutFollowing(Probe.windows(writable.appendingPathComponent(String(repeating: "d", count: 40)))) }
+        let file = Probe.windows(deep.appendingPathComponent("private.txt"))
+        XCTAssertTrue(FileManager.default._wsuCreateFile(atPath: file, contents: Data("deep".utf8), attributes: [.posixPermissions: 0o600]))
+        XCTAssertGreaterThan(file.utf16.count, Int(MAX_PATH))
+        func allows(_ identifier: SecurityIdentifier) throws -> Bool {
+            let handle = try XCTUnwrap(AccessList.open(file, write: false), "the file's list could not be read: \(GetLastError())")
+            defer { CloseHandle(handle) }
+            return AccessList.allows(handle, mask: AccessList.modify, toAnyOf: [identifier])
+        }
+
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = sandboxArguments(["--sleep=60000"])
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let launch = try XCTUnwrap(process.session?.launch)
+        XCTAssertTrue(try allows(launch), "the launch is not named in the list of a private file past MAX_PATH")
+        process.terminate()
+        process.waitUntilExit()
+        XCTAssertFalse(try allows(launch), "the launch's entry outlived it")
+
+        // And the child reads it. The probe is handed the extended-length
+        // form, which its own Win32 call needs past MAX_PATH; the sandbox is
+        // what lets it in or not.
+        let (report, _) = try sandboxed(["--read=\\\\?\\\(file)"])
+        XCTAssertTrue(report.finished, report.text)
+        XCTAssertEqual(report.outcome("read", "private.txt"), "ok", report.text)
+        XCTAssertEqual(report.data("read", "private.txt"), "deep")
+    }
+
     // MARK: No weaker mode
 
     private func refusal(_ arguments: [String], file: StaticString = #filePath, line: UInt = #line) -> String {

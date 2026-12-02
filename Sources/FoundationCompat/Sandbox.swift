@@ -147,10 +147,11 @@ internal enum AccessList {
     }
 
     /// Opens a file or directory to read and change its list. A symbolic
-    /// link or junction is opened itself, never followed.
+    /// link or junction is opened itself, never followed. By the
+    /// extended-length form, so that a path past MAX_PATH opens too.
     static func open(_ path: String, write: Bool = true) -> HANDLE? {
         let access: DWORD = write ? 0x0006_0000 : 0x0002_0000  // READ_CONTROL (| WRITE_DAC)
-        let handle = path.withCString(encodedAs: UTF16.self) {
+        let handle = _wsuExtendedPath(path).withCString(encodedAs: UTF16.self) {
             CreateFileW(
                 $0, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil, DWORD(OPEN_EXISTING),
                 DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
@@ -292,12 +293,18 @@ internal enum AccessList {
 
     /// The items below a directory, deepest last. A link or junction is
     /// listed, never entered: what it points at is not below the directory.
+    ///
+    /// The paths are in the extended-length form (`\\?\C:\...`), which Win32
+    /// hands to the file system as it is: each names its item exactly, past
+    /// MAX_PATH too, and so does a name Win32 would otherwise rewrite (one
+    /// that ends in a dot or a space). `withoutExtendedPrefix` gives one as
+    /// a message shows it.
     static func descendants(of directory: String) -> [(path: String, isDirectory: Bool)] {
         var found: [(path: String, isDirectory: Bool)] = []
-        var pending = [directory]
+        var pending = [_wsuExtendedPath(directory)]
         while let current = pending.popLast() {
             var data = WIN32_FIND_DATAW()
-            let search = (current + "\\*").withCString(encodedAs: UTF16.self) { FindFirstFileW($0, &data) }
+            let search = child(of: current, named: "*").withCString(encodedAs: UTF16.self) { FindFirstFileW($0, &data) }
             guard let search, search != INVALID_HANDLE_VALUE else { continue }
             defer { FindClose(search) }
             repeat {
@@ -306,7 +313,7 @@ internal enum AccessList {
                     return String(decoding: units.prefix(while: { $0 != 0 }), as: UTF16.self)
                 }
                 guard name != ".", name != ".." else { continue }
-                let path = current + "\\" + name
+                let path = child(of: current, named: name)
                 let isLink = data.dwFileAttributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0
                 let isDirectory = data.dwFileAttributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
                 guard !isLink else { continue }
@@ -315,6 +322,13 @@ internal enum AccessList {
             } while FindNextFileW(search, &data)
         }
         return found
+    }
+
+    /// The path of an item in a directory. A directory's path may end in a
+    /// separator (a drive's root does), and the extended-length form takes
+    /// no second one.
+    static func child(of directory: String, named name: String) -> String {
+        directory.ends(with: "\\") ? directory + name : directory + "\\" + name
     }
 }
 
@@ -749,7 +763,7 @@ internal enum Sandbox {
 
     /// Whether anything, a link included, is at a path. A link is not followed.
     static func exists(_ path: String) -> Bool {
-        let handle = path.withCString(encodedAs: UTF16.self) {
+        let handle = _wsuExtendedPath(path).withCString(encodedAs: UTF16.self) {
             CreateFileW(
                 $0, 0x0080, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil, DWORD(OPEN_EXISTING),
                 DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
@@ -765,21 +779,33 @@ internal enum Sandbox {
     /// Deletes a file or folder and everything in a folder, deepest first. A
     /// link or junction is deleted as itself; what it points at is not
     /// touched. Failures are left for the caller to find.
+    ///
+    /// Every item is named in the extended-length form, so that what is past
+    /// MAX_PATH goes too, and so does a name Win32 would otherwise rewrite
+    /// (one that ends in a dot or a space). An item Windows refuses to
+    /// remove for a moment, because somebody still has it open (a process
+    /// that has just ended, a scanner), is tried again, for about two seconds
+    /// over the whole removal (Docs/mac-file-semantics.md, "Refused for a
+    /// moment").
     static func removeWithoutFollowing(_ path: String) {
+        _ = remove(_wsuExtendedPath(path), until: GetTickCount64() + 2_000)
+    }
+
+    /// Whether nothing is left at a path in the extended-length form.
+    private static func remove(_ path: String, until deadline: UInt64) -> Bool {
         let attributes = path.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
-        guard attributes != INVALID_FILE_ATTRIBUTES else { return }
+        guard attributes != INVALID_FILE_ATTRIBUTES else { return isMissing(GetLastError()) }
         let isLink = attributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0
         if !isLink, attributes & DWORD(FILE_ATTRIBUTE_READONLY) != 0 {
             _ = path.withCString(encodedAs: UTF16.self) { SetFileAttributesW($0, attributes & ~DWORD(FILE_ATTRIBUTE_READONLY)) }
         }
         guard attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0 else {
-            _ = path.withCString(encodedAs: UTF16.self) { DeleteFileW($0) }
-            return
+            return removing(path, until: deadline) { DeleteFileW($0) }
         }
         if !isLink {
             var names: [String] = []
             var data = WIN32_FIND_DATAW()
-            let search = (path + "\\*").withCString(encodedAs: UTF16.self) { FindFirstFileW($0, &data) }
+            let search = AccessList.child(of: path, named: "*").withCString(encodedAs: UTF16.self) { FindFirstFileW($0, &data) }
             if let search, search != INVALID_HANDLE_VALUE {
                 repeat {
                     let name = withUnsafeBytes(of: &data.cFileName) { buffer -> String in
@@ -789,11 +815,40 @@ internal enum Sandbox {
                 } while FindNextFileW(search, &data)
                 FindClose(search)
             }
-            for name in names { removeWithoutFollowing(path + "\\" + name) }
+            var emptied = true
+            for name in names where !remove(AccessList.child(of: path, named: name), until: deadline) { emptied = false }
+            // With something left inside, the folder stays, and waiting
+            // would not change that.
+            guard emptied else { return false }
         }
         // A junction or a link to a folder goes with RemoveDirectory, which
         // removes the link and leaves its target.
-        _ = path.withCString(encodedAs: UTF16.self) { RemoveDirectoryW($0) }
+        return removing(path, until: deadline) { RemoveDirectoryW($0) }
+    }
+
+    private static func isMissing(_ code: DWORD) -> Bool {
+        code == DWORD(ERROR_FILE_NOT_FOUND) || code == DWORD(ERROR_PATH_NOT_FOUND)
+    }
+
+    /// Makes a removal, again while Windows refuses it for a moment and the
+    /// time allowed lasts, and says whether the item is gone. A sharing
+    /// violation is a holder in the way; so is "not empty" for a folder
+    /// whose items have all been removed (one of them lingers until its last
+    /// handle closes); "access denied" is one only if the access control
+    /// lists do not explain it.
+    private static func removing(_ path: String, until deadline: UInt64, _ remove: (UnsafePointer<UInt16>) -> Bool) -> Bool {
+        var pause: DWORD = 10
+        while true {
+            if path.withCString(encodedAs: UTF16.self, remove) { return true }
+            let code = GetLastError()
+            if isMissing(code) { return true }
+            let momentary =
+                code == DWORD(ERROR_SHARING_VIOLATION) || code == DWORD(ERROR_DIR_NOT_EMPTY)
+                || (code == DWORD(ERROR_ACCESS_DENIED) && _wsuRemovalIsMomentary(path))
+            guard momentary, GetTickCount64() + UInt64(pause) <= deadline else { return false }
+            Sleep(pause)
+            pause = min(pause * 2, 200)
+        }
     }
 
     /// Removes an AppContainer altogether, and says whether all of it has
@@ -1145,14 +1200,14 @@ internal enum Sandbox {
                 // folders the app made there. They get the entry themselves.
                 for item in AccessList.descendants(of: location.path) {
                     guard let handle = AccessList.open(item.path) else {
-                        throw failure(location, "the list of \(item.path) inside it cannot be changed", GetLastError())
+                        throw failure(location, "the list of \(item.path.withoutExtendedPrefix) inside it cannot be changed", GetLastError())
                     }
                     defer { CloseHandle(handle) }
                     if AccessList.allows(handle, mask: AccessList.modify, toAnyOf: [launch]) { continue }
                     let code = AccessList.edit(
                         handle, removing: Sandbox.isStale,
                         adding: (launch, AccessList.modify, item.isDirectory ? AccessList.subtree : 0))
-                    guard code == 0 else { throw failure(location, "the list of \(item.path) inside it cannot be changed", code) }
+                    guard code == 0 else { throw failure(location, "the list of \(item.path.withoutExtendedPrefix) inside it cannot be changed", code) }
                 }
             }
         }
