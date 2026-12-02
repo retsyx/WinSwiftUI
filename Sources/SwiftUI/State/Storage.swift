@@ -1,4 +1,5 @@
 import Foundation
+import FoundationCompat
 
 // MARK: - AppStorage
 
@@ -30,8 +31,11 @@ public struct AppStorage<Value>: DynamicProperty {
     public var wrappedValue: Value {
         get { _readValue(_defaults) }
         nonmutating set {
-            _writeValue(_defaults, newValue)
-            // Windows Foundation announces no change; tell the views showing the key.
+            let defaults = _defaults
+            _writeValue(defaults, newValue)
+            // Windows Foundation neither saves the change nor announces it:
+            // save the store, and tell the views showing the key.
+            _wsuDefaultsChanged(defaults)
             _AppStorageWatch.didWrite(key: _key)
         }
     }

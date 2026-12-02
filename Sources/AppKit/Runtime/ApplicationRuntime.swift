@@ -1,3 +1,4 @@
+import FoundationCompat
 import ShimSupport
 import WSUCoreFoundation
 import WSUPlatform
@@ -38,6 +39,10 @@ extension NSApplication {
 
     func _platformDidLaunch() {
         _didStartPlatform = true
+        // Defaults are saved as they change, as on a Mac (FoundationCompat's
+        // UserDefaultsPersistence.swift); not on the headless platform, where
+        // tests run and write nothing outside their own folders.
+        if !(Platform.current is HeadlessPlatform) { _wsuSaveDefaultsAsTheyChange() }
         // What was set before the platform started reaches it now.
         if applicationIconImage != nil { _pushApplicationIcon() }
         if dockTile.badgeLabel != nil { dockTile._pushBadge() }
@@ -130,6 +135,8 @@ extension NSApplication {
 
     func _platformWillTerminate() {
         _announce(NSApplication.willTerminateNotification) { $0.applicationWillTerminate($1) }
+        // What the delegate wrote just now, and any write no pin saw.
+        _wsuSynchronizeDefaults()
         _isRunning = false
     }
 

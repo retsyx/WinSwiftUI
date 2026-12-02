@@ -452,3 +452,36 @@ extension NotificationCenter {
         _wsuRemoveObserver(observer, name: aName, object: anObject)
     }
 }
+
+// A value set in `UserDefaults` is saved moments later, as on a Mac, where
+// apps do not call `synchronize()`; Windows Foundation saves only when it is
+// called. See FoundationCompat/UserDefaultsPersistence.swift.
+extension UserDefaults {
+    func set(_ value: Any?, forKey defaultName: String) {
+        _wsuSet(value, forKey: defaultName)
+    }
+
+    func set(_ value: Int, forKey defaultName: String) {
+        _wsuSet(value, forKey: defaultName)
+    }
+
+    func set(_ value: Float, forKey defaultName: String) {
+        _wsuSet(value, forKey: defaultName)
+    }
+
+    func set(_ value: Double, forKey defaultName: String) {
+        _wsuSet(value, forKey: defaultName)
+    }
+
+    func set(_ value: Bool, forKey defaultName: String) {
+        _wsuSet(value, forKey: defaultName)
+    }
+
+    func set(_ url: URL?, forKey defaultName: String) {
+        _wsuSet(url, forKey: defaultName)
+    }
+
+    func removeObject(forKey defaultName: String) {
+        _wsuRemoveObject(forKey: defaultName)
+    }
+}

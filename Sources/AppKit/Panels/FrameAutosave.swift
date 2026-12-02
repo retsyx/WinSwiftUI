@@ -1,4 +1,5 @@
 import Foundation
+import FoundationCompat
 
 // Frame autosave: a window with an autosave name keeps its frame in the user
 // defaults under AppKit's key, "NSWindow Frame <name>", and takes the frame
@@ -97,6 +98,6 @@ extension NSWindow {
     /// Writes the window's frame to the user defaults under a name.
     func _saveFrame(usingName name: FrameAutosaveName) {
         let screenFrame = (screen ?? NSScreen.main)?.visibleFrame ?? .zero
-        UserDefaults.standard.set(_NSFrameAutosave.descriptor(frame, screen: screenFrame), forKey: _NSFrameAutosave.key(name))
+        UserDefaults.standard._wsuSet(_NSFrameAutosave.descriptor(frame, screen: screenFrame), forKey: _NSFrameAutosave.key(name))
     }
 }
