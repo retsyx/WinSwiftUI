@@ -93,7 +93,7 @@ extension NSView {
             defer { NSView._focusArrivesFromPlatform = false }
             if !window.makeFirstResponder(self) { window._syncPlatformFocus() }
         } else {
-            guard let platformWindow = window._platformWindow, platformWindow.isVisible,
+            guard let platformWindow = window._displayingPlatformWindow, platformWindow.isVisible,
                   let now = platformWindow.focusedElement, now !== element else { return }
             window._platformFocusMovedAway(from: self)
         }

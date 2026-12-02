@@ -121,7 +121,7 @@ extension NSView {
         let start = window.map { $0.convertPoint(toScreen: event.locationInWindow) } ?? _NSDraggingSessions.pointerOnScreen
         source.draggingSession(session, willBeginAt: start)
         let box = _UncheckedBox(session)
-        guard let element = _element ?? window?._platformWindow?.root else {
+        guard let element = _element ?? window?._rootElement else {
             Platform.current.post { _NSDraggingSessions.end(box.value, performed: []) }
             return session
         }

@@ -75,6 +75,15 @@ extension NSWindow {
     // MARK: Installing
 
     func _installInput(on platformWindow: any PlatformWindow) {
+        _installRootInput(on: platformWindow.root)
+        let box = _UncheckedBox(_WeakWindow(self))
+        platformWindow.keyPreview = { event, isDown in box.value.window?._previewKey(event, isDown: isDown) ?? false }
+    }
+
+    /// Makes the window's root element hand the window the input that
+    /// reaches it. A popover's window has these on its root, and no key
+    /// preview: the window it is shown in previews its keys.
+    func _installRootInput(on root: any PlatformElement) {
         let box = _UncheckedBox(_WeakWindow(self))
         var input = InputHandlers()
         input.pointerDown = { box.value.window?._pointerDown($0) ?? false }
@@ -88,10 +97,9 @@ extension NSWindow {
         input.keyDown = { box.value.window?._keyFromRoot($0, isDown: true) ?? false }
         input.keyUp = { box.value.window?._keyFromRoot($0, isDown: false) ?? false }
         input.modifiersChanged = { box.value.window?._modifiersChanged($0) }
-        platformWindow.root.input = input
+        root.input = input
         // Moves with no button held are wanted: tracking areas live on them.
-        platformWindow.root.tracksPointer = true
-        platformWindow.keyPreview = { event, isDown in box.value.window?._previewKey(event, isDown: isDown) ?? false }
+        root.tracksPointer = true
     }
 
     // MARK: Making events
@@ -112,7 +120,7 @@ extension NSWindow {
     }
 
     private func _note(_ location: CGPoint, _ modifiers: Modifiers) -> NSPoint {
-        let point = _NSGeometry.windowPoint(fromContent: location, contentArea: _contentArea)
+        let point = _NSGeometry.windowPoint(fromContent: _contentPoint(fromPlatform: location), contentArea: _contentArea)
         _input.pointerLocation = point
         _input.lastLocation = point
         _input.modifiers = modifiers
@@ -326,9 +334,7 @@ extension NSWindow {
         }
         let application = NSApplication.shared
         application._eventWentUnhandled = false
-        if let parked = _input.parkedKeyEvent, _input.parkedPlatformKey == key {
-            _input.parkedKeyEvent = nil
-            _input.parkedPlatformKey = nil
+        if let parked = _takeParkedKeyEvent(for: key) {
             let outer = application._currentEvent
             application._currentEvent = parked
             defer { application._currentEvent = outer }
@@ -338,6 +344,30 @@ extension NSWindow {
             application.sendEvent(_keyEvent(from: key, isDown: isDown))
         }
         return !application._eventWentUnhandled
+    }
+
+    /// The event the preview stage made for `key` and parked, taken from
+    /// where it was parked: this window, or the window whose platform
+    /// window shows this one and so previewed the key (a popover's), in
+    /// which case it is made this window's event. Nil when nothing parked
+    /// it. With `droppingOthers`, an event parked for another key is
+    /// dropped too.
+    private func _takeParkedKeyEvent(for key: KeyEvent, droppingOthers: Bool = false) -> NSEvent? {
+        let previewing = _platformWindow != nil ? self : NSApplication.shared.windows.first {
+            $0._platformWindow != nil && $0._platformWindow === _displayingPlatformWindow
+        }
+        guard let previewing, let parked = previewing._input.parkedKeyEvent else { return nil }
+        let matches = previewing._input.parkedPlatformKey == key
+        if matches || droppingOthers {
+            previewing._input.parkedKeyEvent = nil
+            previewing._input.parkedPlatformKey = nil
+        }
+        guard matches else { return nil }
+        guard previewing !== self else { return parked }
+        var record = parked._record
+        record.windowNumber = windowNumber
+        record.locationInWindow = _input.lastLocation
+        return NSEvent(_record: record, window: self)
     }
 
     private func _deliverKey(_ event: NSEvent) {
@@ -351,14 +381,7 @@ extension NSWindow {
     /// one. If the control then leaves the key unhandled, the root's key
     /// handler does not deliver it a second time.
     func _deliverKeyFromControl(_ key: KeyEvent, to responder: NSResponder) {
-        let event: NSEvent
-        if let parked = _input.parkedKeyEvent, _input.parkedPlatformKey == key {
-            event = parked
-        } else {
-            event = _keyEvent(from: key, isDown: true)
-        }
-        _input.parkedKeyEvent = nil
-        _input.parkedPlatformKey = nil
+        let event = _takeParkedKeyEvent(for: key, droppingOthers: true) ?? _keyEvent(from: key, isDown: true)
         _input.keyDeliveredByControl = key
         let application = NSApplication.shared
         let outer = application._currentEvent
@@ -409,7 +432,7 @@ extension NSWindow {
             // pointer goes. Only for a press the platform sent: an event an
             // app sent has no pointer behind it, and the drags and release
             // that follow it reach the target through `mouseTargets` alone.
-            if event._isFromPlatform, let root = _platformWindow?.root {
+            if event._isFromPlatform, let root = _rootElement {
                 root.capturePointer()
                 _input.pointerCaptured = true
             }
@@ -432,7 +455,7 @@ extension NSWindow {
             _input.mouseTargets[event.buttonNumber] = nil
             if _input.mouseTargets.isEmpty, _input.pointerCaptured {
                 _input.pointerCaptured = false
-                _platformWindow?.root.releasePointer()
+                _rootElement?.releasePointer()
             }
             guard let target else { return }
             _input.delivered = true
@@ -550,7 +573,7 @@ extension NSWindow {
     /// window became key, or the application active, and areas that depend
     /// on that have come alive or gone quiet.
     func _retrackPointer() {
-        guard _platformWindow != nil, _input.mouseTargets.isEmpty else { return }
+        guard _rootElement != nil, _input.mouseTargets.isEmpty else { return }
         _trackPointer(timestamp: 0)
     }
 

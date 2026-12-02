@@ -49,7 +49,7 @@ internal protocol _ScrollableNode: _ViewNode {
 ///   document view's hosted element, placed from the document's top-left, so
 ///   scrolling moves no element and no view inside.
 /// - **As a scroll element of its own, in a host that is in no view** (a
-///   popover's content, and tests' hosts). The scroll element holds one
+///   test's host, or what one presents). The scroll element holds one
 ///   container, the content's (see `_ScrollContentNode`). The container's
 ///   frame is the content's size, and the content's elements are placed in
 ///   it relative to the content's origin, so scrolling moves the container's

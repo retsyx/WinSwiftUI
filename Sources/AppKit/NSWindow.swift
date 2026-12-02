@@ -206,6 +206,27 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         if Thread.isMainThread { _onMain(close) } else { DispatchQueue.main.async(execute: close) }
     }
 
+    /// Creates a window that has no platform window of its own: `root`, an
+    /// element that something else shows, is its frame view's element, and
+    /// its content area is the whole of `contentRect`. A popover's window is
+    /// one (Panels/Popovers.swift). It is in the application's list of
+    /// windows, as every window is; whoever made it installs its input.
+    init(_contentRect contentRect: NSRect, styleMask style: StyleMask, rootElement root: any PlatformElement) {
+        styleMask = style
+        backingType = .buffered
+        _frame = contentRect
+        NSWindow._lastWindowNumber += 1
+        windowNumber = NSWindow._lastWindowNumber
+        super.init()
+        _bridge.window = self
+        _frameView.frame = NSRect(origin: .zero, size: contentRect.size)
+        _frameView.nextResponder = self
+        _frameView._adoptRootElement(root)
+        _frameView._setWindow(self)
+        contentView = NSView(frame: NSRect(origin: .zero, size: contentRect.size))
+        NSApplication.shared._windows.append(_WeakWindow(self))
+    }
+
     public convenience init(contentRect: NSRect, styleMask style: StyleMask, backing backingStoreType: BackingStoreType, defer flag: Bool, screen: NSScreen?) {
         self.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
         _screen = screen
@@ -496,6 +517,8 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
             _announce(NSWindow.didMoveNotification) { $0.windowDidMove($1) }
         }
         _updateScreen()
+        // A popover shown in this window is placed against it on screen.
+        for case let popover as _NSPopoverWindow in _childWindows { popover._syncFrameFromPopover() }
     }
 
     open func setFrame(_ frameRect: NSRect, display displayFlag: Bool, animate animateFlag: Bool) {
@@ -876,6 +899,15 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         _syncPlatformFocus()
     }
 
+    /// Takes the first responder from whatever holds it, as the window
+    /// leaves the screen: it is asked to resign, and loses the role even if
+    /// it refuses, as a view leaving its window does.
+    func _resignFirstResponderForClosing() {
+        guard _firstResponder != nil, !makeFirstResponder(nil) else { return }
+        _firstResponder = nil
+        _syncPlatformFocus()
+    }
+
     /// The view whose element holds the platform's keyboard focus on the
     /// first responder's behalf.
     weak var _focusedView: NSView?
@@ -884,18 +916,38 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     /// that is first responder holds focus in its own element, so that keys
     /// are no longer typed into whichever native control had focus before.
     /// With the window as first responder (`makeFirstResponder(nil)`)
-    /// nothing has focus, and keys go to the root element.
+    /// nothing has focus, and keys go to the root element; focus held by
+    /// the views of a popover shown in the window is the popover window's,
+    /// and stays.
     func _syncPlatformFocus() {
-        guard let platformWindow = _platformWindow else { return }
+        guard let platformWindow = _displayingPlatformWindow else { return }
         let view = _firstResponder as? NSView
         if let old = _focusedView, old !== view { old._element?.isFocusable = false }
         _focusedView = view
         guard let element = view?._focusElement else {
-            if platformWindow.focusedElement != nil { platformWindow.clearFocus() }
+            if let focused = platformWindow.focusedElement, _mayClearPlatformFocus(focused) { platformWindow.clearFocus() }
             return
         }
         element.isFocusable = true
         element.focus()
+    }
+
+    /// Whether the window may take the platform's keyboard focus from
+    /// `focused` when none of its views is first responder: unless a view
+    /// of a popover's window shown in this one holds it. A popover's window
+    /// answers otherwise (Panels/Popovers.swift).
+    func _mayClearPlatformFocus(_ focused: any PlatformElement) -> Bool {
+        !_childWindows.contains { ($0 as? _NSPopoverWindow)?._viewsShow(focused) ?? false }
+    }
+
+    /// Whether `element` shows one of the window's views, or the control
+    /// that holds keyboard focus for one.
+    func _viewsShow(_ element: any PlatformElement) -> Bool {
+        var found = false
+        _frameView._subtree { view in
+            if !found, view._element === element || view._focusElement === element { found = true }
+        }
+        return found
     }
 
     /// The platform's keyboard focus left `view`'s control for another
@@ -1062,6 +1114,29 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     /// The platform window, or nil once the window is closed. Showing a
     /// closed window makes a new one.
     var _platformWindow: (any PlatformWindow)?
+
+    // A popover's window (Panels/Popovers.swift) has no platform window of
+    // its own: its views are shown in a popover of another window's, and
+    // answer the four members below otherwise.
+
+    /// Whether showing the window makes it a platform window when it has
+    /// none (a closed window shown again).
+    var _hasPlatformWindowOfItsOwn: Bool { true }
+
+    /// The element the window's views are shown in, which takes the input
+    /// that reaches the window: its platform window's root. Nil while the
+    /// window has none, as when it is closed.
+    var _rootElement: (any PlatformElement)? { _platformWindow?.root }
+
+    /// The platform window that shows the window's views and holds their
+    /// keyboard focus.
+    var _displayingPlatformWindow: (any PlatformWindow)? { _platformWindow }
+
+    /// A point in `_displayingPlatformWindow`'s content coordinates, where
+    /// the platform reports the pointer, in this window's content
+    /// coordinates.
+    func _contentPoint(fromPlatform point: CGPoint) -> CGPoint { point }
+
     let _bridge = _NSWindowPlatformDelegate()
     var _isApplyingFrame = false
     /// `toggleFullScreen(_:)` is asking the platform: "will" is announced.

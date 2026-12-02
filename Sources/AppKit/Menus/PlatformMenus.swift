@@ -238,7 +238,7 @@ extension NSMenu {
             window = application.keyWindow ?? application.mainWindow ?? application._orderedInWindows.last { $0.isVisible }
             inWindow = window?.convertPoint(fromScreen: location) ?? location
         }
-        guard let window, let root = window._platformWindow?.root else { return nil }
+        guard let window, let root = window._rootElement else { return nil }
         return (root, _NSGeometry.contentPoint(fromWindow: inWindow, contentArea: window._contentArea))
     }
 

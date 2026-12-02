@@ -476,6 +476,10 @@ import WSUPlatform
             if let delegate = window.delegate { chain.append(delegate) }
         }
         let key = keyWindow
+        // A popover shown in the key window whose views hold the keyboard
+        // focus is where the user is typing, as a Mac's popover window is
+        // key then (Panels/Popovers.swift).
+        append(key?._popoverHoldingFocus)
         append(key)
         if let main = mainWindow, main !== key { append(main) }
         chain.append(self)

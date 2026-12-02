@@ -36,6 +36,15 @@ import WSUPlatform
 // presenter runs the content's pass from that pass (`treeDidLayout`). Its
 // state lives in its own nodes, so each presentation starts afresh.
 //
+// When the presenter is in an AppKit window, the content is shown in an
+// AppKit window of its own, as on a Mac, whose content view
+// (`_PresentedContentView`) holds its root element and is its host's owner
+// view: a sheet in an `NSPanel` begun as a sheet, a popover in a popover's
+// window (`_NSPopoverWindow`, AppKit's Panels/Popovers.swift). So the AppKit
+// views in the content (representables' views, scroll views, text fields,
+// controls' stand-ins) are shown, and have a window, a first responder and
+// a responder chain, as in a hosting view.
+//
 // An alert is the platform's: its title, message and buttons are read from
 // the modifier's views, which are built as nodes the way a menu's content
 // is, and never laid out or committed.
@@ -171,10 +180,16 @@ internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner, _AnyPre
     var dismissAction: (() -> Void)? { nil }
     /// Whether the platform has what it needs to show the content now.
     var canShow: Bool { false }
+    /// Called before the content's first pass, which can then build it in
+    /// the view it will be shown in. Nothing by default.
+    func willShow(_ presentation: _Presentation) {}
     /// Shows the content's root element at `size`. Returns whether it is shown.
     func show(_ presentation: _Presentation, root: any PlatformElement, size: CGSize) -> Bool { false }
     /// Takes the content off the platform, for a presentation ended here.
     func hide(_ presentation: _Presentation, root: any PlatformElement) {}
+    /// Called once the content has ended, however it ended, and when it
+    /// could not be shown. Nothing by default.
+    func didEnd(_ presentation: _Presentation) {}
     /// The content's ideal size changed while it is shown.
     func resize(_ presentation: _Presentation, root: any PlatformElement, to size: CGSize) {}
 
@@ -250,10 +265,12 @@ internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner, _AnyPre
         let content = _PresentedHost(services: platform) { reference.node?.invalidate() }
         let presentation = _Presentation(identity: identity, content: content, owner: self)
         content.setContent(contentView(for: item), environment: presentedEnvironment(for: presentation))
+        willShow(presentation)
         content.update()
         guard let root = content.rootElement, let size = content.size,
               show(presentation, root: root, size: size) else {
             content.tearDown()
+            didEnd(presentation)
             return
         }
         self.presentation = presentation
@@ -272,6 +289,7 @@ internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner, _AnyPre
             clearItem()
         }
         presentation.content.tearDown()
+        didEnd(presentation)
         dismissAction?()
     }
 
@@ -311,7 +329,7 @@ internal final class _SheetNode<Item, SheetContent: View>: _PresentingNode<_Shee
 
     /// The AppKit sheet the content is shown in, when the presenter is in
     /// an AppKit window.
-    private var appKitSheet: (sheet: NSWindow, parent: NSWindow, holder: NSView)?
+    private var appKitSheet: (sheet: NSWindow, parent: NSWindow, holder: _PresentedContentView)?
 
     override var canShow: Bool { window != nil }
 
@@ -340,7 +358,8 @@ internal final class _SheetNode<Item, SheetContent: View>: _PresentingNode<_Shee
         sheet.isReleasedWhenClosed = false
         sheet.contentView = holder
         holder._hostedElement = root
-        presentation.content.viewHost?.ownerView = holder
+        holder.content = presentation.content
+        presentation.content.ownerView = holder
         appKitSheet = (sheet, parent, holder)
         parent.beginSheet(sheet)
         return true
@@ -353,8 +372,9 @@ internal final class _SheetNode<Item, SheetContent: View>: _PresentingNode<_Shee
         }
         appKitSheet = nil
         shown.parent.endSheet(shown.sheet)
-        presentation.content.viewHost?.ownerView = nil
+        presentation.content.ownerView = nil
         shown.holder._hostedElement = nil
+        shown.holder.content = nil
     }
 
     /// The content is laid out at its new size, and the sheet on screen
@@ -381,16 +401,97 @@ extension _SheetModifier {
     @MainActor func _makeNode() -> _ViewNode { _SheetNode<Item, SheetContent>() }
 }
 
-/// The content view of a sheet's window: it holds the presented content's
-/// root element, and the views of the representables in the content are its
-/// subviews. SwiftUI's coordinates start at the top left.
+/// The content view of a sheet's or a popover's window: it holds the
+/// presented content's root element, is its host's owner view, and the AppKit
+/// views in the content are its subviews. SwiftUI's coordinates start at the
+/// top left. Like a hosting view, it takes the mouse events an app sends
+/// through AppKit into the content, the content's keyboard shortcuts, and
+/// Escape from an AppKit view inside.
 internal final class _PresentedContentView: NSView {
+    /// The content shown in the view.
+    weak var content: _PresentedHost?
+
     override var isFlipped: Bool { true }
 
     /// The content's layout is SwiftUI's: the view arranges no subviews
     /// itself, as a hosting view does not.
     override func layout() {
         needsLayout = false
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // A press sent through AppKit whose release can no longer come here
+        // ends, as the platform ends one whose element leaves its window.
+        if window == nil { mouseEvents.cancelPresses() }
+    }
+
+    // MARK: Mouse events sent through AppKit
+
+    /// Delivers the mouse events an app sends through AppKit into the
+    /// content (Runtime/AppKitEvents.swift), as a hosting view does.
+    private lazy var mouseEvents = _AppKitMouseDispatcher(view: self)
+
+    override func mouseDown(with event: NSEvent) {
+        if !mouseEvents.mouseDown(event) { super.mouseDown(with: event) }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if !mouseEvents.mouseDragged(event) { super.mouseDragged(with: event) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if !mouseEvents.mouseUp(event) { super.mouseUp(with: event) }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if !mouseEvents.mouseDown(event) { super.rightMouseDown(with: event) }
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        if !mouseEvents.mouseDragged(event) { super.rightMouseDragged(with: event) }
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        if !mouseEvents.mouseUp(event) { super.rightMouseUp(with: event) }
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        if !mouseEvents.mouseDown(event) { super.otherMouseDown(with: event) }
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        if !mouseEvents.mouseDragged(event) { super.otherMouseDragged(with: event) }
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        if !mouseEvents.mouseUp(event) { super.otherMouseUp(with: event) }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if !mouseEvents.scrollWheel(event) { super.scrollWheel(with: event) }
+    }
+
+    // MARK: Keys
+
+    /// A key offered to the window as a key equivalent: the AppKit views
+    /// inside first, then the button in the content (or in what it presents)
+    /// whose keyboard shortcut it is.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if super.performKeyEquivalent(with: event) { return true }
+        guard event.type == .keyDown, let key = event._record.platformKey, let host = content?.viewHost else {
+            return false
+        }
+        return host.routeKeyShortcut(key) == .performed
+    }
+
+    /// Escape, interpreted by an AppKit view inside the content and sent up
+    /// the responder chain: the exit command of the view that holds the
+    /// first responder, or of the focused view, runs; with none, the command
+    /// goes on up the chain (Runtime/ExitCommands.swift).
+    override func cancelOperation(_ sender: Any?) {
+        if let host = content?.viewHost, host.performExitCommand(from: window?.firstResponder) { return }
+        super.cancelOperation(sender)
     }
 }
 
@@ -437,21 +538,80 @@ internal final class _PopoverNode<Item, PopoverContent: View>:
         }
     }
 
+    /// The AppKit window the content is shown in, when the presenter is in
+    /// an AppKit window: a popover's window whose content view holds the
+    /// content's root element and is its host's owner view.
+    private var appKitPopover: (presentation: _Presentation, window: _NSPopoverWindow, holder: _PresentedContentView)?
+
+    /// The AppKit popover's window for `presentation`, if it has one.
+    private func appKitPopover(for presentation: _Presentation)
+        -> (window: _NSPopoverWindow, holder: _PresentedContentView)? {
+        guard let shown = appKitPopover, shown.presentation === presentation else { return nil }
+        return (shown.window, shown.holder)
+    }
+
+    /// In an AppKit window, which is where an app's views are, the content
+    /// is shown in a popover's window of its own, as on a Mac: its content
+    /// view is the content's owner view from its first pass, so that the
+    /// content is built with its AppKit views in that window. A host that
+    /// is in no view (a test's) hands the root element to the platform's
+    /// popover directly, as before.
+    override func willShow(_ presentation: _Presentation) {
+        guard host?.ownerView?.window != nil else { return }
+        let window = _NSPopoverWindow(contentSize: .zero)
+        let holder = _PresentedContentView(frame: .zero)
+        window.contentView = holder
+        holder.content = presentation.content
+        presentation.content.ownerView = holder
+        appKitPopover = (presentation, window, holder)
+    }
+
     override func show(_ presentation: _Presentation, root: any PlatformElement, size: CGSize) -> Bool {
         guard let anchor = element, let platform = host?.elementPlatform else { return false }
-        return platform.showPopover(root, size: size, anchor: anchor, anchorRect: anchorRect,
-                                    preferredEdge: preferredEdge) { [weak self, weak presentation] in
+        let onDismissal: @MainActor () -> Void = { [weak self, weak presentation] in
             guard let self, let presentation else { return }
             self.platformEnded(presentation)
         }
+        guard let shown = appKitPopover(for: presentation) else {
+            return platform.showPopover(root, size: size, anchor: anchor, anchorRect: anchorRect,
+                                        preferredEdge: preferredEdge, dismissed: onDismissal)
+        }
+        shown.holder._hostedElement = root
+        shown.window.setContentSize(size)
+        return shown.window._show(relativeTo: anchor, anchorRect: anchorRect, preferredEdge: preferredEdge,
+                                  parent: host?.ownerView?.window, dismissed: onDismissal)
     }
 
+    /// The AppKit popover's window closes, which takes the first responder
+    /// from a view in it before the platform takes the popover away.
     override func hide(_ presentation: _Presentation, root: any PlatformElement) {
-        host?.elementPlatform.dismissPopover(root)
+        if let shown = appKitPopover(for: presentation) {
+            shown.window.close()
+        } else {
+            host?.elementPlatform.dismissPopover(root)
+        }
     }
 
+    /// The window has closed, however the popover ended, or was never
+    /// shown; once the content has gone, its view lets go of it and leaves
+    /// the window.
+    override func didEnd(_ presentation: _Presentation) {
+        guard let shown = appKitPopover(for: presentation) else { return }
+        appKitPopover = nil
+        presentation.content.ownerView = nil
+        shown.holder._hostedElement = nil
+        shown.holder.content = nil
+        shown.window.contentView = nil
+    }
+
+    /// The popover's window takes the new size, and with it its content
+    /// view, which the content fills.
     override func resize(_ presentation: _Presentation, root: any PlatformElement, to size: CGSize) {
-        host?.elementPlatform.setPopoverSize(size, for: root)
+        if let shown = appKitPopover(for: presentation) {
+            shown.window.setContentSize(size)
+        } else {
+            host?.elementPlatform.setPopoverSize(size, for: root)
+        }
     }
 
     func updateElement(_ element: any PlatformElement, size: CGSize) {}

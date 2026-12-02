@@ -698,7 +698,7 @@ extension NSAffineTransform {
     open func set() {
         NSCursor._current = self
         for window in NSApplication.shared.windows {
-            if let root = window._platformWindow?.root { _show(on: root) }
+            if let root = window._rootElement { _show(on: root) }
         }
     }
 

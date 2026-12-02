@@ -50,7 +50,7 @@ import WSUPlatform
 //   from the field editor.
 //
 // Stand-ins come and go with their controls' nodes, and with the host's owner
-// view: a host in no view (a popover's content, a test's) has none.
+// view: a host in no view (a test's, or what one presents) has none.
 
 // MARK: - Controls
 

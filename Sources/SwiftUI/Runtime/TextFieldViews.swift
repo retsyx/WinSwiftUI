@@ -15,7 +15,7 @@ import WSUPlatform
 // `SecureField` an `NSSecureTextField`), hosted as a representable's view is:
 // a subview of its AppKit container, its element placed by the commit step
 // at the node's place in the drawing order. A host with no owner view (a
-// popover's content, a test's) keeps the platform field of its own, as
+// test's, or what one presents) keeps the platform field of its own, as
 // before. One `measure` serves both, and a change of owner switches between
 // them, keeping the text, the selection and the focus.
 //

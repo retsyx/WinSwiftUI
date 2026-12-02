@@ -105,7 +105,7 @@ extension NSApplication {
             _eventsSinceUpdate = false
             updateWindows()
         }
-        for window in windows where window._platformWindow != nil {
+        for window in windows where window._rootElement != nil {
             window.displayIfNeeded()
             window._commitLayers()
         }

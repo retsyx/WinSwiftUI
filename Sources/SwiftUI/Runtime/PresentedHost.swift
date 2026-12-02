@@ -1,4 +1,5 @@
 import Foundation
+import WSUAppKit
 import WSUPlatform
 
 // A second host: a tree of views shown outside the layout of the tree that
@@ -72,6 +73,14 @@ internal final class _PresentedHost {
     /// The tree, for inspection. Nil before the first pass.
     var viewHost: _ViewHost? { host }
 
+    /// The AppKit view the content is shown in, if it is shown in one (a
+    /// popover's or a sheet's window's content view): the tree's owner view,
+    /// from its first pass if it is given before. Its representables, scroll
+    /// views, text fields and controls' stand-ins are AppKit views in it.
+    weak var ownerView: NSView? {
+        didSet { host?.ownerView = ownerView }
+    }
+
     /// Gives the content a new value and the environment to show it in. The
     /// next `update()` applies them; nothing is built here.
     func setContent(_ view: any View, environment: EnvironmentValues) {
@@ -126,6 +135,7 @@ internal final class _PresentedHost {
 
     private func makeHost() -> _ViewHost {
         let host = _ViewHost(services: services)
+        host.ownerView = ownerView
         host.scheduleUpdate = { [weak self] in
             guard let self, !self.isDriving, !self.isTornDown else { return }
             self.needsPass = true

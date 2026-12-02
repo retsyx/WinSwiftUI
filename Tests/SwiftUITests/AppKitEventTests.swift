@@ -382,18 +382,23 @@ final class AppKitEventTests: XCTestCase {
         let region = popover.frameInWindow
         let inside = CGPoint(x: region.midX, y: region.midY)
         XCTAssertTrue(shown.platformWindow.element(at: inside) === scroll)
-        let location = shown.hosting.convert(inside, to: nil)
+        // The popover's content is in a window of its own, as on a Mac, and
+        // its scroll view is an NSScrollView there: the event goes to that
+        // window, at the scroll view.
+        let popoverWindow = try XCTUnwrap(shown.window.childWindows?.first as? _NSPopoverWindow)
+        let scrollView = try XCTUnwrap(popoverWindow.contentView?.subviews.compactMap { $0 as? NSScrollView }.first)
+        let location = scrollView.convert(NSPoint(x: scrollView.bounds.midX, y: scrollView.bounds.midY), to: nil)
         let event = NSEvent(_record: {
             var record = NSEvent._Record()
             record.type = .scrollWheel
             record.locationInWindow = location
-            record.windowNumber = shown.window.windowNumber
+            record.windowNumber = popoverWindow.windowNumber
             record.scrollingDeltaY = -3
             record.deltaY = -3
             return record
         }())
         NSApplication.shared.sendEvent(event)
-        XCTAssertEqual(scroll.offset.y, 48, "three lines of 16 points, as the platform scrolls a wheel's notches")
+        XCTAssertEqual(scroll.offset.y, 30, "three lines of the scroll view's 10 points")
     }
 }
 

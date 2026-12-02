@@ -136,7 +136,7 @@ extension NSWindow {
     /// Makes a platform window for a window that was closed and is being
     /// shown again. The platform's windows cannot be reopened; AppKit's can.
     func _ensurePlatformWindow() {
-        guard _platformWindow == nil else { return }
+        guard _platformWindow == nil, _hasPlatformWindowOfItsOwn else { return }
         _platformWindow = Platform.current.makeWindow(style: NSWindow._platformStyle(styleMask))
         _configurePlatformWindow()
         _layoutChrome()
@@ -394,6 +394,11 @@ extension NSWindow {
 
     func _effectiveAppearanceDidChange() {
         _frameView._effectiveAppearanceDidChangeInSubtree()
+        // A popover shown in the window takes its appearance, unless it has
+        // one of its own.
+        for case let popover as _NSPopoverWindow in _childWindows where popover.appearance == nil {
+            popover._effectiveAppearanceDidChange()
+        }
     }
 
     /// The platform window's theme: the window's own appearance, dark or
@@ -410,7 +415,7 @@ extension NSWindow {
     /// Asks for a display pass on the main queue. Any number of requests
     /// before it runs make one pass.
     func _scheduleDisplayPass() {
-        guard !_displayPassScheduled, _platformWindow != nil else { return }
+        guard !_displayPassScheduled, _rootElement != nil else { return }
         _displayPassScheduled = true
         let box = _UncheckedBox(_WeakWindow(self))
         Platform.current.post { box.value.window?._runDisplayPass() }
@@ -422,7 +427,7 @@ extension NSWindow {
     /// waits until it is shown, as AppKit's does.
     func _runDisplayPass() {
         _displayPassScheduled = false
-        guard _platformWindow != nil, _isVisible else { return }
+        guard _rootElement != nil, _isVisible else { return }
         _frameView.layoutSubtreeIfNeeded()
         _frameView._updateTrackingAreasInSubtreeIfNeeded()
         if viewsNeedDisplay {
