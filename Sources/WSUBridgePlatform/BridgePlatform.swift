@@ -158,6 +158,9 @@ public final class BridgePlatform: PlatformServices {
         bridge.wsu_application_terminate(force)
     }
 
+    /// Windows' convention: an app with no window is gone.
+    public var quitsWithLastWindow: Bool { true }
+
     public func setTheme(_ theme: PlatformTheme) {
         bridge.wsu_application_set_theme(Convert.theme(theme))
     }

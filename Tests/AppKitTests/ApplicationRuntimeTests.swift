@@ -154,6 +154,43 @@ final class ApplicationRuntimeTests: XCTestCase {
         }
     }
 
+    /// Where an app with no window is gone (Windows), closing the last one
+    /// quits whatever the delegate says about last windows, and the delegate
+    /// can still refuse the quit itself.
+    func testTheLastWindowClosingWhereThatEndsAnApplication() {
+        onMainActor {
+            var (platform, log) = launch()
+            platform.quitsWithLastWindow = true
+            let first = makeShownWindow(), second = makeShownWindow()
+            second.miniaturize(nil)
+            first.close()
+            platform.runPostedWork()
+            XCTAssertFalse(platform.isTerminated, "a minimized window is still open")
+            second.close()
+            platform.runPostedWork()
+            XCTAssertTrue(platform.isTerminated, "the delegate's answer about last windows is not asked for")
+            XCTAssertFalse(log.events.contains("shouldTerminateAfterLastWindowClosed"))
+            XCTAssertEqual(Array(log.events.suffix(2)), ["shouldTerminate", "willTerminate"])
+
+            (platform, log) = launch()
+            platform.quitsWithLastWindow = true
+            log.terminateReply = .terminateCancel
+            makeShownWindow().close()
+            platform.runPostedWork()
+            XCTAssertFalse(platform.isTerminated, "the delegate may still refuse to quit")
+            XCTAssertEqual(log.events.last, "shouldTerminate")
+
+            (platform, log) = launch()
+            platform.quitsWithLastWindow = true
+            let window = makeShownWindow()
+            NSApp.hide(nil)
+            window.close()
+            platform.runPostedWork()
+            XCTAssertFalse(platform.isTerminated, "an application that hid itself is left alone")
+            NSApp.unhide(nil)
+        }
+    }
+
     func testSmallSystemPieces() {
         onMainActor {
             let platform = installHeadlessPlatform()

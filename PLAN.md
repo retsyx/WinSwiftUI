@@ -76,16 +76,15 @@ Until `CFFIXED_USER_HOME` lands, every run of LAD by a tool passes `-codexPath <
 
 Owed after these: a new baseline of LAD's suite; pixels under the headless platform (6 tests); the workspace files agents open with their own tools, still in the Mac form (needs a real agent to measure: the user's call); the bridge taking the foreground on `wsu_window_show(w, false)` and not reporting occlusion; WinUI's slider height; `NSWindow`'s frame arithmetic before launch (traps); `NSWorkspace.setIcon`; `TextField(axis: .vertical)`; popover content with an owner view. Then DESIGN.md section 7: state restoration, accessibility, packaging.
 
-## Decisions waiting for the user
+## Decisions
 
-These do not block the work; each has a default in effect until decided.
+The user's, 2026-12-01:
 
-1. **Closing an app's last window.** LAD's delegate answers that the app keeps running when its last window closes, as Mac apps do, where the Dock keeps the app reachable. On Windows nothing would show that it is still running. In effect now: AppKit's behaviour is kept, so the process stays, and starting LAD again opens a new window in it. The lead's recommendation: when the last ordinary window closes and the app has nothing in the notification area, ask the app to quit as its Quit command does (so that it can still ask about unsaved work), after a short wait that lets a replacement window open.
-2. **Fable work done on Opus.** While Fable was unavailable (2026-11-30 05:35 to 2026-12-01), Opus designed and built what the standing rule gives to Fable: the seam's version 2 and its two amendments, the sandbox's follow-ups (2.5B, the grant lock of 2.9), and the path form with the launcher's conversion of arguments (2.8, 2.8B, 2.9). Fable reviews each now that it is back; findings are fixed as their own changes.
+1. **An app quits when its last window closes**, as Windows apps do, whatever its delegate answers about last windows; it quits through `terminate(_:)`, so it can still ask about unsaved work. Built (`PlatformServices.quitsWithLastWindow`).
+2. **Symbolic links are not a customary Windows construction**: LAD's tests that make one are not run (`Apps/LAD/test-exclusions.txt`).
+3. **One real prompt may be sent, to Claude, on Opus 5.5 at Medium.** One. To be spent only after the fixes in flight have landed and the whole path has been rehearsed with a fake agent on the real platform.
 
-3. **Developer Mode, for LAD's symbolic-link tests.** This account may not create symbolic links (Windows error 1314), so 21 of LAD's tests that make one, to check that LAD refuses to follow it, fail at their setup. LAD itself never makes one, and the shim needs none. Turning on Developer Mode (Settings, System, For developers) would let those tests run. In effect now: it stays off, and those tests are counted as the machine's, not the shim's. Nothing here changes the setting.
-
-4. **Long file paths: withdrawn.** Measured 2026-12-01: Windows Foundation already works past 260 characters without the machine's setting for most calls; the failures are a few of its members and the shim's own calls, which `wp/file-semantics-2` fixes. No setting is needed.
+Settled without the user: long paths need no machine setting (measured; `wp/file-semantics-2`). What Opus designed while Fable was unavailable has had its Fable reviews, and their findings are fixed (seam version 3; the launcher and sandbox).
 
 ## Ground rules
 

@@ -138,19 +138,32 @@ extension NSApplication {
         Platform.current.terminate(force: true)
     }
 
-    /// A window closed. When no ordinary window is left on screen the
-    /// delegate is asked whether that ends the application. AppKit asks on a
-    /// later turn of the loop, so that a window opened in response to the
-    /// close counts; so does this.
+    /// A window closed. When no ordinary window is left, on screen or
+    /// minimized, the application may end. AppKit decides on a later turn of
+    /// the loop, so that a window opened in response to the close counts; so
+    /// does this.
+    ///
+    /// On a Mac the delegate decides (`applicationShouldTerminateAfterLastWindowClosed`),
+    /// because an app with no window is still in the Dock. Where the
+    /// platform's convention is that it ends (`quitsWithLastWindow`, Windows),
+    /// it ends whatever the delegate answers there, since nothing would show
+    /// that it was still running. Either way it ends through `terminate(_:)`,
+    /// so the delegate's `applicationShouldTerminate` can still ask about
+    /// unsaved work or refuse. An application the app itself hid is left
+    /// alone: its windows are out of sight because it asked.
     func _windowDidClose(_ window: NSWindow) {
         guard !(window is NSPanel), !_lastWindowCheckScheduled else { return }
         _lastWindowCheckScheduled = true
         Platform.current.post {
             let application = NSApplication.shared
             application._lastWindowCheckScheduled = false
-            guard !application.windows.contains(where: { $0.isVisible && !($0 is NSPanel) }),
-                  let delegate = application.delegate,
-                  delegate.applicationShouldTerminateAfterLastWindowClosed(application) else { return }
+            guard !application.windows.contains(where: { ($0.isVisible || $0.isMiniaturized) && !($0 is NSPanel) }) else { return }
+            if Platform.current.quitsWithLastWindow {
+                guard !application.isHidden else { return }
+            } else {
+                guard let delegate = application.delegate,
+                      delegate.applicationShouldTerminateAfterLastWindowClosed(application) else { return }
+            }
             application.terminate(application)
         }
     }

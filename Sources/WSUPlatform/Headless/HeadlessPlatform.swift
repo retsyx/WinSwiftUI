@@ -103,6 +103,8 @@ public final class HeadlessPlatform: PlatformServices {
     public private(set) var delegate: (any PlatformApplicationDelegate)?
     public private(set) var isLaunched = false
     public private(set) var isTerminated = false
+    /// A Mac's convention unless a test asks for Windows'.
+    public var quitsWithLastWindow = false
     public private(set) var theme: PlatformTheme = .system
     private var isRunning = false
 

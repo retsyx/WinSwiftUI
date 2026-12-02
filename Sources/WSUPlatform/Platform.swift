@@ -533,6 +533,12 @@ public protocol PlatformServices: AnyObject {
     func run(_ options: ApplicationOptions, delegate: any PlatformApplicationDelegate) -> Never
     /// Asks the app to quit, consulting the delegate unless `force`.
     func terminate(force: Bool)
+    /// Whether an application here ends when its last window closes. On a
+    /// Mac an app with no window stays reachable in the Dock, and its
+    /// delegate decides; on Windows nothing shows that it is still running,
+    /// so it quits, as its Quit command would. Not part of the C interface:
+    /// each platform knows its own convention.
+    var quitsWithLastWindow: Bool { get }
     func setTheme(_ theme: PlatformTheme)
     /// The app's icon, as `NSApp.applicationIconImage`: shown by the taskbar
     /// for its windows and in their title bars. Nil for the executable's own.
