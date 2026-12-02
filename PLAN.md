@@ -59,10 +59,9 @@ Updated as work lands. Newest state wins over anything written further down.
 
 ## What comes next
 
-**Paused on 2026-12-01 at the user's request**, after 2.10 and 3.19 were merged. On `main` at the pause: the bridge builds, every Swift test bundle passes (23 of 23, no failures), and LAD and its tests build with 0 errors. No work package is running, no worktree is open, and the checkpoint loops are stopped.
+Resumed 2026-12-01 with Fable as lead. `AGENTS.md` holds the user's rules for all work. In order of what unblocks most:
 
-When work resumes, in order of what unblocks most:
-
+0. **Fable reviews of what was designed on Opus** (decision 2), and **a build with no warnings** (`AGENTS.md`).
 1. **A new baseline of LAD's whole suite on `main`**, with the runtime installed from the payload rebuilt at 22:55 (reinstall `%LOCALAPPDATA%\Temp\lad-rt` first: it predates the current shims). The packages' own runs put it near 1200 of 1332.
 2. **The machine's settings** (decisions 3 and 4): symbolic links and long paths each hold back a dozen or more tests.
 3. **Pixels under the headless platform.** `renderImage` gives no pixels there, so LAD's tests that check a drawn image cannot pass headless (activity images, image cards). Either the headless platform draws with Core Graphics, or those tests run on the bridge.
@@ -76,7 +75,7 @@ When work resumes, in order of what unblocks most:
 These do not block the work; each has a default in effect until decided.
 
 1. **Closing an app's last window.** LAD's delegate answers that the app keeps running when its last window closes, as Mac apps do, where the Dock keeps the app reachable. On Windows nothing would show that it is still running. In effect now: AppKit's behaviour is kept, so the process stays, and starting LAD again opens a new window in it. The lead's recommendation: when the last ordinary window closes and the app has nothing in the notification area, ask the app to quit as its Quit command does (so that it can still ask about unsaved work), after a short wait that lets a replacement window open.
-2. **Fable work continued on Opus.** On 2026-11-30 at about 05:35 the Fable usage limit stopped the three Fable agents (the seam's revision 2, the sandbox follow-up 2.5B, the runtime follow-up 2.7B) until 1 December, 20:00 Pacific time, and the user switched the lead to Opus 5.5. In effect now: the lead continues those packages with Opus 5.5 agents at Extra High, from briefs written down for them (`Docs/briefs/1.2R2-…`, `2.5B-…`, `2.7B-…`), and reviews their interface and sandbox work itself before merging. The user's standing rule is that interfaces and sensitive work are Fable's; all three have since finished and been merged after the lead's review (the sandbox with a ruling of the lead's: a less-privileged AppContainer with `registryRead`). Since then, on Opus: the designs for 3.16 and 3.17 (from 1.2R2's report) and for 2.8 (paths in a Mac app's form, a cross-cutting rule the lead measured and wrote). If the user wants Fable to review any of these after the reset, they are recorded in `Docs/briefs` and `Docs/path-form.md`.
+2. **Fable work done on Opus.** While Fable was unavailable (2026-11-30 05:35 to 2026-12-01), Opus designed and built what the standing rule gives to Fable: the seam's version 2 and its two amendments, the sandbox's follow-ups (2.5B, the grant lock of 2.9), and the path form with the launcher's conversion of arguments (2.8, 2.8B, 2.9). Fable reviews each now that it is back; findings are fixed as their own changes.
 
 3. **Developer Mode, for LAD's symbolic-link tests.** This account may not create symbolic links (Windows error 1314), so 21 of LAD's tests that make one, to check that LAD refuses to follow it, fail at their setup. LAD itself never makes one, and the shim needs none. Turning on Developer Mode (Settings, System, For developers) would let those tests run. In effect now: it stays off, and those tests are counted as the machine's, not the shim's. Nothing here changes the setting.
 

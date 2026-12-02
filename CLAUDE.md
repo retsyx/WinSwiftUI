@@ -4,6 +4,7 @@ A general shim layer that lets unmodified macOS Swift apps compile and run on Wi
 
 - [DESIGN.md](DESIGN.md): what is being built and why.
 - [PLAN.md](PLAN.md): order of work and current status. Read its status table before doing anything.
+- [AGENTS.md](AGENTS.md): the user's rules for every agent. They bind. @AGENTS.md
 
 ## Rules
 

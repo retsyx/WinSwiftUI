@@ -14,9 +14,7 @@ checkpoint_all() {
       git -C "$tree" add -A >/dev/null 2>&1 &&
         git -C "$tree" commit -q -m "Checkpoint $(date '+%Y-%m-%d %H:%M')
 
-Automatic checkpoint of work in progress; may not build.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>" >/dev/null 2>&1 &&
+Automatic checkpoint of work in progress; may not build." >/dev/null 2>&1 &&
         echo "checkpoint $(date '+%H:%M') $tree $(git -C "$tree" rev-parse --short HEAD)"
     fi
   done

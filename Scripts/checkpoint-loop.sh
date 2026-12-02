@@ -12,9 +12,7 @@ for _ in $(seq "$ITERATIONS"); do
     git add -A >/dev/null 2>&1 &&
       git commit -q -m "Checkpoint $(date '+%Y-%m-%d %H:%M')
 
-Automatic checkpoint of work in progress.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>" >/dev/null 2>&1 &&
+Automatic checkpoint of work in progress." >/dev/null 2>&1 &&
       echo "checkpoint $(date '+%H:%M') $(git rev-parse --short HEAD)"
   fi
 done
