@@ -46,7 +46,7 @@ public final class BridgePlatform: PlatformServices {
             do {
                 return try BridgePlatform()
             } catch {
-                fatalError(String(describing: error))
+                startupFailure(String(describing: error))
             }
         }
     }
@@ -146,7 +146,7 @@ public final class BridgePlatform: PlatformServices {
         c.single_instance_key = arena.string(options.singleInstanceKey)
         let status = withExtendedLifetime(arena) { bridge.wsu_application_run(&c, &callbacks) }
         // wsu_application_run returns only when WinUI could not start.
-        fatalError("WinSwiftUI: the native bridge could not start (0x\(String(UInt32(bitPattern: status), radix: 16))): "
+        startupFailure("WinSwiftUI: the native bridge could not start (0x\(String(UInt32(bitPattern: status), radix: 16))): "
             + bridgeLastError())
     }
 

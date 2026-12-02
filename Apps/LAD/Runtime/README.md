@@ -45,6 +45,8 @@ The result is `Apps\LAD\Runtime\build\payload\manifest.json` and `payload.tar.gz
 
 LAD looks for its bundled payload in `<root>\CADRuntime`, where `<root>` is the folder named by `LAD_ROOT`, or else `<folder of LAD.exe>\Contents\Resources` if that holds `Engine\worker.py`, or else the current directory. The script's header says this in full. LAD then unpacks the payload itself, on first use, under `%LOCALAPPDATA%\LAD\Runtimes\<identifier>`.
 
+`Scripts\package-app.ps1 -App LAD` copies the payload and the engine into a packaged LAD the same way (`Apps\LAD\Packaging\add-content.ps1`; DESIGN.md section 5.4).
+
 ## What is here
 
 | File | What it is |

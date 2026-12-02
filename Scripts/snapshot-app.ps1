@@ -7,6 +7,9 @@
 # -Arguments are given to the app on its command line, each as one argument:
 # a document's path opens it, as a file opened from Explorer does.
 #
+# -Environment sets variables for the app on top of this script's own
+# environment; a variable given as $null is removed from it.
+#
 # Actions, in order, after the first picture:
 #   invoke:<name>         press the control with that accessible name
 #   toggle:<name>         flip the check box or switch with that name
@@ -14,6 +17,9 @@
 #   expand:<name>         open the menu, combo box or other expandable control with that name
 #   set:<name>=<text>     set the value of the field with that name
 #   list                  print the names and kinds of the window's controls
+#   modules               print every module the app has loaded, each marked as
+#                         from the app's folder, from Windows' folder or from
+#                         elsewhere, and save the list as modules.txt
 #   wait:<milliseconds>
 #   shot:<label>          save window-<n>-<label>.png for each window
 # A menu or other popup comes out black in a picture: WinUI composes it outside
@@ -364,6 +370,24 @@ function Invoke-Action([Diagnostics.Process]$process, [string]$action) {
     switch ($verb) {
         'wait' { Start-Sleep -Milliseconds ([int]$rest); return }
         'shot' { Save-Windows $process $rest; return }
+        'modules' {
+            $process.Refresh()
+            $folder = (Split-Path -Parent (Resolve-Path $Exe).Path).TrimEnd('\') + '\'
+            $system = $env:SystemRoot.TrimEnd('\') + '\'
+            $outside = 0
+            $lines = foreach ($module in $process.Modules) {
+                $path = $module.FileName
+                if ($path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase)) { $where = 'app' }
+                elseif ($path.StartsWith($system, [StringComparison]::OrdinalIgnoreCase)) { $where = 'windows' }
+                else { $where = 'ELSEWHERE'; $outside += 1 }
+                '  {0,-9} {1}' -f $where, $path
+            }
+            $lines = @($lines | Sort-Object)
+            [IO.File]::WriteAllLines((Join-Path $Out 'modules.txt'), [string[]]$lines)
+            "action modules: $($lines.Count) loaded, $outside from neither the app's folder ($folder) nor Windows' ($system)"
+            $lines
+            return
+        }
         'list' {
             foreach ($window in [WSUSnapshot]::Windows([uint32]$process.Id)) {
                 $root = [Windows.Automation.AutomationElement]::FromHandle($window)
@@ -438,7 +462,10 @@ $variables = @{
     Path = $minimalPath
 }
 foreach ($name in $variables.Keys) { $info.EnvironmentVariables[$name] = $variables[$name] }
-foreach ($name in $Environment.Keys) { $info.EnvironmentVariables[$name] = $Environment[$name] }
+foreach ($name in $Environment.Keys) {
+    if ($null -eq $Environment[$name]) { $info.EnvironmentVariables.Remove($name) }
+    else { $info.EnvironmentVariables[$name] = $Environment[$name] }
+}
 # The app's automation channel, on a pipe name of this run's own.
 $automationName = 'wsu-snapshot-' + [Guid]::NewGuid().ToString('N').Substring(0, 16)
 $info.EnvironmentVariables['WSU_AUTOMATION'] = $automationName

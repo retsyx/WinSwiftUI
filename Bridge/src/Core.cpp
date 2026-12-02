@@ -837,6 +837,81 @@ extern "C" WSU_API int32_t wsu_bridge_version(void)
 
 // MARK: Application and run loop
 
+// The folder holding a module's file, with its final separator.
+static std::wstring module_folder(HMODULE module)
+{
+    std::wstring path(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+    if (length == 0 || length >= path.size()) return {};
+    path.resize(length);
+    return path.substr(0, path.find_last_of(L"\\/") + 1);
+}
+
+static const char *const runtime_download_hint =
+    "Install the Windows App Runtime 1.7 for x64 from Microsoft "
+    "(https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads), or package the app with "
+    "Scripts\\package-app.ps1, which carries the runtime with it";
+
+// Makes the Windows App Runtime, and with it WinUI 3, available to this
+// process. Two ways, decided by what is beside the executable:
+//
+// - The app carries the runtime (the Windows App SDK's self-contained
+//   deployment, as Scripts\package-app.ps1 lays it out): the runtime's files
+//   are beside the executable and its classes are declared in the
+//   executable's manifest, so Windows activates them without any
+//   registration. Microsoft.WindowsAppRuntime.dll is loaded from there, as
+//   the SDK's own self-contained start-up code does, and nothing installed is
+//   used.
+// - Otherwise the installed runtime is found through the SDK's bootstrapper,
+//   Microsoft.WindowsAppRuntime.Bootstrap.dll, beside the bridge. The bridge
+//   does not import it, so a packaged app need not carry it.
+static HRESULT start_windows_app_runtime()
+{
+    const std::wstring app_folder = module_folder(nullptr);
+    const std::wstring carried = app_folder + L"Microsoft.WindowsAppRuntime.dll";
+    if (!app_folder.empty() && GetFileAttributesW(carried.c_str()) != INVALID_FILE_ATTRIBUTES)
+    {
+        if (LoadLibraryExW(carried.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)) return S_OK;
+        const HRESULT result = HRESULT_FROM_WIN32(GetLastError());
+        set_error(result, "wsu_application_run: the Windows App Runtime the app carries (%s) could not be loaded "
+                          "(0x%08X); the app's folder is incomplete. Package it again with Scripts\\package-app.ps1",
+                  narrow(carried).c_str(), static_cast<unsigned>(result));
+        return result;
+    }
+
+    HMODULE bridge = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&start_windows_app_runtime), &bridge);
+    const std::wstring bootstrapper_path = module_folder(bridge) + L"Microsoft.WindowsAppRuntime.Bootstrap.dll";
+    HMODULE bootstrapper = LoadLibraryExW(bootstrapper_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!bootstrapper)
+    {
+        const HRESULT result = HRESULT_FROM_WIN32(GetLastError());
+        set_error(result, "wsu_application_run: the Windows App Runtime is neither carried by the app (no "
+                          "Microsoft.WindowsAppRuntime.dll beside the executable) nor reachable through its "
+                          "bootstrapper (%s could not be loaded). %s.",
+                  narrow(bootstrapper_path).c_str(), runtime_download_hint);
+        return result;
+    }
+    const auto initialize = reinterpret_cast<decltype(&MddBootstrapInitialize2)>(
+        GetProcAddress(bootstrapper, "MddBootstrapInitialize2"));
+    if (!initialize)
+    {
+        set_error(E_NOINTERFACE, "wsu_application_run: %s has no MddBootstrapInitialize2",
+                  narrow(bootstrapper_path).c_str());
+        return E_NOINTERFACE;
+    }
+    // Windows App SDK 1.7, any servicing release that is installed.
+    const HRESULT result = initialize(0x00010007, L"", PACKAGE_VERSION{}, MddBootstrapInitializeOptions_None);
+    if (FAILED(result))
+    {
+        set_error(result, "wsu_application_run: the Windows App Runtime 1.7 (x64) is not installed on this machine "
+                          "(0x%08X). %s.",
+                  static_cast<unsigned>(result), runtime_download_hint);
+    }
+    return result;
+}
+
 extern "C" WSU_API WSUStatus wsu_application_run(const WSUApplicationOptions *options,
                                                  const WSUApplicationCallbacks *callbacks)
 {
@@ -870,15 +945,8 @@ extern "C" WSU_API WSUStatus wsu_application_run(const WSUApplicationOptions *op
         }
     }
 
-    // Windows App SDK 1.7, any servicing release that is installed.
-    const HRESULT bootstrap = MddBootstrapInitialize2(0x00010007, L"", PACKAGE_VERSION{},
-                                                      MddBootstrapInitializeOptions_None);
-    if (FAILED(bootstrap))
-    {
-        set_error(bootstrap, "wsu_application_run: the Windows App Runtime 1.7 could not be loaded; is it installed, "
-                             "and is Microsoft.WindowsAppRuntime.Bootstrap.dll beside the executable?");
-        return bootstrap;
-    }
+    const HRESULT runtime = start_windows_app_runtime();
+    if (FAILED(runtime)) return runtime;
     try
     {
         init_apartment(apartment_type::single_threaded);

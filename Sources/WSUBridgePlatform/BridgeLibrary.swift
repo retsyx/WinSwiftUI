@@ -90,8 +90,8 @@ public final class BridgeLibrary: @unchecked Sendable {
         return try load(path: path)
     }
 
-    /// Loads the DLL at `path`. Its own dependencies (the Windows App
-    /// Runtime's bootstrap DLL) are looked for beside it first.
+    /// Loads the DLL at `path`. Its own dependencies (the Visual C++
+    /// runtime) are looked for beside it first.
     public static func load(path: String) throws -> BridgeLibrary {
         // An absolute path, always: with LOAD_WITH_ALTERED_SEARCH_PATH a
         // relative one leaves it undefined where the DLL's own dependencies
@@ -103,8 +103,8 @@ public final class BridgeLibrary: @unchecked Sendable {
         guard let module else {
             let code = GetLastError()
             throw BridgeLoadError(message: "WinSwiftUI: the native bridge at \(fullPath) could not be loaded: "
-                + "\(windowsErrorDescription(code)) (error \(code)). Microsoft.WindowsAppRuntime.Bootstrap.dll must "
-                + "be beside it, as Bridge\\build.ps1 leaves it.")
+                + "\(windowsErrorDescription(code)) (error \(code)). The Visual C++ runtime it uses (msvcp140.dll, "
+                + "vcruntime140.dll, vcruntime140_1.dll) must be beside it or installed.")
         }
 
         let count = Int(WSUBridgeFunctionCount())
@@ -221,9 +221,40 @@ let bridge: WSUBridgeFunctions = {
     do {
         return try BridgeLoader.shared().functions
     } catch {
-        fatalError(String(describing: error))
+        startupFailure(String(describing: error))
     }
 }()
+
+/// Stops the process because the platform cannot start, as `fatalError`
+/// does. A windowed program (linked for the Windows subsystem, as
+/// Scripts\package-app.ps1 links an app) has no console to print the message
+/// to, so it is also shown in a dialog: a missing bridge or Windows App
+/// Runtime is never a silent exit. A console program, such as a test or a
+/// development build, only prints it, whether or not a console is attached.
+/// So does any program in the bridge's background mode (`WSU_BACKGROUND=1`):
+/// a tool is running it, and nothing may come up on the desktop of whoever
+/// is using the machine.
+func startupFailure(_ message: String) -> Never {
+    if isWindowedProgram(), ProcessInfo.processInfo.environment["WSU_BACKGROUND"] != "1" {
+        let title = ProcessInfo.processInfo.processName
+        message.withCString(encodedAs: UTF16.self) { text in
+            title.withCString(encodedAs: UTF16.self) { caption in
+                _ = MessageBoxW(nil, text, caption, UINT(MB_OK | MB_ICONERROR))
+            }
+        }
+    }
+    fatalError(message)
+}
+
+/// Whether the executable is linked for the Windows (GUI) subsystem, read
+/// from its own PE header.
+func isWindowedProgram() -> Bool {
+    guard let base = GetModuleHandleW(nil) else { return false }
+    let image = UnsafeRawPointer(base)
+    let dos = image.loadUnaligned(as: IMAGE_DOS_HEADER.self)
+    let headers = image.loadUnaligned(fromByteOffset: Int(dos.e_lfanew), as: IMAGE_NT_HEADERS64.self)
+    return headers.OptionalHeader.Subsystem == WORD(IMAGE_SUBSYSTEM_WINDOWS_GUI)
+}
 
 // MARK: Not implemented yet
 

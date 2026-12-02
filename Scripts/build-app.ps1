@@ -1,6 +1,8 @@
 # Lowers a target app's sources and builds its adapter.
 #
-#   .\Scripts\build-app.ps1 -App Hello [-Sources <dir>] [-ScratchPath <dir>] [-NoBridge]
+#   .\Scripts\build-app.ps1 -App Hello [-Sources <dir>] [-ScratchPath <dir>] [-NoBridge] [-LowerOnly]
+#
+# -LowerOnly stops after lowering, as Scripts\package-app.ps1 uses it.
 #
 # The app's adapter is Apps\<App>\Package.swift; its sources are in
 # Apps\<App>\Source unless -Sources says otherwise. The sources are never
@@ -20,7 +22,8 @@ param(
     [Parameter(Mandatory = $true)][string]$App,
     [string]$Sources,
     [string]$ScratchPath,
-    [switch]$NoBridge
+    [switch]$NoBridge,
+    [switch]$LowerOnly
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -44,6 +47,7 @@ $overlay = Join-Path $adapter 'Overlay'
 if (Test-Path $overlay) { $lowerArgs += @('--input', $overlay) }
 & (Join-Path $tools 'objc-lower.exe') @lowerArgs
 if ($LASTEXITCODE -ne 0) { throw 'lowering failed' }
+if ($LowerOnly) { return }
 
 $buildArgs = @('build', '--package-path', "`"$adapter`"", '--product', $App)
 if ($ScratchPath) { $buildArgs += @('--scratch-path', "`"$ScratchPath`"") }

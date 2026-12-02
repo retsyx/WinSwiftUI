@@ -134,14 +134,17 @@ if ($stale.Count -gt 0) {
 $dll = Join-Path $out 'WSUBridge.dll'
 $lib = Join-Path $out 'WSUBridge.lib'
 $objects = @($pchObj) + ($sources | ForEach-Object { Join-Path $obj ($_.BaseName + '.obj') })
-$bootstrapLib = Join-Path $deps.Sdk 'lib\win10-x64\Microsoft.WindowsAppRuntime.Bootstrap.lib'
+# The Windows App Runtime's bootstrapper is not linked: the bridge loads it
+# only when the app does not carry the runtime itself (Core.cpp,
+# start_windows_app_runtime), so a packaged app need not have it.
 $systemLibs = @('WindowsApp.lib', 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'ole32.lib', 'oleaut32.lib',
     'shell32.lib', 'shlwapi.lib', 'shcore.lib', 'comctl32.lib', 'dwmapi.lib', 'd2d1.lib', 'dwrite.lib',
     'windowscodecs.lib', 'd3d11.lib', 'dxgi.lib')
 if (-not (Test-Path $dll) -or (Newest $objects) -gt (Get-Item $dll).LastWriteTimeUtc) {
     Invoke-Tool 'link.exe' (@('/nologo', '/DLL', '/WX', '/DEBUG', '/INCREMENTAL:NO', "/OUT:$dll", "/IMPLIB:$lib", "/PDB:$(Join-Path $out 'WSUBridge.pdb')") +
-        $objects + @($bootstrapLib) + $systemLibs) 'link WSUBridge.dll'
+        $objects + $systemLibs) 'link WSUBridge.dll'
 }
+# Beside the bridge for programs that use the installed runtime.
 Copy-Item (Join-Path $deps.Sdk 'runtimes\win-x64\native\Microsoft.WindowsAppRuntime.Bootstrap.dll') $out -Force
 
 # MARK: Test programs

@@ -1,0 +1,14 @@
+Microsoft Visual C++ runtime
+
+The Visual C++ runtime DLLs in this folder (msvcp140.dll, vcruntime140.dll,
+vcruntime140_1.dll, and any other msvcp*, vcruntime*, concrt* or vccorlib*
+file CONTENTS.txt lists) are Microsoft's Visual C++ Redistributable files.
+They were copied from Visual Studio's redistributable folder
+(VC\Redist\MSVC\<version>\x64\Microsoft.VC143.CRT) or from the Swift runtime,
+which carries the same files, whichever was newer.
+
+They are "Distributable Code" under the Microsoft Visual Studio licence terms,
+which allow an application to carry them in its own folder:
+
+  https://visualstudio.microsoft.com/license-terms/
+  https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files

@@ -212,6 +212,18 @@ The shim is general in architecture. Its coverage grows one target app at a time
 - **Subsets.** The shader translator and the SceneKit renderer stay subsets. Input they do not support fails with a clear error.
 - **Sources.** Declarations are written from Apple's public documentation. SDK interface files are not copied.
 
+### 5.4 Packaging
+
+`Scripts\package-app.ps1 -App <name> -Out <folder>` (in a worktree add `-Upstream <main checkout>\Apps\<name>\Upstream`) builds an app in release configuration and makes a folder that runs on a Windows x64 machine with nothing installed: no Swift toolchain, no Windows App Runtime, no Visual C++ redistributable.
+
+- **Executable.** Linked as a windowed program, with its application manifest and the adapter's icon as resources.
+- **DLLs.** `WSUBridge.dll`, and exactly the Swift runtime, Foundation and Visual C++ DLLs that the executable, the bridge and the Windows App Runtime import, found by following import tables. Every PE file in the folder is then checked: each import is in the folder or is Windows'.
+- **Windows App Runtime.** Carried, as the Windows App SDK's self-contained deployment lays it out: the runtime package's files beside the executable, and each class they provide declared in the executable's manifest for registration-free activation. The bridge loads `Microsoft.WindowsAppRuntime.dll` from beside the executable when it is there; otherwise it loads the bootstrapper and uses an installed runtime, as development builds do, and a missing runtime is reported by name with where to get it (in a dialog too when the program has no console). The runtime package's merged resource index is kept as the app's `resources.pri`: the SDK's build would merge the same component indexes into the app's own, and without one WinUI finds no themes.
+- **Resources.** SwiftPM resource bundles go beside the executable, where `Bundle.module` looks first. Anything else is the adapter's.
+- **Adapter.** `Apps/<App>/Packaging/package.psd1` names the product, the display name, the scripts that lower the sources, draw the icon and add the app's own files, and the extensions of folders that are the app's documents. LAD's adds its engine, CAD runtime payload and examples under `Contents\Resources`, where `ResourcePaths.root` finds them, and draws its icon at packaging time from LAD's own recipe (`Scripts/make-icon.swift`) with the glyph the shim shows for its symbol.
+- **Notices.** `CONTENTS.txt` lists the folder and the licences that come with it; the texts are in `Licenses\`.
+- **Installing.** `install.ps1` copies the folder to `%LOCALAPPDATA%\Programs\<App>`, adds a Start menu shortcut and, for declared folder extensions, an "Open in <App>" command on such folders (Windows associates apps with files, not folders); `uninstall.ps1` removes them. Neither needs administrator rights, and both take another root, Start menu folder and classes key for testing.
+
 ## 6. Components
 
 ### 6.1 SwiftUI runtime

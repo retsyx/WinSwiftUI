@@ -36,4 +36,5 @@ In PowerShell, .NET file calls (`[IO.File]::WriteAllText`, `[IO.Directory]`, `Ne
 ```powershell
 .\Scripts\build-app.ps1 -App Hello     # lower and build an app under Apps\, with the native bridge beside it
 .\Scripts\snapshot-app.ps1 -Exe <exe> -Out <folder>   # run it briefly and save a picture of its own window
+.\Scripts\package-app.ps1 -App LAD -Out <folder outside the repository>   # a release build as a folder that runs with nothing installed (DESIGN.md 5.4)
 ```
