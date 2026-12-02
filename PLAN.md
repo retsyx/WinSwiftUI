@@ -61,24 +61,20 @@ Updated as work lands. Newest state wins over anything written further down.
 
 Resumed 2026-12-01 with Fable as lead. `AGENTS.md` holds the user's rules for all work.
 
+Landed since: the build has no warnings and a warning in our own code fails it; seam version 3 (`Bridge/INTERFACE-RULINGS.md`, "Version 3"); the fixes from the security review of the launcher and sandbox (`Docs/process-and-sandbox.md`: one AppContainer per launch, quoting by scalar); two SceneKit fixes that pass 10 of LAD's viewport tests; LAD's adapter for the files it writes for other programs. **`LAD.exe` on WinUI opens the bundled example, installs its runtime with its own installer and builds the design.**
+
 Running:
 
-- **Seam version 3** (`wp/seam-v3`): the Fable review of version 2 found that its compatibility rule protected nothing; the rulings are in `Bridge/INTERFACE-RULINGS.md`, "Version 3".
-- **A Fable review of the launcher and sandbox.**
-- **A build with no warnings** (`wp/warnings`).
-- **LAD end to end** (`wp/lad-end-to-end`): LAD's own runtime installer writes `/C:/…` into `pyvenv.cfg`, so the real app cannot build; fix it in LAD's overlay, survey the other files LAD writes for other programs, and show `LAD.exe` opening and building an example on WinUI.
+- **The live viewport** (`wp/lad-end-to-end`): no model when a design opens in shaded or edge mode; the Parts list's single row sits mid-list.
+- **Files** (`wp/file-semantics-2`): paths past 260 characters without the machine's setting (Windows Foundation already handles most; measured), renames and removals Windows refuses for a moment (LAD's installer fails on one under Documents), and `CFFIXED_USER_HOME`, so that the tools' "empty profile" really hides the user's home.
+- **Text drawn into a bitmap** (`wp/cg-text`).
+- **AppKit** (`wp/appkit-alerts-pasteboard`): an alert's buttons as `NSButton`s, several items on a pasteboard, the split view's divider, a text drop, saves that report failure.
 
-LAD's 93 tests that do not pass, by cause (2026-12-01):
+Known and not ours: a Swift toolchain bug on Windows crashes one LAD test (an isolated async function taking a 64-byte struct); one LAD test's own loop takes about 50 minutes in a debug build.
 
-1. **Symbolic links** (19): this account may not create them (decision 3).
-2. **Paths past 260 characters** (13): decision 4 assumed only the machine's setting helps. To check first: whether the failing calls are the shim's own (Windows Foundation uses the long form itself).
-3. **Viewport rendering** (12): translucency, part opacity, a dashed edge, one crash, one time-out.
-4. **Pixels under the headless platform** (6) and **text drawn into a bitmap** (2).
-5. **AppKit:** an alert's buttons as `NSButton`s (4), the split view's divider (3), several images on the pasteboard (2), a text drop (1), quitting with unsaved work (3).
-6. **Tests that compare what a fake agent received** (Windows' form) with LAD's own path (about 8): the accepted cost of the path form.
-7. The rest, one or two each: `/usr/bin/unzip` unmapped, signals, a dying child's working directory, saves reported "failed", version-context fixtures.
+Until `CFFIXED_USER_HOME` lands, every run of LAD by a tool passes `-codexPath <missing> -claudePath <missing> -agentVendor codex`: without them LAD finds the user's real agents and starts one to list its models.
 
-Also owed: the bridge taking the foreground on `wsu_window_show(w, false)` and not reporting occlusion (3.19); WinUI's slider height; `NSWorkspace.setIcon`; Escape in element-mode fields; `TextField(axis: .vertical)`; popover content with an owner view. Then DESIGN.md section 7: state restoration, accessibility, packaging.
+Owed after these: a new baseline of LAD's suite; pixels under the headless platform (6 tests); the workspace files agents open with their own tools, still in the Mac form (needs a real agent to measure: the user's call); the bridge taking the foreground on `wsu_window_show(w, false)` and not reporting occlusion; WinUI's slider height; `NSWindow`'s frame arithmetic before launch (traps); `NSWorkspace.setIcon`; `TextField(axis: .vertical)`; popover content with an owner view. Then DESIGN.md section 7: state restoration, accessibility, packaging.
 
 ## Decisions waiting for the user
 
@@ -89,7 +85,7 @@ These do not block the work; each has a default in effect until decided.
 
 3. **Developer Mode, for LAD's symbolic-link tests.** This account may not create symbolic links (Windows error 1314), so 21 of LAD's tests that make one, to check that LAD refuses to follow it, fail at their setup. LAD itself never makes one, and the shim needs none. Turning on Developer Mode (Settings, System, For developers) would let those tests run. In effect now: it stays off, and those tests are counted as the machine's, not the shim's. Nothing here changes the setting.
 
-4. **Long file paths.** Windows limits a path to 260 characters unless its `LongPathsEnabled` setting is on (it is off here); a Mac allows 1024. LAD's design packages keep files named by 64-digit hashes several folders deep, and its save and copy steps add a temporary package beside the design, so a long design title or a deep folder can pass the limit; 13 of LAD's tests do. The manifest beside apps now declares `longPathAware`, so turning the setting on (`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled` = 1, which needs administrator rights, or the same through Group Policy) is all that is needed. In effect now: it stays off, and those tests are counted as the machine's. The alternative, without the setting, is a general-layer workaround that rewrites long paths to Windows' `\\?\` form wherever app code reaches Windows Foundation; it is larger and is not planned unless the user prefers it.
+4. **Long file paths: withdrawn.** Measured 2026-12-01: Windows Foundation already works past 260 characters without the machine's setting for most calls; the failures are a few of its members and the shim's own calls, which `wp/file-semantics-2` fixes. No setting is needed.
 
 ## Ground rules
 
