@@ -558,10 +558,10 @@ void pointer_arrives(Window *window, WSUPoint point)
     if (moved) update_hover(window);
 }
 
-/// The element whose XAML is topmost at `point` (content coordinates) by
-/// XAML's own hit test, which decides where real input goes; nullptr when
-/// XAML hits nothing of the window's there.
-Element *xaml_hit(Window *window, WSUPoint point)
+/// The XAML element topmost at `point` (content coordinates) by XAML's own
+/// hit test, which decides where real input goes and is a real press's
+/// original source; nullptr when XAML hits nothing of the window's there.
+mux::UIElement xaml_topmost(Window *window, WSUPoint point)
 {
     try
     {
@@ -571,8 +571,7 @@ Element *xaml_hit(Window *window, WSUPoint point)
         host.UpdateLayout();
         const auto at = host.TransformToVisual(nullptr).TransformPoint(
             {static_cast<float>(point.x), static_cast<float>(point.y)});
-        for (auto const &hit : muxm::VisualTreeHelper::FindElementsInHostCoordinates(at, host))
-            return element_for_xaml(hit);
+        for (auto const &hit : muxm::VisualTreeHelper::FindElementsInHostCoordinates(at, host)) return hit;
     }
     catch (...)
     {
@@ -580,11 +579,29 @@ Element *xaml_hit(Window *window, WSUPoint point)
     return nullptr;
 }
 
+/// The element whose XAML is topmost at `point`.
+Element *xaml_hit(Window *window, WSUPoint point)
+{
+    auto hit = xaml_topmost(window, point);
+    return hit ? element_for_xaml(hit) : nullptr;
+}
+
+/// The control that operates a press WinUI left unhandled, from the press's
+/// original source: a segmented control. Its items (WinUI's ItemContainer)
+/// mark no press handled and select on the release, which they hear only if
+/// nothing captured the pointer on the press; so the root must not take the
+/// press as its own.
+Element *control_with_unhandled_press(mux::DependencyObject const &source)
+{
+    Element *element = source ? element_for_xaml(source) : nullptr;
+    return element && element->control && element->kind == WSUElementSegmented ? element : nullptr;
+}
+
 /// The control that operates a press itself. From WinUI's events it is the
-/// control that marked the press handled (`xaml_handler`, the element whose
-/// XAML did); from the test entry, the control XAML's own hit test finds
-/// under the pointer, as real input's would (V5). Only the primary button
-/// operates a control.
+/// control that marked the press handled, or a control whose press WinUI
+/// leaves unhandled (`xaml_handler`); from the test entry, the control
+/// XAML's own hit test finds under the pointer, as real input's would (V5).
+/// Only the primary button operates a control.
 Element *pressed_control(Window *window, PointerInput const &input, bool from_xaml, Element *xaml_handler)
 {
     if (input.button != WSUPointerButtonPrimary) return nullptr;
@@ -1152,7 +1169,8 @@ void input_install(Window *window)
         [self](auto &&, muxi::PointerRoutedEventArgs const &args) {
             Window *w = window_of(self);
             if (!w) return;
-            Element *handler = args.Handled() ? element_for_xaml(args.OriginalSource().try_as<mux::DependencyObject>()) : nullptr;
+            const auto source = args.OriginalSource().try_as<mux::DependencyObject>();
+            Element *handler = args.Handled() ? element_for_xaml(source) : control_with_unhandled_press(source);
             if (pointer_down(w, input_from(w, args), true, handler)) args.Handled(true);
         })), true);
     root.AddHandler(mux::UIElement::PointerMovedEvent(), box_value(muxi::PointerEventHandler(
@@ -1531,6 +1549,23 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_pointer(WSUWindow handle,
             return E_INVALIDARG;
         }
         return 0;
+    });
+}
+
+/// Not part of the interface. The control the window's root leaves a real
+/// press at `point` to when WinUI leaves the press unhandled, read from what
+/// would be its original source (XAML's topmost element there); nullptr when
+/// the root would take such a press itself and capture the pointer.
+/// `wsu_testing_pointer` reaches no WinUI event, so this is how a test sees
+/// that decision.
+extern "C" __declspec(dllexport) WSUElement wsu_testing_unhandled_press(WSUWindow handle, WSUPoint point)
+{
+    WSU_UI_THREAD();
+    auto window = from_handle<Window>(handle, __func__);
+    if (!window || window->closed) return nullptr;
+    return guarded(__func__, WSUElement{nullptr}, [&] {
+        Element *control = control_with_unhandled_press(xaml_topmost(window, point));
+        return control ? to_handle<WSUElement>(control) : nullptr;
     });
 }
 

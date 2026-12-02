@@ -15,6 +15,7 @@ namespace {
 using TestingPointer = WSUStatus (*)(WSUWindow, int32_t, WSUPoint, uint32_t);
 using TestingWheel = WSUStatus (*)(WSUWindow, WSUPoint, double, double);
 using TestingControl = WSUStatus (*)(WSUElement, int32_t, double);
+using TestingUnhandledPress = WSUElement (*)(WSUWindow, WSUPoint);
 
 template <typename F> F testing(const char *name)
 {
@@ -226,6 +227,20 @@ Task scenario_controls()
     check(take() == "picker:value=2" && wsu_control_value(picker) == 2, "choosing an item calls value_changed(index)");
     operate(segmented, 1, 0);
     check(take() == "segmented:value=0", "selecting a segment calls value_changed(index)");
+    // A real click on a segment: WinUI's item leaves the press unhandled and
+    // selects on the release, which it hears only if the root did not capture
+    // the pointer on the press. So the root leaves that press to the control.
+    if (auto unhandled = testing<TestingUnhandledPress>("wsu_testing_unhandled_press"))
+    {
+        check(unhandled(window, {30, 150}) == segmented,
+              "a press WinUI leaves unhandled on a segment is the segmented control's, and the root does not capture it");
+        check(unhandled(window, {60, 26}) == nullptr, "a button's is not: a button marks its own presses handled");
+        check(unhandled(window, {380, 300}) == nullptr, "nor is one on the window's empty root");
+    }
+    else
+    {
+        check(false, "the bridge exports its test-only entry for unhandled presses");
+    }
     operate(well, 3, static_cast<double>(0xFF00FF00u));
     check(take() == "well:color=0/1/0/1", "choosing a colour calls color_changed");
 
