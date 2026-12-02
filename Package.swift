@@ -83,7 +83,8 @@ let support: [Target] = [
         shim("UniformTypeIdentifiers"), "ShimSupport",
     ]),
     // The seam to the native bridge (WinUI 3, Direct3D 11, system services).
-    .target(name: "WSUPlatform", dependencies: ["ShimSupport"]),
+    // Its headless platform draws an element into a bitmap with Core Graphics.
+    .target(name: "WSUPlatform", dependencies: [shim("CoreGraphics"), "ShimSupport"]),
     // The seam implemented on WSUBridge.dll, which it loads at first use. An
     // app's adapter links it, and linking it makes it the default platform;
     // nothing in the general layer depends on it.

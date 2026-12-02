@@ -1,0 +1,134 @@
+import Foundation
+import XCTest
+
+@testable import WSUPlatform
+
+/// The headless platform's drawing of an element into pixels
+/// (Sources/WSUPlatform/Headless/HeadlessRendering.swift): what an element
+/// holds, at its place, cut by its clip.
+@MainActor
+final class HeadlessRenderingTests: XCTestCase {
+    private let red = PlatformColor(red: 1, green: 0, blue: 0)
+    private let green = PlatformColor(red: 0, green: 1, blue: 0)
+    private let blue = PlatformColor(red: 0, green: 0, blue: 1)
+
+    /// One pixel's colour, unpremultiplied to whole numbers: (r, g, b, a).
+    private func pixel(_ image: (any PlatformImage)?, _ x: Int, _ y: Int, file: StaticString = #filePath,
+                       line: UInt = #line) -> [Int] {
+        guard let bitmap = image?.pixels else {
+            XCTFail("the rendering has no pixels", file: file, line: line)
+            return []
+        }
+        let p = bitmap.pixel(x: x, y: y)
+        return [Int(p.red), Int(p.green), Int(p.blue), Int(p.alpha)]
+    }
+
+    /// A solid image of `width` by `height` pixels, made as the platform makes one from pixels.
+    private func solidImage(_ f: Fixture, _ color: PlatformColor, width: Int, height: Int) -> any PlatformImage {
+        var bytes = [UInt8]()
+        for _ in 0..<(width * height) {
+            bytes += [UInt8(color.blue * 255), UInt8(color.green * 255), UInt8(color.red * 255), 255]
+        }
+        return f.platform.makeImage(pixels: Data(bytes), width: width, height: height, bytesPerRow: width * 4,
+                                    format: .bgra8Premultiplied, scale: 1)!
+    }
+
+    func testBackgroundsShapesAndChildrenAtTheirPlaces() {
+        let f = Fixture()
+        let top = f.container(rect(10, 10, 40, 20))
+        top.background = red
+        let child = f.container(rect(20, 0, 10, 10), in: top)
+        child.background = blue
+        let shape = f.platform.makeShape() as! HeadlessShapeElement
+        shape.frame = rect(0, 10, 10, 10)
+        shape.setShape(.rect(rect(0, 0, 10, 10)), fill: .color(green), usesEvenOddFill: false, stroke: nil, strokeStyle: StrokeStyle())
+        top.insertChild(shape, at: nil)
+
+        let image = top.renderImage(scale: 1)
+        XCTAssertEqual(image?.size, CGSize(width: 40, height: 20))
+        XCTAssertEqual(image?.pixels?.width, 40)
+        XCTAssertEqual(image?.pixels?.height, 20)
+        XCTAssertEqual(pixel(image, 1, 1), [255, 0, 0, 255], "the element's own background, in its own coordinates")
+        XCTAssertEqual(pixel(image, 25, 5), [0, 0, 255, 255], "a child at its frame")
+        XCTAssertEqual(pixel(image, 5, 15), [0, 255, 0, 255], "a shape's fill")
+
+        // Twice the pixels at scale 2.
+        let doubled = top.renderImage(scale: 2)
+        XCTAssertEqual(doubled?.pixels?.width, 80)
+        XCTAssertEqual(pixel(doubled, 51, 11), [0, 0, 255, 255])
+    }
+
+    func testHiddenTransparentClippedAndScrolledContent() {
+        let f = Fixture()
+        let top = f.container(rect(0, 0, 40, 40))
+        let hidden = f.container(rect(0, 0, 10, 10), in: top)
+        hidden.background = red
+        hidden.isHidden = true
+        let faint = f.container(rect(10, 0, 10, 10), in: top)
+        faint.background = blue
+        faint.opacity = 0.5
+        let clipped = f.container(rect(20, 0, 20, 20), in: top)
+        clipped.background = green
+        clipped.clip = PlatformPath.rect(rect(0, 0, 10, 10))
+        let scroll = f.platform.makeScroll() as! HeadlessScrollElement
+        scroll.frame = rect(0, 20, 20, 20)
+        top.insertChild(scroll, at: nil)
+        let content = f.container(rect(0, 0, 20, 60), in: scroll)
+        let band = f.container(rect(0, 30, 20, 10), in: content)
+        band.background = red
+        scroll.setOffset(CGPoint(x: 0, y: 25), animated: false)
+
+        let image = top.renderImage(scale: 1)
+        XCTAssertEqual(pixel(image, 5, 5)[3], 0, "a hidden element is not drawn")
+        let faintPixel = pixel(image, 15, 5)
+        XCTAssertEqual(faintPixel[3], 128, accuracy: 2, "half opacity")
+        XCTAssertEqual(pixel(image, 25, 5), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(image, 35, 15)[3], 0, "outside the clip")
+        // The band is 30 to 40 in the content, shown 25 higher: 5 to 15 in the viewport.
+        XCTAssertEqual(pixel(image, 5, 20 + 3)[3], 0)
+        XCTAssertEqual(pixel(image, 5, 20 + 10), [255, 0, 0, 255])
+    }
+
+    func testImagesAndCanvasCommands() {
+        let f = Fixture()
+        let top = f.container(rect(0, 0, 40, 20))
+        let picture = f.platform.makeImageElement() as! HeadlessImageElement
+        picture.frame = rect(0, 0, 20, 20)
+        picture.setImage(solidImage(f, red, width: 2, height: 2), interpolation: .default, tint: nil)
+        top.insertChild(picture, at: nil)
+        let canvas = f.platform.makeCanvas() as! HeadlessCanvasElement
+        canvas.frame = rect(20, 0, 20, 20)
+        canvas.draw([
+            .saveState,
+            .clip(.rect(rect(0, 0, 20, 10)), usesEvenOddRule: false),
+            .image(solidImage(f, blue, width: 1, height: 1), in: rect(0, 0, 20, 20), interpolation: .none, tint: nil),
+            .restoreState,
+            .fill(.rect(rect(0, 15, 20, 5)), .color(green), usesEvenOddRule: false),
+        ], size: CGSize(width: 20, height: 20))
+        top.insertChild(canvas, at: nil)
+
+        let image = top.renderImage(scale: 1)
+        XCTAssertEqual(pixel(image, 10, 10), [255, 0, 0, 255], "an image stretched to its element")
+        XCTAssertEqual(pixel(image, 30, 5), [0, 0, 255, 255], "a canvas's image, inside its clip")
+        XCTAssertEqual(pixel(image, 30, 12)[3], 0, "and not outside it")
+        XCTAssertEqual(pixel(image, 30, 17), [0, 255, 0, 255])
+
+        // An image's first row is at the top.
+        var bytes = [UInt8]()
+        bytes += [0, 0, 255, 255]  // top: red
+        bytes += [255, 0, 0, 255]  // bottom: blue
+        let striped = f.platform.makeImage(pixels: Data(bytes), width: 1, height: 2, bytesPerRow: 4,
+                                           format: .bgra8Premultiplied, scale: 1)!
+        picture.setImage(striped, interpolation: .none, tint: nil)
+        let again = top.renderImage(scale: 1)
+        XCTAssertEqual(pixel(again, 10, 2), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(again, 10, 17), [0, 0, 255, 255])
+    }
+
+    func testAnElementWithNoAreaHasNoPixels() {
+        let f = Fixture()
+        let image = f.platform.makeContainer().renderImage(scale: 1)
+        XCTAssertNotNil(image)
+        XCTAssertNil(image?.pixels)
+    }
+}

@@ -1,7 +1,8 @@
 import Foundation
 
 /// One element of the headless platform's tree. Everything set on it can be
-/// read back; nothing is drawn.
+/// read back; nothing is shown, and it is drawn only when asked for an image
+/// of it (`renderImage`).
 ///
 /// Coordinates follow the platform's rules: an element's frame is in its
 /// parent's coordinates, its transform applies about the frame's top-left
@@ -339,11 +340,15 @@ public class HeadlessElement: PlatformElement {
     /// How many times `renderImage` was called.
     public private(set) var renderImageCount = 0
 
-    /// A placeholder image of the frame's size at `scale`, with no pixels.
+    /// An image of the frame's size at `scale`: the element and its
+    /// children drawn into pixels as HeadlessRendering.swift says (no text,
+    /// no stock controls). An element with no area gives an image with no
+    /// pixels.
     public func renderImage(scale: Double) -> (any PlatformImage)? {
         guard scale > 0 else { return nil }
         renderImageCount += 1
-        return HeadlessImage(source: .elementRender(kind: kindName), size: frame.size, scale: scale)
+        return HeadlessImage(source: .elementRender(kind: kindName), size: frame.size, scale: scale,
+                             pixels: HeadlessRendering.bitmap(of: self, scale: scale))
     }
 
     // MARK: Description

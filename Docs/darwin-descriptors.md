@@ -110,14 +110,15 @@ This part is security-relevant. LAD checks that its build folder is private with
 - The group bits equal the "other" bits.
 - The owner's bits come from what the list grants the owner, plus whatever "other" has.
 - A missing access control list means everyone has full access: `0o777`. So does a security descriptor that cannot be read, which is also reported as somebody else's.
+- **Execute bits of a regular file** come only from entries of the file's own. Windows passes the right to execute on to every file in a folder, so before this rule every file was a program to `isExecutableFile(atPath:)` and to the launcher, where a Mac gives a new file `0o644` and a file is a program only once given the bit (LAD's discovery tests write a plain file, or set `0o644`, and expect it not to be found). So an entry marked as inherited grants a regular file no execute bit, to anyone, and the right to rewrite the list counts as reading and writing only. A program Windows runs, a file named `*.exe` or `*.com` (what a Mac app names `claude` is `claude.exe`), keeps the bits the whole list gives it; so do directories (searching), links and pipes. Nothing else is read differently: an entry that grants only execution grants no reading or writing of the contents, so no file that was shared reads as private.
 
 So a folder that only the user, the system and administrators can reach reports `0o700`, and a folder that the Users group can read reports `0o755`. A user's temporary directory is not necessarily the first kind: on the machine this was developed on it is open to another account and to every packaged application.
 
 **A mode becomes a list by one rule,** at creation and afterwards:
 - A mode with no group or other bits gives an explicit list, protected from inheritance, that grants the current user what the owner's bits say and the system account and the Administrators group everything. Nobody else is named.
-- Any other mode leaves the object with the list its folder passes on, as Windows does by default. Windows has no "group" and "other" to grant to, and naming Everyone would share the object more widely than its folder does. Such a mode without the owner's write bit sets the read-only attribute on a file.
+- Any other mode leaves the object with the list its folder passes on, as Windows does by default. Windows has no "group" and "other" to grant to, and naming Everyone would share the object more widely than its folder does. Such a mode without the owner's write bit sets the read-only attribute on a file. Such a mode with the owner's execute bit gives a regular file one entry of its own besides: the right to execute, and nothing else, for the current user. That entry is the file's execute bit; the group's and other's execute bits have no entry to record them.
 
-**Creating.** `open` with `O_CREAT`, `mkdirat` and `mkfifo` apply the rule in the creating call, so a private object is never open to others for a moment. If the private list cannot be built, nothing is created.
+**Creating.** `open` with `O_CREAT`, `mkdirat` and `mkfifo` apply the rule in the creating call, so a private object is never open to others for a moment. If the private list cannot be built, nothing is created. A file created with a shared mode that lets its owner execute it gets its execute entry through a second handle right after creation (`ReOpenFile`, with the rights to the list that its creator has): for that moment it is not yet executable. A private directory's list is set once more after creation: the system takes a list given in the creating call as one that takes no part in automatic inheritance, and then does not mark what is created inside as inherited, so that a file written there would read as executable.
 
 **A private directory's list passes on to what is created inside it.** POSIX does not need that: nobody can reach into a directory they may not search. Windows does, because by default a user may open a file by its full path without the right to search the folders above it.
 
@@ -129,7 +130,9 @@ So a folder that only the user, the system and administrators can reach reports 
 - `createFile(atPath:contents:attributes:)` with a mode writes the contents to a new file beside the destination, created with its list, and renames it over the destination. The contents are never in a file more open than was asked for.
 - `setAttributes(_:ofItemAtPath:)` with a mode changes the item's list.
 - `attributesOfItem(atPath:)` reports the permissions, owner, group, file number and link count that `lstat` reports.
-- A call that carries no mode goes to Foundation unchanged. On a Mac it would follow the umask; here that is "inherit".
+- A call that carries no mode goes to Foundation unchanged. On a Mac it would follow the umask; here that is "inherit", which by the execute rule above reads as a Mac's `0o644` where the folder lets the owner read and write.
+
+**Where the execute rule falls short.** A folder whose list was set without automatic inheritance (`SetFileSecurityW`, or given in the call that created it, as Python's `os.mkdir(path, 0o700)` does) passes on entries the system does not mark as inherited, so a file created in it reads as executable. `FileManager.copyItem` of a script gives the copy its folder's list, so the copy is no program, where a Mac's copy keeps the mode. A file's group and other execute bits are never set by a mode.
 
 ## `flock`
 
@@ -189,7 +192,7 @@ This covers a FIFO written by the shimmed process and read by another. A FIFO re
 What a reader must know that the sections above do not already say:
 
 - **A directory cannot be renamed while a file inside it is open,** by anyone, with any sharing (`EACCES`). The directory itself being open does not matter.
-- **Every file has the execute bit,** because Windows grants it with the rest. A file created with a shared mode reports whatever its folder gives, not the mode asked for.
+- **A file created with a shared mode reports what its folder gives** for reading and writing, not the mode asked for; its execute bit is the owner's as asked ("Ownership and permissions").
 - **A path component that is a file** gives `ENOENT`, not `ENOTDIR`.
 - **`O_APPEND` and Foundation.** A `FileHandle` made over an appending descriptor writes at the file position, because Foundation writes for itself.
 - **A non-owning `FileHandle`** has a handle of its own. Closing it does not close the descriptor, as it would on a Mac, and for a pipe it keeps the pipe open until it is closed too.

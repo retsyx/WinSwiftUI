@@ -39,6 +39,31 @@ internal struct FileKind {
     }
 }
 
+/// Whether the open file is a program Windows runs as one: its name ends in
+/// `.exe` or `.com`. A Mac app names it without the extension, and the
+/// launcher finds it so (FoundationCompat, `ProcessLaunch.resolve`); its
+/// execute bits are what the list grants, inherited or not, as Windows reads
+/// them when it starts the program.
+internal func isWindowsProgram(_ handle: HANDLE) -> Bool {
+    // FILE_NAME_INFO: the name's length in bytes, then the name. A buffer
+    // too small for the name still receives its length.
+    var capacity = MemoryLayout<DWORD>.size + 520 * MemoryLayout<WCHAR>.size
+    var buffer = UnsafeMutableRawPointer.allocate(byteCount: capacity, alignment: MemoryLayout<DWORD>.alignment)
+    defer { buffer.deallocate() }
+    if !GetFileInformationByHandleEx(handle, FileNameInfo, buffer, DWORD(capacity)) {
+        guard GetLastError() == DWORD(ERROR_MORE_DATA) else { return false }
+        capacity = MemoryLayout<DWORD>.size + Int(buffer.load(as: DWORD.self))
+        buffer.deallocate()
+        buffer = UnsafeMutableRawPointer.allocate(byteCount: capacity, alignment: MemoryLayout<DWORD>.alignment)
+        guard GetFileInformationByHandleEx(handle, FileNameInfo, buffer, DWORD(capacity)) else { return false }
+    }
+    let length = Int(buffer.load(as: DWORD.self)) / MemoryLayout<WCHAR>.size
+    let name = UnsafeBufferPointer(start: (buffer + MemoryLayout<DWORD>.size).assumingMemoryBound(to: WCHAR.self), count: length)
+    guard length >= 4, name[length - 4] == WCHAR(UInt8(ascii: ".")) else { return false }
+    let suffix = String(decoding: name[(length - 3)...], as: UTF16.self).lowercased()
+    return suffix == "exe" || suffix == "com"
+}
+
 /// Fills `buf` from an open handle. Returns 0, or -1 with `errno` set.
 ///
 /// - `st_uid`, `st_gid` and the permission bits come from the object's
@@ -56,11 +81,11 @@ internal func fileStatus(of handle: HANDLE, into buf: UnsafeMutablePointer<stat>
 
     let type = GetFileType(handle)
     if type == DWORD(FILE_TYPE_UNKNOWN), GetLastError() != DWORD(NO_ERROR) { return failWithLastError() }
-    let ownership = Ownership.read(handle)
-    result.st_uid = ownership.user
-    result.st_gid = ownership.group
 
     guard type == DWORD(FILE_TYPE_DISK) else {
+        let ownership = Ownership.read(handle)
+        result.st_uid = ownership.user
+        result.st_gid = ownership.group
         result.st_mode = (type == DWORD(FILE_TYPE_PIPE) ? S_IFIFO : S_IFCHR) | ownership.permissions
         result.st_nlink = 1
         var available: DWORD = 0
@@ -83,6 +108,11 @@ internal func fileStatus(of handle: HANDLE, into buf: UnsafeMutablePointer<stat>
         format = S_IFIFO
     }
 
+    // A regular file's execute bits are its own entries' unless Windows runs
+    // it as a program (Security.swift, `Ownership.permissions`).
+    let ownership = Ownership.read(handle, inheritedEntriesExecute: format != S_IFREG || isWindowsProgram(handle))
+    result.st_uid = ownership.user
+    result.st_gid = ownership.group
     result.st_mode = format | ownership.permissions
     result.st_dev = dev_t(bitPattern: information.dwVolumeSerialNumber)
     result.st_ino = ino_t(information.nFileIndexHigh) << 32 | ino_t(information.nFileIndexLow)

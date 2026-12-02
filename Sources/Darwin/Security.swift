@@ -156,7 +156,11 @@ internal struct Ownership {
     }
 
     /// Reads the owner and the access control list of the object behind `handle`.
-    static func read(_ handle: HANDLE) -> Ownership {
+    ///
+    /// `inheritedEntriesExecute` is false for a regular file that is not a
+    /// program Windows runs: its execute bits then come only from entries
+    /// set on the file itself (see `permissions(of:owner:inheritedEntriesExecute:)`).
+    static func read(_ handle: HANDLE, inheritedEntriesExecute: Bool = true) -> Ownership {
         let wanted = DWORD(OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION)
         var size: DWORD = 0
         GetKernelObjectSecurity(handle, wanted, nil, 0, &size)
@@ -175,7 +179,8 @@ internal struct Ownership {
         guard GetSecurityDescriptorDacl(descriptor, &present, &list, &defaulted) else { return unreadable }
         return Ownership(
             user: Identity.userNumber(forOwner: owner), group: Identity.groupNumber(group),
-            permissions: permissions(of: present.boolValue ? list : nil, owner: owner))
+            permissions: permissions(of: present.boolValue ? list : nil, owner: owner,
+                                     inheritedEntriesExecute: inheritedEntriesExecute))
     }
 
     /// The permission bits an access control list amounts to.
@@ -192,7 +197,15 @@ internal struct Ownership {
     /// - The owner's bits are what the list grants the owner, by name or
     ///   through the owner-rights placeholder, plus whatever "other" has,
     ///   less what the list denies the owner.
-    static func permissions(of list: PACL?, owner: PSID) -> mode_t {
+    /// - With `inheritedEntriesExecute` false (a regular file that is not a
+    ///   program Windows runs), the right to execute granted by an entry the
+    ///   object inherited from its folder gives no execute bit, to anyone.
+    ///   Windows passes that right on to every file in a folder; a Mac gives
+    ///   a new file none (`0o644`), and a file has it only once it is given
+    ///   the bit, which here is an entry on the file itself (`CreationSecurity`).
+    ///   It reads nothing else differently: an entry that grants only
+    ///   execution grants no reading or writing of the file's contents.
+    static func permissions(of list: PACL?, owner: PSID, inheritedEntriesExecute: Bool = true) -> mode_t {
         guard let list else { return 0o777 }
         var information = ACL_SIZE_INFORMATION()
         guard GetAclInformation(list, &information, DWORD(MemoryLayout<ACL_SIZE_INFORMATION>.size), AclSizeInformation) else {
@@ -221,12 +234,14 @@ internal struct Ownership {
             guard GetAce(list, index, &entry), let entry else { return 0o777 }
             let header = entry.load(as: ACE_HEADER.self)
             // Every kind of entry keeps its access mask after the header.
-            let mask = specific(entry.load(fromByteOffset: MemoryLayout<ACE_HEADER>.size, as: DWORD.self))
+            var mask = specific(entry.load(fromByteOffset: MemoryLayout<ACE_HEADER>.size, as: DWORD.self))
             let identifier = entry + MemoryLayout<ACE_HEADER>.size + MemoryLayout<DWORD>.size
             let inheritOnly = Int32(header.AceFlags) & INHERIT_ONLY_ACE != 0
+            let inherited = Int32(header.AceFlags) & INHERITED_ACE != 0
 
             switch Int32(header.AceType) {
             case ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE:
+                if inherited, !inheritedEntriesExecute { mask &= ~DWORD(FILE_EXECUTE) }
                 guard IsValidSid(identifier) else {
                     grantedToOthers |= mask
                     continue
@@ -242,7 +257,7 @@ internal struct Ownership {
             }
         }
 
-        let others = sharedBits(grantedToOthers)
+        let others = sharedBits(grantedToOthers, inheritedEntriesExecute: inheritedEntriesExecute)
         let ownerBits = (bits(grantedToOwner & ~deniedToOwner) | (bits(grantedToOthers) & ~bits(deniedToOwner)))
         return ownerBits << 6 | others << 3 | others
     }
@@ -269,10 +284,12 @@ internal struct Ownership {
 
     /// `rwx` for somebody the owner did not choose to trust. Any right that
     /// changes the object or its contents counts as writing, and the right to
-    /// rewrite its access control list or take it over counts as everything.
-    private static func sharedBits(_ mask: DWORD) -> mode_t {
-        if mask & DWORD(WRITE_DAC | WRITE_OWNER) != 0 { return 0o7 }
+    /// rewrite its access control list or take it over counts as everything:
+    /// for a file whose execute bits come only from its own entries, as
+    /// reading and writing, and as executing only where those grant it.
+    private static func sharedBits(_ mask: DWORD, inheritedEntriesExecute: Bool) -> mode_t {
         var result = bits(mask)
+        if mask & DWORD(WRITE_DAC | WRITE_OWNER) != 0 { return inheritedEntriesExecute ? 0o7 : result | 0o6 }
         let changing = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_DELETE_CHILD | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES
         if mask & (DWORD(changing) | DWORD(DELETE)) != 0 { result |= 0o2 }
         return result
@@ -295,7 +312,11 @@ internal final class CreationSecurity {
     /// the entries pass on to whatever is created inside, so that the
     /// contents of a private directory are private too. Windows needs that
     /// where POSIX does not: a user may open a file by its full path without
-    /// being allowed to search the directories above it.
+    /// being allowed to search the directories above it. (The system takes a
+    /// list given at creation as one that takes no part in automatic
+    /// inheritance, so `mkdirat` sets a private directory's list again, as
+    /// `chmod` does; only then is what is created inside marked as having
+    /// inherited its entries, which give a file no execute bit.)
     private init?(privateMode mode: mode_t, isDirectory: Bool) {
         guard let user = Identity.currentUser, let system = Identity.system, let administrators = Identity.administrators
         else { return nil }
@@ -308,14 +329,14 @@ internal final class CreationSecurity {
         let entries = list.assumingMemoryBound(to: ACL.self)
         let inheritance = isDirectory ? DWORD(OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) : 0
         let all = Rights.all
+        let control = SECURITY_DESCRIPTOR_CONTROL(SE_DACL_PROTECTED)
         guard InitializeAcl(entries, DWORD(size), DWORD(ACL_REVISION)),
               AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), inheritance, Self.rights(forOwnerBits: mode >> 6), user),
               AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), inheritance, all, system),
               AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), inheritance, all, administrators),
               InitializeSecurityDescriptor(descriptor, DWORD(SECURITY_DESCRIPTOR_REVISION)),
               SetSecurityDescriptorDacl(descriptor, true, entries, false),
-              SetSecurityDescriptorControl(
-                  descriptor, SECURITY_DESCRIPTOR_CONTROL(SE_DACL_PROTECTED), SECURITY_DESCRIPTOR_CONTROL(SE_DACL_PROTECTED))
+              SetSecurityDescriptorControl(descriptor, control, control)
         else {
             list.deallocate()
             descriptor.deallocate()
@@ -351,7 +372,11 @@ internal final class CreationSecurity {
     ///   go, the protection goes, and it takes the list the folder passes on,
     ///   which is what a file newly created with that mode has. Windows has
     ///   no "group" and "other" to grant to, and naming Everyone here would
-    ///   share the object more widely than its folder does.
+    ///   share the object more widely than its folder does. A regular file
+    ///   whose mode lets its owner execute it also gets one entry of its own,
+    ///   granting the current user the right to execute and nothing else: an
+    ///   entry inherited from the folder gives a file no execute bit
+    ///   (`Ownership.permissions`), so this entry is the file's execute bit.
     ///
     /// The system carries the change on to whatever is inside a directory and
     /// inherits from it, so the contents of a directory made private become
@@ -361,32 +386,73 @@ internal final class CreationSecurity {
     /// list, which an object's owner always has. Returns 0, or -1 with
     /// `errno` set.
     static func apply(mode: mode_t, to handle: HANDLE, isDirectory: Bool) -> Int32 {
-        let list: DWORD = 0x4, protected: DWORD = 0x8000_0000, unprotected: DWORD = 0x2000_0000
-        func set(_ entries: UnsafeMutablePointer<ACL>, _ flags: DWORD) -> Int32 {
-            let code = SetSecurityInfo(handle, SE_FILE_OBJECT, list | flags, nil, nil, entries, nil)
-            return code == DWORD(ERROR_SUCCESS) ? 0 : fail(code == DWORD(ERROR_ACCESS_DENIED) ? EPERM : errorNumber(forWindowsError: code))
-        }
-
         if mode & 0o077 == 0 {
             guard let security = CreationSecurity(privateMode: mode, isDirectory: isDirectory) else { return fail(EACCES) }
-            return withExtendedLifetime(security) { set(security.list.assumingMemoryBound(to: ACL.self), protected) }
+            return withExtendedLifetime(security) { set(security.list.assumingMemoryBound(to: ACL.self), protected: true, on: handle) }
         }
+        return inheritFromFolder(handle, executable: !isDirectory && mode & 0o100 != 0)
+    }
 
-        var none = ACL()
-        guard InitializeAcl(&none, DWORD(MemoryLayout<ACL>.size), DWORD(ACL_REVISION)) else { return failWithLastError() }
-        guard set(&none, unprotected) == 0 else { return -1 }
-        // A folder that passes nothing on would leave the object with an
-        // empty list, which nobody may use. A new object in such a folder
-        // gets the list the process gives by default; so does this one.
-        var entries: PACL?
+    /// What a regular file created with a shared mode that lets its owner
+    /// execute it is given after creation, through the creating handle:
+    /// the entry that is its execute bit (see `apply`). The file was created
+    /// with the list its folder passes on, so nothing else changes. Returns
+    /// 0, or -1 with `errno` set.
+    static func grantExecute(toCreated handle: HANDLE) -> Int32 {
+        // The creating handle may not hold the rights to the list; the file's
+        // owner, who just created it, always has them.
+        let reopened = ReOpenFile(handle, DWORD(READ_CONTROL) | DWORD(WRITE_DAC),
+                                  DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), 0)
+        guard let reopened, reopened != INVALID_HANDLE_VALUE else { return failWithLastError() }
+        defer { CloseHandle(reopened) }
+        return inheritFromFolder(reopened, executable: true)
+    }
+
+    private static let listInformation: DWORD = 0x4
+
+    private static func set(_ entries: UnsafeMutablePointer<ACL>, protected: Bool, on handle: HANDLE) -> Int32 {
+        let flags: DWORD = protected ? 0x8000_0000 : 0x2000_0000
+        let code = SetSecurityInfo(handle, SE_FILE_OBJECT, listInformation | flags, nil, nil, entries, nil)
+        return code == DWORD(ERROR_SUCCESS) ? 0 : fail(code == DWORD(ERROR_ACCESS_DENIED) ? EPERM : errorNumber(forWindowsError: code))
+    }
+
+    /// Gives the object the list its folder passes on, with, when
+    /// `executable`, the one entry of its own that lets the current user
+    /// execute it.
+    private static func inheritFromFolder(_ handle: HANDLE, executable: Bool) -> Int32 {
+        let user = executable ? Identity.currentUser : nil
+        if executable, user == nil { return fail(EACCES) }
+        let size = MemoryLayout<ACL>.size + (user.map { MemoryLayout<ACCESS_ALLOWED_ACE>.size + Int(GetLengthSid($0)) } ?? 0)
+        let own = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
+        defer { own.deallocate() }
+        let entries = own.assumingMemoryBound(to: ACL.self)
+        guard InitializeAcl(entries, DWORD(size), DWORD(ACL_REVISION)) else { return failWithLastError() }
+        if let user, !AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), 0, DWORD(FILE_EXECUTE), user) {
+            return failWithLastError()
+        }
+        guard set(entries, protected: false, on: handle) == 0 else { return -1 }
+
+        // A folder that passes nothing on would leave the object with no
+        // entry but its own, if any, which lets nobody read it. A new object
+        // in such a folder gets the list the process gives by default; so
+        // does this one. That list is the object's own, and lets its owner
+        // execute it.
+        var current: PACL?
         var descriptor: PSECURITY_DESCRIPTOR?
-        guard GetSecurityInfo(handle, SE_FILE_OBJECT, list, nil, nil, &entries, nil, &descriptor) == DWORD(ERROR_SUCCESS) else { return 0 }
+        guard GetSecurityInfo(handle, SE_FILE_OBJECT, listInformation, nil, nil, &current, nil, &descriptor) == DWORD(ERROR_SUCCESS)
+        else { return 0 }
         defer { LocalFree(descriptor) }
         var information = ACL_SIZE_INFORMATION()
-        guard let entries, GetAclInformation(entries, &information, DWORD(MemoryLayout<ACL_SIZE_INFORMATION>.size), AclSizeInformation),
-              information.AceCount == 0
+        guard let current, GetAclInformation(current, &information, DWORD(MemoryLayout<ACL_SIZE_INFORMATION>.size), AclSizeInformation)
         else { return 0 }
-        return withDefaultList { set($0, unprotected) } ?? 0
+        for index in 0..<information.AceCount {
+            var entry: UnsafeMutableRawPointer?
+            if GetAce(current, index, &entry), let entry,
+               Int32(entry.load(as: ACE_HEADER.self).AceFlags) & INHERITED_ACE != 0 {
+                return 0
+            }
+        }
+        return withDefaultList { set($0, protected: false, on: handle) } ?? 0
     }
 
     /// Calls `body` with the access control list the process gives to what it

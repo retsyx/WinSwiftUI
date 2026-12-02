@@ -104,7 +104,7 @@ final class Revision2ApplicationTests: XCTestCase {
             let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
             view.cacheDisplay(in: view.bounds, to: bitmap)
             XCTAssertEqual(view.headless.renderImageCount, 1, "the platform rendered the view's element")
-            // The headless platform renders no pixels: the bitmap is cleared.
+            // A view that draws nothing leaves the bitmap clear.
             XCTAssertEqual(bitmap.colorAt(x: 0, y: 0)?.alphaComponent, 0)
         }
     }

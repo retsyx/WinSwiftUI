@@ -59,28 +59,24 @@ final class FileManagerPermissionsTests: XCTestCase {
     }
 
     /// Gives a folder a list of its own that lets the Users group read and
-    /// search it, and passes that on to what is created inside.
+    /// search it, and passes that on to what is created inside. Set as
+    /// Windows sets a folder's list (`SetNamedSecurityInfoW`), so that what is
+    /// created inside is marked as having inherited it.
     private func openToUsers(_ url: URL) throws {
-        var descriptor = SECURITY_DESCRIPTOR()
         var storage = [UInt8](repeating: 0, count: 1024)
         let inherited = DWORD(OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)
-        let set: Bool = storage.withUnsafeMutableBytes { raw in
+        let code: DWORD = storage.withUnsafeMutableBytes { raw in
             let list = raw.baseAddress!.assumingMemoryBound(to: ACL.self)
             var user = currentUser, system = identifier(WinLocalSystemSid), users = identifier(WinBuiltinUsersSid)
-            let protected = SECURITY_DESCRIPTOR_CONTROL(SE_DACL_PROTECTED)
-            guard InitializeSecurityDescriptor(&descriptor, DWORD(SECURITY_DESCRIPTOR_REVISION)),
-                  InitializeAcl(list, DWORD(raw.count), DWORD(ACL_REVISION)),
+            guard InitializeAcl(list, DWORD(raw.count), DWORD(ACL_REVISION)),
                   AddAccessAllowedAceEx(list, DWORD(ACL_REVISION), inherited, 0x001F_01FF, &user),
                   AddAccessAllowedAceEx(list, DWORD(ACL_REVISION), inherited, 0x001F_01FF, &system),
-                  AddAccessAllowedAceEx(list, DWORD(ACL_REVISION), inherited, 0x0012_00A9, &users),
-                  SetSecurityDescriptorDacl(&descriptor, true, list, false),
-                  SetSecurityDescriptorControl(&descriptor, protected, protected)
-            else { return false }
-            return nativePath(url).withCString(encodedAs: UTF16.self) {
-                SetFileSecurityW($0, DWORD(DACL_SECURITY_INFORMATION), &descriptor)
-            }
+                  AddAccessAllowedAceEx(list, DWORD(ACL_REVISION), inherited, 0x0012_00A9, &users)
+            else { return GetLastError() }
+            var path = Array(nativePath(url).utf16) + [0]
+            return SetNamedSecurityInfoW(&path, SE_FILE_OBJECT, DWORD(DACL_SECURITY_INFORMATION) | 0x8000_0000, nil, nil, list, nil)
         }
-        if !set { throw XCTSkip("could not set an access control list in the temporary directory: \(GetLastError())") }
+        if code != DWORD(ERROR_SUCCESS) { throw XCTSkip("could not set an access control list in the temporary directory: \(code)") }
     }
 
     /// Who an item's access control list names, and whether the list is
@@ -152,7 +148,7 @@ final class FileManagerPermissionsTests: XCTestCase {
 
         // What is made inside by any means is private too.
         try Data("x".utf8).write(to: scratch.appendingPathComponent("request.json"), options: .atomic)
-        XCTAssertEqual(mode(scratch.appendingPathComponent("request.json")), 0o700)
+        XCTAssertEqual(mode(scratch.appendingPathComponent("request.json")), 0o600)
         XCTAssertEqual(accessList(scratch.appendingPathComponent("request.json"))?.allowed, trusted)
 
         // The path form, and the errors Foundation gives.
@@ -250,7 +246,8 @@ final class FileManagerPermissionsTests: XCTestCase {
         let url = folder.appendingPathComponent("image.png")
         try Data("bytes".utf8).write(to: url, options: .atomic)
         assertInherits(url)
-        XCTAssertEqual(mode(url), 0o755)
+        // The folder's list makes a file no program: a Mac's new file is 0o644.
+        XCTAssertEqual(mode(url), 0o644)
 
         try manager._wsuSetAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         assertPrivate(url)
@@ -263,7 +260,13 @@ final class FileManagerPermissionsTests: XCTestCase {
         // A shared mode gives the file back to its folder.
         try manager._wsuSetAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
         assertInherits(url)
-        XCTAssertEqual(mode(url), 0o755)
+        XCTAssertEqual(mode(url), 0o644)
+        // One that lets the owner execute it adds the entry that does.
+        try manager._wsuSetAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        assertInherits(url)
+        XCTAssertEqual(mode(url), 0o744, "the folder's list gives the Users group reading; the owner may execute")
+        try manager._wsuSetAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+        XCTAssertEqual(mode(url), 0o644)
 
         // A shared mode without the owner's write bit is the read-only attribute; a mode with it clears that.
         func isReadOnly() -> Bool {
@@ -290,11 +293,47 @@ final class FileManagerPermissionsTests: XCTestCase {
         }
     }
 
+    /// As on a Mac, a new file is no program until it is given the execute
+    /// bit; a program Windows runs (`.exe`) is one as its folder's list has it,
+    /// named with or without the extension.
+    func testAFileIsExecutableOnceItsOwnerMayExecuteIt() throws {
+        let script = folder.appendingPathComponent("agent")
+        try Data("#!C:/Windows/System32/whoami.exe\n".utf8).write(to: script)
+        XCTAssertEqual(mode(script), 0o644)
+        XCTAssertFalse(manager._wsuIsExecutableFile(atPath: script.path), "written, and given no bit")
+        try manager._wsuSetAttributes([.posixPermissions: 0o644], ofItemAtPath: script.path)
+        XCTAssertFalse(manager._wsuIsExecutableFile(atPath: script.path))
+        try manager._wsuSetAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        XCTAssertTrue(manager._wsuIsExecutableFile(atPath: script.path))
+        try manager._wsuSetAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        XCTAssertTrue(manager._wsuIsExecutableFile(atPath: script.path))
+        try manager._wsuSetAttributes([.posixPermissions: 0o600], ofItemAtPath: script.path)
+        XCTAssertFalse(manager._wsuIsExecutableFile(atPath: script.path))
+
+        // Created with a mode: the mode decides.
+        let created = folder.appendingPathComponent("created")
+        XCTAssertTrue(manager._wsuCreateFile(atPath: created.path, contents: Data("#!C:/Windows/System32/whoami.exe\n".utf8),
+                                             attributes: [.posixPermissions: 0o755]))
+        assertInherits(created)
+        XCTAssertTrue(manager._wsuIsExecutableFile(atPath: created.path))
+        let plain = folder.appendingPathComponent("plain")
+        XCTAssertTrue(manager._wsuCreateFile(atPath: plain.path, contents: Data("#!C:/Windows/System32/whoami.exe\n".utf8),
+                                             attributes: [.posixPermissions: 0o644]))
+        XCTAssertFalse(manager._wsuIsExecutableFile(atPath: plain.path))
+
+        // A program, copied in by Foundation, which gives it nothing of its own.
+        let program = folder.appendingPathComponent("tool.exe")
+        try manager.copyItem(at: URL(fileURLWithPath: "C:/Windows/System32/whoami.exe"), to: program)
+        XCTAssertEqual(mode(program) & 0o100, 0o100)
+        XCTAssertTrue(manager._wsuIsExecutableFile(atPath: program.path))
+        XCTAssertTrue(manager._wsuIsExecutableFile(atPath: folder.appendingPathComponent("tool").path))
+    }
+
     func testMakingADirectoryPrivateMakesItsContentsPrivate() throws {
         let directory = folder.appendingPathComponent("context", isDirectory: true)
         try manager.createDirectory(at: directory.appendingPathComponent("sources"), withIntermediateDirectories: true)
         try Data("x".utf8).write(to: directory.appendingPathComponent("sources/source-001.txt"))
-        XCTAssertEqual(mode(directory.appendingPathComponent("sources/source-001.txt")), 0o755)
+        XCTAssertEqual(mode(directory.appendingPathComponent("sources/source-001.txt")), 0o644)
 
         try manager._wsuSetAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         assertPrivate(directory)
@@ -302,13 +341,13 @@ final class FileManagerPermissionsTests: XCTestCase {
         // Windows lets a file be opened by its full path whoever may search
         // the folders above it, so the change has to reach what is inside.
         XCTAssertEqual(mode(directory.appendingPathComponent("sources")), 0o700)
-        XCTAssertEqual(mode(directory.appendingPathComponent("sources/source-001.txt")), 0o700)
+        XCTAssertEqual(mode(directory.appendingPathComponent("sources/source-001.txt")), 0o600)
         XCTAssertEqual(accessList(directory.appendingPathComponent("sources/source-001.txt"))?.allowed, trusted)
 
         // And back.
         try manager._wsuSetAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
         assertInherits(directory)
-        XCTAssertEqual(mode(directory.appendingPathComponent("sources/source-001.txt")), 0o755)
+        XCTAssertEqual(mode(directory.appendingPathComponent("sources/source-001.txt")), 0o644)
     }
 
     // MARK: Reading
@@ -318,7 +357,7 @@ final class FileManagerPermissionsTests: XCTestCase {
         try Data("abc".utf8).write(to: url)
         let attributes = try manager._wsuAttributesOfItem(atPath: url.path)
         // Foundation alone says 0o600 and owner 0 for every file.
-        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o755)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o644)
         XCTAssertEqual((attributes[.ownerAccountID] as? NSNumber)?.uint32Value, getuid())
         XCTAssertNotEqual((attributes[.ownerAccountID] as? NSNumber)?.intValue, 0)
         // The rest is as Foundation has it.

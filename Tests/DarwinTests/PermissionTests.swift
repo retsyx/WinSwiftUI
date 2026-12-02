@@ -157,15 +157,25 @@ final class PermissionTests: DarwinTestCase {
     }
 
     /// A folder of the test's that the Users group can read and search, and
-    /// that passes that on to whatever is created in it.
+    /// that passes that on to whatever is created in it. Its list is set as
+    /// Windows sets a folder's (`SetNamedSecurityInfoW`), so that what is
+    /// created inside is marked as having inherited it.
     private func makeFolderOpenToUsers(_ name: String) throws {
         try makeDirectory(name)
-        setAccess(name, [
-            Entry(identifier: .currentUser, mask: Self.fullControl, flags: Self.inherited),
-            Entry(identifier: .system, mask: Self.fullControl, flags: Self.inherited),
-            Entry(identifier: .administrators, mask: Self.fullControl, flags: Self.inherited),
-            Entry(identifier: .users, mask: Self.readAndExecute, flags: Self.inherited),
-        ])
+        var storage = [UInt8](repeating: 0, count: 4096)
+        let code: DWORD = storage.withUnsafeMutableBytes { raw in
+            let list = raw.baseAddress!.assumingMemoryBound(to: ACL.self)
+            guard InitializeAcl(list, DWORD(raw.count), DWORD(ACL_REVISION)) else { return GetLastError() }
+            for (identifier, mask) in [(Identifier.currentUser, Self.fullControl), (.system, Self.fullControl),
+                                       (.administrators, Self.fullControl), (.users, Self.readAndExecute)] {
+                var bytes = identifier.bytes
+                guard AddAccessAllowedAceEx(list, DWORD(ACL_REVISION), Self.inherited, mask, &bytes) else { return GetLastError() }
+            }
+            var name = Array(path(name).utf16) + [0]
+            // PROTECTED_DACL_SECURITY_INFORMATION: the folder above adds nothing.
+            return SetNamedSecurityInfoW(&name, SE_FILE_OBJECT, DWORD(DACL_SECURITY_INFORMATION) | 0x8000_0000, nil, nil, list, nil)
+        }
+        XCTAssertEqual(code, DWORD(ERROR_SUCCESS), "could not set the access control list of \(name)")
     }
 
     // MARK: The current user
@@ -191,9 +201,10 @@ final class PermissionTests: DarwinTestCase {
         var opened = stat()
         XCTAssertTrue(fstat(directory, &opened) == 0 && opened.st_uid == getuid() && opened.st_mode & 0o777 == 0o700)
 
-        // What is made inside by any means is private too, because the list passes on.
+        // What is made inside by any means is private too, because the list
+        // passes on; a file so made is no program (see the execute bits below).
         try make("private/by-foundation", containing: "x")
-        XCTAssertEqual(permissions("private/by-foundation"), 0o700)
+        XCTAssertEqual(permissions("private/by-foundation"), 0o600)
         XCTAssertEqual(Set(access("private/by-foundation")?.allowed ?? []), Identifier.trusted)
         XCTAssertEqual(close(directory), 0)
         XCTAssertEqual(close(parent), 0)
@@ -243,7 +254,7 @@ final class PermissionTests: DarwinTestCase {
         let existing = open(path("open/existing"), O_RDWR | O_CREAT, 0o600)
         XCTAssertGreaterThanOrEqual(existing, 0)
         XCTAssertEqual(close(existing), 0)
-        XCTAssertEqual(permissions("open/existing"), 0o755)
+        XCTAssertEqual(permissions("open/existing"), 0o644)
         XCTAssertEqual(close(parent), 0)
     }
 
@@ -264,8 +275,60 @@ final class PermissionTests: DarwinTestCase {
         let file = openat(parent, "shared.txt", O_WRONLY | O_CREAT | O_EXCL, 0o644)
         XCTAssertGreaterThanOrEqual(file, 0)
         XCTAssertEqual(close(file), 0)
-        XCTAssertEqual(permissions("open/shared.txt"), 0o755)
+        XCTAssertEqual(permissions("open/shared.txt"), 0o644)
         XCTAssertEqual(close(parent), 0)
+    }
+
+    // MARK: Execute bits
+
+    /// A regular file's execute bits are its own entries': the right to
+    /// execute that a folder passes on to every file in it gives none, as a
+    /// Mac gives a new file none. A mode that lets the owner execute it adds
+    /// the entry that does; a private mode's list says so itself.
+    func testAFileIsExecutableOnlyOnceGivenTheBit() throws {
+        try makeFolderOpenToUsers("open")
+        let parent = open(path("open"), O_RDONLY | O_DIRECTORY)
+        defer { XCTAssertEqual(close(parent), 0) }
+
+        try make("open/written", containing: "x")
+        XCTAssertEqual(permissions("open/written"), 0o644, "a folder's right to execute makes no file a program")
+        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: path("open/written"), to: 0o755), 0)
+        XCTAssertEqual(permissions("open/written"), 0o744, "the owner may execute; the Users group reads, as the folder has it")
+        XCTAssertTrue(access("open/written")?.allowed.contains(.users) == true, "still the folder's list")
+        XCTAssertFalse(access("open/written")?.protected ?? true)
+        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: path("open/written"), to: 0o644), 0)
+        XCTAssertEqual(permissions("open/written"), 0o644)
+        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: path("open/written"), to: 0o700), 0)
+        XCTAssertEqual(permissions("open/written"), 0o700)
+        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: path("open/written"), to: 0o600), 0)
+        XCTAssertEqual(permissions("open/written"), 0o600)
+
+        for (name, mode, expected) in [("rwxr-xr-x", mode_t(0o755), mode_t(0o744)), ("rw-r--r--", 0o644, 0o644),
+                                       ("rwx", 0o700, 0o700), ("rw", 0o600, 0o600)] {
+            let byPath = open(path("open/\(name)"), O_WRONLY | O_CREAT | O_EXCL, mode)
+            XCTAssertGreaterThanOrEqual(byPath, 0, "errno \(errno)")
+            var info = stat()
+            XCTAssertEqual(fstat(byPath, &info), 0)
+            XCTAssertEqual(info.st_mode & 0o777, expected, name)
+            XCTAssertEqual(close(byPath), 0)
+            let relative = openat(parent, "\(name).relative", O_WRONLY | O_CREAT | O_EXCL, mode)
+            XCTAssertGreaterThanOrEqual(relative, 0, "errno \(errno)")
+            XCTAssertEqual(close(relative), 0)
+            XCTAssertEqual(permissions("open/\(name).relative"), expected, name)
+        }
+        // An existing file keeps what it has: the mode is for creation only.
+        let again = open(path("open/rw-r--r--"), O_WRONLY | O_CREAT, 0o755)
+        XCTAssertEqual(close(again), 0)
+        XCTAssertEqual(permissions("open/rw-r--r--"), 0o644)
+
+        // A program Windows runs is one as its folder's list has it.
+        try make("open/tool.exe", containing: "MZ")
+        try make("open/TOOL2.COM", containing: "MZ")
+        XCTAssertEqual(permissions("open/tool.exe"), 0o755)
+        XCTAssertEqual(permissions("open/TOOL2.COM"), 0o755)
+        // A folder keeps the right to search that its folder passes on.
+        XCTAssertEqual(mkdirat(parent, "folder", 0o755), 0)
+        XCTAssertEqual(permissions("open/folder"), 0o755)
     }
 
     // MARK: Reading

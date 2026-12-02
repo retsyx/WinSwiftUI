@@ -105,10 +105,11 @@ extension FileManager {
 
     /// The URLs are of the folder the given URL names, as a Mac gives them:
     /// a Mac lists `/tmp/x` as `file:///private/tmp/x/...`, the link followed.
+    /// An entry that goes while the folder is listed is no failure (DirectoryListing.swift).
     public func _wsuContentsOfDirectory(
         at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: DirectoryEnumerationOptions = []
     ) throws -> [URL] {
-        try contentsOfDirectory(at: _wsuFileSystemURL(url), includingPropertiesForKeys: keys, options: mask)
+        try _wsuListedContents(of: _wsuFileSystemURL(url), includingPropertiesForKeys: keys, options: mask)
     }
 
     /// Past MAX_PATH too, with `/` between components as on a Mac (LongPaths.swift).

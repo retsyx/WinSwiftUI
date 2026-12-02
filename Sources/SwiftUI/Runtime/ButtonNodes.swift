@@ -276,7 +276,8 @@ internal struct _SystemButton<Label: View>: View, _PrimitiveView {
 /// drawn on top. The label is in a container that takes no pointer input.
 ///
 /// The button is as large as its label plus the control's padding, and
-/// never smaller than the control's minimum. Both come from measuring the
+/// never smaller than the control's minimum (a borderless button, which has
+/// neither, as large as its label: see `chrome`). Both come from measuring the
 /// control with no title: its width is taken as the padding across, and its
 /// height as the minimum height. The platform's measurement does not tell
 /// padding along the vertical from the minimum height, so a label taller
@@ -359,8 +360,16 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
     /// Kept by the look it was measured for, since measuring the shared
     /// control with and without a title on every pass would make the
     /// platform lay it out again each time.
+    ///
+    /// A borderless or link button has none: on macOS it has no bezel and is
+    /// exactly as large as its label, which the platform's control, drawn
+    /// with no background until hovered, then fills. A borderless menu,
+    /// which drops its menu when pressed, keeps the control's.
     private var chrome: CGSize {
         guard let button, let platform = _controlPlatform else { return .zero }
+        if button.prominence == .borderless, button.kind == .button, button.menu == nil || button.menuIsSecondary {
+            return .zero
+        }
         let key = _ChromeKey(kind: button.kind, size: size, prominence: button.prominence,
                              platform: ObjectIdentifier(platform))
         if let cached = chromeCache, cached.key == key { return cached.size }

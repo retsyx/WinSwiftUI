@@ -64,6 +64,28 @@ final class ButtonTests: XCTestCase {
         XCTAssertEqual(buttons[1].frame.size, CGSize(width: 34, height: 50))
     }
 
+    /// As on macOS, a borderless or link button has no bezel: it is exactly
+    /// its label, with no padding and no minimum height. A borderless menu
+    /// keeps the control's.
+    func testABorderlessOrLinkButtonIsItsLabel() throws {
+        let stage = controlStage(VStack(spacing: 0) {
+            Button {} label: { Color.red.frame(width: 60, height: 30) }.buttonStyle(.borderless)
+            Button {} label: { Color.red.frame(width: 10, height: 12) }.buttonStyle(.borderless)
+            Button("Learn") {}.buttonStyle(.link)
+            Button {} label: { Color.red.frame(width: 10, height: 12) }.buttonStyle(.bordered)
+        })
+        let buttons = stage.controls(.button)
+        XCTAssertEqual(buttons[0].frame.size, CGSize(width: 60, height: 30))
+        XCTAssertEqual(buttons[1].frame.size, CGSize(width: 10, height: 12))
+        // Five characters are 50 wide, one line 20 high.
+        XCTAssertEqual(buttons[2].frame.size, CGSize(width: 50, height: 20))
+        XCTAssertEqual(buttons[3].frame.size, CGSize(width: 34, height: 32), "a bordered button keeps its padding")
+
+        let menu = controlStage(Menu { Button("x") {} } label: { Color.red.frame(width: 10, height: 12) }
+            .menuStyle(.borderlessButton))
+        XCTAssertEqual(try menu.control(.button).frame.height, 32)
+    }
+
     func testEachSystemStyleHasItsProminence() throws {
         let stage = controlStage(VStack(spacing: 0) {
             Button("a") {}

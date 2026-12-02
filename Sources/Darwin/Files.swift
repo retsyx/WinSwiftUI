@@ -172,13 +172,22 @@ private func removeEntry(_ location: Location, directory removesDirectory: Bool)
 public func mkdirat(_ fd: Int32, _ path: UnsafePointer<CChar>!, _ mode: mode_t) -> Int32 {
     guard let location = Location(directory: fd, path: path) else { return -1 }
     defer { location.close() }
+    let isPrivate = mode & 0o077 == 0
+    // A private directory's list is set again once it exists: the system
+    // marks a list given at creation as taking no part in automatic
+    // inheritance, and would then not mark what is created inside as having
+    // inherited its entries (Security.swift, `CreationSecurity`). Its owner,
+    // who creates it, may read and rewrite its list.
+    let access = DWORD(FILE_LIST_DIRECTORY) | (isPrivate ? DWORD(READ_CONTROL) | DWORD(WRITE_DAC) : 0)
     return CreationSecurity.with(mode: mode, isDirectory: true) { security in
         switch Native.open(
-            relativeTo: location.directory, name: location.name, access: DWORD(FILE_LIST_DIRECTORY), disposition: FILE_CREATE,
+            relativeTo: location.directory, name: location.name, access: access, disposition: FILE_CREATE,
             options: Native.synchronous | FILE_DIRECTORY_FILE, security: security)
         {
         case .success(let created):
-            CloseHandle(created.handle)
+            defer { CloseHandle(created.handle) }
+            // The directory is private either way; this only marks its list.
+            if isPrivate { _ = CreationSecurity.apply(mode: mode, to: created.handle, isDirectory: true) }
             return 0
         case .failure(let failure):
             return fail(failure.errorNumber)
@@ -646,6 +655,16 @@ private func openFile(_ directory: Int32, _ path: UnsafePointer<CChar>, _ oflag:
     if kind == .regularFile, let fifo = FIFO.find(markerOpenAs: handle) {
         CloseHandle(handle)
         return fifo.open(oflag)
+    }
+
+    // A new file with a shared mode that lets its owner execute it: the
+    // list its folder passed on gives it no execute bit, the entry of its
+    // own does (`CreationSecurity.apply`). A private mode's list says so already.
+    if created, kind == .regularFile, mode & 0o077 != 0, mode & 0o100 != 0,
+       CreationSecurity.grantExecute(toCreated: handle) != 0 {
+        let code = errno
+        CloseHandle(handle)
+        return fail(code)
     }
 
     if oflag & O_TRUNC != 0, !created, kind == .regularFile, accessMode != O_RDONLY, !eventsOnly {
