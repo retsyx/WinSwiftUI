@@ -207,8 +207,16 @@ struct Window : Object
     bool closing = false;
     bool closed = false;
     bool active = false;
+    /// The background mode reports the window active without Windows having
+    /// activated it (`wsu_window_show(window, true)`, note 160).
+    bool activation_pretended = false;
     bool minimized = false;
-    bool visible = true;
+    /// Shown and not minimized, as `occlusion_changed` last reported it
+    /// (Window.cpp, update_occlusion). A new window is hidden.
+    bool visible = false;
+    /// A call is showing, hiding, minimizing or restoring the window: it
+    /// reports `occlusion_changed` when it is done.
+    int occlusion_deferred = 0;
     WSUSize min_content{};
     /// Infinity on an axis is no limit.
     WSUSize max_content{INFINITY, INFINITY};
@@ -240,15 +248,20 @@ struct Window : Object
     /// As `wsu_window_set_always_on_top` set it, for a presenter made later.
     bool always_on_top = false;
 
+    /// What the bridge does to the window now does not activate it
+    /// (ActivationRefusal, Window.cpp): its activation is refused, its
+    /// position changes take no activation, and a presenter's change of its
+    /// extended style gains WS_EX_NOACTIVATE.
+    int refusing_activation = 0;
+
     // Full screen (`wsu_window_set_full_screen`, Window.cpp).
     /// WinUI's full-screen presenter is the window's: it covers its monitor.
     bool full_screen = false;
     /// The window is entering or leaving full screen (Window.cpp,
     /// FullScreenChanging): the presenter's change does not activate it
-    /// unless it is the foreground window already, nor show it if hidden.
+    /// unless it is active already, nor show it if hidden.
     bool full_screen_changing = false;
     bool full_screen_changing_hidden = false;
-    bool full_screen_changing_inactive = false;
     /// The system minimized the window in full screen, and it leaves so: it
     /// stays minimized (V4).
     bool full_screen_changing_iconic = false;
@@ -264,6 +277,9 @@ struct Window : Object
     /// The element with keyboard focus, as the interface sees it; WinUI's
     /// own focus follows it whenever the window can take focus.
     Element *focused = nullptr;
+    /// XAML's focus was moved while the window was not active: it is moved
+    /// again once the window is (Input.cpp, sync_xaml_focus).
+    bool focus_sync_pending = false;
     /// Elements under the pointer that track it, innermost first.
     std::vector<Element *> hovered;
     WSUPoint pointer{};
@@ -295,6 +311,48 @@ void windows_apply_theme(WSUTheme theme);
 /// The app's activation changed (WM_ACTIVATEAPP): a window still active is
 /// deactivated first, then the app's change is reported. (Window.cpp)
 void application_activation(bool active);
+
+/// Only `wsu_window_show(window, true)` and the user activate a window: the
+/// bridge never takes activation, or the foreground, by anything else it
+/// does. Two guards keep it so (Window.cpp):
+///
+/// * Focus. Setting Win32 focus in a window that is not active activates it,
+///   and WinUI sets focus whenever XAML's focus moves (the bridge's own
+///   focus sync, a dialog or menu opening, content replaced). A hook on the
+///   UI thread refuses focus in a WinUI window that is not the active window,
+///   and in a WinUI pop-up whose owner is not; XAML keeps its own focus,
+///   which the window gets when it is activated. Installed at launch.
+/// * Calls. While an ActivationRefusal lives, what the bridge does to a
+///   window that is not active (showing it, restoring, maximizing, a
+///   presenter's change, moving and sizing) cannot activate it.
+void windows_guard_activation();
+
+/// See `windows_guard_activation`. Does nothing for a window that is active
+/// already, or inside another refusal for it. `foreground` also makes a
+/// shown window WS_EX_NOACTIVATE meanwhile, for the calls (maximizing,
+/// restoring) whose ShowWindow asks Windows for the foreground before it
+/// asks the thread for activation.
+struct ActivationRefusal
+{
+    explicit ActivationRefusal(Window *window, bool foreground = false);
+    ~ActivationRefusal();
+    ActivationRefusal(ActivationRefusal const &) = delete;
+    ActivationRefusal &operator=(ActivationRefusal const &) = delete;
+    Window *window;
+    HWND hwnd = nullptr;
+    bool engaged = false;
+};
+/// Whether `hwnd` is the active window of the UI thread, or the foreground
+/// window: what the bridge does to it then takes nothing from anyone.
+bool window_is_active_now(HWND hwnd) noexcept;
+
+/// The background mode: the environment variable WSU_BACKGROUND is "1" when
+/// the app starts (for tools that run an app on the user's desktop). The
+/// bridge then never activates a window at the system's level, whatever is
+/// asked, and shows windows without activating them; to the shim it reports
+/// what an app in front would see: the window asked to activate is active,
+/// and the app with it (Window.cpp, note 160). Read once. (Core.cpp)
+bool background_mode() noexcept;
 
 // MARK: Menus, popovers, sheets, dialogs, drag and drop
 // (Menus.cpp, Presentations.cpp, Dialogs.cpp, DragDrop.cpp, FileIcons.cpp)
@@ -494,6 +552,17 @@ struct TextPlan
     double width = 0;
 };
 TextPlan plan_text(TextSpec const &spec, WSUSize frame);
+/// What a text element gives a line of one font at `size` points (its size
+/// times any shrinking): the line's height and the part of it above the
+/// baseline, as XAML lays out a line of that font alone. Without line
+/// spacing a text element makes each line as high as its own fonts need:
+/// the tallest part above the baseline and the tallest below, of the fonts
+/// on it. Cached; UI thread.
+struct LineBox
+{
+    double ascent = 0, height = 0;
+};
+LineBox text_line_box(Font &font, double size);
 /// An angular gradient over `bounds`, drawn at `scale` pixels per point as
 /// BGRA8 premultiplied; shape elements stretch it over their frame. (Graphics.cpp)
 constexpr double angular_gradient_scale = 2;
@@ -752,6 +821,9 @@ WSUPoint element_child_shift(Element const *element) noexcept;
 mux::Controls::Control control_focus_target(Element const *element) noexcept;
 /// A press a control handled itself was cancelled.
 void control_press_canceled(Element *element);
+/// The interface's focus left the element: a field ends its edit, if it is
+/// editing. (Fields.cpp)
+void field_focus_left(Element *element);
 /// A scroll element scrolls itself by a wheel or touchpad delta the
 /// elements inside it left unhandled; true when it moved.
 bool scroll_element_scroll_by(Element *element, WSUScrollEvent const &event);

@@ -1310,6 +1310,7 @@ Task scenario_accessibility_v2()
                         IUIAutomationInvokePattern *invoke = nullptr;
                         if (SUCCEEDED(child->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&invoke))) && invoke)
                         {
+                            AssistiveCall acting;
                             answers.invoked = SUCCEEDED(invoke->Invoke());
                             invoke->Release();
                         }

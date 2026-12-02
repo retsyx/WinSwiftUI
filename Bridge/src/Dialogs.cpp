@@ -496,7 +496,18 @@ void show_alert_now(std::shared_ptr<Alert> const &alert)
                 }
             });
     });
-    own.Activate();
+    // Activated only when the app has the foreground already: an alert takes
+    // it from no other app (only `wsu_window_show(window, true)` and the user
+    // activate a window). Otherwise it is shown in front, inactive, and the
+    // user's click activates it.
+    // In the background mode, never (note 160).
+    DWORD process = 0;
+    HWND foreground = GetForegroundWindow();
+    if (!background_mode() && foreground && GetWindowThreadProcessId(foreground, &process) &&
+        process == GetCurrentProcessId())
+        own.Activate();
+    else
+        app_window.Show(false);
 }
 
 /// Timers waiting to fire: a timer nothing holds never fires.

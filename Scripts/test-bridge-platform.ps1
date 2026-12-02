@@ -69,6 +69,9 @@ function Invoke-Check([string]$program, [string[]]$arguments, [hashtable]$enviro
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     $info.WorkingDirectory = Split-Path $program
+    # The bridge's background mode: it activates no window at the system's
+    # level, whatever a scenario asks (Bridge\INTERFACE-NOTES.md, 160).
+    $info.EnvironmentVariables['WSU_BACKGROUND'] = '1'
     foreach ($name in $environment.Keys) { $info.EnvironmentVariables[$name] = $environment[$name] }
     $process = [Diagnostics.Process]::Start($info)
     $stdout = $process.StandardOutput.ReadToEndAsync()

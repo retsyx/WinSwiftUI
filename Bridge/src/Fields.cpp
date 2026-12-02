@@ -379,6 +379,16 @@ bool field_text_insets(ControlState const &state, WSUInsets &insets) noexcept
     return true;
 }
 
+void field_focus_left(Element *element)
+{
+    // The edit ends when the field loses focus: the interface's, whether or
+    // not WinUI's could follow and raise LostFocus (it cannot in a window
+    // that is not active, note 156). After LostFocus, nothing is left to end.
+    if (!element || !element->control || !is_field_kind(element->kind)) return;
+    Ref<Element> keep(element);
+    end_editing(*element->control);
+}
+
 namespace {
 
 /// The size of one line of `text` in the field's font, as a text block

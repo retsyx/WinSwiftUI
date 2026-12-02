@@ -407,7 +407,31 @@ void text_draw(ID2D1DeviceContext *context, TextDrawing &text, float opacity, bo
     if (brushes.empty()) return;
     // Clipping truncation cuts the text off at its bounds.
     if (text.clip) context->PushAxisAlignedClip(text.clip_rect, D2D1_ANTIALIAS_MODE_ALIASED);
-    context->DrawTextLayout(text.origin, text.layout.get(), brushes.front().get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    if (text.lines.empty())
+    {
+        context->DrawTextLayout(text.origin, text.layout.get(), brushes.front().get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    }
+    else
+    {
+        // Lines of different heights: each line is drawn from its band of
+        // the layout to where the text element puts it, the rest masked off
+        // (a geometric mask, which holds under any transform).
+        for (size_t i = 0; i < text.lines.size(); ++i)
+        {
+            const double band_top = static_cast<double>(i) * text.pitch;
+            const double offset = text.origin.y + text.lines[i].baseline - (band_top + text.baseline);
+            com_ptr<ID2D1RectangleGeometry> band;
+            check_hresult(d2d_factory()->CreateRectangleGeometry(
+                D2D1::RectF(-1.0e6f, static_cast<float>(band_top + offset), 1.0e6f,
+                            static_cast<float>(band_top + text.pitch + offset)),
+                band.put()));
+            context->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), band.get(), D2D1_ANTIALIAS_MODE_ALIASED),
+                               nullptr);
+            context->DrawTextLayout(D2D1::Point2F(text.origin.x, static_cast<float>(offset)), text.layout.get(),
+                                   brushes.front().get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            context->PopLayer();
+        }
+    }
     if (text.clip) context->PopAxisAlignedClip();
     // The effects point at brushes of this drawing only while it lasts.
     if (!cache)
@@ -421,6 +445,81 @@ static std::wstring user_locale()
     wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
     if (!GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH)) return L"en-US";
     return name;
+}
+
+/// Where a text element without line spacing puts each of the first `count`
+/// lines of the layout: each as high as its own fonts need, the tallest part
+/// above the baseline and the tallest below (text_line_box), stacked from
+/// the top, the first baseline where XAML puts it. Sets the drawing's
+/// lines, and its layout's pitch and baseline, and returns true, unless the
+/// layout's own lines (at the text's natural line height) are those already.
+static bool place_lines(TextDrawing &drawing, std::vector<DWRITE_LINE_METRICS> const &lines, size_t count)
+{
+    auto const &runs = drawing.plan.shown.runs;
+    if (runs.empty() || count == 0) return false;
+    // In one font every line is alike.
+    auto same_font = [](TextRunSpec const &a, TextRunSpec const &b) {
+        Font const &f = *a.font.get(), &g = *b.font.get();
+        return f.family == g.family && f.description.size == g.description.size &&
+               f.description.weight == g.description.weight && f.description.italic == g.description.italic;
+    };
+    bool mixed = false;
+    for (size_t r = 1; r < runs.size() && !mixed; ++r) mixed = !same_font(runs[r], runs.front());
+    if (!mixed) return false;
+    // Each run's place in the layout's text, and its font's line box.
+    std::vector<std::pair<UINT32, UINT32>> ranges;
+    std::vector<LineBox> boxes;
+    UINT32 position = 0;
+    double tallest_ascent = 0, tallest_descent = 0;
+    for (auto const &run : runs)
+    {
+        const UINT32 length = static_cast<UINT32>(run.text.size());
+        ranges.push_back({position, position + length});
+        position += length;
+        Font &font = *run.font.get();
+        const LineBox box = text_line_box(font, font.description.size * drawing.plan.scale);
+        boxes.push_back(box);
+        tallest_ascent = std::max(tallest_ascent, box.ascent);
+        tallest_descent = std::max(tallest_descent, box.height - box.ascent);
+    }
+    const UINT32 total = position;
+    std::vector<TextDrawing::Line> placed;
+    UINT32 start = 0;
+    double top = 0;
+    bool alike = true;
+    for (size_t i = 0; i < count && i < lines.size(); ++i)
+    {
+        // The runs on the line, its break included; an empty last line has
+        // the last character's.
+        const UINT32 end = std::max(start + lines[i].length, start + 1);
+        const UINT32 from = std::min(start, total > 0 ? total - 1 : 0);
+        double ascent = 0, descent = 0;
+        for (size_t r = 0; r < runs.size(); ++r)
+        {
+            if (!(ranges[r].first < end && ranges[r].second > from)) continue;
+            ascent = std::max(ascent, boxes[r].ascent);
+            descent = std::max(descent, boxes[r].height - boxes[r].ascent);
+        }
+        const double height = ascent + descent;
+        if (std::abs(height - drawing.plan.line_height) > 0.01 ||
+            (!placed.empty() && std::abs(ascent - (placed.front().baseline - placed.front().top)) > 0.01))
+            alike = false;
+        placed.push_back({top, top + ascent, height});
+        top += height;
+        start += lines[i].length;
+    }
+    if (alike) return false;
+    // The first baseline is XAML's own, the others as far below it as the
+    // lines between put them.
+    const double shift = drawing.plan.first_baseline - placed.front().baseline;
+    for (auto &line : placed) line.baseline += shift;
+    drawing.lines = std::move(placed);
+    // The layout's lines twice the tallest line apart, each baseline half a
+    // line below its band's top line box: no glyph reaches another band.
+    const double natural = tallest_ascent + tallest_descent;
+    drawing.pitch = 2 * natural;
+    drawing.baseline = tallest_ascent + natural / 2;
+    return true;
 }
 
 /// Lays text out as a text element with the frame `bounds` shows it.
@@ -517,7 +616,18 @@ std::shared_ptr<TextDrawing> text_layout(TextSpec const &spec, WSURect bounds)
     layout->GetLineMetrics(nullptr, 0, &line_count);
     std::vector<DWRITE_LINE_METRICS> lines(line_count);
     if (line_count) check_hresult(layout->GetLineMetrics(lines.data(), line_count, &line_count));
-    if (plan.max_lines > 0 && line_count > static_cast<UINT32>(plan.max_lines))
+    const bool cut = plan.max_lines > 0 && line_count > static_cast<UINT32>(plan.max_lines);
+    const size_t shown_lines = cut ? static_cast<size_t>(plan.max_lines) : lines.size();
+    if (!(shown.options.line_spacing > 0) && shown_lines > 1 && place_lines(*drawing, lines, shown_lines))
+    {
+        // Lines of different heights, each drawn from a band of its own.
+        layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, static_cast<float>(drawing->pitch),
+                               static_cast<float>(drawing->baseline));
+        if (cut) layout->SetMaxHeight(static_cast<float>(shown_lines * drawing->pitch + 0.01));
+        drawing->origin = D2D1::Point2F(static_cast<float>(bounds.x), static_cast<float>(bounds.y));
+        return drawing;
+    }
+    if (cut)
     {
         // The lines past the limit go, and the last line shown is trimmed.
         double height = 0;

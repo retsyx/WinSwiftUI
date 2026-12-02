@@ -5,8 +5,9 @@
 #   .\Bridge\tests\run-tests.ps1 text images           # selected scenarios
 #
 # The tests open a few small windows on the desktop, never activated or
-# always on top, and close them again. They do not capture the screen or
-# synthesize input. Exit code 0 means every check passed.
+# always on top, and close them again; the bridge runs in its background
+# mode (WSU_BACKGROUND=1). They do not capture the screen or synthesize
+# input. Exit code 0 means every check passed.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
@@ -23,6 +24,9 @@ function Invoke-Test([string[]]$arguments, [int]$timeoutSeconds) {
     $info = New-Object Diagnostics.ProcessStartInfo $exe
     $info.Arguments = (@($arguments) | Where-Object { $_ } | ForEach-Object { "`"$_`"" }) -join ' '
     $info.UseShellExecute = $false
+    # The bridge's background mode: it activates no window at the system's
+    # level, whatever a test asks (INTERFACE-NOTES 160).
+    $info.EnvironmentVariables['WSU_BACKGROUND'] = '1'
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     $info.WorkingDirectory = $out

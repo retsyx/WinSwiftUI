@@ -502,6 +502,30 @@ TextPlan plan_text(TextSpec const &spec, WSUSize frame)
     return plan;
 }
 
+LineBox text_line_box(Font &font, double size)
+{
+    static std::map<std::tuple<std::wstring, int32_t, bool, double>, LineBox> known;
+    const auto key = std::make_tuple(font.family, font.description.weight, font.description.italic, size);
+    if (auto found = known.find(key); found != known.end()) return found->second;
+    TextSpec one;
+    TextRunSpec run;
+    run.text = L"x";
+    run.font = Ref<Font>(&font);
+    run.color = {0, 0, 0, 1};
+    one.runs.push_back(std::move(run));
+    TextLayout layout;
+    layout.single_line = true;
+    layout.max_lines = 1;
+    layout.trim = false;
+    layout.scale = font.description.size > 0 ? size / font.description.size : 1;
+    auto &block = measurer();
+    apply_layout(block, one, layout);
+    block.Measure({std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()});
+    const LineBox box{block.BaselineOffset(), block.DesiredSize().Height};
+    known.emplace(key, box);
+    return box;
+}
+
 void text_element_update(Element *element)
 {
     auto block = element->content.as<muxc::TextBlock>();
@@ -757,9 +781,15 @@ extern "C" WSU_API WSUStatus wsu_text_line_rect(const char *text, const WSUTextR
                 }
                 if (right > left) text_width = right - left;
             }
-            // A line's height without the spacing after it.
-            const double line_height = std::max(0.0, metrics.height - (spacing > 0 ? spacing : 0));
-            placed.push_back({position, metrics.length, top, line_height, text_width});
+            // A line's height without the spacing after it; lines of
+            // different heights where the text element puts them.
+            double line_top = top, line_height = std::max(0.0, metrics.height - (spacing > 0 ? spacing : 0));
+            if (i < drawing->lines.size())
+            {
+                line_top = drawing->lines[i].top;
+                line_height = drawing->lines[i].height;
+            }
+            placed.push_back({position, metrics.length, line_top, line_height, text_width});
             position += metrics.length;
             top += metrics.height;
         }

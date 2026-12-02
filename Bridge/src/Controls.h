@@ -131,8 +131,18 @@ bool control_item_enabled(ControlState const &state, int32_t index) noexcept;
 mux::DependencyObject find_named_descendant(mux::DependencyObject const &root, std::wstring_view name);
 /// The size metrics of the headless platform's table, used for fonts.
 double control_font_size(WSUControlSize size) noexcept;
-/// Applies the font of the control size to a control.
+/// Applies the font of the control size to a control, and a button's
+/// padding or a slider's height.
 void control_apply_size(ControlState &state);
+
+/// A slider of a control size, in points: its height, and the box of its
+/// thumb (WinUI's template draws the thumb's disc 2 points beyond the box on
+/// every side) and of the dot inside it. Regular and large are WinUI's own.
+struct SliderMetrics
+{
+    double height, thumb, inner;
+};
+SliderMetrics slider_metrics(WSUControlSize size) noexcept;
 /// Gives the control its name to assistive technology: its element's
 /// accessibility label, or else its title.
 void control_apply_accessible_name(ControlState &state);

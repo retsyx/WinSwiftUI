@@ -59,6 +59,9 @@ const std::vector<Look> &looks()
         {"check box large", WSUElementCheckBox, {inf, inf}, "Rounded corners", WSUControlSizeLarge},
         {"slider", WSUElementSlider, {200, inf}},
         {"slider unproposed", WSUElementSlider, {inf, inf}},
+        {"slider small", WSUElementSlider, {200, inf}, nullptr, WSUControlSizeSmall},
+        {"slider mini", WSUElementSlider, {200, inf}, nullptr, WSUControlSizeMini},
+        {"slider large", WSUElementSlider, {200, inf}, nullptr, WSUControlSizeLarge},
         {"picker", WSUElementPicker, {inf, inf}, nullptr, WSUControlSizeRegular, WSUControlProminenceStandard,
          {"Vanilla", "Chocolate", "Strawberry"}},
         {"picker small", WSUElementPicker, {inf, inf}, nullptr, WSUControlSizeSmall, WSUControlProminenceStandard,
@@ -289,6 +292,11 @@ Task scenario_measure()
     };
     check(find("slider").width == 200 && find("slider").height > 16, "a slider proposed a width takes it, with height (%s)",
           format(find("slider")).c_str());
+    check(find("slider").height == 32 && find("slider large").height == 32 && find("slider small").height == 20 &&
+              find("slider mini").height == 16 && find("slider mini").width == 200,
+          "a slider is 32 high at regular and large sizes (WinUI's), 20 small and 16 mini (%s, %s, %s, %s)",
+          format(find("slider")).c_str(), format(find("slider large")).c_str(), format(find("slider small")).c_str(),
+          format(find("slider mini")).c_str());
     check(find("progress bar").width == 200 && find("progress bar").height > 0, "a progress bar too (%s)",
           format(find("progress bar")).c_str());
     check(find("button").width > 50 && find("button").height >= 30, "a button is its template's size, not its title's (%s)",
@@ -416,6 +424,137 @@ Task scenario_measure()
     wsu_release(file);
     for (auto element : detached) wsu_release(element);
     co_await Delay{100};
+}
+
+// MARK: A slider's height follows its control size
+
+namespace {
+
+/// The rows of `p` holding ink (alpha over a quarter) between columns
+/// `from` and `to` (points), as the first and last such row's top and
+/// bottom in points; {-1, -1} for none.
+std::pair<double, double> ink_rows(Pixels const &p, double from, double to)
+{
+    int top = -1, bottom = -1;
+    const int x0 = std::max(0, static_cast<int>(std::floor(from * p.scale)));
+    const int x1 = std::min(p.width, static_cast<int>(std::ceil(to * p.scale)));
+    for (int y = 0; y < p.height; ++y)
+        for (int x = x0; x < x1; ++x)
+            if (p.at_pixel(x, y).a > 64)
+            {
+                if (top < 0) top = y;
+                bottom = y;
+                break;
+            }
+    if (top < 0) return {-1, -1};
+    return {top / p.scale, (bottom + 1) / p.scale};
+}
+
+/// The least height the thumb's disc shows at a control size: its box and
+/// the 2 points WinUI's template draws beyond it, less a point.
+double slider_disc_minimum(WSUControlSize size)
+{
+    return size == WSUControlSizeMini ? 13 : size == WSUControlSizeSmall ? 17 : 21;
+}
+
+} // namespace
+
+Task scenario_slider_size()
+{
+    if (!check(measure_in_place() != nullptr, "the bridge exports its test-only in-place measure")) co_return;
+    WSUWindow window = wsu_window_create(WSUWindowStyleTitled, nullptr);
+    wsu_window_set_title(window, "WSU bridge slider size test");
+    wsu_window_set_content_size(window, {220, 150});
+    struct Case
+    {
+        const char *name;
+        WSUControlSize size;
+        double height;
+    };
+    const Case cases[] = {{"regular", WSUControlSizeRegular, 32}, {"small", WSUControlSizeSmall, 20},
+                          {"mini", WSUControlSizeMini, 16}};
+    std::vector<WSUElement> sliders;
+    double y = 10;
+    for (auto const &c : cases)
+    {
+        WSUElement slider = wsu_element_create(WSUElementSlider);
+        wsu_control_set_range(slider, 0, 1, 0);
+        wsu_control_set_value(slider, 0.5);
+        wsu_control_set_size(slider, c.size);
+        const WSUSize size = wsu_control_measure(slider, {160, inf});
+        check(size.width == 160 && size.height == c.height, "a %s slider measures 160 x %.0f (%s)", c.name, c.height,
+              format(size).c_str());
+        wsu_element_set_frame(slider, {10, y, 160, size.height});
+        y += size.height + 10;
+        wsu_element_insert_child(wsu_window_root(window), slider, -1);
+        sliders.push_back(slider);
+    }
+    wsu_window_show(window, false);
+    co_await Delay{700};
+
+    // Shown: loaded at the size measured, the track centred, and the thumb's
+    // disc inside the frame with room above and below, centred too.
+    for (size_t i = 0; i < sliders.size(); ++i)
+    {
+        auto const &c = cases[i];
+        const WSUSize loaded = measure_in_place()(sliders[i], {160, inf});
+        Pixels p = co_await Render{sliders[i], 160};
+        const auto track = ink_rows(p, 4, 30);   // left of the thumb, at the value's half
+        const auto disc = ink_rows(p, 60, 100);  // around the thumb, at the middle
+        const double track_centre = (track.first + track.second) / 2, disc_centre = (disc.first + disc.second) / 2;
+        check(std::abs(loaded.height - c.height) < 1.0 / 3, "%s: loaded in a window it is %.2f high", c.name, loaded.height);
+        check(p.ok && track.first >= 0 && std::abs(track_centre - c.height / 2) <= 0.5 &&
+                  track.second - track.first <= 5.5,
+              "%s: the track is centred (rows %.2f to %.2f of %.0f)", c.name, track.first, track.second, c.height);
+        check(p.ok && disc.first > 0.4 && disc.second < c.height - 0.4 && std::abs(disc_centre - c.height / 2) <= 0.5 &&
+                  disc.second - disc.first >= slider_disc_minimum(c.size),
+              "%s: the thumb's disc is whole inside the frame, centred (rows %.2f to %.2f of %.0f)", c.name, disc.first,
+              disc.second, c.height);
+    }
+
+    // A loaded slider made mini, and back: the template follows at once.
+    wsu_control_set_size(sliders[0], WSUControlSizeMini);
+    wsu_element_set_frame(sliders[0], {10, 10, 160, 16});
+    co_await Delay{300};
+    const WSUSize made_mini = measure_in_place()(sliders[0], {160, inf});
+    const WSUSize measured_mini = wsu_control_measure(sliders[0], {160, inf});
+    Pixels mini = co_await Render{sliders[0], 160};
+    const auto mini_disc = ink_rows(mini, 60, 100);
+    check(std::abs(made_mini.height - 16) < 1.0 / 3 && measured_mini.height == 16 && mini_disc.first > 0.4 &&
+              mini_disc.second < 15.6,
+          "a loaded slider made mini is 16 high in place and measured, its thumb inside (%s, %s, rows %.2f to %.2f)",
+          format(made_mini).c_str(), format(measured_mini).c_str(), mini_disc.first, mini_disc.second);
+    wsu_control_set_size(sliders[0], WSUControlSizeRegular);
+    wsu_element_set_frame(sliders[0], {10, 10, 160, 32});
+    co_await Delay{300};
+    const WSUSize back = measure_in_place()(sliders[0], {160, inf});
+    check(std::abs(back.height - 32) < 1.0 / 3 && wsu_control_measure(sliders[0], {160, inf}).height == 32,
+          "and made regular again it is WinUI's 32 again (%s)", format(back).c_str());
+
+    // The synchronous render draws the thumb for the size, inside the frame.
+    WSUImage image = wsu_element_render_image(sliders[2], 2);
+    static std::pair<int, int> rows;
+    rows = {-1, -1};
+    if (image)
+        wsu_image_read_pixels(image,
+                              [](void *, const uint8_t *pixels, int32_t w, int32_t h, int32_t stride) {
+                                  for (int32_t row = 0; row < h; ++row)
+                                      for (int32_t x = 0; x < w; ++x)
+                                          if (pixels[row * stride + x * 4 + 3] > 64)
+                                          {
+                                              if (rows.first < 0) rows.first = row;
+                                              rows.second = row;
+                                              break;
+                                          }
+                              },
+                              nullptr);
+    check(image && rows.first > 0 && rows.second < 31, "the synchronous render draws a mini slider's thumb inside its 16 points (rows %d to %d of 32 pixels)",
+          rows.first, rows.second);
+    wsu_release(image);
+
+    for (auto slider : sliders) wsu_release(slider);
+    wsu_window_close(window);
+    wsu_release(window);
 }
 
 } // namespace bridge_tests

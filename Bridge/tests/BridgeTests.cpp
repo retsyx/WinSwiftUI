@@ -1245,6 +1245,7 @@ void uia_query(IUIAutomation *automation, HWND hwnd, AccessibilityProbe *probe)
     IUIAutomationInvokePattern *invoke = nullptr;
     if (SUCCEEDED(found->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&invoke))) && invoke)
     {
+        AssistiveCall acting;
         probe->invoked = SUCCEEDED(invoke->Invoke());
         invoke->Release();
     }
@@ -1342,6 +1343,7 @@ Task scenario_accessibility()
             if (SUCCEEDED(found->GetCurrentPatternAs(UIA_TogglePatternId, IID_PPV_ARGS(&pattern))) && pattern)
             {
                 pattern->get_CurrentToggleState(&state);
+                AssistiveCall acting;
                 toggle_invoked = SUCCEEDED(pattern->Toggle());
                 pattern->Release();
             }
@@ -1356,6 +1358,7 @@ Task scenario_accessibility()
                 pattern->get_CurrentMinimum(&range[1]);
                 pattern->get_CurrentMaximum(&range[2]);
                 pattern->get_CurrentIsReadOnly(&range_read_only);
+                AssistiveCall acting;
                 set_result = pattern->SetValue(50);
                 pattern->Release();
             }
@@ -1905,6 +1908,12 @@ Task scenario_element_at();
 Task scenario_full_screen();
 // AutomationExportTests.cpp (the automation channel's exports)
 Task scenario_automation_exports();
+// ForegroundTests.cpp: only `activate` and the user activate a window;
+// occlusion_changed. MeasureTests.cpp: a slider's height by control size.
+Task scenario_foreground();
+Task scenario_background();
+Task scenario_occlusion();
+Task scenario_slider_size();
 } // namespace bridge_tests
 
 namespace {
@@ -1974,6 +1983,10 @@ const Scenario scenarios[] = {
     {"element-at", scenario_element_at},
     {"full-screen", scenario_full_screen},
     {"automation-exports", scenario_automation_exports},
+    {"foreground", scenario_foreground},
+    {"background", scenario_background},
+    {"occlusion", scenario_occlusion},
+    {"slider-size", scenario_slider_size},
     {"errors", scenario_errors},
 };
 
@@ -1999,16 +2012,37 @@ Task run_all()
     g_scenario = "exports";
     log("exports\n");
     check_exports();
+    // The foreground window is only read: no scenario may move it to a
+    // window of the test, or to none.
+    int foreground_taken = 0;
+    auto own = [](HWND hwnd) {
+        DWORD process = 0;
+        return hwnd && GetWindowThreadProcessId(hwnd, &process) && process == GetCurrentProcessId();
+    };
     for (auto const &scenario : scenarios)
     {
         if (!selected(scenario.name)) continue;
         g_scenario = scenario.name;
         log("%s\n", scenario.name);
+        const HWND foreground = GetForegroundWindow();
         co_await scenario.run();
+        const HWND after = GetForegroundWindow();
+        if (after != foreground && (!after || own(after)))
+        {
+            ++foreground_taken;
+            log("  FAIL [%s] the foreground moved to %s\n", scenario.name, after ? "a window of the test" : "no window");
+        }
     }
     g_started = started;
     g_scenario = "own windows";
     check(g_foreign_windows == 0, "no test asked for a window of another process (%d refused)", static_cast<int>(g_foreign_windows));
+    g_scenario = "foreground";
+    check(foreground_taken == 0, "no scenario moved the foreground to a window of the test, or to none (%d did)",
+          foreground_taken);
+    check(g_unasked_activations == 0,
+          "the bridge activated no window, and set focus in none that was not active, without being asked (%d refused)",
+          static_cast<int>(g_unasked_activations));
+    log("  (the system's own dialogs were refused activation or focus %d times)\n", static_cast<int>(g_dialog_activations));
 
     // The run ends as a macOS app does: asked to quit, the app consults
     // should_terminate, and after will_terminate the process exits. The
@@ -2037,6 +2071,61 @@ void finish(void *)
 }
 
 Task *g_main_task = nullptr;
+
+// MARK: The run-wide guard (TestSupport.h)
+
+bool class_named(HWND hwnd, const wchar_t *name, bool prefix = false)
+{
+    wchar_t text[96] = {};
+    if (!hwnd || !GetClassNameW(hwnd, text, 96)) return false;
+    return prefix ? std::wcsncmp(text, name, std::wcslen(name)) == 0 : std::wcscmp(text, name) == 0;
+}
+
+/// No window of the test takes activation, or Win32 focus while it is not
+/// active: no test asks for either, and either would take the user's
+/// foreground whenever Windows lets this process have it.
+LRESULT CALLBACK foreground_guard(int code, WPARAM wparam, LPARAM lparam)
+{
+    HWND hwnd = reinterpret_cast<HWND>(wparam);
+    if (code == HCBT_CREATEWND && hwnd)
+    {
+        // The test's own file dialogs are answered through UI Automation,
+        // which needs no activation: made unable to take the foreground, as
+        // they would otherwise when Windows lets them.
+        auto create = reinterpret_cast<CBT_CREATEWNDW *>(lparam);
+        if (create && create->lpcs && !(create->lpcs->style & WS_CHILD) && class_named(hwnd, L"#32770"))
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+    }
+    else if ((code == HCBT_ACTIVATE || code == HCBT_SETFOCUS) && hwnd)
+    {
+        HWND top = GetAncestor(hwnd, GA_ROOT);
+        if (top && top != GetActiveWindow())
+        {
+            wchar_t name[96] = {};
+            GetClassNameW(top, name, 96);
+            const bool click = code == HCBT_ACTIVATE && lparam && reinterpret_cast<CBTACTIVATESTRUCT *>(lparam)->fMouse;
+            const bool winui = class_named(top, L"WinUIDesktopWin32WindowClass") || class_named(top, L"Microsoft.UI.", true);
+            const char *what = code == HCBT_ACTIVATE ? "the activation of" : "focus in";
+            if (click)
+                log("  note: refused %s a window of the test (%ls) that the user clicked\n", what, name);
+            else if (winui && g_assistive_calls > 0)
+                log("  note: refused %s a window of the test (%ls) for the test's assistive technology\n", what, name);
+            else if (winui)
+            {
+                ++g_unasked_activations;
+                log("  FAIL [%s] refused %s an inactive window of the test (%ls) that the bridge did not ask for\n",
+                    g_scenario.c_str(), what, name);
+            }
+            else
+            {
+                ++g_dialog_activations;
+                log("  note: refused %s the system's own window (%ls)\n", what, name);
+            }
+            return 1;
+        }
+    }
+    return CallNextHookEx(nullptr, code, wparam, lparam);
+}
 
 } // namespace
 
@@ -2082,6 +2171,8 @@ int main(int argc, char **argv)
     }
     else
     {
+        // Before the bridge's own guard, so that it sees what that lets through.
+        SetWindowsHookExW(WH_CBT, foreground_guard, nullptr, GetCurrentThreadId());
         g_instance_key = "WSUBridgeTests." + std::to_string(GetCurrentProcessId());
         options.single_instance_key = g_instance_key.c_str();
         callbacks.launched = [](void *) {

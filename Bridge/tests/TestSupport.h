@@ -36,6 +36,8 @@ inline std::string g_instance_key;
 inline std::vector<std::string> g_opened_urls;
 /// How often reopen was called.
 inline int g_reopen_calls = 0;
+/// The app's `active_changed` calls, as "app(on)," and "app(off),".
+inline std::string g_app_activity;
 
 // MARK: Checks
 
@@ -298,6 +300,31 @@ inline WSUPaint solid(WSUColor color)
 
 /// Windows of other processes the helpers were asked for and refused.
 inline std::atomic<int> g_foreign_windows{0};
+
+/// The run-wide guard (BridgeTests.cpp, main): a hook on the UI thread,
+/// installed before the bridge's own, so it sees what the bridge lets
+/// through. It refuses the activation of any window of the test, and Win32
+/// focus in one that is not active, since no test activates a window: the
+/// user's foreground is never taken. Those of WinUI's windows are the
+/// bridge's faults, counted here and failed at the end of the run; those of
+/// the system's dialogs (the file dialogs the tests answer through UI
+/// Automation) are only refused.
+inline std::atomic<int> g_unasked_activations{0};
+inline std::atomic<int> g_dialog_activations{0};
+
+/// A UI Automation client of the test is invoking, toggling or setting an
+/// element, as assistive technology does for the user: WinUI's automation
+/// activates the element's window for it, as for the user's own action. The
+/// run-wide guard refuses that too, without counting it as the bridge's.
+/// Clients run on threads of their own, so this is a count.
+inline std::atomic<int> g_assistive_calls{0};
+struct AssistiveCall
+{
+    AssistiveCall() { ++g_assistive_calls; }
+    ~AssistiveCall() { --g_assistive_calls; }
+    AssistiveCall(AssistiveCall const &) = delete;
+    AssistiveCall &operator=(AssistiveCall const &) = delete;
+};
 
 /// `hwnd` when it belongs to this process, or to `process` when given (a
 /// child the test started); otherwise NULL, and the refusal is counted.

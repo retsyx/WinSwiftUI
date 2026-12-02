@@ -269,6 +269,7 @@ double brightness(Pixels const &p, double x0, double y0, double x1, double y1)
 void application_active_changed(void *, bool active)
 {
     g_log.push_back(active ? "app.active" : "app.inactive");
+    g_app_activity += active ? "app(on)," : "app(off),";
 }
 
 // MARK: A1, what takes a press

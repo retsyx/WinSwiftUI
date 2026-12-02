@@ -130,6 +130,8 @@ void apply_window_theme(Window *window)
 /// `reused` (the one it had before full screen, whose state it keeps).
 void apply_style(Window *window, uint32_t style, muw::OverlappedPresenter reused = nullptr)
 {
+    // A presenter activates the window it takes: not one that is not active.
+    ActivationRefusal refusal(window);
     window->style = style;
     const bool borderless = style & WSUWindowStyleBorderless;
     const bool utility = style & WSUWindowStyleUtility;
@@ -269,13 +271,50 @@ struct SizingByCall
     SizingByCall &operator=(SizingByCall const &) = delete;
 };
 
-/// The window whose activation the CBT hook below refuses.
-HWND g_refused_activation = nullptr;
+// MARK: Activation the bridge never takes (see windows_guard_activation)
 
-LRESULT CALLBACK refuse_activation(int code, WPARAM wparam, LPARAM lparam)
+/// The windows whose activation is refused now (ActivationRefusal).
+std::vector<HWND> g_refused;
+
+bool class_is(HWND hwnd, const wchar_t *name, bool prefix = false)
 {
-    if (code == HCBT_ACTIVATE && g_refused_activation && reinterpret_cast<HWND>(wparam) == g_refused_activation)
-        return 1;
+    wchar_t text[96] = {};
+    if (!hwnd || !GetClassNameW(hwnd, text, 96)) return false;
+    return prefix ? std::wcsncmp(text, name, std::wcslen(name)) == 0 : std::wcscmp(text, name) == 0;
+}
+
+/// Whether setting Win32 focus in `target` (a window of this thread) would
+/// activate a WinUI window that nothing asked to activate: a WinUI window
+/// that is not the thread's active window, or, while none of the thread's
+/// windows is active, one of WinUI's own pop-ups (a menu's, a tooltip's).
+/// SetFocus activates the top-level window it sets focus in, and with it the
+/// app takes the foreground whenever Windows lets it.
+bool focus_would_activate(HWND target)
+{
+    HWND top = target ? GetAncestor(target, GA_ROOT) : nullptr;
+    if (!top) return false;
+    HWND active = GetActiveWindow();
+    if (top == active) return false;
+    if (class_is(top, L"WinUIDesktopWin32WindowClass")) return true;
+    return !active && class_is(top, L"Microsoft.UI.", true);
+}
+
+/// The UI thread's CBT hook (windows_guard_activation): it refuses focus
+/// that would activate a window, and the activation of a window inside an
+/// ActivationRefusal. Everything else goes on to the next hook.
+LRESULT CALLBACK activation_guard(int code, WPARAM wparam, LPARAM lparam)
+{
+    HWND hwnd = reinterpret_cast<HWND>(wparam);
+    if (code == HCBT_CREATEWND && hwnd && background_mode())
+    {
+        // The background mode: a dialog of the system's made on this thread
+        // (a file dialog) cannot take the foreground (note 160).
+        auto create = reinterpret_cast<CBT_CREATEWNDW *>(lparam);
+        if (create && create->lpcs && !(create->lpcs->style & WS_CHILD) && class_is(hwnd, L"#32770"))
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+    }
+    if (code == HCBT_ACTIVATE && std::find(g_refused.begin(), g_refused.end(), hwnd) != g_refused.end()) return 1;
+    if (code == HCBT_SETFOCUS && focus_would_activate(hwnd)) return 1;
     return CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
@@ -285,50 +324,64 @@ LRESULT CALLBACK refuse_activation(int code, WPARAM wparam, LPARAM lparam)
 /// asks for it), which would take the foreground from whatever window the
 /// user is in, and the overlapped presenter shows a hidden window as it
 /// restores its state; neither is part of the change. So a window that is
-/// not the foreground window already is not activated: it is
-/// WS_EX_NOACTIVATE meanwhile, so that it cannot take the foreground (the
-/// style is added in window_message as the presenter sets the extended
-/// style, not before, since the presenter keeps the style it finds to give
-/// back later), and its activation within the thread is refused (a CBT hook
-/// on this thread alone; the hook without the style would leave the
-/// foreground to this thread with no window active). A hidden window is not
-/// shown (WM_WINDOWPOSCHANGING), and a minimized one is not restored
-/// (WM_QUERYOPEN).
+/// not active already is not activated (ActivationRefusal: the presenter's
+/// extended style gains WS_EX_NOACTIVATE as it sets it, not before, since
+/// the presenter keeps the style it finds to give back later). A hidden
+/// window is not shown (WM_WINDOWPOSCHANGING), and a minimized one is not
+/// restored (WM_QUERYOPEN).
 struct FullScreenChanging
 {
     Window *window;
-    HHOOK hook = nullptr;
-    HWND refused_before = nullptr;
-    explicit FullScreenChanging(Window *w) : window(w)
+    ActivationRefusal refusal;
+    explicit FullScreenChanging(Window *w) : window(w), refusal(w)
     {
         window->full_screen_changing = true;
         window->full_screen_changing_hidden = !IsWindowVisible(window->hwnd);
         window->full_screen_changing_iconic = IsIconic(window->hwnd) != FALSE;
-        // Compared with the window itself only: nothing is done to another.
-        window->full_screen_changing_inactive = GetForegroundWindow() != window->hwnd;
-        if (!window->full_screen_changing_inactive) return;
-        refused_before = g_refused_activation;
-        g_refused_activation = window->hwnd;
-        hook = SetWindowsHookExW(WH_CBT, refuse_activation, nullptr, GetCurrentThreadId());
     }
     ~FullScreenChanging()
     {
-        const bool inactive = window->full_screen_changing_inactive;
-        // First, so that window_message lets the extended style go.
         window->full_screen_changing = false;
         window->full_screen_changing_hidden = false;
-        window->full_screen_changing_inactive = false;
         window->full_screen_changing_iconic = false;
-        if (inactive)
-        {
-            if (hook) UnhookWindowsHookEx(hook);
-            g_refused_activation = refused_before;
-            const LONG_PTR ex_style = GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE);
-            if (ex_style & WS_EX_NOACTIVATE) SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, ex_style & ~WS_EX_NOACTIVATE);
-        }
     }
     FullScreenChanging(FullScreenChanging const &) = delete;
     FullScreenChanging &operator=(FullScreenChanging const &) = delete;
+};
+
+/// Shown and not minimized, as the bridge reports it: minimized once
+/// `minimized_changed` has said so, so that the two come in that order.
+bool shown_now(Window *window)
+{
+    return IsWindowVisible(window->hwnd) && !window->minimized;
+}
+
+/// Reports `occlusion_changed` when the window became visible or stopped
+/// being visible: shown or hidden (by a call, or by Windows, as an owned
+/// window is with its owner), minimized or restored.
+void update_occlusion(Window *window)
+{
+    if (window->closed || window->occlusion_deferred > 0) return;
+    const bool visible = shown_now(window);
+    if (visible == window->visible) return;
+    window->visible = visible;
+    if (window->callbacks.occlusion_changed) window->callbacks.occlusion_changed(window->callbacks.context, visible);
+}
+
+/// A call that shows, hides, minimizes or restores the window reports
+/// `occlusion_changed` last, before it returns: after the activation, the
+/// minimizing and the popovers its change reports.
+struct OcclusionLast
+{
+    Ref<Window> window;
+    explicit OcclusionLast(Window *w) : window(w) { ++window->occlusion_deferred; }
+    ~OcclusionLast()
+    {
+        --window->occlusion_deferred;
+        guarded_void("reporting occlusion", [&] { update_occlusion(window.get()); });
+    }
+    OcclusionLast(OcclusionLast const &) = delete;
+    OcclusionLast &operator=(OcclusionLast const &) = delete;
 };
 
 /// Places the window's visible frame, in points: its own rectangle adds the
@@ -338,6 +391,7 @@ void set_visible_frame(Window *window, WSURect frame)
     const double scale = dpi_scale(window->hwnd);
     const RECT insets = invisible_border(window);
     SizingByCall sizing(window);
+    ActivationRefusal refusal(window);
     window->app_window.MoveAndResize(
         {static_cast<int32_t>(std::lround(frame.x * scale)) - insets.left,
          static_cast<int32_t>(std::lround(frame.y * scale)) - insets.top,
@@ -423,6 +477,8 @@ bool minimized_now(Window *window)
     return overlapped && overlapped.State() == muw::OverlappedPresenterState::Minimized;
 }
 
+void background_deactivation(Window *window);
+
 /// Reports a change of the minimized state, from AppWindow's changes or, in
 /// full screen, from WM_SIZE.
 void update_minimized(Window *window)
@@ -430,10 +486,15 @@ void update_minimized(Window *window)
     if (window->closed) return;
     const bool minimized = minimized_now(window);
     if (minimized == window->minimized) return;
+    // A window minimized is deactivated first, as Windows deactivates one
+    // it activated (the background mode's, which it did not).
+    if (minimized) background_deactivation(window);
     window->minimized = minimized;
     if (minimized) input_window_lost(window, false);
     if (minimized) layers_window_lost(window, false);
     if (window->callbacks.minimized_changed) window->callbacks.minimized_changed(window->callbacks.context, minimized);
+    // Then whether it can be seen.
+    update_occlusion(window);
 }
 
 /// The window's activation changed. A window's activation and the app's
@@ -447,6 +508,17 @@ void window_activation(Window *window, bool active, bool decide_app = true)
     if (active == window->active) return;
     if (active)
     {
+        // In the background mode a window the app reports active was never
+        // activated, so Windows does not deactivate it: activation moving to
+        // another window, asked for or the user's, takes it from it first,
+        // as Windows would (note 160).
+        if (background_mode())
+            for (auto other : std::vector<Window *>(app().windows))
+            {
+                if (other == window || other->closed || !other->active) continue;
+                other->activation_other = window->hwnd;
+                window_activation(other, false, false);
+            }
         // The click that activated the window marks its press (B5).
         window->click_activation_time = window->activation_by_click ? monotonic_seconds() : -1;
         window->active = true;
@@ -461,9 +533,13 @@ void window_activation(Window *window, bool active, bool decide_app = true)
         }
         application_set_active(true);
         if (window->callbacks.activation_changed) window->callbacks.activation_changed(window->callbacks.context, true);
+        // XAML's focus moved while the window was not active: it is moved
+        // again, now that Win32 focus can follow.
+        if (window->focus_sync_pending) input_window_shown(window);
         return;
     }
     window->click_activation_time = -1;
+    window->activation_pretended = false;
     // A popover closes when its window is deactivated (note 124), but not
     // when activation moves to a dialog the bridge shows for the window: a
     // file dialog it owns, or the colour panel (V8).
@@ -473,6 +549,28 @@ void window_activation(Window *window, bool active, bool decide_app = true)
     if (window->callbacks.activation_changed) window->callbacks.activation_changed(window->callbacks.context, false);
     HWND next = window->activation_other;
     if (decide_app && next && !own_window(next)) application_set_active(false);
+}
+
+/// The background mode: no window of the app is reported active any more,
+/// so the app is not either. (Windows never activated them, and sends no
+/// WM_ACTIVATEAPP.)
+void background_app_check()
+{
+    if (!background_mode()) return;
+    for (auto w : app().windows)
+        if (w->active && !w->closed) return;
+    application_set_active(false);
+}
+
+/// The background mode: a window the app reports active, which Windows
+/// never activated, is hidden or minimized. Activation leaves the app's
+/// windows, as no other window of the app is taken to have it (note 160).
+void background_deactivation(Window *window)
+{
+    if (!window->active || !window->activation_pretended) return;
+    window->activation_other = nullptr;
+    window_activation(window, false, false);
+    background_app_check();
 }
 
 /// The message the taskbar sends a window once it has made its button.
@@ -500,21 +598,19 @@ template <typename Next> LRESULT window_message(Window *window, UINT message, WP
         return result;
     }
     case WM_STYLECHANGING:
-        // Entering or leaving full screen does not let the window take the
-        // foreground (FullScreenChanging): the presenter's extended style
-        // gains WS_EX_NOACTIVATE until the change is made.
-        if (window->full_screen_changing_inactive && wparam == static_cast<WPARAM>(GWL_EXSTYLE))
+        // What the bridge does to a window that is not active does not let
+        // it take the foreground (ActivationRefusal): a presenter's extended
+        // style gains WS_EX_NOACTIVATE until the change is made.
+        if (window->refusing_activation > 0 && wparam == static_cast<WPARAM>(GWL_EXSTYLE))
             reinterpret_cast<STYLESTRUCT *>(lparam)->styleNew |= WS_EX_NOACTIVATE;
         break;
     case WM_WINDOWPOSCHANGING: {
-        // Entering or leaving full screen neither activates the window nor
-        // shows a hidden one (FullScreenChanging).
-        if (window->full_screen_changing)
-        {
-            auto position = reinterpret_cast<WINDOWPOS *>(lparam);
-            if (window->full_screen_changing_inactive) position->flags |= SWP_NOACTIVATE;
-            if (window->full_screen_changing_hidden) position->flags &= ~SWP_SHOWWINDOW;
-        }
+        // Nor does a move, a resize or a change of state activate it; and
+        // entering or leaving full screen does not show a hidden window
+        // (FullScreenChanging).
+        if (window->refusing_activation > 0) reinterpret_cast<WINDOWPOS *>(lparam)->flags |= SWP_NOACTIVATE;
+        if (window->full_screen_changing && window->full_screen_changing_hidden)
+            reinterpret_cast<WINDOWPOS *>(lparam)->flags &= ~SWP_SHOWWINDOW;
         // A size the bridge sets is applied as given: WinUI and Windows keep
         // a window at least as large as its caption needs, which a call may
         // go below (A2).
@@ -571,6 +667,9 @@ template <typename Next> LRESULT window_message(Window *window, UINT message, WP
         const bool active = LOWORD(wparam) != WA_INACTIVE;
         window->activation_by_click = LOWORD(wparam) == WA_CLICKACTIVE;
         window->activation_other = active ? nullptr : reinterpret_cast<HWND>(lparam);
+        // Windows activated it: whatever the background mode pretended,
+        // this activation is real (note 160).
+        if (active) window->activation_pretended = false;
         const LRESULT result = next();
         if (!window->closed) window_activation(window, active);
         return result;
@@ -663,8 +762,12 @@ void window_closed(Window *window)
     // headless platform; where activation goes next decides the app's.
     if (window->active)
     {
+        // For an activation the background mode pretended, no WM_ACTIVATEAPP
+        // decides the app's.
+        const bool pretended = window->activation_pretended;
         window->activation_other = nullptr;
         window_activation(window, false, false);
+        if (pretended) background_app_check();
     }
     window->closed = true;
     // Full screen ends with the window, without a callback.
@@ -694,12 +797,11 @@ void install_events(Window *window)
     });
     window->xaml.Closed([window](auto &&, mux::WindowEventArgs const &) { window_closed(window); });
     // Activation is reported from WM_ACTIVATE (window_message), which says
-    // whether a click caused it and where it went.
-    window->xaml.VisibilityChanged([window](auto &&, mux::WindowVisibilityChangedEventArgs const &args) {
-        const bool visible = args.Visible();
-        if (visible == window->visible) return;
-        window->visible = visible;
-        if (window->callbacks.occlusion_changed) window->callbacks.occlusion_changed(window->callbacks.context, visible);
+    // whether a click caused it and where it went. Whether the window can be
+    // seen is the bridge's own reckoning (update_occlusion): WinUI's
+    // VisibilityChanged does not come for AppWindow's Show and Hide.
+    window->xaml.VisibilityChanged([window](auto &&, mux::WindowVisibilityChangedEventArgs const &) {
+        update_occlusion(window);
     });
     window->app_window.Changed([window](muw::AppWindow const &, muw::AppWindowChangedEventArgs const &args) {
         if (window->closed) return;
@@ -720,6 +822,8 @@ void install_events(Window *window)
             callbacks.moved(callbacks.context, {frame.x, frame.y});
         }
         if (args.DidPresenterChange() || args.DidSizeChange() || args.DidVisibilityChange()) update_minimized(window);
+        // Shown or hidden by Windows (an owned window with its owner).
+        if (args.DidVisibilityChange()) update_occlusion(window);
     });
 }
 
@@ -821,7 +925,7 @@ void leave_full_screen(Window *window)
     // activation is refused as the presenter's is.
     if (window->kept_maximized && !IsZoomed(window->hwnd) && IsWindowVisible(window->hwnd))
     {
-        if (window->full_screen_changing_inactive)
+        if (window->refusing_activation > 0)
             SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
         if (auto overlapped = presenter(window)) overlapped.Maximize();
     }
@@ -836,6 +940,46 @@ void leave_full_screen(Window *window)
 }
 
 } // namespace
+
+bool window_is_active_now(HWND hwnd) noexcept
+{
+    return hwnd && (GetActiveWindow() == hwnd || GetForegroundWindow() == hwnd);
+}
+
+void windows_guard_activation()
+{
+    // On the UI thread, for the life of the process: every WinUI window is
+    // the UI thread's, the bridge's own (the measuring host, an alert's
+    // window, the colour panel) included.
+    static HHOOK hook = SetWindowsHookExW(WH_CBT, activation_guard, nullptr, GetCurrentThreadId());
+    (void)hook;
+}
+
+ActivationRefusal::ActivationRefusal(Window *w, bool foreground) : window(w)
+{
+    if (!window || window->closed || !window->hwnd || window->refusing_activation > 0 || window_is_active_now(window->hwnd))
+        return;
+    engaged = true;
+    hwnd = window->hwnd;
+    ++window->refusing_activation;
+    g_refused.push_back(hwnd);
+    // A shown window is kept from the foreground by its style too; a hidden
+    // one is not given the style, which would cost it its taskbar button
+    // when it shows.
+    if (foreground && IsWindowVisible(hwnd))
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+}
+
+ActivationRefusal::~ActivationRefusal()
+{
+    if (!engaged) return;
+    // First, so that window_message lets the extended style go.
+    --window->refusing_activation;
+    if (auto found = std::find(g_refused.begin(), g_refused.end(), hwnd); found != g_refused.end()) g_refused.erase(found);
+    if (!IsWindow(hwnd)) return;
+    const LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (ex_style & WS_EX_NOACTIVATE) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & ~WS_EX_NOACTIVATE);
+}
 
 winrt::Windows::UI::Color chrome_background_color(WSUTheme theme) noexcept
 {
@@ -1131,6 +1275,7 @@ extern "C" WSU_API void wsu_window_set_content_size(WSUWindow handle, WSUSize si
         const double scale = dpi_scale(window->hwnd);
         // A size set by a call is applied as given, whatever the limits (A2).
         SizingByCall sizing(window);
+        ActivationRefusal refusal(window);
         window->app_window.ResizeClient({static_cast<int32_t>(std::lround(size.width * scale)),
                                          static_cast<int32_t>(std::lround((size.height + window_menu_bar_height(window)) * scale))});
     });
@@ -1177,9 +1322,52 @@ extern "C" WSU_API void wsu_window_show(WSUWindow handle, bool activate)
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
     if (!window) return;
+    // Reported before this returns, after any activation.
+    OcclusionLast occlusion(window);
     guarded_void(__func__, [&] {
-        if (activate) window->xaml.Activate();
-        else window->app_window.Show(false);
+        if (activate && background_mode())
+        {
+            // The background mode: shown, and restored if minimized, without
+            // activation; reported active as if Windows had activated it,
+            // taking that from the window that was (note 160).
+            {
+                ActivationRefusal refusal(window, true);
+                if (IsIconic(window->hwnd))
+                    if (auto overlapped = presenter(window)) overlapped.Restore(false);
+                window->app_window.Show(false);
+            }
+            window->activation_by_click = false;
+            window_activation(window, true);
+            if (window->active) window->activation_pretended = true;
+        }
+        else if (activate)
+        {
+            // Asked for: not refused, even from a callback of a call that
+            // refuses the window's activation.
+            const int refusing = window->refusing_activation;
+            auto found = std::find(g_refused.begin(), g_refused.end(), window->hwnd);
+            const bool listed = found != g_refused.end();
+            if (listed) g_refused.erase(found);
+            window->refusing_activation = 0;
+            try
+            {
+                window->xaml.Activate();
+            }
+            catch (...)
+            {
+                window->refusing_activation = refusing;
+                if (listed) g_refused.push_back(window->hwnd);
+                throw;
+            }
+            window->refusing_activation = refusing;
+            if (listed) g_refused.push_back(window->hwnd);
+        }
+        else
+        {
+            // Only `activate` activates a window (and the user).
+            ActivationRefusal refusal(window);
+            window->app_window.Show(false);
+        }
         input_window_shown(window);
     });
 }
@@ -1189,8 +1377,13 @@ extern "C" WSU_API void wsu_window_hide(WSUWindow handle)
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
     if (!window) return;
+    // Reported last, once the press, the tooltip and the popovers are gone.
+    OcclusionLast occlusion(window);
     guarded_void(__func__, [&] {
         window->app_window.Hide();
+        // Windows deactivates a window it hides; the background mode's
+        // active window it never activated.
+        background_deactivation(window);
         input_window_lost(window, false);
         layers_window_lost(window, false);
     });
@@ -1210,9 +1403,18 @@ extern "C" WSU_API void wsu_window_minimize(WSUWindow handle)
     auto window = checked(handle, __func__);
     // In full screen the window is not minimized.
     if (!window || window->full_screen) return;
+    OcclusionLast occlusion(window);
     guarded_void(__func__, [&] {
-        if (auto overlapped = presenter(window)) overlapped.Minimize();
-        else set_error(E_NOT_VALID_STATE, "wsu_window_minimize: the window cannot be minimised");
+        auto overlapped = presenter(window);
+        if (!overlapped)
+        {
+            set_error(E_NOT_VALID_STATE, "wsu_window_minimize: the window cannot be minimised");
+            return;
+        }
+        // An active window gives activation to the next window, as Windows
+        // minimizes one; one that is not active changes no one's.
+        if (window_is_active_now(window->hwnd)) overlapped.Minimize();
+        else overlapped.Minimize(false);
     });
 }
 
@@ -1221,18 +1423,20 @@ extern "C" WSU_API void wsu_window_restore(WSUWindow handle)
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
     if (!window) return;
+    OcclusionLast occlusion(window);
     if (window->full_screen)
     {
         // In full screen only a window the system minimized is restored,
         // still in full screen (V3). The full-screen presenter has no
-        // Restore, so the window's own placement brings it back; as entering
-        // and leaving do, it takes no activation (the shim activates the
-        // window when it wants to).
+        // Restore, so the window's own placement brings it back.
         if (IsIconic(window->hwnd)) ShowWindow(window->hwnd, SW_SHOWNOACTIVATE);
         return;
     }
     guarded_void(__func__, [&] {
-        if (auto overlapped = presenter(window)) overlapped.Restore();
+        // Restoring takes no activation: the shim activates the window when
+        // it wants to (`wsu_window_show(window, true)`).
+        ActivationRefusal refusal(window, true);
+        if (auto overlapped = presenter(window)) overlapped.Restore(false);
         else set_error(E_NOT_VALID_STATE, "wsu_window_restore: the window cannot be restored");
     });
 }
@@ -1250,7 +1454,10 @@ extern "C" WSU_API void wsu_window_toggle_maximize(WSUWindow handle)
             set_error(E_NOT_VALID_STATE, "wsu_window_toggle_maximize: the window cannot be maximised");
             return;
         }
-        if (overlapped.State() == muw::OverlappedPresenterState::Maximized) overlapped.Restore();
+        // Neither takes activation (OverlappedPresenter.Maximize has no form
+        // that does not ask for it: its ShowWindow is refused it).
+        ActivationRefusal refusal(window, true);
+        if (overlapped.State() == muw::OverlappedPresenterState::Maximized) overlapped.Restore(false);
         else overlapped.Maximize();
     });
 }
@@ -1366,6 +1573,7 @@ extern "C" WSU_API void wsu_window_set_always_on_top(WSUWindow handle, bool on_t
     auto window = checked(handle, __func__);
     if (!window) return;
     guarded_void(__func__, [&] {
+        ActivationRefusal refusal(window);
         window->always_on_top = on_top;
         // In full screen it goes to the overlapped presenter that comes back.
         auto overlapped = window->full_screen ? window->kept_presenter : presenter(window);
@@ -1440,6 +1648,11 @@ extern "C" WSU_API void wsu_window_begin_drag(WSUWindow handle)
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
     if (!window) return;
+    // The background mode activates nothing: the system's move loop would,
+    // and with no real button held it would wait for the user's keys
+    // (note 160).
+    const int primary = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    if (background_mode() && !(GetAsyncKeyState(primary) & 0x8000)) return;
     // The system's own move loop, as a caption drag starts it. Posted, so
     // that the pointer callback that asked for it returns first.
     ReleaseCapture();
@@ -1474,6 +1687,25 @@ extern "C" __declspec(dllexport) intptr_t wsu_testing_window_message(WSUWindow h
     if (!window) return 0;
     return guarded(__func__, intptr_t(0), [&] {
         return static_cast<intptr_t>(window_message(window, message, wparam, lparam, [] { return LRESULT(0); }));
+    });
+}
+
+/// Not part of the interface. The element XAML's focus is in, in the
+/// window: what Win32 focus, and the keyboard with it, goes to when the
+/// window is activated. NULL when it is the root with nothing focused, or
+/// nowhere in the window. Reads only.
+extern "C" __declspec(dllexport) WSUElement wsu_testing_xaml_focus(WSUWindow handle)
+{
+    WSU_UI_THREAD();
+    auto window = checked(handle, __func__);
+    if (!window) return nullptr;
+    return guarded(__func__, WSUElement(nullptr), [&]() -> WSUElement {
+        auto root = window->root ? window->root->host.XamlRoot() : nullptr;
+        if (!root) return nullptr;
+        auto focused = muxi::FocusManager::GetFocusedElement(root).try_as<mux::DependencyObject>();
+        Element *element = focused ? element_for_xaml(focused) : nullptr;
+        if (!element || element == window->root || element_window(element) != window) return nullptr;
+        return to_handle<WSUElement>(element);
     });
 }
 

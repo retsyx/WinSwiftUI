@@ -137,6 +137,7 @@ struct Automation
         IUIAutomationElement *element = find(hwnd, property, value);
         if (!element) return false;
         IUIAutomationInvokePattern *pattern = nullptr;
+        AssistiveCall acting;
         bool done = SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&pattern))) && pattern &&
                     SUCCEEDED(pattern->Invoke());
         if (pattern) pattern->Release();
@@ -149,6 +150,7 @@ struct Automation
         IUIAutomationElement *element = find(hwnd, UIA_NamePropertyId, name);
         if (!element) return false;
         IUIAutomationTogglePattern *pattern = nullptr;
+        AssistiveCall acting;
         bool done = SUCCEEDED(element->GetCurrentPatternAs(UIA_TogglePatternId, IID_PPV_ARGS(&pattern))) && pattern &&
                     SUCCEEDED(pattern->Toggle());
         if (pattern) pattern->Release();

@@ -568,12 +568,86 @@ double control_font_size(WSUControlSize size) noexcept
     }
 }
 
+SliderMetrics slider_metrics(WSUControlSize size) noexcept
+{
+    // WinUI's slider is 32 high at every size, with an 18-point thumb box
+    // and a 12-point dot. A Mac's small slider is about 19 high and its mini
+    // one about 15: these are the nearest heights at which WinUI's 4-point
+    // track sits on whole points, centred (8 and 6 points above and below
+    // it), with a thumb that keeps a point clear of the frame above and
+    // below (its disc, drawn 2 points beyond its box, is 18 and 14 points)
+    // and its dot in the same proportion as WinUI's.
+    switch (size)
+    {
+    case WSUControlSizeSmall: return {20, 14, 10};
+    case WSUControlSizeMini: return {16, 10, 8};
+    default: return {32, 18, 12};
+    }
+}
+
+namespace {
+
+/// The slider's height by its control size, by WinUI's lightweight
+/// styling: the template's own resources (its height, the space above and
+/// below the track, the thumb's box, dot and corners), overridden in the
+/// slider's resources for small and mini, and WinUI's own otherwise.
+void apply_slider_size(ControlState &s, muxc::Control const &control)
+{
+    static const wchar_t *const doubles[] = {L"SliderHorizontalHeight", L"SliderVerticalWidth",
+                                             L"SliderPreContentMargin", L"SliderPostContentMargin",
+                                             L"SliderHorizontalThumbWidth", L"SliderHorizontalThumbHeight",
+                                             L"SliderVerticalThumbWidth", L"SliderVerticalThumbHeight",
+                                             L"SliderInnerThumbWidth", L"SliderInnerThumbHeight"};
+    auto resources = control.Resources();
+    const bool own = s.size == WSUControlSizeSmall || s.size == WSUControlSizeMini;
+    bool changed = false;
+    if (!own)
+    {
+        for (auto key : doubles)
+            if (resources.HasKey(box_value(key)))
+            {
+                resources.Remove(box_value(key));
+                changed = true;
+            }
+        if (resources.HasKey(box_value(L"SliderThumbCornerRadius")))
+        {
+            resources.Remove(box_value(L"SliderThumbCornerRadius"));
+            changed = true;
+        }
+    }
+    else
+    {
+        const SliderMetrics m = slider_metrics(s.size);
+        // The track's own height, WinUI's, centred between equal margins.
+        double track = 4;
+        try
+        {
+            track = unbox_value_or<double>(mux::Application::Current().Resources().Lookup(box_value(L"SliderTrackThemeHeight")), 4);
+        }
+        catch (...)
+        {
+        }
+        const double margin = std::max(0.0, (m.height - track) / 2);
+        const double values[] = {m.height, m.height, margin, margin, m.thumb, m.thumb, m.thumb, m.thumb, m.inner, m.inner};
+        for (size_t i = 0; i < std::size(doubles); ++i) resources.Insert(box_value(doubles[i]), box_value(values[i]));
+        // A round disc: the box and the 2 points the template draws beyond it.
+        resources.Insert(box_value(L"SliderThumbCornerRadius"),
+                         box_value(mux::CornerRadiusHelper::FromUniformRadius((m.thumb + 4) / 2)));
+        changed = true;
+    }
+    // A template already applied reads its resources again.
+    if (changed) reread_theme_resources(control);
+}
+
+} // namespace
+
 void control_apply_size(ControlState &s)
 {
     auto control = s.kind == WSUElementStepper ? nullptr : s.view.try_as<muxc::Control>();
     if (!control) return;
     // A field with a font of its own keeps it.
     if (!(is_field_kind(s.kind) && s.font)) control.FontSize(control_font_size(s.size));
+    if (s.kind == WSUElementSlider) apply_slider_size(s, control);
     if (s.kind != WSUElementButton && s.kind != WSUElementToggleButton && s.kind != WSUElementColorWell) return;
     switch (s.size)
     {

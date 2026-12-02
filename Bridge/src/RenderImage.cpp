@@ -274,7 +274,8 @@ void draw_control(Painter &p, Element *element, double w, double h)
     case WSUElementSlider: {
         const double span = s.maximum - s.minimum;
         const double fraction = span > 0 ? std::clamp((on - s.minimum) / span, 0.0, 1.0) : 0;
-        const float thumb = 9, y = fh / 2;
+        // The thumb's box for the control size, as the slider shows it.
+        const float thumb = static_cast<float>(slider_metrics(s.size).thumb / 2), y = fh / 2;
         const float left = thumb, right = std::max(left, fw - thumb);
         const float x = left + static_cast<float>(fraction) * (right - left);
         p.fill(D2D1::RectF(left, y - 2, right, y + 2), c.secondary, 2);

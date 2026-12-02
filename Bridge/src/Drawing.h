@@ -34,6 +34,20 @@ struct TextDrawing
     D2D1_RECT_F clip_rect{};
     /// What plan_text decided, for the line queries.
     TextPlan plan;
+    /// Lines of different heights. DirectWrite stacks a layout's lines at
+    /// one pitch, where a text element without line spacing makes each line
+    /// as high as its own fonts need (text_line_box). Then the layout's
+    /// lines are `pitch` apart, their baselines `baseline` below each band's
+    /// top, far enough apart that no line's ink reaches a neighbour's band,
+    /// and each line is drawn from its band to where the text element puts
+    /// it: `lines`, from the text's top. Empty when the layout's own lines
+    /// are where the text element's are.
+    struct Line
+    {
+        double top, baseline, height;
+    };
+    std::vector<Line> lines;
+    double pitch = 0, baseline = 0;
 };
 /// NULL for text with nothing to show.
 std::shared_ptr<TextDrawing> text_layout(TextSpec const &spec, WSURect bounds);

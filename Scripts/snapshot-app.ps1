@@ -57,6 +57,10 @@
 #
 # It takes the machine-wide lock of the bridge's tests, because it shows a
 # window. Prints each window's title, size and file, then the app's output.
+#
+# The app runs in the bridge's background mode (WSU_BACKGROUND=1): it takes
+# the foreground from no one, while it behaves as an app in front would
+# (Bridge\INTERFACE-NOTES.md, 160). -Foreground runs it as a user would.
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [Parameter(Mandatory = $true)][string]$Out,
@@ -64,7 +68,8 @@ param(
     [string]$Profile,
     [hashtable]$Environment = @{},
     [string[]]$Arguments = @(),
-    [string[]]$Actions = @()
+    [string[]]$Actions = @(),
+    [switch]$Foreground
 )
 $ErrorActionPreference = 'Stop'
 # The app needs the Swift runtime's DLLs, which are found through PATH.
@@ -437,6 +442,8 @@ foreach ($name in $Environment.Keys) { $info.EnvironmentVariables[$name] = $Envi
 # The app's automation channel, on a pipe name of this run's own.
 $automationName = 'wsu-snapshot-' + [Guid]::NewGuid().ToString('N').Substring(0, 16)
 $info.EnvironmentVariables['WSU_AUTOMATION'] = $automationName
+# The bridge's background mode, unless -Foreground.
+if (-not $Foreground) { $info.EnvironmentVariables['WSU_BACKGROUND'] = '1' }
 
 $lock = New-Object Threading.Mutex($false, 'Global\WSUBridgeTests')
 $held = $false

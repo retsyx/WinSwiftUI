@@ -182,53 +182,10 @@ void mark_error()
 
 // MARK: Keeping the test's windows from the foreground
 //
-// Two things the bridge did before full screen existed activate a window
-// the test shows without activation, and so take the foreground from the
-// user's window: maximizing and restoring by WinUI's overlapped presenter
-// (ShowWindow), and the XAML focus the bridge syncs a turn after a window is
-// shown (input_window_shown), which sets focus in a window that is not
-// active. While the scenario runs, a CBT hook on this thread alone refuses
-// focus in the test's own windows (the scenario needs none), and around a
-// maximize or restore their activation. Entering and leaving full screen
-// are not guarded here: the bridge must keep them from activating.
-
-/// The test's own top-level windows.
-std::vector<HWND> g_guarded;
-bool g_refusing_activation = false;
-HHOOK g_guard = nullptr;
-
-LRESULT CALLBACK guard_hook(int code, WPARAM wparam, LPARAM lparam)
-{
-    if (code == HCBT_SETFOCUS || (code == HCBT_ACTIVATE && g_refusing_activation))
-    {
-        // A window of this thread: the hook sees no other.
-        HWND root = GetAncestor(reinterpret_cast<HWND>(wparam), GA_ROOT);
-        if (root && std::find(g_guarded.begin(), g_guarded.end(), root) != g_guarded.end()) return 1;
-    }
-    return CallNextHookEx(nullptr, code, wparam, lparam);
-}
-
-void guard(HWND hwnd)
-{
-    if (!owned(hwnd)) return;
-    g_guarded.push_back(hwnd);
-    if (!g_guard) g_guard = SetWindowsHookExW(WH_CBT, guard_hook, nullptr, GetCurrentThreadId());
-}
-
-void end_guard()
-{
-    if (g_guard) UnhookWindowsHookEx(g_guard);
-    g_guard = nullptr;
-    g_guarded.clear();
-}
-
-/// Runs a maximize or a restore with the window's activation refused.
-template <typename Action> void without_activation(Action &&action)
-{
-    g_refusing_activation = true;
-    action();
-    g_refusing_activation = false;
-}
+// The bridge activates a window only when asked (`wsu_window_show(window,
+// true)`): not when it enters or leaves full screen, maximizes, restores or
+// syncs XAML's focus (ForegroundTests.cpp). The run-wide guard
+// (BridgeTests.cpp) refuses and counts anything it lets through.
 
 /// The window has no WS_EX_NOACTIVATE left from a change.
 bool activatable(HWND hwnd)
@@ -264,8 +221,7 @@ void check_system_minimizing(Probe &p, HWND hwnd, WSURect monitor, WSURect befor
     const std::string heard_left = p.heard;
     const bool full_after_leaving = wsu_window_is_full_screen(w);
     const bool minimized_after_leaving = wsu_window_is_minimized(w) && IsIconic(hwnd);
-    // Restored as the system restores a window, without activation
-    // (`wsu_window_restore` would activate it now that it has left).
+    // Restored as the system restores a window, without activation.
     p.heard.clear();
     ShowWindow(owned(hwnd), SW_SHOWNOACTIVATE);
     const std::string heard_back = p.heard;
@@ -297,7 +253,6 @@ Task scenario_full_screen()
     WSUWindow w = make_window(p, style, title, {240, 160});
     HWND hwnd = owned(own_hwnd(title));
     check(hwnd != nullptr, "the test's own window is found by its title, in this process");
-    guard(hwnd);
 
     // A hidden window cannot enter, and nothing changes.
     {
@@ -351,11 +306,9 @@ Task scenario_full_screen()
     // Nor do the system's commands (the taskbar's, the keyboard's), sent to
     // the test's own window. (Not SC_MOVE or SC_SIZE: were they let through,
     // they would wait for the user in a modal loop.)
-    without_activation([&] {
-        send_to_own(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
-        send_to_own(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
-        send_to_own(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
-    });
+    send_to_own(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+    send_to_own(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+    send_to_own(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
     const WSURect frame_after_commands = wsu_window_frame(w);
     const bool minimized_by_command = wsu_window_is_minimized(w) || IsIconic(hwnd);
     const bool maximized_by_command = IsZoomed(hwnd) != FALSE;
@@ -423,7 +376,7 @@ Task scenario_full_screen()
 
     // A maximized window: neither maximized in full screen nor after it
     // leaves, it is maximized again, and restoring it gives its frame back.
-    without_activation([&] { wsu_window_toggle_maximize(w); });
+    wsu_window_toggle_maximize(w);
     co_await Delay{250};
     const bool was_maximized = wsu_window_is_maximized(w);
     const WSURect maximized_frame = wsu_window_frame(w);
@@ -445,7 +398,7 @@ Task scenario_full_screen()
     co_await Delay{150};
     check(wsu_window_is_maximized(w) && same_rect(wsu_window_frame(w), maximized_frame),
           "and a moment later it is still maximized");
-    without_activation([&] { wsu_window_toggle_maximize(w); });
+    wsu_window_toggle_maximize(w);
     co_await Delay{250};
     check(!wsu_window_is_maximized(w) && same_rect(wsu_window_frame(w), before),
           "restored, it has the frame it had before it was maximized: %s", describe(wsu_window_frame(w)).c_str());
@@ -564,12 +517,10 @@ Task scenario_full_screen()
     check(p.activations == 0, "the window was never activated (%d activations)", p.activations);
     wsu_release(w);
 
-    // A minimized window cannot enter. (Restoring it would activate it: it
-    // is closed minimized.)
+    // A minimized window cannot enter. It is closed minimized.
     static Probe m;
     m = Probe{};
     WSUWindow mini = make_window(m, style, "WSU full screen minimized test", {200, 120});
-    guard(own_hwnd("WSU full screen minimized test"));
     wsu_window_show(mini, false);
     co_await Delay{150};
     wsu_window_minimize(mini);
@@ -588,7 +539,6 @@ Task scenario_full_screen()
           m.heard.c_str(), m.activations);
     wsu_release(mini);
     check(GetForegroundWindow() == foreground_before, "at the end the foreground window is still the one it was");
-    end_guard();
 }
 
 } // namespace bridge_tests

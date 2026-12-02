@@ -147,6 +147,7 @@ bool press_is_broken() noexcept
 void update_hover(Window *window, bool leaving = false);
 void update_shows(Window *window, bool leaving);
 void move_focus(Window *window, Element *element);
+void move_focus_and_sync(Window *window, Element *element, bool sync);
 void sync_xaml_focus(Window *window);
 
 /// Ends the press without a release reaching it. While pointer callbacks
@@ -635,10 +636,7 @@ bool pointer_down(Window *window, PointerInput input, bool from_xaml = false, El
         const auto kind = control->kind;
         if ((kind == WSUElementTextField || kind == WSUElementTextEditor || kind == WSUElementSecureField) &&
             element_can_take_focus(control))
-        {
-            move_focus(window, control);
-            if (!from_xaml) sync_xaml_focus(window);
-        }
+            move_focus_and_sync(window, control, !from_xaml);
         return true;
     }
     if (input.pointer)
@@ -970,10 +968,27 @@ void move_focus(Window *window, Element *element)
     }
 }
 
-/// WinUI's focus follows the interface's when the window can take it.
+/// Moves the interface's focus, then WinUI's (unless `sync` is false: WinUI
+/// moved its own). A field the interface's focus left ends its edit, as the
+/// header says it does when it loses focus, whether or not WinUI's focus
+/// could follow: in a window that is not active XAML moves its focus without
+/// raising LostFocus, since the window cannot take Win32 focus (note 156).
+void move_focus_and_sync(Window *window, Element *element, bool sync)
+{
+    Ref<Element> previous(window->focused);
+    move_focus(window, element);
+    if (sync && window->focused == element) sync_xaml_focus(window);
+    if (previous && window->focused != previous.get()) field_focus_left(previous.get());
+}
+
+/// WinUI's focus follows the interface's. In a window that is not active,
+/// XAML's focus moves (keys posted to the window go to it) but Win32 focus is
+/// refused (windows_guard_activation), and the sync is made again once the
+/// window is activated, when Win32 focus follows it (Window.cpp).
 void sync_xaml_focus(Window *window)
 {
     if (!window || window->closed || !window->root || !window->root->host.XamlRoot()) return;
+    window->focus_sync_pending = !window_is_active_now(window->hwnd);
     try
     {
         auto control = window->focused ? control_focus_target(window->focused) : muxc::Control{nullptr};
@@ -1215,8 +1230,7 @@ void input_tree_changed()
         if (window->focused && (!element_can_take_focus(window->focused) || element_window(window->focused) != window))
         {
             // Nothing else is focused in its place.
-            move_focus(window, nullptr);
-            sync_xaml_focus(window);
+            move_focus_and_sync(window, nullptr, true);
         }
         auto &hovered = window->hovered;
         for (auto it = hovered.begin(); it != hovered.end();)
@@ -1395,8 +1409,7 @@ extern "C" WSU_API bool wsu_element_focus(WSUElement handle)
         // The element takes focus at once, whether or not the window is
         // shown; WinUI's focus follows as soon as the window can take it.
         Window *window = element_window(element);
-        move_focus(window, element);
-        if (window->focused == element) sync_xaml_focus(window);
+        move_focus_and_sync(window, element, true);
         return window->focused == element;
     });
 }
@@ -1423,9 +1436,8 @@ extern "C" WSU_API void wsu_window_clear_focus(WSUWindow handle)
     guarded_void(__func__, [&] {
         // As makeFirstResponder(nil): the element hears focus_changed(false)
         // now, and WinUI's focus goes to the root, which takes the keys with
-        // nothing focused; a field's edit ends as it loses WinUI's focus.
-        move_focus(window, nullptr);
-        sync_xaml_focus(window);
+        // nothing focused; a field's edit ends.
+        move_focus_and_sync(window, nullptr, true);
     });
 }
 

@@ -73,6 +73,35 @@ Ink ink_in(Pixels const &p, WSURect region)
     return ink;
 }
 
+/// An image's pixels over white, as an element rendered on a white board
+/// shows them, at `scale` pixels per point.
+Pixels image_on_white(WSUImage image, double scale)
+{
+    static Pixels out;
+    out = Pixels{};
+    if (!image) return out;
+    wsu_image_read_pixels(
+        image,
+        [](void *, const uint8_t *pixels, int32_t w, int32_t h, int32_t stride) {
+            out.width = w;
+            out.height = h;
+            out.stride = w * 4;
+            out.data.resize(static_cast<size_t>(w) * h * 4);
+            for (int32_t y = 0; y < h; ++y)
+                for (int32_t x = 0; x < w; ++x)
+                {
+                    const uint8_t *s = pixels + static_cast<size_t>(y) * stride + static_cast<size_t>(x) * 4;
+                    uint8_t *d = out.data.data() + (static_cast<size_t>(y) * w + x) * 4;
+                    for (int c = 0; c < 3; ++c) d[c] = static_cast<uint8_t>(std::min(255, s[c] + 255 - s[3]));
+                    d[3] = 255;
+                }
+            out.ok = true;
+        },
+        nullptr);
+    out.scale = scale;
+    return out;
+}
+
 std::string describe(Ink const &ink)
 {
     char text[128];
@@ -581,7 +610,17 @@ Task scenario_canvas_text()
     decorated.tracking = 2;
     WSUTextRun struck = run_for("struck through", font);
     struck.strikethrough = true;
+    // Lines of different sizes: a text element makes each line as high as
+    // its own fonts need, and the canvas must too.
+    const char *sized = "small\nLARGE\nsmall";
+    const char *mixed = "small words that wrap LARGE then small again to the end";
+    const std::vector<WSUTextRun> sized_runs = {run_for("small\n", font), run_for("LARGE\n", large), run_for("small", font)};
+    const std::vector<WSUTextRun> mixed_runs = {run_for("small words that wrap ", font), run_for("LARGE", large),
+                                                run_for(" then small again to the end", font)};
     const std::vector<Case> cases = {
+        {"lines of different sizes", sized, sized_runs, plain, {10, 10, 0, 0}, unlimited},
+        {"a wrapped paragraph of two sizes", mixed, mixed_runs, plain, {10, 10, 0, 0}, {150, INFINITY}},
+        {"two sizes, two lines with an ellipsis", mixed, mixed_runs, two_lines, {10, 10, 0, 0}, {150, INFINITY}},
         {"one line", hello, {run_for(hello, font)}, plain, {10, 10, 0, 0}, unlimited},
         {"a wrapped paragraph", paragraph, {run_for(paragraph, font)}, plain, {10, 10, 0, 0}, {150, INFINITY}},
         {"two lines with an ellipsis", paragraph, {run_for(paragraph, font)}, two_lines, {10, 10, 0, 0}, {150, INFINITY}},
@@ -622,6 +661,36 @@ Task scenario_canvas_text()
         const bool same_amount = element_ink.count > 0 && std::abs(element_ink.darkness - canvas_ink.darkness) <= 0.12 * element_ink.darkness;
         check(same_box && same_amount, "%s: the canvas draws the text element's ink (%s vs %s, darkness %.0f vs %.0f)", c.name,
               describe(element_ink).c_str(), describe(canvas_ink).c_str(), element_ink.darkness, canvas_ink.darkness);
+        if (std::strstr(c.name, "sizes") == nullptr) continue;
+        // The synchronous render of the text element draws the same ink.
+        WSUImage image = wsu_element_render_image(label, p.scale);
+        Pixels drawn = image_on_white(image, p.scale);
+        wsu_release(image);
+        const Ink rendered = ink_in(drawn, {0, 0, frame.width, frame.height});
+        const double slack_r = 1.01 / drawn.scale;
+        const bool same_render = rendered.count > 0 && std::abs(rendered.x0 - (element_ink.x0 - frame.x)) <= slack_r &&
+                                 std::abs(rendered.x1 - (element_ink.x1 - frame.x)) <= slack_r &&
+                                 std::abs(rendered.y0 - (element_ink.y0 - frame.y)) <= slack_r &&
+                                 std::abs(rendered.y1 - (element_ink.y1 - frame.y)) <= slack_r;
+        check(same_render, "%s: the synchronous render draws the text element's ink (%s vs %s at its frame)", c.name,
+              describe(rendered).c_str(), describe(element_ink).c_str());
+    }
+
+    // The rectangles of lines of different sizes: each as high as its own
+    // fonts, stacked, as tall in all as the text measures.
+    {
+        const int32_t count = static_cast<int32_t>(sized_runs.size());
+        WSURect line[3]{};
+        const int32_t indexes[3] = {0, 6, 12};
+        for (int i = 0; i < 3; ++i) wsu_text_line_rect(sized, sized_runs.data(), count, &plain, unlimited, indexes[i], &line[i]);
+        const WSUSize measured = wsu_text_measure(sized, sized_runs.data(), count, &plain, unlimited);
+        check(line[1].height > line[0].height + 5 && std::abs(line[2].height - line[0].height) < 0.01 &&
+                  std::abs(line[1].y - (line[0].y + line[0].height)) < 0.01 &&
+                  std::abs(line[2].y - (line[1].y + line[1].height)) < 0.01 &&
+                  std::abs(line[2].y + line[2].height - measured.height) <= 0.5,
+              "lines of different sizes have rectangles as high as their own fonts, stacked (%.2f+%.2f, %.2f+%.2f, %.2f+%.2f; "
+              "measured %.2f)",
+              line[0].y, line[0].height, line[1].y, line[1].height, line[2].y, line[2].height, measured.height);
     }
 
     // Opacity and transforms apply to text too.

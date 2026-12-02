@@ -386,6 +386,9 @@ struct BridgeApp : mux::ApplicationT<BridgeApp, mux::Markup::IXamlMetadataProvid
         Resources().MergedDictionaries().Append(muxc::XamlControlsResources());
         // The bridge decides when the app ends: macOS apps may run without windows.
         DispatcherShutdownMode(mux::DispatcherShutdownMode::OnExplicitShutdown);
+        // No window the bridge makes, the measuring host's first, takes
+        // activation that was not asked for (Window.cpp).
+        windows_guard_activation();
         // The shim measures controls from `launched` on, before it has any
         // window, in a tree WinUI makes live a moment after it is made: the
         // app starts once it is. Until then posts wait, as before launch.
@@ -528,6 +531,16 @@ bool system_is_dark()
     winrt::Windows::UI::ViewManagement::UISettings settings;
     auto background = settings.GetColorValue(winrt::Windows::UI::ViewManagement::UIColorType::Background);
     return static_cast<int>(background.R) + background.G + background.B < 384;
+}
+
+bool background_mode() noexcept
+{
+    static const bool on = [] {
+        wchar_t value[8] = {};
+        const DWORD length = GetEnvironmentVariableW(L"WSU_BACKGROUND", value, 8);
+        return length == 1 && value[0] == L'1';
+    }();
+    return on;
 }
 
 void application_set_active(bool active)
