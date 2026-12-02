@@ -34,6 +34,8 @@ internal final class _GeometryReaderNode<Content: View>: _ViewNode {
     override func update(_ view: any View) {
         makeContent = (view as? GeometryReader<Content>)?.content
         if hasBeenLaidOut { evaluate() }
+        // It takes what it is offered; its content says for itself what changed.
+        keepsLayout = true
     }
 
     override func refresh() {
@@ -88,6 +90,8 @@ internal final class _CoordinateSpaceNode: _ModifierNode<_CoordinateSpaceModifie
     var name: AnyHashable { modifier.name }
 
     override var affectsLayout: Bool { true }
+    // It notes where its content is placed; sizes and guides are the content's.
+    override func layoutIsUnchanged(from previous: _CoordinateSpaceModifier) -> Bool { true }
 
     override func place(_ base: any _LayoutItem, at origin: CGPoint, size: CGSize) {
         // With several content items (a group), the space is the first one's.

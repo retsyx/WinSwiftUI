@@ -28,6 +28,8 @@ internal final class _ViewThatFitsNode<Content: View>: _ViewNode {
 
     override func update(_ view: any View) {
         guard let fitting = view as? ViewThatFits<Content> else { return }
+        // It chooses among its candidates along its axes.
+        keepsLayout = content != nil && axes == fitting._axes
         axes = fitting._axes
         content = reconcile(content, with: fitting._content, environment: environment)
     }
@@ -123,6 +125,8 @@ internal final class _SplitViewNode: _ViewNode {
     override func update(_ view: any View) {
         guard let contentView = read(view) else { return }
         content = reconcile(content, with: contentView, environment: environment)
+        // Its axis is fixed, and its size follows its panes.
+        keepsLayout = true
     }
 
     /// The leading (or top) edge of each divider, from the split view's

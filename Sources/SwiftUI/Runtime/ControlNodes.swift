@@ -247,10 +247,13 @@ internal final class _ControlLeafNode: _ViewNode, _ElementNode, _FocusableContro
 
     override func update(_ view: any View) {
         guard let leaf = view as? _ControlLeaf else { return }
+        let previous = self.leaf.map { (kind: $0.kind, look: look) }
         self.leaf = leaf
         value = leaf.value()
         isEnabled = environment.isEnabled
         size = environment.controlSize._platformSize
+        // What it is measured with.
+        keepsLayout = previous?.kind == leaf.kind && previous?.look == look
     }
 
     /// Reads the value again: the user changed the control, and the binding
@@ -369,6 +372,7 @@ internal final class _PressableNode: _ViewNode, _EffectElementNode {
     private var pushed: (isEnabled: Bool, takesInput: Bool)?
 
     override var children: [_ViewNode] { child.map { [$0] } ?? [] }
+    override var hasLayoutOfItsOwn: Bool { false }
 
     override func update(_ view: any View) {
         guard let pressable = view as? _Pressable else { return }
@@ -1060,6 +1064,8 @@ internal final class _PickerNode<Label: View, SelectionValue: Hashable, Content:
     override func appendItems(to items: inout [any _LayoutItem]) {
         display?.appendItems(to: &items)
     }
+
+    override var hasLayoutOfItsOwn: Bool { false }
 
     override func update(_ view: any View) {
         picker = view as? Picker<Label, SelectionValue, Content>

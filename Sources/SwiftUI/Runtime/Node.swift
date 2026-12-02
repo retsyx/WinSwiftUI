@@ -126,15 +126,26 @@ internal struct _GuideCache {
 internal struct _SizeCache {
     private var stamp = -1
     private var entries: [(proposal: ProposedViewSize, size: CGSize)] = []
+    /// Whether every answer given under the stamp is still kept.
+    private var keepsEveryAnswer = true
 
     mutating func reset() {
         entries.removeAll(keepingCapacity: true)
+        keepsEveryAnswer = false
+    }
+
+    /// Every answer given while the stamp has been `current`, or nil when
+    /// there are none or some were let go.
+    func answers(stamp current: Int) -> [(proposal: ProposedViewSize, size: CGSize)]? {
+        guard stamp == current, keepsEveryAnswer, !entries.isEmpty else { return nil }
+        return entries
     }
 
     mutating func value(for proposal: ProposedViewSize, stamp current: Int, compute: () -> CGSize) -> CGSize {
         if stamp != current {
             stamp = current
             entries.removeAll(keepingCapacity: true)
+            keepsEveryAnswer = true
         }
         for entry in entries where entry.proposal == proposal { return entry.size }
         // A view under the node that takes a value while it is measured
@@ -142,7 +153,10 @@ internal struct _SizeCache {
         // was asked with, is let go at the next question.
         let size = compute()
         guard stamp == current else { return size }
-        if entries.count == _layoutCacheLimit { entries.removeFirst(_layoutCacheLimit / 2) }
+        if entries.count == _layoutCacheLimit {
+            entries.removeFirst(_layoutCacheLimit / 2)
+            keepsEveryAnswer = false
+        }
         entries.append((proposal, size))
         return size
     }
@@ -169,12 +183,26 @@ internal class _ViewNode: _LayoutItem {
     private var sizeCache = _SizeCache()
 
     /// Changes whenever what layout works out for the node may have changed:
-    /// when the node or anything under it takes a value or is refreshed, or
-    /// when a representable's view says its size changed. The node's sizes
-    /// and guides, and a container's items, are kept for as long as it is
-    /// unchanged, so that a pass measures again only what changed and the
+    /// when the node first takes a value, takes one that may change its
+    /// layout or is refreshed, when anything under it does so or is removed,
+    /// or when a representable's view says its size changed. The node's
+    /// sizes and guides, and a container's items, are kept for as long as it
+    /// is unchanged, so that a pass measures again only what changed and the
     /// nodes above it.
     private(set) var layoutStamp = 0
+
+    /// Whether the node has a layout of its own. One that has none lays out
+    /// as its children do, its items being theirs, so a new value of its
+    /// view changes its layout only through them, and their stamps say so.
+    /// True by default.
+    var hasLayoutOfItsOwn: Bool { true }
+
+    /// Set by `update(_:)` when the value just taken leaves the node's own
+    /// layout as it was: its size for every proposal, its guides, its
+    /// spacing, priority and layout values. The node's stamp is then kept.
+    /// Cleared before every update; a node that cannot tell leaves it false.
+    final var keepsLayout = false
+    private var hasTakenValue = false
 
     /// Notes that the node's layout may have changed, and so that of every
     /// node above it.
@@ -205,9 +233,12 @@ internal class _ViewNode: _LayoutItem {
         viewType = type(of: view)
         self.environment = environment
         updatedInRound = host?.updateRound ?? -1
-        invalidateLayout()
         if _UpdateTrace.isOn { _UpdateTrace.applied += 1 }
+        keepsLayout = false
         update(view)
+        // A node's first value is new to its container whatever it is.
+        if !hasTakenValue || (hasLayoutOfItsOwn && !keepsLayout) { invalidateLayout() }
+        hasTakenValue = true
         host?.setNeedsLayout()
     }
 
@@ -259,7 +290,13 @@ internal class _ViewNode: _LayoutItem {
 
     /// Removes the node and everything under it from the tree.
     final func unmount() {
-        for child in children { child.unmount() }
+        // The node's container lays out without it from now on.
+        parent?.invalidateLayout()
+        unmountSubtree()
+    }
+
+    private func unmountSubtree() {
+        for child in children { child.unmountSubtree() }
         willUnmount()
         isMounted = false
         // The element leaves the platform's tree at the next commit, when
@@ -299,6 +336,16 @@ internal class _ViewNode: _LayoutItem {
 
     /// Computes the size for a proposal. `sizeThatFits` caches the result.
     func measure(_ proposal: ProposedViewSize) -> CGSize { .zero }
+
+    /// Whether the node, measured again, gives every proposal it has
+    /// answered since its stamp last changed the size it gave then. A node
+    /// whose size depends on what it cannot compare, such as an AppKit view,
+    /// keeps its layout when this is so: nothing laid out from its answers
+    /// can differ.
+    final func measuresAsBefore() -> Bool {
+        guard let answers = sizeCache.answers(stamp: layoutStamp) else { return false }
+        return answers.allSatisfy { measure($0.proposal) == $0.size }
+    }
 
     func place(at origin: CGPoint, size: CGSize) {
         frame = CGRect(origin: origin, size: size)
@@ -401,6 +448,7 @@ internal final class _RootNode: _ViewNode {
 
     override var children: [_ViewNode] { child.map { [$0] } ?? [] }
     override var isStructural: Bool { true }
+    override var hasLayoutOfItsOwn: Bool { false }
 
     override func update(_ view: any View) {
         child = reconcile(child, with: view, environment: environment)
@@ -605,7 +653,9 @@ internal final class _ViewHost {
                 node.refresh()
                 // A refresh may change the node's size without giving it a
                 // value: a representable's view updated, a field's text read.
-                node.invalidateLayout()
+                // A body evaluated again changes layout only through the
+                // values its children take.
+                if node.hasLayoutOfItsOwn { node.invalidateLayout() }
                 setNeedsLayout()
             }
         }

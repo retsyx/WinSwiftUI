@@ -6,6 +6,7 @@ import Foundation
 /// The node of a view that shows nothing.
 @MainActor
 internal final class _EmptyNode: _ViewNode {
+    override var hasLayoutOfItsOwn: Bool { false }
     override func appendItems(to items: inout [any _LayoutItem]) {}
 }
 
@@ -25,6 +26,7 @@ internal final class _TupleNode: _ViewNode {
 
     override var children: [_ViewNode] { nodes }
     override var isStructural: Bool { true }
+    override var hasLayoutOfItsOwn: Bool { false }
 
     override func update(_ view: any View) {
         let views = read(view)
@@ -152,6 +154,9 @@ internal final class _ForEachNode<Data: RandomAccessCollection, ID: Hashable, Co
             newOrder.append(id)
         }
         for (id, node) in nodes where newNodes[id] == nil { node.unmount() }
+        // Elements that came or went said so themselves; elements that
+        // moved change the order of the items.
+        keepsLayout = newOrder == order
         order = newOrder
         nodes = newNodes
     }

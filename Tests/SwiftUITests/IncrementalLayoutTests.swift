@@ -1,4 +1,5 @@
 import Observation
+import WSUPlatform
 import XCTest
 
 @testable import WSUAppKit
@@ -53,8 +54,9 @@ private final class Draft {
     var text = "a"
 }
 
-private final class LayoutLog {
+private final class LayoutLog: Equatable {
     var sizes = 0
+    static func == (a: LayoutLog, b: LayoutLog) -> Bool { a === b }
 }
 
 /// A column that counts how often it is asked for its size.
@@ -106,6 +108,58 @@ private struct Workspace: View {
     }
 }
 
+/// What a panel's body reads. `focused` changes nothing that is laid out,
+/// as a workspace's focus changes only how it looks.
+@Observable
+private final class Knobs {
+    var focused = false
+    var padding: CGFloat = 4
+    var spacing: CGFloat = 2
+    var showsBadge = true
+    var order = [1, 2, 3]
+    var corner: CGFloat = 3
+    var width: CGFloat = 50
+    var label = "label"
+    var fitted: CGFloat = 30
+    var isOn = false
+}
+
+/// A representable that answers its size itself.
+private struct Fitted: NSViewRepresentable {
+    var width: CGFloat
+    func makeNSView(context: Context) -> NSView { NSView(frame: .zero) }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+        CGSize(width: width, height: 10)
+    }
+}
+
+private struct Panel: View {
+    let knobs: Knobs
+    let log: LayoutLog
+    var body: some View {
+        VStack(spacing: knobs.spacing) {
+            CountingColumn(log: log) {
+                ForEach(0..<10, id: \.self) { Text("row \($0)").padding(2).background(Color.gray) }
+            }
+            HStack { ForEach(knobs.order, id: \.self) { Text("item \($0)") } }
+            if knobs.showsBadge { Text("badge").frame(maxWidth: .infinity) }
+            Text(knobs.label).padding(knobs.padding)
+            RoundedRectangle(cornerRadius: knobs.corner).frame(width: knobs.width, height: 10)
+            Fitted(width: knobs.fitted)
+            HStack {
+                Button("Send") {}
+                Button("Plain") {}.buttonStyle(.plain)
+                Toggle("On", isOn: Binding(get: { knobs.isOn }, set: { knobs.isOn = $0 }))
+                Picker("Pick", selection: Binding(get: { 1 }, set: { _ in })) { Text("one").tag(1) }
+            }
+            ScrollView { Text("scrolled") }.frame(height: 30)
+            Spacer(minLength: 0)
+        }
+        .opacity(knobs.focused ? 0.9 : 1)
+    }
+}
+
 /// A view whose size its representable leaves to it.
 private final class SizedView: NSView {
     var size = NSSize(width: 30, height: 10)
@@ -120,6 +174,13 @@ private struct Sized: NSViewRepresentable {
 
 @MainActor
 final class IncrementalLayoutTests: XCTestCase {
+    override func setUp() async throws {
+        try await super.setUp()
+        // Controls read system values from the platform in use; text is
+        // measured by each host's counting platform.
+        Platform.install(HeadlessPlatform())
+    }
+
     func testAChangeLeavesWhatIsBesideItUnmeasured() {
         let draft = Draft(), log = LayoutLog(), platform = CountingPlatform()
         let host = show(Workspace(draft: draft, log: log), platform: platform)
@@ -174,6 +235,46 @@ final class IncrementalLayoutTests: XCTestCase {
         host.update()
         let fresh = show(Workspace(draft: draft, log: LayoutLog()), width: 60)
         XCTAssertEqual(host.layout, fresh.layout)
+    }
+
+    func testABodyEvaluatedAgainLeavesWhatDidNotChangeUnmeasured() {
+        let knobs = Knobs(), log = LayoutLog(), outer = LayoutLog(), platform = CountingPlatform()
+        let host = show(CountingColumn(log: outer) { Panel(knobs: knobs, log: log) }, platform: platform, height: 600)
+        let sizes = (log.sizes, outer.sizes)
+        platform.measured = [:]
+        knobs.focused = true
+        host.update()
+        // The whole body was evaluated again, and nothing in it changed:
+        // nothing in it, nor around it, is laid out again.
+        XCTAssertEqual(log.sizes, sizes.0)
+        XCTAssertEqual(outer.sizes, sizes.1)
+        XCTAssertEqual(platform.measured, [:])
+    }
+
+    func testEveryChangeInABodyLaysOutAsAFreshLayoutWould() {
+        let knobs = Knobs(), log = LayoutLog()
+        let host = show(Panel(knobs: knobs, log: log), height: 600)
+        let changes: [(String, () -> Void)] = [
+            ("padding", { knobs.padding = 10 }),
+            ("spacing", { knobs.spacing = 20 }),
+            ("a branch going", { knobs.showsBadge = false }),
+            ("a branch coming", { knobs.showsBadge = true }),
+            ("elements moving", { knobs.order = [3, 1, 2] }),
+            ("an element going", { knobs.order = [3, 1] }),
+            ("an element coming", { knobs.order = [3, 1, 4] }),
+            ("a shape", { knobs.corner = 6 }),
+            ("a frame", { knobs.width = 80 }),
+            ("a text", { knobs.label = "a longer label" }),
+            ("a representable's answer", { knobs.fitted = 70 }),
+            ("a control's value", { knobs.isOn = true }),
+            ("nothing laid out", { knobs.focused.toggle() }),
+        ]
+        for (name, change) in changes {
+            change()
+            host.update()
+            let fresh = show(Panel(knobs: knobs, log: LayoutLog()), height: 600)
+            XCTAssertEqual(host.layout, fresh.layout, "after \(name)")
+        }
     }
 
     func testARepresentableWhoseIntrinsicSizeChangesIsMeasuredAgain() {

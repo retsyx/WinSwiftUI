@@ -23,6 +23,8 @@ internal class _WrapperNode: _ViewNode {
     /// content's items through untouched.
     var affectsLayout: Bool { false }
 
+    override var hasLayoutOfItsOwn: Bool { affectsLayout }
+
     override func appendItems(to items: inout [any _LayoutItem]) {
         guard affectsLayout else {
             content?.appendItems(to: &items)
@@ -144,12 +146,18 @@ internal class _ModifierNode<M>: _WrapperNode {
         let previous = stored
         stored = modifier
         modifierDidChange(from: previous)
+        if let previous { keepsLayout = layoutIsUnchanged(from: previous) }
         content = reconcile(content, with: modified._anyContent, environment: contentEnvironment)
     }
 
     /// Called on each update after `modifier` is set and before the content
     /// is reconciled. `previous` is nil the first time.
     func modifierDidChange(from previous: M?) {}
+
+    /// Whether the wrapper lays out its content as it did with `previous`,
+    /// given that the content lays out as it did. Asked only of a wrapper
+    /// that affects layout. False unless a wrapper can tell.
+    func layoutIsUnchanged(from previous: M) -> Bool { false }
 
     /// The environment the content is updated with.
     var contentEnvironment: EnvironmentValues { environment }
@@ -213,6 +221,7 @@ extension _EnvironmentTransformModifier {
 internal final class _LayoutPriorityNode: _ModifierNode<_LayoutPriorityModifier> {
     override var affectsLayout: Bool { true }
     override func priority(of base: any _LayoutItem) -> Double { modifier.value }
+    override func layoutIsUnchanged(from previous: _LayoutPriorityModifier) -> Bool { _isSameValue(previous, modifier) }
 }
 
 extension _LayoutPriorityModifier {
@@ -226,6 +235,8 @@ internal final class _LayoutValueNode<K: LayoutValueKey>: _ModifierNode<_LayoutV
     override func layoutValue(of base: any _LayoutItem, for key: ObjectIdentifier) -> Any? {
         key == ObjectIdentifier(K.self) ? modifier.value : base.layoutValue(for: key)
     }
+
+    override func layoutIsUnchanged(from previous: _LayoutValueModifier<K>) -> Bool { _isSameValue(previous, modifier) }
 }
 
 extension _LayoutValueModifier {
@@ -240,6 +251,7 @@ internal let _defaultPadding: CGFloat = 16
 @MainActor
 internal final class _PaddingNode: _ModifierNode<_PaddingModifier> {
     override var affectsLayout: Bool { true }
+    override func layoutIsUnchanged(from previous: _PaddingModifier) -> Bool { _isSameValue(previous, modifier) }
 
     private var insets: EdgeInsets {
         if let insets = modifier.insets { return insets }
@@ -299,6 +311,7 @@ internal func _alignedFrame(of base: any _LayoutItem, in size: CGSize, alignment
 @MainActor
 internal final class _FrameNode: _ModifierNode<_FrameModifier> {
     override var affectsLayout: Bool { true }
+    override func layoutIsUnchanged(from previous: _FrameModifier) -> Bool { _isSameValue(previous, modifier) }
 
     private func inner(_ proposal: ProposedViewSize) -> ProposedViewSize {
         ProposedViewSize(width: modifier.width ?? proposal.width, height: modifier.height ?? proposal.height)
@@ -322,6 +335,7 @@ extension _FrameModifier {
 @MainActor
 internal final class _FlexFrameNode: _ModifierNode<_FlexFrameModifier> {
     override var affectsLayout: Bool { true }
+    override func layoutIsUnchanged(from previous: _FlexFrameModifier) -> Bool { _isSameValue(previous, modifier) }
 
     /// One dimension of a flexible frame. The frame offers its content the
     /// proposal clamped to its limits, with its ideal standing in for a
@@ -371,6 +385,7 @@ extension _FlexFrameModifier {
 @MainActor
 internal final class _FixedSizeNode: _ModifierNode<_FixedSizeModifier> {
     override var affectsLayout: Bool { true }
+    override func layoutIsUnchanged(from previous: _FixedSizeModifier) -> Bool { _isSameValue(previous, modifier) }
 
     override func size(of base: any _LayoutItem, for proposal: ProposedViewSize) -> CGSize {
         base.sizeThatFits(ProposedViewSize(width: modifier.horizontal ? nil : proposal.width,
@@ -385,6 +400,8 @@ extension _FixedSizeModifier {
 @MainActor
 internal final class _OffsetNode: _ModifierNode<_OffsetModifier> {
     override var affectsLayout: Bool { true }
+    // An offset moves its content when placed; sizes and guides are the content's.
+    override func layoutIsUnchanged(from previous: _OffsetModifier) -> Bool { true }
 
     override func place(_ base: any _LayoutItem, at origin: CGPoint, size: CGSize) {
         base.place(at: CGPoint(x: origin.x + modifier.offset.width, y: origin.y + modifier.offset.height), size: size)
@@ -420,6 +437,8 @@ internal final class _LayerNode<Layer: View>: _WrapperNode {
     override func update(_ view: any View) {
         guard let modified = view as? any _AnyModifiedContent,
               let modifier = modified._anyModifier as? _LayerModifier<Layer> else { return }
+        // The layer takes the content's size; only where it is aligned is the node's own.
+        keepsLayout = content != nil && modifier.alignment == alignment
         alignment = modifier.alignment
         isOverlay = modifier.position == .overlay
         content = reconcile(content, with: modified._anyContent, environment: environment)
@@ -510,6 +529,7 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
     private var proxies: [_ItemProxy] = []
     private var subviews = LayoutSubviews([], layoutDirection: .leftToRight)
     private var subviewsStamp = -1
+    private var layoutDirection: LayoutDirection?
     private var guides = _GuideCache()
     private var trial: (stamp: Int, size: CGSize, frames: [CGRect?])?
 
@@ -524,8 +544,13 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
 
     override func update(_ view: any View) {
         guard let (layout, contentView) = read(view) else { return }
+        let previous = self.layout
         self.layout = layout
         content = reconcile(content, with: contentView, environment: environment)
+        // The layout and the direction it is given are all of the container's own.
+        keepsLayout = previous.map { _isSameValue($0, layout) } == true && layoutDirection == environment.layoutDirection
+        layoutDirection = environment.layoutDirection
+        guard !keepsLayout else { return }
         subviewsStamp = -1
         guides.reset()
         trial = nil

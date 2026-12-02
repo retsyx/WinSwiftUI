@@ -306,6 +306,7 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
 
     override func update(_ view: any View) {
         guard let button = view as? _SystemButton<Label> else { return }
+        let previousChrome = chromeInputs
         if let madeKind, madeKind != button.kind, element != nil {
             // A push button cannot become a toggle button: the element made
             // as the other kind leaves the platform's tree at this commit,
@@ -323,6 +324,22 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
             .modifier(_EnvironmentTransformModifier { Self.adjustLabel(&$0, style: labelStyle, isEnabled: isEnabled) })
             .allowsHitTesting(false)
         labelNode = reconcile(labelNode, with: label, environment: environment)
+        // Its size is its chrome's and its label's, and the label says for itself.
+        keepsLayout = previousChrome != nil && previousChrome == chromeInputs
+    }
+
+    /// What the chrome is measured from; see `chrome`.
+    private struct ChromeInputs: Equatable {
+        var kind: ControlKind
+        var prominence: ControlProminence
+        var size: WSUPlatform.ControlSize
+        var hasMenu: Bool
+        var menuIsSecondary: Bool
+    }
+
+    private var chromeInputs: ChromeInputs? {
+        button.map { ChromeInputs(kind: $0.kind, prominence: $0.prominence, size: size, hasMenu: $0.menu != nil,
+                                  menuIsSecondary: $0.menuIsSecondary) }
     }
 
     /// The label's foreground: the style's colour unless the app set one,

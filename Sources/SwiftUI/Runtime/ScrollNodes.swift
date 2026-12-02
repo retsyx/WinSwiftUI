@@ -115,6 +115,8 @@ internal final class _ScrollViewNode<Content: View>: _ViewNode, _ScrollableNode,
 
     override func update(_ view: any View) {
         guard let scrollView = view as? ScrollView<Content> else { return }
+        // Its size follows its axes and its content.
+        keepsLayout = content != nil && axes == scrollView.axes
         axes = scrollView.axes
         showsHorizontalIndicator = scrollView.showsIndicators && !environment.horizontalScrollIndicatorVisibility._hides
         showsVerticalIndicator = scrollView.showsIndicators && !environment.verticalScrollIndicatorVisibility._hides
@@ -424,6 +426,8 @@ internal final class _ScrollContentNode: _ViewNode, _ElementNode {
     override func update(_ view: any View) {
         guard let content = view as? _ScrollContent else { return }
         stack = reconcile(stack, with: content.stack, environment: environment)
+        // It is as large as its stack.
+        keepsLayout = true
     }
 
     override func measure(_ proposal: ProposedViewSize) -> CGSize {

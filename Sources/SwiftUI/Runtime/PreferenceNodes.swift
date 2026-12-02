@@ -114,6 +114,8 @@ internal final class _GeometryActionNode<Value: Equatable>: _ModifierNode<_Geome
     private var placedFrame: CGRect?
 
     override var affectsLayout: Bool { true }
+    // It reports where its content is placed; sizes and guides are the content's.
+    override func layoutIsUnchanged(from previous: _GeometryActionModifier<Value>) -> Bool { true }
 
     override func place(_ base: any _LayoutItem, at origin: CGPoint, size: CGSize) {
         base.place(at: origin, size: size)

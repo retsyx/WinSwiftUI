@@ -181,6 +181,7 @@ extension _AllowsHitTestingModifier {
 internal final class _ZIndexNode: _ModifierNode<_ZIndexModifier> {
     override var affectsLayout: Bool { true }
     override func zIndex(of base: any _LayoutItem) -> Double { modifier.value }
+    override func layoutIsUnchanged(from previous: _ZIndexModifier) -> Bool { _isSameValue(previous, modifier) }
 }
 
 extension _ZIndexModifier {

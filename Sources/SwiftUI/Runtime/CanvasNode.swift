@@ -31,6 +31,8 @@ internal final class _CanvasNode<Symbols: View>: _ViewNode, _AccessibleLeaf {
         guard let canvas = view as? Canvas<Symbols> else { return }
         renderer = canvas.renderer
         needsDrawing = true
+        // It takes what it is offered, whatever it draws.
+        keepsLayout = true
     }
 
     override func measure(_ proposal: ProposedViewSize) -> CGSize {

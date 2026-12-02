@@ -536,6 +536,10 @@ mux::FrameworkElement field_create(std::shared_ptr<ControlState> const &state)
     }
     muxc::TextBox box;
     s.text_box = box;
+    // Neither checks spelling nor suggests text, as AppKit's do not unless
+    // an app asks (note 165).
+    box.IsSpellCheckEnabled(false);
+    box.IsTextPredictionEnabled(false);
     if (s.kind == WSUElementTextEditor)
     {
         box.AcceptsReturn(true);

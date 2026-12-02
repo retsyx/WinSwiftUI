@@ -23,7 +23,8 @@ internal final class _TextNode: _ViewNode, _ElementNode {
         guard let text = view as? Text else { return }
         let previous = resolved
         resolved = text._resolve(in: environment)
-        if resolved != previous {
+        keepsLayout = resolved == previous
+        if !keepsLayout {
             sizes.removeAll()
             baselines.removeAll()
         }
@@ -100,7 +101,9 @@ internal final class _SpacerNode: _ViewNode {
     private var minLength = _defaultSpacing
 
     override func update(_ view: any View) {
+        let previous = minLength
         minLength = (view as? Spacer)?.minLength ?? _defaultSpacing
+        keepsLayout = minLength == previous
     }
 
     override func measure(_ proposal: ProposedViewSize) -> CGSize {
@@ -130,6 +133,8 @@ internal final class _DividerNode: _ViewNode, _ElementNode {
 
     override func update(_ view: any View) {
         color = _resolveColor(of: SeparatorShapeStyle(), in: environment, level: 0)
+        // Its size follows its stack's axis alone.
+        keepsLayout = true
     }
 
     override func measure(_ proposal: ProposedViewSize) -> CGSize {
@@ -168,6 +173,10 @@ internal struct _ShapeDrawing {
     var fillStyle = FillStyle()
     var stroke: (any ShapeStyle)?
     var strokeStyle = StrokeStyle()
+    /// The shape whose `sizeThatFits(_:)` `sizing` asks, so that a new
+    /// drawing can be told to size as the last did. Nil for one that takes
+    /// what it is offered.
+    var shape: Any?
 }
 
 /// The node of a view that draws one outline: colours, which fill the space
@@ -196,7 +205,13 @@ internal final class _ShapeNode: _ViewNode, _ElementNode {
     }
 
     override func update(_ view: any View) {
+        let previous = drawing.shape
         if let drawing = read(view) { self.drawing = drawing }
+        switch (previous, drawing.shape) {
+        case (nil, nil): keepsLayout = true
+        case let (old?, new?): keepsLayout = _isSameValue(old, new)
+        default: keepsLayout = false
+        }
         fill = drawing.fill.map { _resolvePaint(of: $0, in: environment) }
         stroke = drawing.stroke.map { _resolvePaint(of: $0, in: environment) }
     }
@@ -239,7 +254,7 @@ extension _ShapeView {
             guard let shapeView = view as? _ShapeView<Content, Style> else { return nil }
             let shape = shapeView.shape
             return _ShapeDrawing(sizing: { shape.sizeThatFits($0) }, path: { shape.path(in: $0) },
-                                 fill: shapeView.style, fillStyle: shapeView.fillStyle)
+                                 fill: shapeView.style, fillStyle: shapeView.fillStyle, shape: shape)
         }
     }
 }
@@ -257,7 +272,7 @@ internal struct _StrokedShapeLeaf<Content: Shape, Style: ShapeStyle>: View, _Pri
             guard let leaf = view as? _StrokedShapeLeaf<Content, Style> else { return nil }
             let shape = leaf.shape
             return _ShapeDrawing(sizing: { shape.sizeThatFits($0) }, path: { shape.path(in: $0) },
-                                 stroke: leaf.style, strokeStyle: leaf.strokeStyle)
+                                 stroke: leaf.style, strokeStyle: leaf.strokeStyle, shape: shape)
         }
     }
 }

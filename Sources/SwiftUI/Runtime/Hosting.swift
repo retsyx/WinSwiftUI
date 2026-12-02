@@ -364,6 +364,9 @@ internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _Hos
             attachHostedView()
         }
         updateView()
+        // As in SwiftUI, an updated representable is measured again; if it
+        // answers as before, what was laid out from it stands.
+        keepsLayout = measuresAsBefore()
     }
 
     /// An `@Observable` value that `updateNSView` read has changed.

@@ -376,6 +376,8 @@ internal final class _MenuNode<Label: View, Content: View>: _ViewNode {
         display?.appendItems(to: &items)
     }
 
+    override var hasLayoutOfItsOwn: Bool { false }
+
     override func update(_ view: any View) {
         guard let menu = view as? Menu<Label, Content> else { return }
         isMenuItem = environment._isMenuContent

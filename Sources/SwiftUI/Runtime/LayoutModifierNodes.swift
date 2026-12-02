@@ -19,6 +19,7 @@ import WSUPlatform
 @MainActor
 internal final class _AspectRatioNode: _ModifierNode<_AspectRatioModifier> {
     override var affectsLayout: Bool { true }
+    override func layoutIsUnchanged(from previous: _AspectRatioModifier) -> Bool { _isSameValue(previous, modifier) }
 
     private func offer(_ proposal: ProposedViewSize, to base: any _LayoutItem) -> ProposedViewSize {
         let ratio: CGFloat
@@ -76,6 +77,7 @@ extension _AspectRatioModifier {
 @MainActor
 internal final class _PositionNode: _ModifierNode<_PositionModifier> {
     override var affectsLayout: Bool { true }
+    override func layoutIsUnchanged(from previous: _PositionModifier) -> Bool { _isSameValue(previous, modifier) }
 
     override func size(of base: any _LayoutItem, for proposal: ProposedViewSize) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -199,6 +201,8 @@ internal final class _StyleLayerNode<Style: ShapeStyle, LayerShape: Shape>: _Wra
     override func update(_ view: any View) {
         guard let modified = view as? any _AnyModifiedContent,
               let modifier = modified._anyModifier as? _StyleLayerModifier<Style, LayerShape> else { return }
+        // The layer fills the content's bounds, whatever the modifier says.
+        keepsLayout = true
         isOverlay = modifier.position == .overlay
         ignoredSafeAreaEdges = modifier.ignoredSafeAreaEdges
         content = reconcile(content, with: modified._anyContent, environment: environment)

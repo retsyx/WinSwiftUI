@@ -132,6 +132,7 @@ internal final class _ImageNode: _ViewNode, _AccessibleLeaf {
 
     override func update(_ view: any View) {
         guard let image = view as? Image else { return }
+        let previous = (size: naturalSize, isResizable: isResizable)
         self.image = image
         if let services {
             let platformImage = self.platformImage(services)
@@ -140,6 +141,8 @@ internal final class _ImageNode: _ViewNode, _AccessibleLeaf {
             naturalSize = Self.estimatedSize(of: image, platform: host?.platform, environment: environment)
         }
         resolveDrawing(of: image)
+        // What it measures with.
+        keepsLayout = naturalSize == previous.size && isResizable == previous.isResizable
     }
 
     /// The natural size when the platform has made the image.
