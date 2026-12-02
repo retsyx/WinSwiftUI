@@ -97,7 +97,7 @@ final class RuntimeStorageTests: XCTestCase {
             XCTAssertEqual(host.dataFlowTexts, ["count 0"])
             XCTAssertEqual(evaluations.take(), ["body"])
 
-            XCTAssertNil(UserDefaults.standard.object(forKey: "count"), "the standard store is untouched")
+            XCTAssertNil(_wsuStandardDefaults.object(forKey: "count"), "the standard store is untouched")
         }
     }
 

@@ -455,8 +455,17 @@ extension NotificationCenter {
 
 // A value set in `UserDefaults` is saved moments later, as on a Mac, where
 // apps do not call `synchronize()`; Windows Foundation saves only when it is
-// called. See FoundationCompat/UserDefaultsPersistence.swift.
+// called. And the app's stores are kept in the local application data folder
+// the environment names, where Windows Foundation takes the account's
+// whatever the environment says. See
+// FoundationCompat/UserDefaultsPersistence.swift.
 extension UserDefaults {
+    class var standard: UserDefaults { _wsuStandardDefaults }
+
+    convenience init?(suiteName suitename: String?) {
+        self.init(_wsuSuiteName: suitename)
+    }
+
     func set(_ value: Any?, forKey defaultName: String) {
         _wsuSet(value, forKey: defaultName)
     }

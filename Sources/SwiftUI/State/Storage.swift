@@ -26,7 +26,7 @@ public struct AppStorage<Value>: DynamicProperty {
         _writeValue = write
     }
 
-    internal var _defaults: UserDefaults { _store ?? _environmentStore.store ?? .standard }
+    internal var _defaults: UserDefaults { _store ?? _environmentStore.store ?? _wsuStandardDefaults }
 
     public var wrappedValue: Value {
         get { _readValue(_defaults) }

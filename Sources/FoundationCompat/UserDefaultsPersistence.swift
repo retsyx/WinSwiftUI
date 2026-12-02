@@ -15,12 +15,96 @@
 //
 // Saving is off until the application's runtime turns it on at launch, which
 // AppKit does on every platform but the headless one: tests run there, and a
-// test writes nothing outside its own folder. Foundation keeps the file in
-// the local application data folder, as `<bundle identifier>.plist` (or the
-// process's name); that folder follows `USERPROFILE` as a new process finds
-// it, so a tool's run with a profile of its own keeps its defaults there.
+// test writes nothing outside its own folder.
+//
+// Where a store is kept. Windows Foundation keeps a store as
+// `<name>.plist` (the standard store's name is the bundle identifier, or the
+// program's file name) in the account's local application data folder, which
+// it finds from the account's name and nothing else. So a program given a
+// profile of its own (a tool's run of an app) would read and write the
+// user's own defaults. Here an app's stores are kept under the same names, in
+// the local application data folder the environment names, as the profile's
+// other folders are found (DirectoryLookups.swift): for the user it is the
+// same file. Core Foundation takes a store named by an absolute path as that
+// file, so the standard overlay pins `UserDefaults.standard` to
+// `_wsuStandardDefaults`, a store named by its path, and
+// `init?(suiteName:)` to name a suite by its path; the shim's own code uses
+// `_wsuStandardDefaults` too. `UserDefaults()` is not pinned: it is
+// Foundation's standard store, kept where Windows Foundation keeps it.
 
 import Foundation
+import WinSDK
+
+/// The app's standard store, kept in the local application data folder the
+/// environment names. The standard overlay pins `UserDefaults.standard` to it.
+public var _wsuStandardDefaults: UserDefaults { _WSUStandardDefaults.store }
+
+private enum _WSUStandardDefaults {
+    nonisolated(unsafe) static let store = UserDefaults(suiteName: _wsuDefaultsPath(forSuite: nil))!
+}
+
+/// The name, an absolute path without `.plist`, under which Core Foundation
+/// keeps a store: a suite's name in the local application data folder the
+/// environment names, or the standard store's (nil, or the bundle identifier)
+/// there. A name that is already an absolute path is kept.
+public func _wsuDefaultsPath(forSuite name: String?) -> String {
+    _wsuDefaultsPath(forSuite: name, folder: defaultsFolder(), standardName: standardDefaultsName())
+}
+
+/// `_wsuDefaultsPath(forSuite:)` with the folder and the standard store's
+/// name given.
+internal func _wsuDefaultsPath(forSuite name: String?, folder: String, standardName: String) -> String {
+    let name = name.flatMap { $0.isEmpty ? nil : $0 } ?? standardName
+    if isAbsoluteWindowsPath(name) { return name }
+    return folder + "\\" + name
+}
+
+/// The local application data folder the environment names (`LOCALAPPDATA`),
+/// or the profile's own when it names none, without a trailing separator.
+private func defaultsFolder() -> String {
+    let name = Array("LOCALAPPDATA".utf16) + [0]
+    let length = Int(GetEnvironmentVariableW(name, nil, 0))
+    if length > 1 {
+        var buffer = [WCHAR](repeating: 0, count: length)
+        let written = Int(GetEnvironmentVariableW(name, &buffer, DWORD(length)))
+        if written > 0, written < length {
+            let folder = String(decoding: buffer[..<written], as: UTF16.self)
+            if isAbsoluteWindowsPath(folder) { return withoutTrailingSeparators(folder) }
+        }
+    }
+    let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    return withoutTrailingSeparators(_wsuWindowsPath(url?.path ?? ""))
+}
+
+/// The standard store's name, as Windows Foundation names it: the bundle
+/// identifier, or the program's file name.
+private func standardDefaultsName() -> String {
+    if let identifier = Bundle.main.bundleIdentifier, !identifier.isEmpty { return identifier }
+    return Bundle.main.executableURL?.lastPathComponent ?? ProcessInfo.processInfo.processName
+}
+
+private func isAbsoluteWindowsPath(_ path: String) -> Bool {
+    let units = Array(path.utf8.prefix(3))
+    let separators = [UInt8(ascii: "/"), UInt8(ascii: "\\")]
+    let isDrivePath = units.count == 3 && units[0] < 0x80 && Character(Unicode.Scalar(units[0])).isLetter
+        && units[1] == UInt8(ascii: ":") && separators.contains(units[2])
+    let isUNCPath = units.count >= 2 && separators.contains(units[0]) && separators.contains(units[1])
+    return isDrivePath || isUNCPath
+}
+
+private func withoutTrailingSeparators(_ path: String) -> String {
+    var path = path.replacingOccurrences(of: "/", with: "\\")
+    while path.count > 3, path.hasSuffix("\\") { path.removeLast() }
+    return path
+}
+
+extension UserDefaults {
+    /// A suite kept in the local application data folder the environment
+    /// names. The standard overlay pins `init?(suiteName:)` to it.
+    public convenience init?(_wsuSuiteName suitename: String?) {
+        self.init(suiteName: _wsuDefaultsPath(forSuite: suitename))
+    }
+}
 
 /// Saves defaults from now on: each store that changes is synchronized
 /// moments later. Writes to the standard store made before are saved too.
@@ -118,7 +202,7 @@ internal final class _WSUDefaultsPersistence: @unchecked Sendable {
 
     func enable() {
         setEnabled(true)
-        changed(.standard)
+        changed(_wsuStandardDefaults)
     }
 
     func changed(_ defaults: UserDefaults) {
@@ -135,7 +219,7 @@ internal final class _WSUDefaultsPersistence: @unchecked Sendable {
         guard lock.withLock({ isEnabled }) else { return }
         queue.sync { saveWaiting() }
         let save = lock.withLock { self.save }
-        save(.standard)
+        save(_wsuStandardDefaults)
     }
 
     /// Saves every store waiting, on the queue.

@@ -81,7 +81,7 @@ extension NSWindow {
         }
         _NSFrameAutosave.entries[id] = _NSFrameAutosave.Entry(window: self, name: name)
         _NSFrameAutosave.observeIfNeeded()
-        let defaults = UserDefaults.standard
+        let defaults = _wsuStandardDefaults
         if let stored = defaults.string(forKey: _NSFrameAutosave.key(name)),
            let frame = _NSFrameAutosave.frame(fromDescriptor: stored) {
             setFrame(frame, display: true)
@@ -98,6 +98,6 @@ extension NSWindow {
     /// Writes the window's frame to the user defaults under a name.
     func _saveFrame(usingName name: FrameAutosaveName) {
         let screenFrame = (screen ?? NSScreen.main)?.visibleFrame ?? .zero
-        UserDefaults.standard._wsuSet(_NSFrameAutosave.descriptor(frame, screen: screenFrame), forKey: _NSFrameAutosave.key(name))
+        _wsuStandardDefaults._wsuSet(_NSFrameAutosave.descriptor(frame, screen: screenFrame), forKey: _NSFrameAutosave.key(name))
     }
 }

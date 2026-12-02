@@ -111,12 +111,12 @@ final class ColorsCursorsDragsTests: XCTestCase {
             _ = setUpPlatform()
             let name = "WSUTest-" + UUID().uuidString
             let key = "NSWindow Frame \(name)"
-            defer { UserDefaults.standard.removeObject(forKey: key) }
+            defer { _wsuStandardDefaults.removeObject(forKey: key) }
             let window = makeShownWindow()
             XCTAssertTrue(window.setFrameAutosaveName(name))
-            XCTAssertEqual(UserDefaults.standard.string(forKey: key), "100 200 400 332 0 40 1920 1040 ")
+            XCTAssertEqual(_wsuStandardDefaults.string(forKey: key), "100 200 400 332 0 40 1920 1040 ")
             window.setFrameOrigin(NSPoint(x: 300, y: 250))
-            XCTAssertEqual(UserDefaults.standard.string(forKey: key)?.hasPrefix("300 250 400 332 "), true, "a move is saved")
+            XCTAssertEqual(_wsuStandardDefaults.string(forKey: key)?.hasPrefix("300 250 400 332 "), true, "a move is saved")
 
             let other = makeShownWindow()
             XCTAssertFalse(other.setFrameAutosaveName(name), "another window has the name")

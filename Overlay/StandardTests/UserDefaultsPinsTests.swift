@@ -1,14 +1,15 @@
-// `UserDefaults`'s setters as Mac code calls them: compiled the way an app is,
-// with the standard overlay in its module, so each call below is a pin, and
-// the store it changes is saved moments later
-// (FoundationCompat/UserDefaultsPersistence.swift).
+// `UserDefaults` as Mac code uses it: compiled the way an app is, with the
+// standard overlay in its module, so each member below is a pin
+// (FoundationCompat/UserDefaultsPersistence.swift): a store is saved moments
+// after it changes, and is kept in the local application data folder the
+// environment names.
 //
-// A real save writes into the user's own profile, which a test must not
-// touch, so the test records what would have been saved instead. The store is
-// a suite of the test's own, changed in memory only.
+// The test points `LOCALAPPDATA` at a folder of its own in the temporary
+// directory, so that every store it makes, and every real save, stays there.
 
 @testable import FoundationCompat
 import Foundation
+import WinSDK
 import XCTest
 
 final class UserDefaultsPinsTests: XCTestCase {
@@ -19,12 +20,50 @@ final class UserDefaultsPinsTests: XCTestCase {
         func count(of store: UserDefaults) -> Int { lock.withLock { saved.filter { $0 == ObjectIdentifier(store) }.count } }
     }
 
+    private var folder: URL!
+    private var previousLocal: String?
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WSUDefaultsPins-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        previousLocal = ProcessInfo.processInfo.environment["LOCALAPPDATA"]
+        XCTAssertTrue(setLocal(_wsuWindowsPath(folder.path)))
+    }
+
+    override func tearDown() {
+        _ = setLocal(previousLocal)
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func setLocal(_ value: String?) -> Bool {
+        let name = Array("LOCALAPPDATA".utf16) + [0]
+        guard let value else { return SetEnvironmentVariableW(name, nil) }
+        return SetEnvironmentVariableW(name, Array(value.utf16) + [0])
+    }
+
+    func testTheStandardStoreIsTheShims() {
+        XCTAssertTrue(UserDefaults.standard === _wsuStandardDefaults)
+    }
+
+    func testASuiteIsKeptInTheFolderTheEnvironmentNames() throws {
+        let name = "WSUSuite-\(UUID().uuidString.prefix(8))"
+        let suite = try XCTUnwrap(UserDefaults(suiteName: name))
+        suite.set("here", forKey: "place")
+        XCTAssertTrue(suite.synchronize())
+        let file = folder.appendingPathComponent(name + ".plist")
+        let saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as? [String: Any]
+        XCTAssertEqual(saved?["place"] as? String, "here")
+        suite.removeObject(forKey: "place")
+        XCTAssertTrue(suite.synchronize())
+    }
+
     func testEachSetterAsMacCodeCallsItSavesTheStore() throws {
         let persistence = _WSUDefaultsPersistence.shared
         let record = Record()
         let previous = persistence.replaceSave { record.add($0) }
         persistence.setEnabled(true)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "WSUDefaultsPins-\(UUID().uuidString)"))
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "WSUDefaultsPins"))
         defer {
             persistence.setEnabled(false)
             for key in ["text", "count", "ratio", "scale", "flag", "folder", "optional"] {
@@ -33,7 +72,7 @@ final class UserDefaultsPinsTests: XCTestCase {
             persistence.replaceSave(previous)
         }
 
-        let folder = URL(fileURLWithPath: NSTemporaryDirectory())
+        let place = URL(fileURLWithPath: NSTemporaryDirectory())
         let nothing: String? = nil
         let writes: [(String, () -> Void)] = [
             ("a string", { defaults.set("Claude", forKey: "text") }),
@@ -41,7 +80,7 @@ final class UserDefaultsPinsTests: XCTestCase {
             ("a Float", { defaults.set(Float(0.5), forKey: "ratio") }),
             ("a Double", { defaults.set(1.25, forKey: "scale") }),
             ("a Bool", { defaults.set(true, forKey: "flag") }),
-            ("a URL", { defaults.set(folder, forKey: "folder") }),
+            ("a URL", { defaults.set(place, forKey: "folder") }),
             ("nil", { defaults.set(nothing, forKey: "optional") }),
             ("a removal", { defaults.removeObject(forKey: "text") }),
         ]

@@ -1,13 +1,45 @@
-// Defaults saved as they change (UserDefaultsPersistence.swift).
+// Defaults saved as they change, and where they are kept
+// (UserDefaultsPersistence.swift).
 //
-// A real save writes into the user's own profile, which a test must not
-// touch, so each test replaces how a store is saved with a record of what
-// would have been saved. The stores are suites of the test's own, changed in
-// memory only.
+// Each test's stores are named by paths in a folder of its own in the
+// temporary directory, so that even a real save stays there: Core Foundation
+// saves every changed store of the process at once. Most tests replace how a
+// store is saved with a record of what would have been saved.
 
 @testable import FoundationCompat
 import Foundation
 import XCTest
+
+final class UserDefaultsLocationTests: XCTestCase {
+    func testAStoreIsKeptUnderItsNameInTheFolder() {
+        let folder = #"C:\Users\someone\AppData\Local"#
+        func path(_ name: String?) -> String { _wsuDefaultsPath(forSuite: name, folder: folder, standardName: "studio.lad.cad") }
+        XCTAssertEqual(path(nil), folder + #"\studio.lad.cad"#, "the standard store, by the bundle identifier")
+        XCTAssertEqual(path(""), folder + #"\studio.lad.cad"#)
+        XCTAssertEqual(path("group.example.shared"), folder + #"\group.example.shared"#, "a suite, by its name")
+        XCTAssertEqual(path(#"D:\elsewhere\store"#), #"D:\elsewhere\store"#, "a path is kept")
+        XCTAssertEqual(path(#"\\server\share\store"#), #"\\server\share\store"#)
+    }
+
+    /// Core Foundation keeps a store named by an absolute path at that path:
+    /// what the standard store and the suites rely on.
+    func testAStoreNamedByAPathIsSavedThere() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WSUDefaultsLocation-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let name = _wsuWindowsPath(folder.path) + #"\probe"#
+        let store = try XCTUnwrap(UserDefaults(suiteName: name))
+        store.set("kept", forKey: "wsu.where")
+        XCTAssertTrue(store.synchronize())
+        let file = folder.appendingPathComponent("probe.plist")
+        let saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as? [String: Any]
+        XCTAssertEqual(saved?["wsu.where"] as? String, "kept")
+        store.removeObject(forKey: "wsu.where")
+        XCTAssertTrue(store.synchronize())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "an emptied store's file is removed")
+    }
+}
 
 final class UserDefaultsPersistenceTests: XCTestCase {
     /// The stores that would have been saved, and on which threads.
@@ -32,14 +64,16 @@ final class UserDefaultsPersistenceTests: XCTestCase {
     private var record: Record!
     private var previousSave: ((UserDefaults) -> Void)!
     private var suite: UserDefaults!
-    private var suiteName: String!
+    private var folder: URL!
 
-    override func setUp() {
+    override func setUpWithError() throws {
         record = Record()
         let record = record!
         previousSave = persistence.replaceSave { record.add($0) }
-        suiteName = "WSUDefaultsPersistenceTests-\(UUID().uuidString)"
-        suite = UserDefaults(suiteName: suiteName)
+        folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WSUDefaultsPersistence-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        suite = UserDefaults(suiteName: _wsuWindowsPath(folder.path) + #"\store"#)
         persistence.setEnabled(true)
     }
 
@@ -47,6 +81,7 @@ final class UserDefaultsPersistenceTests: XCTestCase {
         persistence.setEnabled(false)
         for key in suite.dictionaryRepresentation().keys where key.hasPrefix("wsu.") { suite.removeObject(forKey: key) }
         persistence.replaceSave(previousSave)
+        try? FileManager.default.removeItem(at: folder)
     }
 
     /// Waits a while longer than a save takes to come.
@@ -99,7 +134,7 @@ final class UserDefaultsPersistenceTests: XCTestCase {
         suite._wsuSet(1, forKey: "wsu.now")
         _wsuSynchronizeDefaults()
         XCTAssertEqual(record.count(of: suite), 1, "the waiting store")
-        XCTAssertEqual(record.count(of: .standard), 1, "and the standard store")
+        XCTAssertEqual(record.count(of: _wsuStandardDefaults), 1, "and the standard store")
         settle()
         XCTAssertEqual(record.count(of: suite), 1, "and not again")
     }
@@ -118,6 +153,6 @@ final class UserDefaultsPersistenceTests: XCTestCase {
         persistence.setEnabled(false)
         _wsuSaveDefaultsAsTheyChange()
         settle()
-        XCTAssertEqual(record.count(of: .standard), 1, "writes made before launch are saved")
+        XCTAssertEqual(record.count(of: _wsuStandardDefaults), 1, "writes made before launch are saved")
     }
 }
