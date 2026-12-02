@@ -865,7 +865,13 @@ import WSUPlatform
         _autoLayout.intrinsicSize = nil
         needsUpdateConstraints = true
         _superview?.needsLayout = true
+        _intrinsicContentSizeDidChange?()
     }
+
+    /// Called when the view's intrinsic content size is invalidated, so that
+    /// a SwiftUI host showing the view measures it again. Not `@MainActor`
+    /// in its type, for the reason `_platformElementDidChange` gives.
+    public var _intrinsicContentSizeDidChange: (() -> Void)?
 
     /// The smallest size that satisfies the constraints the view and its
     /// descendants hold, with its intrinsic content size.

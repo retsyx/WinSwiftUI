@@ -250,10 +250,24 @@ internal final class _PlatformAdapter: _Platform {
     }
 
     func measureText(_ text: _ResolvedText, width: CGFloat?) -> CGSize {
-        services.measureText(text.runs, options: text.options, proposed: proposed(width))
+        let started = _UpdateTrace.isOn ? _UpdateTrace.now() : 0
+        defer {
+            if _UpdateTrace.isOn {
+                _UpdateTrace.textMeasured += 1
+                _UpdateTrace.textNanoseconds += _UpdateTrace.now() - started
+            }
+        }
+        return services.measureText(text.runs, options: text.options, proposed: proposed(width))
     }
 
     func textBaselines(_ text: _ResolvedText, width: CGFloat?) -> (first: CGFloat, last: CGFloat) {
+        let started = _UpdateTrace.isOn ? _UpdateTrace.now() : 0
+        defer {
+            if _UpdateTrace.isOn {
+                _UpdateTrace.textMeasured += 1
+                _UpdateTrace.textNanoseconds += _UpdateTrace.now() - started
+            }
+        }
         let baselines = services.textBaselines(text.runs, options: text.options, proposed: proposed(width))
         return (CGFloat(baselines.first), CGFloat(baselines.last))
     }

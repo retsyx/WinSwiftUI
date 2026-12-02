@@ -84,27 +84,33 @@ internal func _inDrawingOrder(_ items: [any _LayoutItem]) -> [any _LayoutItem] {
         .map { items[$0] }
 }
 
-/// Explicit guide values already worked out in the current layout pass. A
-/// guide of a wrapper or a container is found by asking what is inside it,
-/// and may be asked for by every level above; without this the questions
-/// multiply at each level.
+/// How many answers a cache keeps. A container asks an item about a handful
+/// of proposals in a pass; more come only as the space around it changes,
+/// as when a window is resized, and the oldest of those are let go.
+private let _layoutCacheLimit = 32
+
+/// Explicit guide values already worked out while a node's layout stamp is
+/// unchanged. A guide of a wrapper or a container is found by asking what is
+/// inside it, and may be asked for by every level above; without this the
+/// questions multiply at each level.
 internal struct _GuideCache {
-    private var pass = -1
+    private var stamp = -1
     private var entries: [(key: _GuideKey, size: CGSize, value: CGFloat?)] = []
 
     /// The cached answer: nil if there is none, and otherwise the value,
     /// which is itself nil for a guide the item does not set.
-    func lookup(_ key: _GuideKey, size: CGSize, pass current: Int) -> CGFloat?? {
-        guard pass == current else { return nil }
+    func lookup(_ key: _GuideKey, size: CGSize, stamp current: Int) -> CGFloat?? {
+        guard stamp == current else { return nil }
         for entry in entries where entry.size == size && entry.key == key { return .some(entry.value) }
         return nil
     }
 
-    mutating func store(_ value: CGFloat?, for key: _GuideKey, size: CGSize, pass current: Int) {
-        if pass != current {
-            pass = current
+    mutating func store(_ value: CGFloat?, for key: _GuideKey, size: CGSize, stamp current: Int) {
+        if stamp != current {
+            stamp = current
             entries.removeAll(keepingCapacity: true)
         }
+        if entries.count == _layoutCacheLimit { entries.removeFirst(_layoutCacheLimit / 2) }
         entries.append((key, size, value))
     }
 
@@ -113,24 +119,30 @@ internal struct _GuideCache {
     }
 }
 
-/// Sizes already computed in the current layout pass. Containers ask a child
-/// for its size several times per pass; without this a deep tree is measured
-/// an exponential number of times.
+/// Sizes already computed while a node's layout stamp is unchanged.
+/// Containers ask a child for its size several times per pass; without this
+/// a deep tree is measured an exponential number of times. Kept from one
+/// pass to the next, it makes a pass measure only what changed.
 internal struct _SizeCache {
-    private var pass = -1
+    private var stamp = -1
     private var entries: [(proposal: ProposedViewSize, size: CGSize)] = []
 
     mutating func reset() {
         entries.removeAll(keepingCapacity: true)
     }
 
-    mutating func value(for proposal: ProposedViewSize, pass current: Int, compute: () -> CGSize) -> CGSize {
-        if pass != current {
-            pass = current
+    mutating func value(for proposal: ProposedViewSize, stamp current: Int, compute: () -> CGSize) -> CGSize {
+        if stamp != current {
+            stamp = current
             entries.removeAll(keepingCapacity: true)
         }
         for entry in entries where entry.proposal == proposal { return entry.size }
+        // A view under the node that takes a value while it is measured
+        // changes the node's stamp, and the answer, kept under the stamp it
+        // was asked with, is let go at the next question.
         let size = compute()
+        guard stamp == current else { return size }
+        if entries.count == _layoutCacheLimit { entries.removeFirst(_layoutCacheLimit / 2) }
         entries.append((proposal, size))
         return size
     }
@@ -156,6 +168,24 @@ internal class _ViewNode: _LayoutItem {
 
     private var sizeCache = _SizeCache()
 
+    /// Changes whenever what layout works out for the node may have changed:
+    /// when the node or anything under it takes a value or is refreshed, or
+    /// when a representable's view says its size changed. The node's sizes
+    /// and guides, and a container's items, are kept for as long as it is
+    /// unchanged, so that a pass measures again only what changed and the
+    /// nodes above it.
+    private(set) var layoutStamp = 0
+
+    /// Notes that the node's layout may have changed, and so that of every
+    /// node above it.
+    final func invalidateLayout() {
+        var node: _ViewNode? = self
+        while let current = node {
+            current.layoutStamp &+= 1
+            node = current.parent
+        }
+    }
+
     /// The node's platform element, once the commit step has made it. Only
     /// a node that conforms to `_ElementNode` has one. See Commit.swift.
     final var element: (any PlatformElement)?
@@ -175,7 +205,8 @@ internal class _ViewNode: _LayoutItem {
         viewType = type(of: view)
         self.environment = environment
         updatedInRound = host?.updateRound ?? -1
-        sizeCache.reset()
+        invalidateLayout()
+        if _UpdateTrace.isOn { _UpdateTrace.applied += 1 }
         update(view)
         host?.setNeedsLayout()
     }
@@ -260,7 +291,10 @@ internal class _ViewNode: _LayoutItem {
     }
 
     final func sizeThatFits(_ proposal: ProposedViewSize) -> CGSize {
-        sizeCache.value(for: proposal, pass: host?.layoutPass ?? 0) { measure(proposal) }
+        sizeCache.value(for: proposal, stamp: layoutStamp) {
+            if _UpdateTrace.isOn { _UpdateTrace.measured += 1 }
+            return measure(proposal)
+        }
     }
 
     /// Computes the size for a proposal. `sizeThatFits` caches the result.
@@ -521,6 +555,8 @@ internal final class _ViewHost {
         isScheduled = false
         isUpdating = true
         defer { isUpdating = false }
+        let traceStart = _UpdateTrace.isOn ? _UpdateTrace.now() : 0
+        if _UpdateTrace.isOn { _UpdateTrace.reset() }
         var passes = 0
         repeat {
             passes += 1
@@ -530,15 +566,21 @@ internal final class _ViewHost {
                 needsLayout = false
                 break
             }
+            let updateStart = _UpdateTrace.isOn ? _UpdateTrace.now() : 0
             refreshDirtyNodes()
             for observer in updateObservers where observer.isMounted { observer.treeDidUpdate() }
+            if _UpdateTrace.isOn { _UpdateTrace.updateNanoseconds += _UpdateTrace.now() - updateStart }
             if !dirty.isEmpty { continue }
             if needsLayout {
+                let layoutStart = _UpdateTrace.isOn ? _UpdateTrace.now() : 0
                 layout()
                 for observer in layoutObservers where observer.isMounted { observer.treeDidLayout() }
+                if _UpdateTrace.isOn { _UpdateTrace.layoutNanoseconds += _UpdateTrace.now() - layoutStart }
             }
         } while !dirty.isEmpty || needsLayout
+        let commitStart = _UpdateTrace.isOn ? _UpdateTrace.now() : 0
         commit()
+        if _UpdateTrace.isOn { _UpdateTrace.report(started: traceStart, commitNanoseconds: _UpdateTrace.now() - commitStart) }
         didUpdate?()
     }
 
@@ -559,7 +601,11 @@ internal final class _ViewHost {
             // refreshed, does not need its own refresh.
             for node in batch where node.isMounted && node.updatedInRound != updateRound {
                 node.updatedInRound = updateRound
+                if _UpdateTrace.isOn { _UpdateTrace.refreshed.append(node.debugName) }
                 node.refresh()
+                // A refresh may change the node's size without giving it a
+                // value: a representable's view updated, a field's text read.
+                node.invalidateLayout()
                 setNeedsLayout()
             }
         }

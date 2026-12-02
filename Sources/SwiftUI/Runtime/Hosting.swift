@@ -350,7 +350,17 @@ internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _Hos
         if coordinator == nil { coordinator = representable.makeCoordinator() }
         guard let context else { return }
         if nsView == nil {
-            nsView = representable.makeNSView(context: context)
+            let made = representable.makeNSView(context: context)
+            nsView = made
+            // As in SwiftUI, a representable is measured again when it is
+            // updated or when its view says its intrinsic size changed.
+            made._intrinsicContentSizeDidChange = { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.isMounted else { return }
+                    self.invalidateLayout()
+                    self.host?.setNeedsLayout()
+                }
+            }
             attachHostedView()
         }
         updateView()
@@ -379,6 +389,7 @@ internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _Hos
 
     override func willUnmount() {
         detachHostedView()
+        nsView?._intrinsicContentSizeDidChange = nil
         if let nsView, let coordinator { R.dismantleNSView(nsView, coordinator: coordinator) }
         nsView = nil
         coordinator = nil

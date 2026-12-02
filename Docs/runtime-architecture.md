@@ -76,7 +76,7 @@ A window's host owns the root node and a set of dirty nodes. A change schedules 
 **2. Layout.** From the root, with the window's content size.
 
 - Layout is SwiftUI's protocol: a parent proposes a size, the child answers with the size it takes, and the parent places it.
-- Every unary node answers `sizeThatFits(_:)` and accepts `place(in:)`. Results are cached per proposal within a pass.
+- Every unary node answers `sizeThatFits(_:)` and accepts `place(in:)`. Results are cached per proposal and kept from one pass to the next. Each node has a layout stamp, which changes for the node and every node above it when the node takes a value, is refreshed, or (a representable) its view invalidates its intrinsic size; sizes, guides and a container's items are kept while the stamp is unchanged. A pass after a change therefore measures the changed nodes and the path above them, and placement still visits the whole tree. A text node also keeps the platform's measurements while its resolved text is unchanged, so a body evaluated again does not have its text laid out again.
 - Containers run a `Layout` value over proxies of their items. The built-in stacks and grids are themselves `Layout` types, so an app's own `Layout` uses the same path.
 - Leaves measure themselves: text and stock controls through the platform, images by their size, shapes and colours by taking what is offered.
 - Placement carries the origin relative to the nearest ancestor that owns an element, because that is the coordinate space the element is positioned in.
@@ -92,7 +92,7 @@ Because the headless platform's numbers are not WinUI's, layout must not depend 
 - **What stretches is SwiftUI's to say.** A slider, a text field, a secure field, an editor and a linear progress view take all the width they are offered: offered an infinite width, they report it, whatever the platform's ideal width (`_stretchesAcross` in `Runtime/ControlNodes.swift`). WinUI's slider has an ideal width of 18 points, so a stack that asked the platform judged it no more flexible than a label and sized it first.
 - **A guide is explicit only where some view set it.** A stack's alignment line is reported as its explicit guide only when a child's guide is explicit (`Layout/Containers.swift`); otherwise the default merge carries it up through every container, and a frame aligns its content by it.
 
-Two switches help when a real window looks wrong: `WSU_TRACE_MEASURE=1` prints every platform control measurement (kind, title, proposal, answer), and `WSU_TRACE_LAYOUT=1` prints each hosting view's node tree with the frame of every node after its first passes. `Scripts\snapshot-app.ps1` keeps an app's whole output beside its pictures.
+Three switches help when a real window looks wrong or slow: `WSU_TRACE_MEASURE=1` prints every platform control measurement (kind, title, proposal, answer), `WSU_TRACE_LAYOUT=1` prints each hosting view's node tree with the frame of every node after its first passes, and `WSU_TRACE_UPDATE=1` prints a line per pass with the time spent updating, laying out and committing, the bodies refreshed, the nodes updated, the sizes computed and the platform's text measurements. `Scripts\snapshot-app.ps1` keeps an app's whole output beside its pictures.
 
 ### Controls and their labels
 
@@ -164,7 +164,7 @@ The node receives the view value in `update(_:)`, on creation and again on every
 **Rules.**
 
 - A wrapper lays out *one item of its content*, passed in as `base`. Never assume the content is a single view: `Group { A; B }.padding()` gives the padding node two items.
-- `measure` and `size(of:for:)` must be pure functions of the proposal and the node's current state. Results are cached per proposal for the layout pass.
+- `measure` and `size(of:for:)` must be pure functions of the proposal and the node's current state. Results are cached per proposal until the node's layout stamp changes, so state that changes a node's size must reach it through `update` or `refresh`, or the node must call `invalidateLayout()` and `host.setNeedsLayout()`.
 - Children are created and updated only through `reconcile(_:with:environment:)`, which handles replacement, mounting and unmounting.
 - A node that owns children overrides `children` to list them all, in view order. If it draws them in another order, it also overrides `drawingChildren`.
 - Side effects belong in `didMount`, `willUnmount`, `treeDidUpdate` and `treeDidLayout`, not in `update` or `measure`. A node that needs the last two registers with `host.observeUpdates(_:)` or `host.observeLayout(_:)` in `didMount`.

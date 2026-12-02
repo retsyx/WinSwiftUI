@@ -101,7 +101,8 @@ internal final class _WrappedItem: _LayoutItem {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize) -> CGSize {
-        cache.value(for: proposal, pass: wrapper.host?.layoutPass ?? 0) {
+        // The base is under the wrapper, so the wrapper's stamp covers both.
+        cache.value(for: proposal, stamp: wrapper.layoutStamp) {
             wrapper.size(of: base, for: proposal)
         }
     }
@@ -120,10 +121,10 @@ internal final class _WrappedItem: _LayoutItem {
     }
 
     func explicitGuide(_ key: _GuideKey, for size: CGSize) -> CGFloat? {
-        let pass = wrapper.host?.layoutPass ?? 0
-        if let known = guides.lookup(key, size: size, pass: pass) { return known }
+        let stamp = wrapper.layoutStamp
+        if let known = guides.lookup(key, size: size, stamp: stamp) { return known }
         let value = wrapper.explicitGuide(of: base, key, for: size)
-        guides.store(value, for: key, size: size, pass: pass)
+        guides.store(value, for: key, size: size, stamp: stamp)
         return value
     }
 }
@@ -508,9 +509,9 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
     private var cache: L.Cache?
     private var proxies: [_ItemProxy] = []
     private var subviews = LayoutSubviews([], layoutDirection: .leftToRight)
-    private var subviewsPass = -1
+    private var subviewsStamp = -1
     private var guides = _GuideCache()
-    private var trial: (pass: Int, size: CGSize, frames: [CGRect?])?
+    private var trial: (stamp: Int, size: CGSize, frames: [CGRect?])?
 
     init(read: @escaping (any View) -> (layout: L, content: any View)?) {
         self.read = read
@@ -525,18 +526,17 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
         guard let (layout, contentView) = read(view) else { return }
         self.layout = layout
         content = reconcile(content, with: contentView, environment: environment)
-        subviewsPass = -1
+        subviewsStamp = -1
         guides.reset()
         trial = nil
     }
 
-    /// The items of the content for the current layout pass. They are
-    /// gathered afresh each pass, because a view deeper in the content can
+    /// The items of the content. They are gathered again whenever the
+    /// node's layout stamp changes, because a view deeper in the content can
     /// change how many there are without this node being updated.
     private func currentSubviews(for layout: L) -> LayoutSubviews {
-        let pass = host?.layoutPass ?? 0
-        if subviewsPass == pass { return subviews }
-        subviewsPass = pass
+        if subviewsStamp == layoutStamp { return subviews }
+        subviewsStamp = layoutStamp
         var items: [any _LayoutItem] = []
         content?.appendItems(to: &items)
         let orientation = L.layoutProperties.stackOrientation
@@ -576,8 +576,8 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
     /// container's own coordinates, without placing anything. Nil for an
     /// item the layout does not place.
     private func trialFrames(_ layout: L, for size: CGSize) -> [CGRect?] {
-        let pass = host?.layoutPass ?? 0
-        if let trial, trial.pass == pass, trial.size == size { return trial.frames }
+        let stamp = layoutStamp
+        if let trial, trial.stamp == stamp, trial.size == size { return trial.frames }
         let subviews = currentSubviews(for: layout)
         let proxies = proxies
         for proxy in proxies {
@@ -588,7 +588,7 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
                              subviews: subviews, cache: &cache!)
         for proxy in proxies { proxy.isTrial = false }
         let frames = proxies.map(\.trialFrame)
-        trial = (pass, size, frames)
+        trial = (stamp, size, frames)
         return frames
     }
 
@@ -599,8 +599,8 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
     /// anything else). That is how a stack of text has baselines.
     override func explicitGuide(_ key: _GuideKey, for size: CGSize) -> CGFloat? {
         guard let layout else { return nil }
-        let pass = host?.layoutPass ?? 0
-        if let known = guides.lookup(key, size: size, pass: pass) { return known }
+        let stamp = layoutStamp
+        if let known = guides.lookup(key, size: size, stamp: stamp) { return known }
         let subviews = currentSubviews(for: layout)
         let bounds = CGRect(origin: .zero, size: size)
         var value: CGFloat?
@@ -621,7 +621,7 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
             }
             value = key.combine(values)
         }
-        guides.store(value, for: key, size: size, pass: pass)
+        guides.store(value, for: key, size: size, stamp: stamp)
         return value
     }
 
