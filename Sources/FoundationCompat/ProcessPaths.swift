@@ -44,11 +44,12 @@ public func _wsuPOSIXPath(_ path: String) -> String {
         return String(decoding: units, as: UTF8.self)
     }
     let letter = String(UnicodeScalar(units[0])).lowercased()
-    var rest = String(decoding: units.dropFirst(2), as: UTF8.self)
-    while rest.count > 1, rest.hasSuffix("/") { rest.removeLast() }
-    if rest == "/" { rest = "" }
-    if !rest.isEmpty, !rest.hasPrefix("/") { rest = "/" + rest }
-    return "/" + letter + rest
+    let slash = UInt8(ascii: "/")
+    var rest = Array(units.dropFirst(2))
+    while rest.count > 1, rest.last == slash { rest.removeLast() }
+    if rest == [slash] { rest = [] }
+    if let first = rest.first, first != slash { rest.insert(slash, at: 0) }
+    return "/" + letter + String(decoding: rest, as: UTF8.self)
 }
 
 private func isDriveLetter(_ unit: UInt8) -> Bool {
@@ -64,10 +65,10 @@ internal enum SearchPath {
     /// POSIX drive form. Entries that have no such form (relative ones,
     /// which a Mac app must not search anyway) are left out.
     static func posix(fromWindows path: String) -> String {
-        path.split(separator: ";").compactMap { entry -> String? in
-            let entry = entry.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\"", with: "")
+        path.parts(separatedBy: ";").compactMap { entry -> String? in
+            let entry = entry.trimmingCharacters(in: .whitespaces).dropping { $0 == "\"" }
             let converted = _wsuPOSIXPath(entry)
-            return converted.hasPrefix("/") ? converted : nil
+            return converted.begins(with: "/") ? converted : nil
         }.joined(separator: ":")
     }
 
@@ -85,10 +86,10 @@ internal enum SearchPath {
     static func entries(ofPOSIX path: String) -> [String] {
         var entries: [String] = []
         var pendingDrive: String?
-        for piece in path.split(separator: ":", omittingEmptySubsequences: false).map(String.init) {
+        for piece in path.parts(separatedBy: ":", omittingEmpty: false) {
             if let drive = pendingDrive {
                 pendingDrive = nil
-                if piece.hasPrefix("/") || piece.hasPrefix("\\") {
+                if piece.begins(with: "/") || piece.begins(with: "\\") {
                     entries.append(drive + ":" + piece)
                     continue
                 }
@@ -114,13 +115,13 @@ internal enum SearchPath {
     /// a relative one) names nothing on Windows and is dropped.
     static func windowsDirectories(ofPOSIX path: String, systemDirectory: String) -> [String] {
         var directories: [String] = []
-        var seen = Set<String>()
+        var seen = Set<[UInt8]>()
         func add(_ directory: String) {
-            let directory = directory.replacingOccurrences(of: "/", with: "\\")
-            if seen.insert(directory.lowercased()).inserted { directories.append(directory) }
+            let directory = directory.backslashed
+            if seen.insert(Array(directory.lowercased().utf8)).inserted { directories.append(directory) }
         }
         for entry in entries(ofPOSIX: path) {
-            if macSystemDirectories.contains(entry) {
+            if macSystemDirectories.contains(where: { $0.isSame(as: entry) }) {
                 add(systemDirectory)
                 continue
             }
@@ -129,7 +130,7 @@ internal enum SearchPath {
             if units.count >= 3, isDriveLetter(units[0]), units[1] == UInt8(ascii: ":"),
                units[2] == UInt8(ascii: "/") || units[2] == UInt8(ascii: "\\") {
                 add(converted)
-            } else if converted.hasPrefix("\\\\") || converted.hasPrefix("//") {
+            } else if converted.begins(with: "\\\\") || converted.begins(with: "//") {
                 add(converted)
             }
         }

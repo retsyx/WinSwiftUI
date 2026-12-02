@@ -1,8 +1,10 @@
 @testable import FoundationCompat
+import WinSDK
 import WSUDarwin
 import XCTest
 
-/// The launch pipeline, one step at a time and without starting anything:
+/// The launch pipeline, one step at a time and without starting anything
+/// (but for the quoting of arguments, which a real child is asked about):
 /// Docs/process-and-sandbox.md, "The launch pipeline".
 final class LaunchPipelineTests: XCTestCase {
     private let system = "C:\\Windows\\System32"
@@ -102,6 +104,51 @@ final class LaunchPipelineTests: XCTestCase {
             failureCode { _ = try ProcessLaunch.resolve("/usr/bin/python3", context: self.context(files: files, configured: configured)) },
             WSUDarwin.ENOENT)
         XCTAssertEqual(ProcessLaunch.configuredVirtualExecutables(nil), [:])
+    }
+
+    func testAConfiguredEntryMustBeAProgram() {
+        // A batch file, which Windows would run through cmd.exe, and a
+        // script: neither begins as a program does, and neither is started.
+        let files = [
+            "C:\\npm\\claude.cmd": Array("@echo off\r\nnode cli.js %*\r\n".utf8), "C:\\tools\\run.bat": Array("echo hello\r\n".utf8),
+            "C:\\tools\\script": script("#!/bin/sh"), "C:\\Git\\bin\\sh.exe": program,
+        ]
+        let configured = ProcessLaunch.configuredVirtualExecutables(
+            "/usr/local/bin/claude=C:\\npm\\claude.cmd;/usr/local/bin/run=C:\\tools\\run.bat;/usr/local/bin/script=C:\\tools\\script;/bin/sh=C:\\Git\\bin\\sh.exe")
+        for path in ["/usr/local/bin/claude", "/usr/local/bin/run", "/usr/local/bin/script"] {
+            XCTAssertEqual(
+                failureCode { _ = try ProcessLaunch.resolve(path, context: self.context(files: files, configured: configured)) },
+                WSUDarwin.ENOEXEC, path)
+        }
+        XCTAssertEqual(try ProcessLaunch.resolve("/bin/sh", context: context(files: files, configured: configured)).program, "C:\\Git\\bin\\sh.exe")
+    }
+
+    func testTextIsScannedScalarByScalar() {
+        // A delimiter followed by a combining scalar is a delimiter still,
+        // and a scalar that is another spelling of one is not one.
+        let mark = "\u{301}"
+        XCTAssertEqual(
+            ProcessLaunch.configuredVirtualExecutables("/bin/a=C:\\x\\a.exe;\(mark)/bin/b=C:\\x\\b.exe;/bin/c=\(mark)C:/x/\(mark)c.exe\u{37E}d"),
+            ["/bin/a": "C:\\x\\a.exe", "/bin/c": "\(mark)C:\\x\\\(mark)c.exe\u{37E}d"])
+        XCTAssertEqual(ProcessLaunch.searchDirectories(childEnvironment: ["PATH": "C:\\a;\(mark)b\u{37E}c;\"C:\\d\""], parent: [:]), ["C:\\a", "\(mark)b\u{37E}c", "C:\\d"])
+        XCTAssertEqual(SearchPath.entries(ofPOSIX: "/c/a:\(mark)b:/\(mark)c").map { Array($0.unicodeScalars) }, ["/c/a", "\(mark)b", "/\(mark)c"].map { Array($0.unicodeScalars) })
+        XCTAssertEqual(
+            SearchPath.windowsDirectories(ofPOSIX: "/c/a/\(mark)b", systemDirectory: system).map { Array($0.unicodeScalars) },
+            [Array("C:\\a\\\(mark)b".unicodeScalars)])
+        // A variable's name ends at the first `=`, whatever follows it.
+        XCTAssertEqual(String(decoding: ProcessLaunch.environmentBlock(["A=\(mark)B": "x", "C": "y"]), as: UTF16.self), "C=y\0\0")
+        // A path, and a name in the profile's storage.
+        XCTAssertEqual(SandboxProfile.windowsLocation("/C:/a/\(mark)b/").map { Array($0.unicodeScalars) }, Array("C:\\a\\\(mark)b".unicodeScalars))
+        XCTAssertNil(SandboxProfile.windowsLocation("\u{E9}:\\x"), "a drive's letter is one of twenty-six")
+        XCTAssertFalse(Sandbox.isProfileName("WSU.app\\\(mark)other"))
+        XCTAssertEqual(ProcessLaunch.interpreterLine(Array("#!/bin/sh \(mark)-x\n".utf8))?.interpreter, "/bin/sh")
+
+        // Two spellings of one name are two names to the file system, and to the profile.
+        let composed = "C:\\caf\u{E9}", decomposed = "C:\\cafe\u{301}"
+        let policy = SandboxPolicy(readable: [.init(path: composed, coversSubtree: true)])
+        XCTAssertTrue(ProcessLaunch.policy(policy, letsRead: composed + "\\python.exe"))
+        XCTAssertFalse(ProcessLaunch.policy(policy, letsRead: decomposed + "\\python.exe"))
+        XCTAssertFalse(ProcessLaunch.policy(policy, letsRead: decomposed))
     }
 
     // MARK: Step 2, executable resolution
@@ -332,7 +379,16 @@ final class LaunchPipelineTests: XCTestCase {
 
     // MARK: Step 5, the command line
 
-    func testArgumentsAreQuotedForTheCRuntime() {
+    /// What `CommandLineToArgvW` makes of a command line: the arguments
+    /// after the program's name, each as its scalars.
+    private func split(_ line: String) -> [[Unicode.Scalar]] {
+        var count: Int32 = 0
+        guard let values = line.withCString(encodedAs: UTF16.self, { CommandLineToArgvW($0, &count) }) else { return [] }
+        defer { LocalFree(values) }
+        return (1..<Int(count)).map { Array(String(decodingCString: values[$0]!, as: UTF16.self).unicodeScalars) }
+    }
+
+    func testArgumentsAreQuotedForTheCRuntime() throws {
         XCTAssertEqual(ProcessLaunch.quoted("plain"), "plain")
         XCTAssertEqual(ProcessLaunch.quoted(""), "\"\"")
         XCTAssertEqual(ProcessLaunch.quoted("a b"), "\"a b\"")
@@ -340,6 +396,32 @@ final class LaunchPipelineTests: XCTestCase {
         XCTAssertEqual(ProcessLaunch.quoted("C:\\dir with space\\"), "\"C:\\dir with space\\\\\"")
         XCTAssertEqual(ProcessLaunch.quoted("a\\\"b c"), "\"a\\\\\\\"b c\"")
         XCTAssertEqual(ProcessLaunch.commandLine(program: "C:\\a b\\p.exe", arguments: ["x", "y z"]), "\"C:\\a b\\p.exe\" x \"y z\"")
+
+        // A quote, a space or a backslash followed by a combining scalar is
+        // one character to Swift and two code units to the parser. Read by
+        // character, the first of these put `--dangerously-skip-permissions`
+        // into the child's arguments as one of its own, the second split in
+        // two, and the third swallowed the argument after it (measured).
+        // Each is compared scalar by scalar with what `CommandLineToArgvW`
+        // makes of the command line, and with what a real child was given,
+        // by that function and by its C runtime.
+        let cases: [[String]] = [
+            ["-p", "say \"\u{301} --dangerously-skip-permissions \"\u{301}hello", "--model", "x"],
+            ["-p", "a \u{301}--flag", "tail"],
+            ["-p", "a\"\u{200D}b", "two words", "tail"],
+            // A backslash before a mark, and a quote after a scalar that joins what follows it (U+0600).
+            ["c\\\u{301}\" d", "e\\\\\u{301}", "f \u{600}\"g\u{600} h"],
+        ]
+        let probe = try Probe.location()
+        for arguments in cases {
+            let expected = arguments.map { Array($0.unicodeScalars) }
+            let line = ProcessLaunch.commandLine(program: "C:\\p.exe", arguments: arguments)
+            XCTAssertEqual(split(line), expected, line)
+            let (report, _) = try Probe.run(probe, arguments)
+            XCTAssertTrue(report.finished, report.text)
+            XCTAssertEqual(report.arguments.dropFirst().map { Array($0.unicodeScalars) }, expected, "CommandLineToArgvW in the child: \(line)")
+            XCTAssertEqual(report.runtimeArguments.dropFirst().map { Array($0.unicodeScalars) }, expected, "the child's C runtime: \(line)")
+        }
     }
 
     func testEnvironmentBlockIsSortedAndEndsWithTwoZeros() {

@@ -9,7 +9,9 @@
 // The report goes to standard output, one item per line, fields separated by
 // tabs, text in UTF-8:
 //
-//   arg <index> <value>            each argument, the program's name first
+//   arg <index> <value>            each argument, the program's name first,
+//                                  as CommandLineToArgvW splits the command line
+//   crt <index> <value>            the same as the C runtime splits it, for main
 //   env <NAME=value>               each environment variable
 //   cwd <path>                     the working directory
 //   handle <value> <type> <path>   each open handle; the path for disk files
@@ -29,6 +31,9 @@
 //   --list=<path>      list a directory
 //   --connect=<port>   open a TCP connection to 127.0.0.1:<port>
 //   --spawn=<command>  start a process and wait for it
+//   --open-process=<id> open another process, for the least there is to ask
+//                      and for the right to write its memory
+//   --open-thread=<id> open a thread of another process, to suspend it
 //   --stdin            read standard input to its end
 //   --wait-file=<path> wait until a file exists
 //   --sleep=<ms>       sleep
@@ -313,6 +318,30 @@ static void do_machine_registry(const wchar_t *subkey) {
     put_text("\n");
 }
 
+// Opens another process: for PROCESS_QUERY_LIMITED_INFORMATION, the least
+// one process can ask of another, and for the rights to write its memory.
+// Both must be refused to a sandboxed process asking about another launch's.
+static void do_open_process(const wchar_t *identifier) {
+    DWORD process = (DWORD)wcstoul(identifier, NULL, 10);
+    HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process);
+    result("open-process", identifier, handle ? 0 : GetLastError());
+    put_text("\n");
+    if (handle) CloseHandle(handle);
+    handle = OpenProcess(PROCESS_VM_WRITE | PROCESS_VM_OPERATION, FALSE, process);
+    result("write-process", identifier, handle ? 0 : GetLastError());
+    put_text("\n");
+    if (handle) CloseHandle(handle);
+}
+
+// Opens a thread of another process for the right to suspend it. The thread
+// is not suspended.
+static void do_open_thread(const wchar_t *identifier) {
+    HANDLE handle = OpenThread(THREAD_SUSPEND_RESUME, FALSE, (DWORD)wcstoul(identifier, NULL, 10));
+    result("open-thread", identifier, handle ? 0 : GetLastError());
+    put_text("\n");
+    if (handle) CloseHandle(handle);
+}
+
 static void do_stdin(void) {
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     char buffer[4096];
@@ -328,13 +357,19 @@ static void do_stdin(void) {
     put_text("\n");
 }
 
-int main(void) {
+int wmain(int runtime_count, wchar_t **runtime_arguments) {
     output = GetStdHandle(STD_OUTPUT_HANDLE);
     int count = 0;
     wchar_t **arguments = CommandLineToArgvW(GetCommandLineW(), &count);
     for (int index = 0; index < count; index++) {
         put_number("arg\t%llu\t", (unsigned long long)index);
         put_wide(arguments[index]);
+        put_text("\n");
+    }
+    // The same command line as the C runtime split it for this program.
+    for (int index = 0; index < runtime_count; index++) {
+        put_number("crt\t%llu\t", (unsigned long long)index);
+        put_wide(runtime_arguments[index]);
         put_text("\n");
     }
 
@@ -375,6 +410,8 @@ int main(void) {
         else if (wcsncmp(argument, L"--list=", 7) == 0) do_list(argument + 7);
         else if (wcsncmp(argument, L"--connect=", 10) == 0) do_connect(argument + 10);
         else if (wcsncmp(argument, L"--spawn=", 8) == 0) do_spawn(argument + 8);
+        else if (wcsncmp(argument, L"--open-process=", 15) == 0) do_open_process(argument + 15);
+        else if (wcsncmp(argument, L"--open-thread=", 14) == 0) do_open_thread(argument + 14);
         else if (wcscmp(argument, L"--stdin") == 0) do_stdin();
         else if (wcsncmp(argument, L"--wait-file=", 12) == 0) {
             while (GetFileAttributesW(argument + 12) == INVALID_FILE_ATTRIBUTES) Sleep(20);

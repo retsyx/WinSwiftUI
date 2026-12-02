@@ -283,6 +283,27 @@ final class ProcessTests: XCTestCase {
         XCTAssertEqual(report.environment["WSU_VIRTUAL_EXECUTABLES"], "/bin/sh=\(Probe.windows(probe))")
     }
 
+    func testABatchFileNamedByTheTableIsNotRun() throws {
+        // Windows would run it through cmd.exe, which reads the arguments by
+        // its own rules: with the quoting a program is given, the argument
+        // below starts a second command (measured before the table refused
+        // such an entry).
+        let marker = folder.appendingPathComponent("second-command.txt")
+        let tool = folder.appendingPathComponent("tool.cmd")
+        try Data("@echo off\r\necho ran> \"\(Probe.windows(folder))\\tool-ran.txt\"\r\n".utf8).write(to: tool)
+        let name = Array("WSU_VIRTUAL_EXECUTABLES".utf16) + [0]
+        let before = ProcessInfo.processInfo.environment["WSU_VIRTUAL_EXECUTABLES"]
+        defer { _ = before.map { SetEnvironmentVariableW(name, Array($0.utf16) + [0]) } ?? SetEnvironmentVariableW(name, nil) }
+        XCTAssertTrue(SetEnvironmentVariableW(name, Array("/usr/local/bin/wsu-test-tool=\(Probe.windows(tool))".utf16) + [0]))
+
+        XCTAssertFalse(FileManager.default._wsuIsExecutableFile(atPath: "/usr/local/bin/wsu-test-tool"))
+        XCTAssertThrowsError(try Probe.run(URL(fileURLWithPath: "/usr/local/bin/wsu-test-tool"), ["x\"&echo injected>\"\(Probe.windows(marker))\"&rem \""])) {
+            XCTAssertTrue($0.localizedDescription.contains("is not a program"), $0.localizedDescription)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("tool-ran.txt").path), "the batch file ran")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "a second command ran")
+    }
+
     func testALockedLeaseAsStandardInputKeepsItsLockWhileTheChildLives() throws {
         let lease = folder.appendingPathComponent("lease")
         try Data("lease".utf8).write(to: lease)

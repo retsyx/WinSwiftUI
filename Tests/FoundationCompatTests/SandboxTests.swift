@@ -38,6 +38,9 @@ final class SandboxTests: XCTestCase {
         let original = try Probe.location()
         identity = "WSU.Tests.\(UUID().uuidString.prefix(8))"
         Sandbox.identityName = identity
+        // The AppContainers of the tests' launches, and those their launches
+        // sweep away, are tests' own by their name: never a real app's.
+        Sandbox.launchNamePrefix = "wsu.test."
         root = try Probe.makeFolder("Sandbox")
         Sandbox.setJournalFolder(root.appendingPathComponent("grants"))
         runtime = root.appendingPathComponent("runtime")
@@ -58,9 +61,32 @@ final class SandboxTests: XCTestCase {
 
     override func tearDown() {
         Sandbox.setJournalFolder(nil)
+        Sandbox.setNextLaunchRandom(nil)
         if let root { try? FileManager.default.removeItem(at: root) }
         Sandbox.usesPlainAppContainerForComparison = false
-        if !identity.isEmpty { Sandbox.removeProfile(named: identity) }
+        // A launch removes its own AppContainer when it ends, and the sweep
+        // removes those of launches a test abandoned or made up. Nothing of
+        // a launch that is over is left registered.
+        Sandbox.sweepAbandonedIdentities()
+        let left = Sandbox.registeredLaunchNames().filter { name in
+            Sandbox.launchRandom(ofName: name).map { Sandbox.launchIsOver($0[...]) } == true
+        }
+        XCTAssertEqual(left, [], "AppContainers of launches that are over are still registered")
+        Sandbox.launchNamePrefix = "wsu.run."
+    }
+
+    /// Six numbers for a launch, and the name of the AppContainer the launch
+    /// with them has: for a test that must know a launch's names before it
+    /// starts, or that makes up what a dead launch left.
+    private func launchNumbers() -> (random: [UInt32], name: String) {
+        var generator = SystemRandomNumberGenerator()
+        let random = (0..<6).map { _ in UInt32.random(in: 0...UInt32.max, using: &generator) }
+        return (random, Sandbox.launchName(random))
+    }
+
+    /// Whether an AppContainer of the name is registered for the user.
+    private func isRegistered(_ name: String) -> Bool {
+        Sandbox.registeredLaunchNames().contains { $0.lowercased() == name.lowercased() }
     }
 
     private func sandboxArguments(_ operations: [String], profile: String? = nil, command: String? = nil) -> [String] {
@@ -85,32 +111,7 @@ final class SandboxTests: XCTestCase {
 
     /// Makes a junction, which needs no privilege, at `link` to `target`.
     private func makeJunction(_ link: URL, to target: URL) throws {
-        let linkPath = Probe.windows(link), targetPath = Probe.windows(target)
-        try FileManager.default.createDirectory(atPath: linkPath, withIntermediateDirectories: false)
-        let handle = linkPath.withCString(encodedAs: UTF16.self) {
-            CreateFileW(
-                $0, DWORD(GENERIC_WRITE), 0, nil, DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
-        }
-        guard let handle, handle != INVALID_HANDLE_VALUE else { throw XCTSkip("could not open \(linkPath): \(GetLastError())") }
-        defer { CloseHandle(handle) }
-        // A mount-point reparse buffer: the tag, the length of what follows,
-        // four offsets and lengths, then the target twice, each terminated.
-        let substitute = Array((#"\??\"# + targetPath).utf16), printed = Array(targetPath.utf16)
-        var names: [UInt16] = substitute + [0] + printed + [0]
-        var buffer = [UInt8](repeating: 0, count: 16 + names.count * 2)
-        buffer.withUnsafeMutableBytes { bytes in
-            bytes.storeBytes(of: UInt32(0xA000_0003), toByteOffset: 0, as: UInt32.self)
-            bytes.storeBytes(of: UInt16(8 + names.count * 2), toByteOffset: 4, as: UInt16.self)
-            bytes.storeBytes(of: UInt16(0), toByteOffset: 8, as: UInt16.self)
-            bytes.storeBytes(of: UInt16(substitute.count * 2), toByteOffset: 10, as: UInt16.self)
-            bytes.storeBytes(of: UInt16(substitute.count * 2 + 2), toByteOffset: 12, as: UInt16.self)
-            bytes.storeBytes(of: UInt16(printed.count * 2), toByteOffset: 14, as: UInt16.self)
-            names.withUnsafeMutableBytes { bytes.baseAddress!.advanced(by: 16).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
-        }
-        var returned: DWORD = 0
-        guard DeviceIoControl(handle, 0x0009_00A4, &buffer, DWORD(buffer.count), nil, 0, &returned, nil) else {  // FSCTL_SET_REPARSE_POINT
-            throw XCTSkip("this volume refused a junction: error \(GetLastError())")
-        }
+        try Probe.makeJunction(link, to: target)
     }
 
     // MARK: Read and write only the listed directories
@@ -157,7 +158,7 @@ final class SandboxTests: XCTestCase {
     }
 
     func testTheEnvironmentAndArgumentsReachTheSandboxedChild() throws {
-        let (report, _) = try sandboxed(["one", "two words"])
+        let (report, process) = try sandboxed(["one", "two words"])
         XCTAssertEqual(Array(report.arguments.dropFirst()), ["one", "two words"])
         XCTAssertEqual(report.arguments.first?.lowercased(), Probe.windows(runtime.appendingPathComponent("probe.exe")).lowercased())
         // What the app set arrives as it was set.
@@ -165,17 +166,133 @@ final class SandboxTests: XCTestCase {
         XCTAssertEqual(report.environment["PATH"]?.lowercased(), ProcessLaunch.systemDirectory(ProcessInfo.processInfo.environment).lowercased())
         // Windows gives a process in an AppContainer that container's folder
         // as LOCALAPPDATA, with TEMP and TMP inside it, whatever environment
-        // it was created with. The launcher has deleted that folder: the
-        // names point at nothing, and the child cannot make them.
-        let container = "\\packages\\\(identity.lowercased())\\ac"
+        // it was created with. The AppContainer is the launch's own, and the
+        // launcher has deleted that folder: the names point at nothing, and
+        // the child cannot make them.
+        let name = try XCTUnwrap(process.session?.containerName)
+        XCTAssertNotNil(Sandbox.launchRandom(ofName: name), name)
+        let container = "\\packages\\\(name.lowercased())\\ac"
         for (name, suffix) in [("LOCALAPPDATA", container), ("TEMP", container + "\\temp"), ("TMP", container + "\\temp")] {
             let value = try XCTUnwrap(report.environment[name], name)
             XCTAssertTrue(value.lowercased().hasSuffix(suffix), "\(name)=\(value)")
             XCTAssertFalse(FileManager.default.fileExists(atPath: value), "\(value) exists")
         }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(Sandbox.profileFolder(named: identity)).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(Sandbox.profileFolder(named: name)).path))
+        // And when the launch has ended, its AppContainer is no longer registered.
+        XCTAssertFalse(isRegistered(name), "\(name) outlived its launch")
         XCTAssertEqual(report.workingDirectory?.lowercased(), Probe.windows(writable).lowercased())
         XCTAssertNil(report.environment["WSU_VIRTUAL_EXECUTABLES"])
+    }
+
+    func testASandboxedChildIsNotGivenAMacPythonsSiteFolder() throws {
+        // This process as one that a Mac's python3 started: the site folder
+        // is in its own PYTHONPATH (Docs/process-and-sandbox.md, "A Mac's Python").
+        let site = #"C:\Users\me\AppData\Local\WSU\wsu-mac-python-0123456789abcdef"#
+        XCTAssertTrue(MacPython.isSiteFolderName("wsu-mac-python-0123456789abcdef") && MacPython.isSiteFolderName(MacPython.folderName))
+        let name = Array("PYTHONPATH".utf16) + [0]
+        let before = ProcessInfo.processInfo.environment["PYTHONPATH"]
+        defer { _ = before.map { SetEnvironmentVariableW(name, Array($0.utf16) + [0]) } ?? SetEnvironmentVariableW(name, nil) }
+        XCTAssertTrue(SetEnvironmentVariableW(name, Array("\(site);C:\\mine".utf16) + [0]))
+
+        // The control: a child outside the sandbox inherits it as it is.
+        XCTAssertEqual(try unsandboxed([]).environment["PYTHONPATH"], "\(site);C:\\mine")
+        // A sandboxed child that inherits the environment is given the rest of it.
+        let (inherited, _) = try Probe.run(URL(fileURLWithPath: "/usr/bin/sandbox-exec"), sandboxArguments([])) {
+            $0.currentDirectoryURL = self.writable
+        }
+        XCTAssertEqual(inherited.inAppContainer, true)
+        XCTAssertEqual(inherited.environment["PYTHONPATH"], "C:\\mine")
+        // And so is one given an environment that names it; with nothing else in it, the variable goes.
+        let (explicit, _) = try Probe.run(URL(fileURLWithPath: "/usr/bin/sandbox-exec"), sandboxArguments([])) {
+            $0.currentDirectoryURL = self.writable
+            $0.environment = ["PATH": "/usr/bin:/bin", "pythonpath": site + "\\"]
+        }
+        XCTAssertEqual(explicit.inAppContainer, true)
+        XCTAssertNil(explicit.environment.first { $0.key.uppercased() == "PYTHONPATH" }, explicit.text)
+    }
+
+    // MARK: One launch and another
+
+    /// A thread of a process, found by the process's identifier.
+    private func thread(ofProcess process: DWORD) -> DWORD? {
+        guard let snapshot = CreateToolhelp32Snapshot(DWORD(TH32CS_SNAPTHREAD), 0), snapshot != INVALID_HANDLE_VALUE else { return nil }
+        defer { CloseHandle(snapshot) }
+        var entry = THREADENTRY32()
+        entry.dwSize = DWORD(MemoryLayout<THREADENTRY32>.size)
+        guard Thread32First(snapshot, &entry) else { return nil }
+        repeat {
+            if entry.th32OwnerProcessID == process { return entry.th32ThreadID }
+        } while Thread32Next(snapshot, &entry)
+        return nil
+    }
+
+    func testTwoLiveLaunchesOfOneAppCannotReachEachOther() throws {
+        // The second launch of the app: a child that waits, with an output
+        // folder of its own and a file in it.
+        let other = root.appendingPathComponent("out-of-the-second")
+        try FileManager.default._wsuCreateDirectory(at: other, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try Data("the second's".utf8).write(to: other.appendingPathComponent("theirs.txt"))
+        let second = FoundationCompat.Process()
+        second.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        second.arguments = [
+            "-D", "RUNTIME=\(runtime.path)", "-D", "IN=\(readable.path)", "-D", "OUT=\(other.path)", "-D", "PROBE=\(probe.path)",
+            "-p", profile, probe.path, "--write=\(path(other, "made-by-the-second.txt"))", "--sleep=120000",
+        ]
+        second.currentDirectoryURL = other
+        second.standardInput = FileHandle.nullDevice
+        second.standardOutput = FileHandle.nullDevice
+        second.standardError = FileHandle.nullDevice
+        try second.run()
+        defer {
+            second.terminate()
+            second.waitUntilExit()
+        }
+        // It is running, and can use its own folder.
+        for _ in 0..<500 where !FileManager.default.fileExists(atPath: other.appendingPathComponent("made-by-the-second.txt").path) {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.appendingPathComponent("made-by-the-second.txt").path))
+        XCTAssertTrue(second.isRunning)
+        let process = DWORD(second.processIdentifier)
+        let thread = try XCTUnwrap(self.thread(ofProcess: process), "the second launch's process has no thread to be found")
+        let operations = [
+            "--open-process=\(process)", "--open-thread=\(thread)", "--read=\(path(other, "theirs.txt"))",
+            "--write=\(path(other, "made-by-the-first.txt"))", "--write=\(path(writable, "own.txt"))",
+        ]
+
+        // The control: with the user's rights, all of it can be done.
+        let control = try unsandboxed(operations)
+        for operation in ["open-process", "write-process", "open-thread", "read", "write"] {
+            XCTAssertEqual(control.results.first { $0.operation == operation }?.outcome, "ok", "\(operation) without the sandbox: \(control.text)")
+        }
+        try FileManager.default.removeItem(at: other.appendingPathComponent("made-by-the-first.txt"))
+
+        // The first launch, while the second lives: it can open neither the
+        // second's process, for the least there is to ask or to write its
+        // memory, nor a thread of it, nor a file in its output folder.
+        let (report, first) = try sandboxed(operations)
+        XCTAssertTrue(report.finished, report.text)
+        XCTAssertTrue(second.isRunning, "the second launch ended before the first had tried")
+        XCTAssertEqual(report.inAppContainer, true)
+        XCTAssertEqual(report.outcome("open-process", "\(process)"), "error 5")
+        XCTAssertEqual(report.outcome("write-process", "\(process)"), "error 5")
+        XCTAssertEqual(report.outcome("open-thread", "\(thread)"), "error 5")
+        XCTAssertEqual(report.outcome("read", "out-of-the-second\\theirs.txt"), "error 5")
+        XCTAssertEqual(report.outcome("write", "out-of-the-second\\made-by-the-first.txt"), "error 5")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: other.appendingPathComponent("made-by-the-first.txt").path))
+        // Its own folder it can use.
+        XCTAssertEqual(report.outcome("write", "out\\own.txt"), "ok")
+
+        // They are launches of one app: both hold the app's capability,
+        // which is what lets each read the runtime. Each has an AppContainer
+        // and a launch capability of its own.
+        let firstSession = try XCTUnwrap(first.session), secondSession = try XCTUnwrap(second.session)
+        XCTAssertEqual(firstSession.shared.text, secondSession.shared.text)
+        XCTAssertTrue(report.capabilities.contains(secondSession.shared.text), "\(report.capabilities)")
+        XCTAssertNotEqual(firstSession.container.text, secondSession.container.text)
+        XCTAssertNotEqual(firstSession.containerName, secondSession.containerName)
+        XCTAssertNotEqual(firstSession.launch.text, secondSession.launch.text)
+        XCTAssertFalse(report.capabilities.contains(secondSession.launch.text))
     }
 
     /// Everything in a Mac app's form, `/C:/...` (Docs/path-form.md), as an
@@ -249,17 +366,29 @@ final class SandboxTests: XCTestCase {
 
     func testNothingTheChildLeavesIsThereForTheNextLaunch() throws {
         let name = "left-\(UUID().uuidString.prefix(8)).txt"
-        let profile = try XCTUnwrap(Sandbox.profileFolder(named: identity))
+        // The first launch's AppContainer, whose name the test must know
+        // before the launch starts, to aim the child at its folders and key.
+        let (random, container) = launchNumbers()
+        let profile = try XCTUnwrap(Sandbox.profileFolder(named: container))
         let folders = ["%LOCALAPPDATA%", "%TEMP%", "%TMP%", Probe.windows(profile), path(profile, "AC"), path(profile, "AC\\Temp")]
         // The container's own registry key, where a profile has one, and a key of the user's.
         let keys = [
-            "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Storage\\\(identity.lowercased())\\\(name)",
+            "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Storage\\\(container)\\\(name)",
             "Software\\WSUProbe-\(name)",
         ]
-        let first = try sandboxed(
-            folders.map { "--write=\($0)\\\(name)" } + keys.map { "--reg-write=\($0)" } + ["--write=\(path(writable, "tmp\\kept.txt"))"]).report
-        let second = try sandboxed(folders.map { "--read=\($0)\\\(name)" } + keys.map { "--reg-read=\($0)" }).report
+        Sandbox.setNextLaunchRandom(random)
+        let (first, firstProcess) = try sandboxed(
+            folders.map { "--write=\($0)\\\(name)" } + keys.map { "--reg-write=\($0)" } + ["--write=\(path(writable, "tmp\\kept.txt"))"])
+        XCTAssertEqual(firstProcess.session?.containerName, container)
+        XCTAssertTrue(first.environment["LOCALAPPDATA"]?.lowercased().hasSuffix("\\packages\\\(container)\\ac") == true, first.environment["LOCALAPPDATA"] ?? "")
+        // The second has an AppContainer of its own; it looks where the first
+        // tried to leave things, and in its own folders.
+        let (second, secondProcess) = try sandboxed(folders.map { "--read=\($0)\\\(name)" } + keys.map { "--reg-read=\($0)" })
+        XCTAssertNotEqual(secondProcess.session?.containerName, container)
         XCTAssertTrue(first.finished && second.finished)
+        // Neither launch's AppContainer outlived it.
+        XCTAssertFalse(isRegistered(container), "the first launch's AppContainer is still registered")
+        XCTAssertFalse(isRegistered(try XCTUnwrap(secondProcess.session?.containerName)), "the second launch's AppContainer is still registered")
         // The second launch finds nothing the first tried to leave.
         XCTAssertEqual(second.results.count, folders.count + keys.count)
         for result in second.results {
@@ -277,7 +406,7 @@ final class SandboxTests: XCTestCase {
             RegOpenKeyExW(Sandbox.currentUserKey, $0, 0, 0x0002_0019, &storage)
         }, ERROR_SUCCESS)
         if let storage {
-            XCTAssertFalse(Sandbox.registryKeyExists(in: storage, named: Sandbox.registryStorageName(named: identity)), "the AppContainer's registry storage")
+            XCTAssertFalse(Sandbox.registryKeyExists(in: storage, named: Sandbox.registryStorageName(named: container)), "the AppContainer's registry storage")
             RegCloseKey(storage)
         }
         for key in keys {
@@ -333,15 +462,19 @@ final class SandboxTests: XCTestCase {
         }, ERROR_SUCCESS)
         RegCloseKey(made)
 
-        // The storage, as Windows makes it with the profile, and in it a
-        // registry link to that key, as a sandboxed process might leave one.
-        _ = try Sandbox.identity(named: identity)
-        let storage = Sandbox.registryStorageParent + "\\" + Sandbox.registryStorageName(named: identity)
+        // The AppContainer of a launch that is over: registered, under a
+        // launch's name, with no marker held. Its storage, as Windows makes
+        // it with the profile, and in it a registry link to that key, as a
+        // sandboxed process might leave one.
+        let name = launchNumbers().name
+        _ = try Sandbox.identity(named: name)
+        defer { Sandbox.removeProfile(named: name) }
+        XCTAssertTrue(isRegistered(name))
+        let storage = Sandbox.registryStorageParent + "\\" + Sandbox.registryStorageName(named: name)
         var storageKey: HKEY?
         XCTAssertEqual(storage.withCString(encodedAs: UTF16.self) {
             RegCreateKeyExW(Sandbox.currentUserKey, $0, 0, nil, 0, 0x0002_0006 | 0x0000_0020, nil, &storageKey, nil)  // KEY_WRITE | KEY_CREATE_LINK
         }, ERROR_SUCCESS)
-        defer { try? Sandbox.removeRegistryStorage(named: identity) }
         var link: HKEY?
         let created = "link".withCString(encodedAs: UTF16.self) {
             // REG_OPTION_CREATE_LINK | REG_OPTION_VOLATILE; KEY_SET_VALUE | KEY_CREATE_LINK.
@@ -358,28 +491,34 @@ final class SandboxTests: XCTestCase {
         guard set == ERROR_SUCCESS else { throw XCTSkip("this account cannot point a registry link: error \(set)") }
         XCTAssertEqual(registryText(storage + "\\link", "kept"), "the user's", "the link does not lead to the test's key")
 
-        // The removal every launch makes once the profile is registered. It
-        // is called here directly: a launch would first register the profile
-        // again, and Windows refused that, "access denied", over this storage
-        // key, which the test made with a link in it; the launch then failed
-        // and nothing started before the removal was reached.
-        try Sandbox.removeRegistryStorage(named: identity)
         func storageExists() -> Bool {
             var parent: HKEY?
             XCTAssertEqual(Sandbox.registryStorageParent.withCString(encodedAs: UTF16.self) {
                 RegOpenKeyExW(Sandbox.currentUserKey, $0, 0, 0x0002_0019, &parent)
             }, ERROR_SUCCESS)
             defer { if let parent { RegCloseKey(parent) } }
-            return parent.map { Sandbox.registryKeyExists(in: $0, named: Sandbox.registryStorageName(named: identity)) } ?? true
+            return parent.map { Sandbox.registryKeyExists(in: $0, named: Sandbox.registryStorageName(named: name)) } ?? true
         }
+        XCTAssertTrue(storageExists(), storage)
+
+        // What the next launch, of anything, does with the AppContainer of a
+        // launch that is over: it removes it, storage and registration.
+        let (report, process) = try sandboxed([])
+        XCTAssertTrue(report.finished)
         // The storage is gone, the link with it; the key it led to is untouched.
         XCTAssertFalse(storageExists(), storage)
         XCTAssertEqual(registryText(target, "kept"), "the user's")
-
-        // And a launch after it runs, and leaves no storage behind.
-        let (report, _) = try sandboxed([])
-        XCTAssertTrue(report.finished)
-        XCTAssertFalse(storageExists(), storage)
+        XCTAssertFalse(isRegistered(name), "the dead launch's AppContainer is still registered")
+        // And the launch that removed it left no storage of its own behind.
+        let own = try XCTUnwrap(process.session?.containerName)
+        var parent: HKEY?
+        XCTAssertEqual(Sandbox.registryStorageParent.withCString(encodedAs: UTF16.self) {
+            RegOpenKeyExW(Sandbox.currentUserKey, $0, 0, 0x0002_0019, &parent)
+        }, ERROR_SUCCESS)
+        if let parent {
+            XCTAssertFalse(Sandbox.registryKeyExists(in: parent, named: Sandbox.registryStorageName(named: own)), own)
+            RegCloseKey(parent)
+        }
     }
 
     func testANameThatIsNotOneKeyIsNeverRemoved() {
@@ -397,18 +536,52 @@ final class SandboxTests: XCTestCase {
         let kept = root.appendingPathComponent("kept")
         try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: false)
         try Data("the user's".utf8).write(to: kept.appendingPathComponent("file.txt"))
-        let profile = try XCTUnwrap(Sandbox.profileFolder(named: identity))
-        _ = try Sandbox.identity(named: identity)
+        // In the folders of the AppContainer of a launch that is over:
+        // registered, under a launch's name, with no marker held.
+        let name = launchNumbers().name
+        let profile = try XCTUnwrap(Sandbox.profileFolder(named: name))
+        _ = try Sandbox.identity(named: name)
+        defer { Sandbox.removeProfile(named: name) }
         try FileManager.default.createDirectory(at: profile.appendingPathComponent("AC/Temp"), withIntermediateDirectories: true)
         try Data("left".utf8).write(to: profile.appendingPathComponent("AC/Temp/left.txt"))
         try makeJunction(profile.appendingPathComponent("AC/link"), to: kept)
         XCTAssertTrue(FileManager.default.fileExists(atPath: profile.appendingPathComponent("AC/link/file.txt").path))
 
+        // The next launch, of anything, removes that AppContainer.
         let (report, _) = try sandboxed([])
         XCTAssertTrue(report.finished)
         // The folders are gone, the junction with them; what it pointed at is untouched.
         XCTAssertFalse(Sandbox.exists(Probe.windows(profile)), "\(profile.path) is still there")
         XCTAssertEqual(try String(contentsOf: kept.appendingPathComponent("file.txt"), encoding: .utf8), "the user's")
+        XCTAssertFalse(isRegistered(name), "the dead launch's AppContainer is still registered")
+    }
+
+    func testOnlyANameOfOneFolderAndOneKeyIsAnAppContainers() {
+        // The folders and the storage of an AppContainer are one folder and
+        // one key below those of every AppContainer. A text that would name
+        // anything else there is never registered and never removed.
+        for name in ["", ".", "..", "a\\b", "a/b", "WSU.app.", "WSU.app ", "..\\..\\Temp", "caf\u{E9}", String(repeating: "a", count: 65)] {
+            XCTAssertFalse(Sandbox.isProfileName(name), "\"\(name)\"")
+            XCTAssertNil(Sandbox.profileFolder(named: name), "\"\(name)\"")
+            XCTAssertThrowsError(try Sandbox.removeProfileFolders(named: name), "\"\(name)\"")
+            XCTAssertThrowsError(try Sandbox.removeRegistryStorage(named: name), "\"\(name)\"")
+            XCTAssertThrowsError(try Sandbox.identity(named: name), "\"\(name)\"")
+            XCTAssertFalse(Sandbox.removeProfile(named: name), "\"\(name)\"")
+        }
+        let name = launchNumbers().name
+        XCTAssertTrue(Sandbox.isProfileName(name) && name.count <= 64, name)
+        XCTAssertEqual(Sandbox.launchRandom(ofName: name).map(Sandbox.launchName), name)
+        XCTAssertEqual(Sandbox.launchRandom(ofName: name.uppercased()).map(Sandbox.launchName), name, "Windows keeps the name in lower case")
+        let prefix = Sandbox.launchNamePrefix
+        for other in ["WSU.Tests.12345678", prefix, prefix + "1-2-3-4-5", prefix + "1-2-3-4-5-6-7", prefix + "1-2-3-4-5-123456789",
+                      prefix + "1-2-3-4-5-+6", prefix + "01-2-3-4-5-6"] {
+            XCTAssertNil(Sandbox.launchRandom(ofName: other), other)
+        }
+        XCTAssertNotNil(Sandbox.launchRandom(ofName: prefix + "1-2-3-4-5-6"))
+        // While tests run, a launch's name is a test's, and a real app's is
+        // not one the tests' launches would sweep away.
+        XCTAssertEqual(prefix, "wsu.test.")
+        XCTAssertNil(Sandbox.launchRandom(ofName: "wsu.run.1-2-3-4-5-6"))
     }
 
     // MARK: No network
@@ -445,11 +618,33 @@ final class SandboxTests: XCTestCase {
         let outcome = try XCTUnwrap(report.outcome("connect", port))
         XCTAssertTrue(outcome.hasPrefix("error"), "the sandboxed child connected: \(outcome)")
 
-        // And why: its token has no network capability. It has two: the one
-        // made for this launch, and registryRead.
-        XCTAssertEqual(report.capabilities.count, 2, "\(report.capabilities)")
+        // And why: its token has no network capability. It has three: the
+        // one made for this launch, the app's, and registryRead.
+        XCTAssertEqual(report.capabilities.count, 3, "\(report.capabilities)")
         XCTAssertTrue(report.capabilities.contains(SecurityIdentifier.registryRead.text), "\(report.capabilities)")
+        XCTAssertTrue(report.capabilities.contains(try Sandbox.sharedCapability(forApp: identity).text), "\(report.capabilities)")
         XCTAssertTrue(report.capabilities.allSatisfy { $0.hasPrefix("S-1-15-3-1024-") }, "\(report.capabilities)")
+    }
+
+    func testTheAppsCapabilityIsDerivedFromItsNameAndIsTheSameAtEveryLaunch() throws {
+        let capability = try Sandbox.sharedCapability(forApp: identity)
+        // A capability Windows derives from a name: S-1-15-3-1024 and eight numbers.
+        XCTAssertEqual(capability.authority, 15)
+        XCTAssertEqual(Array(capability.subAuthorities.prefix(2)), [3, 1024])
+        XCTAssertEqual(capability.subAuthorities.count, 10)
+        XCTAssertEqual(Sandbox.sharedCapabilityName(forApp: identity), identity + ".read")
+        // The same whenever it is asked for, and another app's is another.
+        XCTAssertEqual(try Sandbox.sharedCapability(forApp: identity).text, capability.text)
+        XCTAssertNotEqual(try Sandbox.sharedCapability(forApp: identity + "x").text, capability.text)
+        // It is not one of the launcher's other identifiers.
+        XCTAssertNotEqual(capability.text, SecurityIdentifier.registryRead.text)
+        let (first, firstProcess) = try sandboxed([])
+        let (second, secondProcess) = try sandboxed([])
+        for (report, process) in [(first, firstProcess), (second, secondProcess)] {
+            XCTAssertTrue(report.capabilities.contains(capability.text), "\(report.capabilities)")
+            XCTAssertEqual(process.session?.shared.text, capability.text)
+        }
+        XCTAssertNotEqual(firstProcess.session?.container.text, secondProcess.session?.container.text, "each launch has an AppContainer of its own")
     }
 
     private typealias DeriveCapability = @convention(c) (
@@ -573,10 +768,15 @@ final class SandboxTests: XCTestCase {
         let made = try XCTUnwrap(Probe.accessList(path(writable, "made-by-the-child.txt")))
         XCTAssertFalse(made.contains("S-1-15-3-"), made)
         XCTAssertFalse(made.contains("S-1-15-2-"), made)
-        // The folder it could only read was granted to the app's identity,
-        // for reading, and that grant stays: it is the runtime.
-        let container = try Sandbox.identity(named: identity).text
-        XCTAssertTrue(Probe.accessList(Probe.windows(runtime))?.contains("(A;OICI;0x1200a9;;;\(container))") == true, Probe.accessList(Probe.windows(runtime)) ?? "")
+        // The folder it could only read was granted to the app's capability,
+        // for reading, and that grant stays: it is the runtime. Nothing was
+        // granted to the launch's AppContainer, which has gone.
+        let shared = try Sandbox.sharedCapability(forApp: identity).text
+        let runtimeList = try XCTUnwrap(Probe.accessList(Probe.windows(runtime)))
+        XCTAssertTrue(runtimeList.contains("(A;OICI;0x1200a9;;;\(shared))"), runtimeList)
+        XCTAssertFalse(runtimeList.contains("S-1-15-2-"), "an AppContainer is named in the runtime's list: \(runtimeList)")
+        XCTAssertFalse(runtimeList.contains(launch), runtimeList)
+        XCTAssertFalse(isRegistered(try XCTUnwrap(process.session?.containerName)), "the launch's AppContainer outlived it")
         XCTAssertFalse(Probe.accessList(Probe.windows(outside))?.contains("S-1-15-") == true)
     }
 
@@ -646,12 +846,15 @@ final class SandboxTests: XCTestCase {
             XCTAssertTrue(Probe.accessList(item)?.contains(launch) == true, "\(item) lost the entry though nothing ran to take it away")
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path).count, 1)
+        // Nor its AppContainer, which is still registered.
+        XCTAssertTrue(isRegistered(session.containerName), "\(session.containerName) went though nothing ran to remove it")
 
         // The app's next sandboxed launch, of anything, takes them away.
         let (report, _) = try sandboxed([])
         XCTAssertFalse(report.capabilities.contains(launch))
         XCTAssertEqual(items.map(Probe.accessList), before)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path), [])
+        XCTAssertFalse(isRegistered(session.containerName), "the dead launch's AppContainer is still registered")
     }
 
     func testTheNextLaunchTakesAwayWhatAKilledLaunchLeftAnywhere() throws {
@@ -684,6 +887,44 @@ final class SandboxTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: note.path), "the note stayed")
         // And a launch that ended properly leaves no note.
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path), [])
+    }
+
+    func testANoteSendsTheSweepOnlyBelowAFolderThatCarriesADeadLaunchsEntry() throws {
+        // A note that names a folder no launch was granted. Any program of
+        // the user's could write one, naming any folder at all.
+        let noted = root.appendingPathComponent("noted")
+        try FileManager.default._wsuCreateDirectory(at: noted, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        XCTAssertTrue(FileManager.default._wsuCreateFile(
+            atPath: noted.appendingPathComponent("below.txt").path, contents: Data(), attributes: [.posixPermissions: 0o600]))
+        // To tell whether the sweep looked below it: a dead launch's entry on
+        // the file, where the sweep would remove it, and none on the folder.
+        let dead = SecurityIdentifier(authority: 15, subAuthorities: [3, 1024, 0x5753_5553, 0x414E_4442, 21, 22, 23, 24, 25, 26])
+        func add(to item: String, _ flags: UInt8) throws {
+            let handle = try XCTUnwrap(AccessList.open(item))
+            XCTAssertEqual(AccessList.edit(handle, removing: { _ in false }, adding: (dead, AccessList.modify, flags)), 0)
+            CloseHandle(handle)
+        }
+        let file = path(noted, "below.txt")
+        try add(to: file, 0)
+        let folderBefore = Probe.accessList(Probe.windows(noted)), fileWithEntry = try XCTUnwrap(Probe.accessList(file))
+        XCTAssertTrue(fileWithEntry.contains(dead.text))
+        let note = Sandbox.journalFolder.appendingPathComponent("1a-2b-3c-4d-5e-6f.txt")
+        try FileManager.default.createDirectory(at: note.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(Probe.windows(noted).utf8).write(to: note)
+
+        _ = try sandboxed([])
+        // The folder itself carries nothing of a dead launch's, so nothing
+        // below it was opened: the file's entry is as it was. The note has gone.
+        XCTAssertEqual(Probe.accessList(file), fileWithEntry)
+        XCTAssertEqual(Probe.accessList(Probe.windows(noted)), folderBefore)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: note.path), "the note stayed")
+
+        // With such an entry on the folder, as a launch leaves one, the sweep goes below it.
+        try add(to: Probe.windows(noted), AccessList.subtree)
+        try Data(Probe.windows(noted).utf8).write(to: note)
+        _ = try sandboxed([])
+        XCTAssertFalse(Probe.accessList(file)?.contains(dead.text) == true, "the file kept the dead launch's entry")
+        XCTAssertEqual(Probe.accessList(Probe.windows(noted)), folderBefore)
     }
 
     // MARK: The FIFO

@@ -11,8 +11,9 @@ import XCTest
 /// Overlay/StandardTests/TemporaryFolderPinsTests.swift.
 ///
 /// Everything is made in a folder of the test's own, which is also the
-/// process's temporary folder (`TMP`) while the test runs, so that `/tmp`
-/// and the Mac Python's site folder are inside it, and removed with it. The
+/// process's temporary folder (`TMP`) while the test runs, so that `/tmp` is
+/// inside it; the Mac Python's site folder is kept in it too
+/// (`MacPython.setBaseFolder`), and all of it is removed with it. The
 /// environment variables a test sets are its own process's, put back.
 final class MacEnvironmentTests: XCTestCase {
     private var folder: URL!
@@ -26,9 +27,13 @@ final class MacEnvironmentTests: XCTestCase {
         originalTMP = ProcessInfo.processInfo.environment["TMP"]
         XCTAssertTrue(SetEnvironmentVariableW(Array("TMP".utf16) + [0], Array(Probe.windows(folder).utf16) + [0]))
         XCTAssertTrue(temporary.hasSuffix("/" + folder.lastPathComponent), temporary)
+        // The launcher's own folder for the user, where the site folder is
+        // kept, is the test's too.
+        MacPython.setBaseFolder(Probe.windows(folder.appendingPathComponent("launcher")))
     }
 
     override func tearDownWithError() throws {
+        MacPython.setBaseFolder(nil)
         _ = originalTMP.map { SetEnvironmentVariableW(Array("TMP".utf16) + [0], Array($0.utf16) + [0]) }
             ?? SetEnvironmentVariableW(Array("TMP".utf16) + [0], nil)
         for path in madeInTemporaryFolder { try? FileManager.default.removeItem(atPath: path) }
@@ -225,6 +230,124 @@ final class MacEnvironmentTests: XCTestCase {
         _ = try MacPython.siteFolder(in: folder.path)
         XCTAssertEqual(FileManager.default.contents(atPath: file), Data(MacPython.source.utf8))
         XCTAssertTrue(MacPython.folderName.hasPrefix("wsu-mac-python-") && MacPython.folderName.count == "wsu-mac-python-".count + 16)
+        XCTAssertTrue(MacPython.isSiteFolderName(MacPython.folderName))
+    }
+
+    func testTheSiteFolderIsKeptInTheLaunchersOwnFolderForTheUser() throws {
+        // The test's own, while a test runs.
+        XCTAssertEqual(try MacPython.baseFolder().lowercased(), Probe.windows(folder.appendingPathComponent("launcher")).lowercased())
+        // Otherwise %LOCALAPPDATA%\WSU: of the process's own environment, so
+        // that a run given folders of its own keeps it inside them, or as the
+        // system gives it. Never the temporary folder.
+        MacPython.setBaseFolder(nil)
+        defer { MacPython.setBaseFolder(Probe.windows(folder.appendingPathComponent("launcher"))) }
+        try withEnvironment("LOCALAPPDATA", Probe.windows(folder) + "\\Local\\") {
+            XCTAssertEqual(try MacPython.baseFolder().lowercased(), (Probe.windows(folder) + "\\Local\\WSU").lowercased())
+        }
+        let system = try XCTUnwrap(Sandbox.localApplicationData())
+        for value in [nil, "relative\\folder"] as [String?] {
+            try withEnvironment("LOCALAPPDATA", value) {
+                XCTAssertEqual(try MacPython.baseFolder().lowercased(), (system + "\\WSU").lowercased(), value ?? "unset")
+            }
+        }
+        XCTAssertFalse(system.lowercased().hasPrefix(Probe.windows(URL(fileURLWithPath: temporary)).lowercased()))
+    }
+
+    func testTheSiteFolderIsTheUsersAloneAndHoldsNothingButItsOneFile() throws {
+        let base = folder.appendingPathComponent("launcher")
+        let site = base.appendingPathComponent(MacPython.folderName)
+        let kept = folder.appendingPathComponent("kept")
+        try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: false)
+        try Data("the user's".utf8).write(to: kept.appendingPathComponent("file.txt"))
+        func mode() -> (isMine: Bool, bits: mode_t) {
+            var information = WSUDarwin.stat()
+            XCTAssertEqual(WSUDarwin.lstat(site.path, &information), 0)
+            return (information.st_uid == WSUDarwin.getuid(), information.st_mode & 0o777)
+        }
+
+        // Somebody made the folder first, opened it to everyone, and left in
+        // it what Python would run in place of the launcher's file and of its
+        // own library: a module of a library's name, a cached bytecode file
+        // for the site file, another text under the site file's name, and a
+        // junction to a folder of the user's.
+        try FileManager.default.createDirectory(at: site.appendingPathComponent("__pycache__"), withIntermediateDirectories: true)
+        let everyone = SecurityIdentifier(authority: 1, subAuthorities: [0])
+        let handle = try XCTUnwrap(AccessList.open(Probe.windows(site)))
+        XCTAssertEqual(AccessList.edit(handle, removing: { _ in false }, adding: (everyone, 0x001F_01FF, AccessList.subtree)), 0)
+        CloseHandle(handle)
+        XCTAssertNotEqual(mode().bits, 0o700, "the folder is not yet open to others, so the test shows nothing")
+        try Data("print('planted module ran')\n".utf8).write(to: site.appendingPathComponent("re.py"))
+        try Data("not bytecode".utf8).write(to: site.appendingPathComponent("__pycache__/sitecustomize.cpython-312.pyc"))
+        try Data("print('planted site file ran')\n".utf8).write(to: site.appendingPathComponent("sitecustomize.py"))
+        try Probe.makeJunction(site.appendingPathComponent("link"), to: kept)
+
+        let returned = try MacPython.siteFolder(in: Probe.windows(base))
+        XCTAssertEqual(returned.lowercased(), Probe.windows(site).lowercased())
+        // It is the user's alone, and holds its one file with the launcher's text.
+        XCTAssertTrue(mode().isMine)
+        XCTAssertEqual(mode().bits, 0o700)
+        XCTAssertFalse(Probe.accessList(returned)?.contains("WD") == true, "everyone is still let in: \(Probe.accessList(returned) ?? "")")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: returned), [MacPython.fileName])
+        XCTAssertEqual(FileManager.default.contents(atPath: returned + "\\" + MacPython.fileName), Data(MacPython.source.utf8))
+        // The junction was removed, not followed: what it led to is as it was.
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: kept.path), ["file.txt"])
+        XCTAssertEqual(try String(contentsOf: kept.appendingPathComponent("file.txt"), encoding: .utf8), "the user's")
+        // Nothing is left beside the folder either.
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: base.path), [MacPython.folderName])
+
+        // A link where the folder itself should be is taken away, and a
+        // folder made in its place; nothing is written through it.
+        try FileManager.default.removeItem(at: site)
+        try Probe.makeJunction(site, to: kept)
+        XCTAssertEqual(try MacPython.siteFolder(in: Probe.windows(base)).lowercased(), Probe.windows(site).lowercased())
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: kept.path), ["file.txt"])
+        let attributes = Probe.windows(site).withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        XCTAssertEqual(attributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT), 0, "the folder is still a link")
+        XCTAssertEqual(mode().bits, 0o700)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: site.path), [MacPython.fileName])
+    }
+
+    func testAMappedPythonRunsNothingSomebodyElseLeftInTheSiteFolder() throws {
+        guard let python = installedPython() else { throw XCTSkip("no Python is installed on this machine") }
+        // The folder as a launch leaves it, and then what somebody else puts
+        // beside the file: a module of a library's name.
+        let site = try MacPython.siteFolder(in: try MacPython.baseFolder())
+        try Data("print('planted module ran')\n".utf8).write(to: URL(fileURLWithPath: site + "\\re.py"))
+        try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/usr/bin/python3=\(python)") {
+            let process = FoundationCompat.Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            process.arguments = ["-c", "import re, sys; print('site file ran:', 'sitecustomize' in sys.modules, '| re is from', re.__file__)"]
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = output
+            process.standardInput = FileHandle.nullDevice
+            try process.run()
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, text)
+            XCTAssertFalse(text.contains("planted"), text)
+            XCTAssertTrue(text.contains("site file ran: True"), text)
+            XCTAssertFalse(text.lowercased().contains(MacPython.folderName), "re came from the site folder: \(text)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: site + "\\re.py"), "the launcher left it there")
+    }
+
+    func testASandboxedChildsEnvironmentNamesNoSiteFolder() {
+        let site = #"C:\Users\me\AppData\Local\WSU\"# + MacPython.folderName, old = #"C:\Temp\wsu-mac-python-0123456789ABCDEF"#
+        let parent = ["PYTHONPATH": "\(site);C:\\mine;\"\(old)\\\"", "WSU_VIRTUAL_EXECUTABLES": "/bin/sh=C:\\sh.exe", "A": "1"]
+        // Outside a sandbox an inherited environment is passed on as it is.
+        XCTAssertNil(ProcessLaunch.childEnvironment(explicit: nil, parent: parent.merging(["PYTHONUTF8": "0"]) { $1 }, systemDirectory: "C:\\W", sandboxed: false))
+        // Into a sandbox neither the table nor a site folder goes, of this launcher or another version's.
+        let inherited = ProcessLaunch.childEnvironment(explicit: nil, parent: parent, systemDirectory: "C:\\W", sandboxed: true)
+        XCTAssertEqual(inherited?["PYTHONPATH"], "C:\\mine")
+        XCTAssertNil(inherited?["WSU_VIRTUAL_EXECUTABLES"])
+        XCTAssertEqual(inherited?["A"], "1")
+        let explicit = ProcessLaunch.childEnvironment(
+            explicit: ["PythonPath": site, "wsu_virtual_executables": "x", "WSU_VIRTUAL_EXECUTABLES": "y"], parent: parent, systemDirectory: "C:\\W", sandboxed: true)
+        XCTAssertEqual(explicit?.keys.filter { ["PYTHONPATH", "WSU_VIRTUAL_EXECUTABLES"].contains($0.uppercased()) }, [])
+        // A folder that only resembles one stays.
+        XCTAssertEqual(MacPython.withoutSiteFolder(["PYTHONPATH": #"C:\x\wsu-mac-python-123;C:\wsu-mac-python-0123456789abcdef\lib"#])["PYTHONPATH"],
+                       #"C:\x\wsu-mac-python-123;C:\wsu-mac-python-0123456789abcdef\lib"#)
     }
 
     func testAMappedPythonChildGetsTheSiteFolderAndTheTemporaryFolder() throws {
@@ -232,7 +355,7 @@ final class MacEnvironmentTests: XCTestCase {
         let python = folder.appendingPathComponent("python.exe")
         try FileManager.default.copyItem(at: try Probe.location(), to: python)
         try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/usr/bin/python3=" + Probe.windows(python)) {
-            let site = Probe.windows(URL(fileURLWithPath: temporary)) + "\\" + MacPython.folderName
+            let site = try MacPython.baseFolder() + "\\" + MacPython.folderName
             let (inherited, first) = try Probe.run(URL(fileURLWithPath: "/usr/bin/python3"), ["report"])
             XCTAssertEqual(first.terminationStatus, 0, inherited.text)
             XCTAssertEqual(inherited.environment["PYTHONPATH"]?.lowercased(), site.lowercased(), inherited.text)

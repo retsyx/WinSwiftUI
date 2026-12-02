@@ -149,9 +149,10 @@ open class Process: NSObject, @unchecked Sendable {
                     message: "\(written) is a script, and scripts are not started in a sandbox: name its interpreter as the command. Nothing was started.",
                     path: written)
             }
-            let allowed = policy.executables.map { $0.lowercased() }
-            let asked = SandboxProfile.windowsLocation(written)?.lowercased()
-            guard asked.map(allowed.contains) == true || allowed.contains(resolution.program.lowercased()) else {
+            // Compared scalar by scalar, as the file system compares names:
+            // another spelling of a program's name is another file's.
+            let isAllowed: (String) -> Bool = { path in policy.executables.contains { $0.isSamePath(as: path) } }
+            guard SandboxProfile.windowsLocation(written).map(isAllowed) == true || isAllowed(resolution.program) else {
                 throw LaunchFailure(
                     code: WSUDarwin.EPERM,
                     message: "The sandbox profile does not allow starting \(written) (process-exec). Nothing was started.", path: written)
@@ -196,9 +197,8 @@ open class Process: NSObject, @unchecked Sendable {
         // site folder of the shim's own first in `PYTHONPATH` (MacPython.swift).
         // `WSU_VIRTUAL_EXECUTABLES` never applies in a sandbox.
         if resolution.isMacPython, policy == nil {
-            let temporaryFolder = _wsuMacTemporaryFolder()
-            let site = try MacPython.siteFolder(in: temporaryFolder)
-            environment = MacPython.environment(environment ?? parent, siteFolder: site, temporaryFolder: temporaryFolder)
+            let site = try MacPython.siteFolder(in: MacPython.baseFolder())
+            environment = MacPython.environment(environment ?? parent, siteFolder: site, temporaryFolder: _wsuMacTemporaryFolder())
         }
 
         // Step 3, and paths in a Mac app's form (`/C:/...`), which the child,
@@ -206,7 +206,7 @@ open class Process: NSObject, @unchecked Sendable {
         let replaced = ProcessLaunch.replacingFIFOs(in: arguments)
         let commandLine = ProcessLaunch.commandLine(
             program: program, arguments: ProcessLaunch.windowsArguments(resolution.leadingArguments + replaced.arguments))
-        let directory = currentDirectoryURL.map { _wsuWindowsPath(ProcessLaunch.cString($0.path)).replacingOccurrences(of: "/", with: "\\") }
+        let directory = currentDirectoryURL.map { _wsuWindowsPath(ProcessLaunch.cString($0.path)).backslashed }
 
         // Step 5.
         let session = try policy.map { try Sandbox.Session(policy: $0) }

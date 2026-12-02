@@ -128,8 +128,14 @@ final class LADWorker {
         guard FileManager.default.fileExists(atPath: self.runtime.appendingPathComponent("venv/pyvenv.cfg").path) else {
             throw XCTSkip("\(runtime) is not a runtime LAD's installer made: it has no venv\\pyvenv.cfg")
         }
-        identity = "WSU.Tests.\(UUID().uuidString.prefix(8))"
+        // One name at every run: what a launch may read is granted to a
+        // capability derived from it, and that grant stays on the runtime,
+        // which is not the test's. A new name at every run would add an
+        // entry to the runtime's list at every run.
+        identity = "WSU.Tests.LADWorker"
         Sandbox.identityName = identity
+        // The launches' AppContainers are tests' own by their name.
+        Sandbox.launchNamePrefix = "wsu.test."
         root = try Probe.makeFolder("LADWorker")
         Sandbox.setJournalFolder(root.appendingPathComponent("grants"))
         // LAD's engine as the app carries it: a copy, read only to the worker.
@@ -140,7 +146,9 @@ final class LADWorker {
     func tearDown() {
         Sandbox.setJournalFolder(nil)
         try? FileManager.default.removeItem(at: root)
-        Sandbox.removeProfile(named: identity)
+        // Each launch removed its own AppContainer; one that could not is removed here.
+        Sandbox.sweepAbandonedIdentities()
+        Sandbox.launchNamePrefix = "wsu.run."
     }
 
     /// `EngineService.workerLaunch` and `workerJob`, for a sandboxed launch.

@@ -69,17 +69,23 @@ public func _wsuWin32DrivePath(_ path: String) -> String {
 /// left alone, so `file:///C:/x` and `http://host/C:/x` are not changed.
 ///
 /// With `includingTemporaryFolder`, as the launcher asks for what it passes a
-/// child, a path in a Mac's shared temporary folder is recognised under the
-/// same condition on what comes before its `/`: `/tmp`, `/private/tmp`,
-/// `/var/tmp` or `/private/var/tmp` (with JSON's escaped slashes, `\/tmp`,
-/// alike), followed by a slash, the end of the text, whitespace, a quote,
-/// `,`, `;`, `:`, `)`, `]` or `}`. The folder's name is replaced by the
-/// user's temporary folder with forward slashes
-/// (`_wsuMacTemporaryFolder(forText:)`), and the rest of the path is kept:
-/// `--out=/tmp/x` becomes `--out=C:/Users/me/AppData/Local/Temp/x`. `/tmpx`,
-/// `/tmp.x`, `a/tmp/x` and `file:///tmp/x` are not changed. Without it, as
-/// an app adapter converts the messages it writes to another program, `/tmp`
-/// is left as written. Nothing else in the text is changed.
+/// child, a path in a Mac's shared temporary folder is recognised too, under
+/// a narrower condition: its `/` is the start of the text, or comes directly
+/// after `=`. It is `/tmp`, `/private/tmp`, `/var/tmp` or `/private/var/tmp`
+/// (with JSON's escaped slashes, `\/tmp`, alike), followed by a slash, the
+/// end of the text, whitespace, a quote, `,`, `;`, `:`, `)`, `]` or `}`. The
+/// folder's name is replaced by the user's temporary folder with forward
+/// slashes (`_wsuMacTemporaryFolder(forText:)`), and the rest of the path is
+/// kept: `/tmp/x` becomes `C:/Users/me/AppData/Local/Temp/x`, and
+/// `--out=/tmp/x` becomes `--out=C:/Users/me/AppData/Local/Temp/x`. Anywhere
+/// else in a text `/tmp` is left as written: after whitespace, a quote, a
+/// colon, a bracket or a comma it is as likely a word of a message, a path on
+/// another machine (`host:/tmp/x`) or part of an address, and converting it
+/// there put the user's own folder, and so the user's name, into text meant
+/// for somebody else. `/tmpx`, `/tmp.x`, `a/tmp/x` and `file:///tmp/x` are
+/// not changed. Without `includingTemporaryFolder`, as an app adapter
+/// converts the messages it writes to another program, `/tmp` is left as
+/// written everywhere. Nothing else in the text is changed.
 public func _wsuWin32Text(_ text: String, includingTemporaryFolder: Bool = false) -> String {
     let units = Array(text.utf8)
     guard units.contains(colon) || (includingTemporaryFolder && units.contains(asciiT)) else { return text }
@@ -100,7 +106,8 @@ public func _wsuWin32Text(_ text: String, includingTemporaryFolder: Bool = false
             index += 1
             continue
         }
-        if includingTemporaryFolder, index == 0 || startsAPath(after: units[index - 1]),
+        // A Mac's /tmp: only as the start of the text, or directly after `=`.
+        if includingTemporaryFolder, index == 0 || units[index - 1] == equals,
            let end = temporaryFolderEnd(units, at: index, separatorWidth: width) {
             if temporaryFolder == nil { temporaryFolder = Array(_wsuMacTemporaryFolder(forText: true).utf8) }
             result.append(contentsOf: temporaryFolder!)
@@ -324,7 +331,7 @@ private func endsAName(_ unit: UInt8) -> Bool {
     }
 }
 
-private let slash = UInt8(ascii: "/"), backslash = UInt8(ascii: "\\"), colon = UInt8(ascii: ":")
+private let slash = UInt8(ascii: "/"), backslash = UInt8(ascii: "\\"), colon = UInt8(ascii: ":"), equals = UInt8(ascii: "=")
 
 private func isASCIILetter(_ unit: UInt8) -> Bool {
     (unit >= UInt8(ascii: "a") && unit <= UInt8(ascii: "z")) || (unit >= UInt8(ascii: "A") && unit <= UInt8(ascii: "Z"))

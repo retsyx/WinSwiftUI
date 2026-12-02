@@ -103,7 +103,7 @@ final class SandboxProfileTests: XCTestCase {
                 (version 1) (deny default)
                 (allow file-read* (subpath "/c/data/in/") (literal "C:\\\\data\\\\one.txt") (literal (param "FILE")))
                 (allow file-read* file-write* (subpath "/C:/data/out"))
-                (allow network-outbound (remote ip "localhost:*"))
+                (allow network-outbound)
                 """,
             parameters: ["FILE": "D:/x/y.bin"])
         XCTAssertEqual(policy.readable, [
@@ -112,6 +112,28 @@ final class SandboxProfileTests: XCTestCase {
         ])
         XCTAssertEqual(policy.writable, [subtree("C:\\data\\out")])
         XCTAssertTrue(policy.allowsNetwork)
+    }
+
+    func testANetworkRuleThatAllowsOnlyPartOfTheNetworkIsRefused() throws {
+        // The whole network, in any of the operation's spellings, is understood.
+        for rule in ["(allow network*)", "(allow network-outbound)", "(allow network-inbound network-bind)"] {
+            XCTAssertTrue(try SandboxProfile.policy(profile: "(version 1)(deny default)" + rule, parameters: [:]).allowsNetwork, rule)
+        }
+        XCTAssertFalse(try SandboxProfile.policy(profile: "(version 1)(deny default)", parameters: [:]).allowsNetwork)
+        // A part of it is not: the loopback address alone, one host, a
+        // socket's path. Here there is only the whole network to give, which
+        // is more than the rule allows, and without the loopback address at
+        // that; so the rule is refused, by the filter's name.
+        for (rule, filter) in [
+            ("(allow network-outbound (remote ip \"localhost:*\"))", "remote"),
+            ("(allow network* (local ip \"*:8080\"))", "local"),
+            ("(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))", "literal"),
+            ("(allow network-outbound (remote unix-socket (path-literal \"/private/var/run/syslog\")))", "remote"),
+            ("(allow network-bind (subpath \"C:/x\"))", "subpath"),
+        ] {
+            let message = refusal("(version 1)(deny default)" + rule)
+            XCTAssertTrue(message.contains("(\(filter) ") && message.contains("is not supported for network"), "\(rule): \(message)")
+        }
     }
 
     func testAProfileThatAllowsByDefaultIsRefused() {

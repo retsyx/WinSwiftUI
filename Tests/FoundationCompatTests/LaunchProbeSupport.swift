@@ -5,7 +5,10 @@ import XCTest
 
 /// What `wsu-launch-probe` reported: see Sources/wsu-launch-probe/main.c.
 struct ProbeReport {
+    /// The arguments as `CommandLineToArgvW` split the command line.
     var arguments: [String] = []
+    /// The arguments as the C runtime split it for the probe's `wmain`.
+    var runtimeArguments: [String] = []
     var environment: [String: String] = [:]
     var workingDirectory: String?
     var handles: [(type: String, path: String)] = []
@@ -22,6 +25,7 @@ struct ProbeReport {
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             switch fields[0] {
             case "arg": arguments.append(fields.count > 2 ? fields[2] : "")
+            case "crt": runtimeArguments.append(fields.count > 2 ? fields[2] : "")
             case "env":
                 let entry = fields.count > 1 ? fields[1] : ""
                 // Windows keeps per-drive directories in variables named "=C:".
@@ -105,6 +109,36 @@ enum Probe {
 
     static func windows(_ url: URL) -> String {
         url.path.replacingOccurrences(of: "/", with: "\\")
+    }
+
+    /// Makes a junction, which needs no privilege, at `link` to `target`.
+    static func makeJunction(_ link: URL, to target: URL) throws {
+        let linkPath = windows(link), targetPath = windows(target)
+        try FileManager.default.createDirectory(atPath: linkPath, withIntermediateDirectories: false)
+        let handle = linkPath.withCString(encodedAs: UTF16.self) {
+            CreateFileW(
+                $0, DWORD(GENERIC_WRITE), 0, nil, DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
+        }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { throw XCTSkip("could not open \(linkPath): \(GetLastError())") }
+        defer { CloseHandle(handle) }
+        // A mount-point reparse buffer: the tag, the length of what follows,
+        // four offsets and lengths, then the target twice, each terminated.
+        let substitute = Array((#"\??\"# + targetPath).utf16), printed = Array(targetPath.utf16)
+        var names: [UInt16] = substitute + [0] + printed + [0]
+        var buffer = [UInt8](repeating: 0, count: 16 + names.count * 2)
+        buffer.withUnsafeMutableBytes { bytes in
+            bytes.storeBytes(of: UInt32(0xA000_0003), toByteOffset: 0, as: UInt32.self)
+            bytes.storeBytes(of: UInt16(8 + names.count * 2), toByteOffset: 4, as: UInt16.self)
+            bytes.storeBytes(of: UInt16(0), toByteOffset: 8, as: UInt16.self)
+            bytes.storeBytes(of: UInt16(substitute.count * 2), toByteOffset: 10, as: UInt16.self)
+            bytes.storeBytes(of: UInt16(substitute.count * 2 + 2), toByteOffset: 12, as: UInt16.self)
+            bytes.storeBytes(of: UInt16(printed.count * 2), toByteOffset: 14, as: UInt16.self)
+            names.withUnsafeMutableBytes { bytes.baseAddress!.advanced(by: 16).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+        }
+        var returned: DWORD = 0
+        guard DeviceIoControl(handle, 0x0009_00A4, &buffer, DWORD(buffer.count), nil, 0, &returned, nil) else {  // FSCTL_SET_REPARSE_POINT
+            throw XCTSkip("this volume refused a junction: error \(GetLastError())")
+        }
     }
 
     /// The access control list of an item, as text, with its protection.

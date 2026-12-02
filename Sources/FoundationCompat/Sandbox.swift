@@ -105,20 +105,45 @@ internal enum AccessList {
     /// launch makes to lists, the grants, their removal and the sweep of
     /// abandoned ones, is made under one named mutex of the session's.
     ///
-    /// Throws if the mutex cannot be had.
-    static func serialized<Result>(_ body: () throws -> Result) throws -> Result {
+    /// The wait for it is bounded (`lockWait`), and when it runs out, or the
+    /// mutex cannot be made at all, `body` runs without it. Any program of
+    /// the user's can hold a named mutex, or be stopped while holding it,
+    /// and a wait without end would then stop every launch, and the end of
+    /// every launch, for ever. Going ahead without the lock errs towards a
+    /// closed door: an update lost to another launch's leaves a child
+    /// without a grant it was to have, or leaves an entry for a capability
+    /// that no process holds. It cannot let a child into anything.
+    static func serialized<Result>(wait: DWORD = AccessList.lockWait, _ body: () throws -> Result) rethrows -> Result {
+        try withLock(wait: wait) { _ in try body() }
+    }
+
+    /// How long a change of access lists waits for the lock, in
+    /// milliseconds. Ten times what holds it longest honestly: the first
+    /// grant of read access on a whole runtime, when the system rewrites the
+    /// list of every file below it (measured: 3.1 s for 20,000 files in 200
+    /// folders, on the machine this was written on). A wait that ran out
+    /// while such a grant was being made would bring back the lost updates
+    /// the lock is for. And short enough that an app whose lock a stopped
+    /// process holds is slow to start and end a sandboxed child, and not
+    /// stopped itself.
+    static let lockWait: DWORD = 30_000
+
+    /// `serialized`, telling `body` whether it has the lock.
+    static func withLock<Result>(wait: DWORD = AccessList.lockWait, _ body: (_ locked: Bool) throws -> Result) rethrows -> Result {
         let mutex = "Local\\WSU.sandbox.access-lists".withCString(encodedAs: UTF16.self) { CreateMutexW(nil, false, $0) }
-        guard let mutex else {
-            throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the lock on access lists could not be created (Windows error \(GetLastError()))")
+        var locked = false
+        if let mutex {
+            // WAIT_OBJECT_0, or WAIT_ABANDONED: a launch died holding it, and the lock is this one's now.
+            let waited = WaitForSingleObject(mutex, wait)
+            locked = waited == 0 || waited == 0x80
         }
-        defer { CloseHandle(mutex) }
-        // WAIT_OBJECT_0, or WAIT_ABANDONED: a launch died holding it, and the lock is this one's now.
-        let waited = WaitForSingleObject(mutex, INFINITE)
-        guard waited == 0 || waited == 0x80 else {
-            throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the lock on access lists could not be taken (Windows error \(GetLastError()))")
+        defer {
+            if let mutex {
+                if locked { ReleaseMutex(mutex) }
+                CloseHandle(mutex)
+            }
         }
-        defer { ReleaseMutex(mutex) }
-        return try body()
+        return try body(locked)
     }
 
     /// Opens a file or directory to read and change its list. A symbolic
@@ -359,9 +384,50 @@ internal enum Sandbox {
         }
     }
 
-    /// The AppContainer's name: one per app, after its bundle identifier,
-    /// so that grants do not pile up under a new name at every launch.
-    /// Tests set a name of their own.
+    private static var chosenRandom: [UInt32]?
+
+    /// Gives the next launch these six numbers in place of random ones. For
+    /// tests that must know a launch's names before it starts.
+    static func setNextLaunchRandom(_ random: [UInt32]?) {
+        nameLock.lock()
+        chosenRandom = random
+        nameLock.unlock()
+    }
+
+    fileprivate static func takeLaunchRandom() -> [UInt32] {
+        nameLock.lock()
+        let chosen = chosenRandom
+        chosenRandom = nil
+        nameLock.unlock()
+        if let chosen, chosen.count == 6 { return chosen }
+        var generator = SystemRandomNumberGenerator()
+        return (0..<6).map { _ in UInt32.random(in: 0...UInt32.max, using: &generator) }
+    }
+
+    // MARK: The identities
+
+    // A sandboxed child has three identities of the launcher's making.
+    //
+    // - Its AppContainer, made for the one launch and removed when it ends.
+    //   Windows puts an AppContainer's identity in the access control list
+    //   of everything a process in it makes: the process itself, its threads,
+    //   its token. So two processes in one AppContainer can open each other,
+    //   write each other's memory and take each other's token (measured),
+    //   whatever else tells them apart. Two launches therefore never share
+    //   one, and nothing is granted to it.
+    // - The launch's capability, which only that child holds: what it may
+    //   write is granted to it, for as long as the launch lasts.
+    // - The app's capability, which every launch of the app holds: what the
+    //   app's profiles let a child read is granted to it, once, and stays.
+    //   A capability is named in no list but those the launcher adds it to,
+    //   so holding it lets a child read those places and do nothing else;
+    //   Windows names no capability in the list of a process, thread or
+    //   token, so sharing one does not open two children to each other
+    //   (measured, and tested with two live launches).
+
+    /// The app's name for the sandbox, after its bundle identifier: one per
+    /// app, so that what its launches may read is granted once and not again
+    /// under a new name at every launch. Tests set a name of their own.
     static var identityName: String {
         get {
             nameLock.lock()
@@ -382,28 +448,138 @@ internal enum Sandbox {
         }
     }
 
-    /// The identity of the AppContainer with a name.
+    private typealias DeriveCapability = @convention(c) (
+        UnsafePointer<UInt16>?, UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutableRawPointer?>?>?, UnsafeMutablePointer<DWORD>?,
+        UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutableRawPointer?>?>?, UnsafeMutablePointer<DWORD>?
+    ) -> WindowsBool
+
+    /// `DeriveCapabilitySidsFromName`, which the Swift SDK's module map does
+    /// not declare.
+    private static let deriveCapability: DeriveCapability? = {
+        guard let module = "kernelbase.dll".withCString(encodedAs: UTF16.self, { GetModuleHandleW($0) }),
+              let address = GetProcAddress(module, "DeriveCapabilitySidsFromName")
+        else { return nil }
+        return unsafeBitCast(address, to: DeriveCapability.self)
+    }()
+
+    /// The name of the capability every launch of an app holds: the app's
+    /// name for the sandbox and `.read`.
+    static func sharedCapabilityName(forApp identityName: String) -> String { identityName + ".read" }
+
+    /// The capability every launch of an app holds, to which what the app's
+    /// profiles let a child read is granted.
+    ///
+    /// It is the capability Windows derives from that name
+    /// (`DeriveCapabilitySidsFromName`: `S-1-15-3-1024-` and the SHA-256 of
+    /// the name in upper case), so it is the same at every launch and for
+    /// every copy of the app, and differs between apps. Nothing rests on its
+    /// being unknown. Only a token made for an AppContainer can carry a
+    /// capability, and only the launcher makes one for a child here: the
+    /// child may start no process and so can hand it to nobody. Throws if
+    /// Windows cannot derive it; the launch then starts nothing.
+    static func sharedCapability(forApp identityName: String) throws -> SecurityIdentifier {
+        let name = sharedCapabilityName(forApp: identityName)
+        var groups: UnsafeMutablePointer<UnsafeMutableRawPointer?>?
+        var groupCount: DWORD = 0
+        var identifiers: UnsafeMutablePointer<UnsafeMutableRawPointer?>?
+        var count: DWORD = 0
+        let derived = deriveCapability.map { derive in
+            name.withCString(encodedAs: UTF16.self) { derive($0, &groups, &groupCount, &identifiers, &count).boolValue }
+        } ?? false
+        defer {
+            for index in 0..<Int(groupCount) { LocalFree(groups?[index]) }
+            for index in 0..<Int(count) { LocalFree(identifiers?[index]) }
+            LocalFree(groups)
+            LocalFree(identifiers)
+        }
+        guard derived, count > 0, let first = identifiers?[0], let copy = SecurityIdentifier(copying: first), copy.authority == 15,
+              copy.subAuthorities.first == 3
+        else {
+            throw LaunchFailure(
+                code: WSUDarwin.EPERM,
+                message: "The sandbox cannot be made: Windows could not derive the capability \(name) (Windows error \(GetLastError())). Nothing was started.")
+        }
+        return copy
+    }
+
+    private static var chosenPrefix: String?
+
+    /// What the name of every launch's AppContainer begins with. In lower
+    /// case, as Windows keeps an AppContainer's name.
+    ///
+    /// Tests set another (`wsu.test.`), so that the AppContainers they
+    /// register, and those their launches sweep away, are tests' own and
+    /// never those a real app's dead launch left.
+    static var launchNamePrefix: String {
+        get {
+            nameLock.lock()
+            defer { nameLock.unlock() }
+            return chosenPrefix ?? "wsu.run."
+        }
+        set {
+            nameLock.lock()
+            chosenPrefix = newValue.lowercased()
+            nameLock.unlock()
+        }
+    }
+
+    /// The name of the AppContainer of the launch with these random
+    /// numbers, which also name its marker (`livenessName`): at most 61
+    /// characters, of the 64 an AppContainer's name may have.
+    static func launchName(_ random: [UInt32]) -> String {
+        launchNamePrefix + random.map { String($0, radix: 16) }.joined(separator: "-")
+    }
+
+    /// The random numbers of the launch an AppContainer's name is of, or nil
+    /// if the name is not a launch's. Windows keeps the name in lower case.
+    static func launchRandom(ofName name: String) -> [UInt32]? {
+        let name = name.lowercased(), prefix = launchNamePrefix.lowercased()
+        guard name.begins(with: prefix) else { return nil }
+        let groups = String(scalars: name.unicodeScalars.dropFirst(prefix.unicodeScalars.count)).parts(separatedBy: "-", omittingEmpty: false)
+        let random = groups.compactMap { $0.unicodeScalars.count <= 8 ? UInt32($0, radix: 16) : nil }
+        guard groups.count == 6, random.count == 6, launchName(random).lowercased().isSame(as: name) else { return nil }
+        return random
+    }
+
+    /// Whether a text can be the name of an AppContainer, and so of one
+    /// folder below `%LOCALAPPDATA%\Packages` and one key below the registry
+    /// storage of every AppContainer. Anything else is never registered,
+    /// and never removed: an empty name would be that folder and that key
+    /// themselves, and a name with a separator or of dots alone a folder or
+    /// key of somebody else's.
+    static func isProfileName(_ name: String) -> Bool {
+        let scalars = name.unicodeScalars
+        // Windows drops a dot or a space at the end of a file's name: such a
+        // name's folder would be another name's.
+        return !scalars.isEmpty && scalars.count <= 64 && scalars.last != "." && scalars.last != " "
+            && scalars.allSatisfy { ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || "-_. ".unicodeScalars.contains($0) }
+    }
+
+    /// Registers the AppContainer of a name, and returns its identity.
     ///
     /// Windows will not create a process in an AppContainer it has no
     /// profile registered for (the attempt fails with "file not found"), so
     /// the profile is registered. But a profile comes with folders of its
-    /// own under `%LOCALAPPDATA%\Packages`, writable to the child and
-    /// outliving it: somewhere to leave things for the next launch, which
-    /// the Mac's sandbox does not have. Those folders are deleted before
-    /// every launch, and the launch fails if they cannot be. Windows does
-    /// not make them again when a process starts, and the child cannot:
-    /// it may not write where they were. The same holds for the profile's
-    /// registry storage, which a child that may read the registry can
-    /// write to.
+    /// own under `%LOCALAPPDATA%\Packages`, writable to the child: those
+    /// folders are deleted at once, and the launch fails if they cannot be.
+    /// Windows does not make them again when a process starts, and the child
+    /// cannot: it may not write where they were. The same holds for the
+    /// profile's registry storage, which a child that may read the registry
+    /// can write to.
     static func identity(named name: String) throws -> SecurityIdentifier {
         guard let functions else {
             throw LaunchFailure(code: WSUDarwin.ENOTSUP, message: "The sandbox cannot be made: this Windows has no AppContainers (userenv.dll lacks the profile functions)")
+        }
+        guard isProfileName(name) else {
+            throw LaunchFailure(
+                code: WSUDarwin.EINVAL, message: "The sandbox cannot be made: \"\(name)\" is not an AppContainer name. Nothing was started.")
         }
         var identifier: UnsafeMutableRawPointer?
         var result = name.withCString(encodedAs: UTF16.self) { wide in
             functions.create(wide, wide, wide, nil, 0, &identifier)
         }
-        // 0x800700B7: the profile is registered already, which is the usual case.
+        // 0x800700B7: a profile of the name is registered already. A launch's
+        // own name is new; a test may ask for one name twice.
         if UInt32(bitPattern: result) == 0x8007_00B7 {
             result = name.withCString(encodedAs: UTF16.self) { functions.derive($0, &identifier) }
         }
@@ -448,7 +624,7 @@ internal enum Sandbox {
         // The name is one key below the storage of every AppContainer. An
         // empty one would name that whole key, and a backslash a key of
         // another AppContainer's: neither is ever removed.
-        guard !name.isEmpty, !name.contains("\\") else {
+        guard isProfileName(name) else {
             throw LaunchFailure(
                 code: WSUDarwin.EINVAL,
                 message: "The sandbox cannot be made: \"\(name)\" is not an AppContainer name. Nothing was started.")
@@ -527,16 +703,24 @@ internal enum Sandbox {
         return deleted == 0 ? ERROR_SUCCESS : deleted
     }
 
-    /// Where an AppContainer profile of a name keeps its folders.
-    static func profileFolder(named name: String) -> URL? {
+    /// The user's local application data folder, as a Windows path: asked
+    /// of the system and not of the environment, which the app or a test
+    /// runner may have changed.
+    static func localApplicationData() -> String? {
         var path: UnsafeMutablePointer<UInt16>?
-        // FOLDERID_LocalAppData, asked of the system and not of the
-        // environment, which the app or a test runner may have changed.
+        // FOLDERID_LocalAppData.
         var local = GUID(Data1: 0xF1B3_2785, Data2: 0x6FBA, Data3: 0x4FCF, Data4: (0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91))
         guard SHGetKnownFolderPath(&local, 0, nil, &path) >= 0, let path else { return nil }
         defer { CoTaskMemFree(path) }
-        return URL(fileURLWithPath: String(decodingCString: path, as: UTF16.self))
-            .appendingPathComponent("Packages").appendingPathComponent(name)
+        return String(decodingCString: path, as: UTF16.self).backslashed.withoutTrailingBackslashes
+    }
+
+    /// Where an AppContainer profile of a name keeps its folders: one
+    /// folder below `%LOCALAPPDATA%\Packages`. Nil for a text that is not
+    /// an AppContainer's name.
+    static func profileFolder(named name: String) -> URL? {
+        guard isProfileName(name), let local = localApplicationData() else { return nil }
+        return URL(fileURLWithPath: local).appendingPathComponent("Packages").appendingPathComponent(name)
     }
 
     /// Deletes the folders Windows made for the AppContainer profile of a
@@ -549,9 +733,11 @@ internal enum Sandbox {
     /// points at.
     static func removeProfileFolders(named name: String) throws {
         guard let folder = profileFolder(named: name) else {
-            throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the folder of AppContainer profiles could not be found. Nothing was started.")
+            throw LaunchFailure(
+                code: WSUDarwin.EPERM,
+                message: "The sandbox cannot be made: the folder of the AppContainer \"\(name)\" could not be found, or that is not an AppContainer's name. Nothing was started.")
         }
-        let path = folder.path.replacingOccurrences(of: "/", with: "\\")
+        let path = folder.path.backslashed
         removeWithoutFollowing(path)
         guard !exists(path) else {
             throw LaunchFailure(
@@ -610,12 +796,72 @@ internal enum Sandbox {
         _ = path.withCString(encodedAs: UTF16.self) { RemoveDirectoryW($0) }
     }
 
-    /// Removes the registration of an AppContainer profile and its folders.
-    /// For tests, which register names of their own.
-    static func removeProfile(named name: String) {
-        guard let functions else { return }
-        _ = name.withCString(encodedAs: UTF16.self) { functions.delete($0) }
-        try? removeProfileFolders(named: name)
+    /// Removes an AppContainer altogether, and says whether all of it has
+    /// gone: its folders and its registry storage first, by this code's own
+    /// hands, which follow no link in either, and then its registration,
+    /// which is Windows' to remove and is left alone if the first two could
+    /// not be removed.
+    @discardableResult
+    static func removeProfile(named name: String) -> Bool {
+        guard let functions, isProfileName(name) else { return false }
+        guard (try? removeProfileFolders(named: name)) != nil, (try? removeRegistryStorage(named: name)) != nil else { return false }
+        return name.withCString(encodedAs: UTF16.self) { functions.delete($0) } >= 0
+    }
+
+    /// The key below the current user's under which Windows lists every
+    /// AppContainer registered for the user, each with its name (`Moniker`).
+    static let registryMappingsParent = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings"
+
+    /// The names of the AppContainers registered for launches: those the
+    /// user's registry lists whose name is a launch's (`launchRandom(ofName:)`).
+    static func registeredLaunchNames() -> [String] {
+        var mappings: HKEY?
+        let opened = registryMappingsParent.withCString(encodedAs: UTF16.self) {
+            RegOpenKeyExW(currentUserKey, $0, 0, 0x0000_0008 | 0x0000_0001, &mappings)  // KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE
+        }
+        guard opened == ERROR_SUCCESS, let mappings else { return [] }
+        defer { RegCloseKey(mappings) }
+        var names: [String] = []
+        var key = [UInt16](repeating: 0, count: 256)
+        var index: DWORD = 0
+        while true {
+            var length = DWORD(key.count)
+            guard RegEnumKeyExW(mappings, index, &key, &length, nil, nil, nil, nil) == ERROR_SUCCESS else { break }
+            index += 1
+            var value = [UInt16](repeating: 0, count: 128)
+            var size = DWORD(value.count * MemoryLayout<UInt16>.size)
+            let read = "Moniker".withCString(encodedAs: UTF16.self) {
+                RegGetValueW(mappings, key, $0, 0x0000_0002, nil, &value, &size)  // RRF_RT_REG_SZ
+            }
+            guard read == ERROR_SUCCESS else { continue }
+            let name = String(decoding: value.prefix(while: { $0 != 0 }), as: UTF16.self)
+            if launchRandom(ofName: name) != nil { names.append(name) }
+        }
+        return names
+    }
+
+    /// Removes the AppContainers of launches that are over and did not
+    /// remove their own, because their app was killed first. They are found
+    /// by their names in the registry's list, and a launch is over when
+    /// nobody holds its marker; nothing a launch wrote is read for this.
+    /// What cannot be removed is left for the next sweep: it is an
+    /// AppContainer no process is in.
+    static func sweepAbandonedIdentities() {
+        for name in registeredLaunchNames() {
+            guard let random = launchRandom(ofName: name), launchIsOver(random[...]) else { continue }
+            removeProfile(named: name)
+        }
+    }
+
+    /// Whether the launch with these random numbers is over: its marker is
+    /// gone. A marker that cannot be asked after is taken for held.
+    static func launchIsOver(_ random: ArraySlice<UInt32>) -> Bool {
+        let marker = livenessName(random).withCString(encodedAs: UTF16.self) { OpenEventW(DWORD(SYNCHRONIZE), false, $0) }
+        if let marker {
+            CloseHandle(marker)
+            return false
+        }
+        return GetLastError() == DWORD(ERROR_FILE_NOT_FOUND)
     }
 
     // MARK: One launch
@@ -669,31 +915,39 @@ internal enum Sandbox {
 
     /// Takes a dead launch's entries off an item and, for a directory, off
     /// everything below it.
+    ///
+    /// Nothing below the item is looked at unless the item itself carries
+    /// such an entry. A launch puts its entry on a place before it touches
+    /// anything below, so a place without one has nothing of a dead launch's
+    /// below it; and a note, which any program of the user's could have
+    /// written, cannot send the next launch walking through a tree, under
+    /// the lock, that no launch was ever granted.
     static func removeStaleEntries(at path: String) {
-        var items = [path]
-        items += AccessList.descendants(of: path).map(\.path)
-        for item in items {
-            guard let handle = AccessList.open(item) else { continue }
+        func removeEntries(from item: String) -> Bool {
+            guard let handle = AccessList.open(item) else { return false }
+            defer { CloseHandle(handle) }
             let hasStale = AccessList.read(handle) { entries, _ in
                 (entries ?? []).contains { !$0.isInherited && $0.identifier.map(Sandbox.isStale) == true }
             } ?? false
             if hasStale { _ = AccessList.edit(handle, removing: Sandbox.isStale, adding: nil) }
-            CloseHandle(handle)
+            return hasStale
         }
+        guard removeEntries(from: path) else { return }
+        for item in AccessList.descendants(of: path) { _ = removeEntries(from: item.path) }
     }
 
     /// Cleans up after launches whose app was killed before they ended.
     /// Under the lock on access lists (`AccessList.serialized`), or without
-    /// it if it cannot be had: a stale entry allows nobody anything.
+    /// it if it cannot be had in time: a stale entry allows nobody anything.
     static func sweepAbandonedGrants() {
-        if (try? AccessList.serialized(sweepAbandonedGrantsNow)) == nil { sweepAbandonedGrantsNow() }
+        AccessList.serialized(sweepAbandonedGrantsNow)
     }
 
     private static func sweepAbandonedGrantsNow() {
         let folder = journalFolder
         guard let notes = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return }
         for note in notes where note.pathExtension == "txt" {
-            let random = note.deletingPathExtension().lastPathComponent.split(separator: "-").compactMap { UInt32($0, radix: 16) }
+            let random = note.deletingPathExtension().lastPathComponent.parts(separatedBy: "-").compactMap { UInt32($0, radix: 16) }
             guard random.count == 6 else { continue }
             // A launch that is still running, here or in another copy of the app.
             let marker = livenessName(random[...]).withCString(encodedAs: UTF16.self) { OpenEventW(DWORD(SYNCHRONIZE), false, $0) }
@@ -711,8 +965,16 @@ internal enum Sandbox {
     /// entries it added to access control lists.
     final class Session {
         let policy: SandboxPolicy
-        /// The app's AppContainer.
+        /// The name of this launch's AppContainer, registered for it and
+        /// removed when it ends.
+        let containerName: String
+        /// This launch's AppContainer: no other process is ever in it.
+        /// Nothing is granted to it; it is what keeps one launch's child
+        /// from opening another's.
         let container: SecurityIdentifier
+        /// The capability every launch of the app holds: what a child may
+        /// only read is granted to it (`Sandbox.sharedCapability`).
+        let shared: SecurityIdentifier
         /// Whether the child is a less-privileged AppContainer, as every
         /// launch is outside the tests' comparison.
         let lessPrivileged: Bool
@@ -722,8 +984,8 @@ internal enum Sandbox {
                 ? [SecurityIdentifier.allRestrictedApplicationPackages]
                 : [SecurityIdentifier.allApplicationPackages, SecurityIdentifier.allRestrictedApplicationPackages]
         }
-        /// A capability made for this launch and held by no other process,
-        /// ever. What only this launch may reach is granted to it, so an
+        /// A capability made for this launch, which no other launch's child
+        /// is given. What only this launch may reach is granted to it, so an
         /// entry that outlives the launch, because the app was killed
         /// before it could take the entry away, allows nobody anything.
         let launch: SecurityIdentifier
@@ -736,30 +998,42 @@ internal enum Sandbox {
 
         init(policy: SandboxPolicy, identityName: String = Sandbox.identityName) throws {
             self.policy = policy
-            container = try Sandbox.identity(named: identityName)
             lessPrivileged = !Sandbox.usesPlainAppContainerForComparison
-            var generator = SystemRandomNumberGenerator()
-            let random = (0..<6).map { _ in UInt32.random(in: 0...UInt32.max, using: &generator) }
+            shared = try Sandbox.sharedCapability(forApp: identityName)
+            let random = Sandbox.takeLaunchRandom()
             self.random = random
             launch = SecurityIdentifier(authority: 15, subAuthorities: Sandbox.launchTag + random)
-            marker = Sandbox.livenessName(random[...]).withCString(encodedAs: UTF16.self) { CreateEventW(nil, true, false, $0) }
-            guard marker != nil else {
+            containerName = Sandbox.launchName(random)
+            // The marker comes before the AppContainer: one that is
+            // registered and has no marker is a dead launch's, and the next
+            // sweep, here or in another app, removes it.
+            let marker = Sandbox.livenessName(random[...]).withCString(encodedAs: UTF16.self) { CreateEventW(nil, true, false, $0) }
+            guard let marker else {
                 throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the launch's marker could not be created (Windows error \(GetLastError()))")
             }
+            do {
+                container = try Sandbox.identity(named: containerName)
+            } catch {
+                // Registered, perhaps, with folders that could not be removed.
+                Sandbox.removeProfile(named: containerName)
+                CloseHandle(marker)
+                throw error
+            }
+            self.marker = marker
         }
 
         deinit { end() }
 
-        /// The capabilities of the child's token: this launch's own;
-        /// `registryRead` for a less-privileged AppContainer; and the
-        /// network's if the profile allows the network.
+        /// The capabilities of the child's token: this launch's own; the
+        /// app's, for what it may read; `registryRead` for a less-privileged
+        /// AppContainer; and the network's if the profile allows the network.
         ///
         /// Without `registryRead` a less-privileged AppContainer cannot load
         /// a library that carries a manifest, as CPython's do: the loader
         /// reads the machine's registry to set it up, and the load fails
         /// with "access denied". No grant on a file can stand in for it.
         var capabilities: [SecurityIdentifier] {
-            var result = [launch]
+            var result = [launch, shared]
             if lessPrivileged { result.append(SecurityIdentifier.registryRead) }
             if policy.allowsNetwork {
                 // internetClient, internetClientServer, privateNetworkClientServer.
@@ -772,6 +1046,7 @@ internal enum Sandbox {
         /// already done is undone and the error says what failed.
         func prepare(fifos: [String]) throws {
             Sandbox.sweepAbandonedGrants()
+            Sandbox.sweepAbandonedIdentities()
             do {
                 try makeJob()
                 try grantLocations()
@@ -808,7 +1083,7 @@ internal enum Sandbox {
             }
         }
 
-        /// Read locations go to the app's identity and stay: they are the
+        /// Read locations go to the app's capability and stay: they are the
         /// runtime, granted once. Write locations go to this launch alone.
         /// Under the lock on access lists: another launch may be granting on
         /// the same location (`AccessList.serialized`).
@@ -818,7 +1093,7 @@ internal enum Sandbox {
 
         private func grantLocationsNow() throws {
             let writable = policy.writable
-            for location in policy.readable where !writable.contains(where: { $0.path.lowercased() == location.path.lowercased() }) {
+            for location in policy.readable where !writable.contains(where: { $0.path.isSamePath(as: location.path) }) {
                 guard let handle = AccessList.open(location.path, write: false) else {
                     let code = GetLastError()
                     // Nothing there: nothing to read, and nothing to grant.
@@ -826,7 +1101,7 @@ internal enum Sandbox {
                     throw failure(location, "its access control list cannot be read", code)
                 }
                 let reachable = AccessList.allows(
-                    handle, mask: AccessList.read, toAnyOf: [container] + groups)
+                    handle, mask: AccessList.read, toAnyOf: [shared] + groups)
                 CloseHandle(handle)
                 if reachable { continue }
                 guard let writer = AccessList.open(location.path) else {
@@ -835,7 +1110,7 @@ internal enum Sandbox {
                 defer { CloseHandle(writer) }
                 let code = AccessList.edit(
                     writer, removing: { _ in false },
-                    adding: (container, AccessList.read, location.coversSubtree ? AccessList.subtree : 0))
+                    adding: (shared, AccessList.read, location.coversSubtree ? AccessList.subtree : 0))
                 guard code == 0 else { throw failure(location, "its access control list cannot be changed", code) }
             }
             if !writable.isEmpty {
@@ -909,9 +1184,9 @@ internal enum Sandbox {
 
         /// Lets go of the launch the way the system does when the app is
         /// killed: the app's handles close, and nothing else happens. The job
-        /// then kills the child. The launch's entries and its note stay
-        /// behind, for the next launch to take away. For tests, which cannot
-        /// kill the process they run in.
+        /// then kills the child. The launch's entries, its note and its
+        /// AppContainer stay behind, for the next launch to take away. For
+        /// tests, which cannot kill the process they run in.
         func abandon() {
             lock.lock()
             let already = ended
@@ -925,8 +1200,10 @@ internal enum Sandbox {
             granted = []
         }
 
-        /// Ends the launch: whatever is still in the job is killed, and the
-        /// entries added for this launch are taken away. Safe to call twice.
+        /// Ends the launch: whatever is still in the job is killed, the
+        /// entries added for this launch are taken away, and its
+        /// AppContainer is removed. Safe to call twice. It never waits
+        /// without end: the wait for the lock is bounded.
         func end() {
             lock.lock()
             let already = ended
@@ -939,9 +1216,12 @@ internal enum Sandbox {
             }
             job = nil
             // Under the lock on access lists, or without it if it cannot be
-            // had: the entries are this launch's, and must go either way.
-            if (try? AccessList.serialized(removeGrants)) == nil { removeGrants() }
+            // had in time: the entries are this launch's, and must go either way.
+            AccessList.serialized(removeGrants)
             try? FileManager.default.removeItem(at: Sandbox.journal(for: random))
+            // The AppContainer was this launch's alone. If it cannot be
+            // removed now, the marker's going leaves it to the next sweep.
+            Sandbox.removeProfile(named: containerName)
             if let marker { CloseHandle(marker) }
             marker = nil
         }

@@ -60,15 +60,15 @@ internal enum SandboxProfile {
             }
             return arguments[index]
         }
-        while index < arguments.count, arguments[index].hasPrefix("-") {
+        while index < arguments.count, arguments[index].begins(with: "-") {
             let option = arguments[index]
             switch option {
             case "-D":
                 let definition = try value(for: option)
-                guard let equals = definition.firstIndex(of: "=") else {
+                guard let pair = definition.cut(at: "=") else {
                     throw SandboxProfileError(message: "sandbox-exec: -D \(definition) is not of the form KEY=VALUE")
                 }
-                parameters[String(definition[..<equals])] = String(definition[definition.index(after: equals)...])
+                parameters[pair.before] = pair.after
             case "-f":
                 let path = try value(for: option)
                 do {
@@ -157,7 +157,16 @@ internal enum SandboxProfile {
                 throw SandboxProfileError(message: "sandbox profile: (allow default) is refused; the profile must deny by default")
             } else if ignoredOperations.contains(operation) {
                 continue
-            } else if operation.hasPrefix("network") {
+            } else if operation.begins(with: "network") {
+                // A rule with a filter allows part of the network: one host,
+                // the loopback address, a socket's path. There is no such
+                // part to give here, only the whole of it, so the rule is
+                // refused as any filter not implemented is; giving the whole
+                // would widen what the profile allows.
+                if let filter = filters.first {
+                    throw SandboxProfileError(
+                        message: "sandbox profile: the filter \(filter) is not supported for \(operation); only a rule that allows the whole network is understood")
+                }
                 policy.allowsNetwork = true
             } else if operation == "file-read*" || operation == "file-write*" {
                 guard !filters.isEmpty else {
@@ -236,18 +245,21 @@ internal enum SandboxProfile {
     /// a folder kept for sharing. A child denied it is denied, not widened.
     static func windowsLocation(_ text: String) -> String? {
         guard _wsuTemporaryFolderPath(forMacPath: text) == nil else { return nil }
-        var path = _wsuWindowsPath(text).replacingOccurrences(of: "/", with: "\\")
-        if path.hasPrefix("\\"), !path.hasPrefix("\\\\") {
-            // `\C:\...`, from a file URL's path.
-            let rest = path.dropFirst()
-            guard rest.count >= 2, rest.first!.isLetter, rest.dropFirst().first == ":" else { return nil }
-            path = String(rest)
+        // Scalar by scalar, as the file system reads a path; a drive's
+        // letter is one of the alphabet's twenty-six.
+        var scalars = Array(_wsuWindowsPath(text).backslashed.unicodeScalars)
+        func isDriveLetter(_ scalar: Unicode.Scalar) -> Bool {
+            ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar)
         }
-        let units = Array(path.unicodeScalars)
-        let hasDrive = units.count >= 3 && units[0].properties.isAlphabetic && units[1] == ":" && units[2] == "\\"
-        guard hasDrive || path.hasPrefix("\\\\") else { return nil }
-        while path.count > 3, path.hasSuffix("\\") { path.removeLast() }
-        return path
+        if scalars.first == "\\", !(scalars.count >= 2 && scalars[1] == "\\") {
+            // `\C:\...`, from a file URL's path.
+            guard scalars.count >= 3, isDriveLetter(scalars[1]), scalars[2] == ":" else { return nil }
+            scalars.removeFirst()
+        }
+        let hasDrive = scalars.count >= 3 && isDriveLetter(scalars[0]) && scalars[1] == ":" && scalars[2] == "\\"
+        let isShare = scalars.count >= 2 && scalars[0] == "\\" && scalars[1] == "\\"
+        guard hasDrive || isShare else { return nil }
+        return String(scalars: scalars).withoutTrailingBackslashes
     }
 
     // MARK: Reading the text

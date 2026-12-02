@@ -28,6 +28,94 @@ internal struct LaunchFailure: Error, CustomStringConvertible {
     }
 }
 
+// MARK: Text, scalar by scalar
+
+// Swift compares text by character. A delimiter followed by a combining
+// scalar (a quote and then U+0301) is one character, equal to no delimiter;
+// U+037E is equal to `;`; and two spellings of one text (é as one scalar or
+// as two) are equal. Windows, a C program's parser and a file system do none
+// of this: they read code units. So whatever the launcher scans for a
+// delimiter, or compares as a path, it scans and compares through these, by
+// Unicode scalar. (Measured: `"a;\u{301}b".split(separator: ";")` is one
+// piece, `"/\u{301}x".hasPrefix("/")` is false, and
+// `replacingOccurrences(of: "/", with: "\\")` leaves a slash before U+0301.)
+extension StringProtocol {
+    /// Whether the scalar occurs in the text.
+    func holds(_ scalar: Unicode.Scalar) -> Bool {
+        unicodeScalars.contains(scalar)
+    }
+
+    /// The parts of the text between the scalars `isSeparator` picks.
+    func parts(omittingEmpty: Bool = true, separatedWhere isSeparator: (Unicode.Scalar) -> Bool) -> [String] {
+        unicodeScalars.split(omittingEmptySubsequences: omittingEmpty, whereSeparator: isSeparator).map { String(scalars: $0) }
+    }
+
+    /// The parts of the text between occurrences of a scalar.
+    func parts(separatedBy separator: Unicode.Scalar, omittingEmpty: Bool = true) -> [String] {
+        parts(omittingEmpty: omittingEmpty) { $0 == separator }
+    }
+
+    /// What comes before and after the first of the scalars `isSeparator`
+    /// picks, or nil if there is none.
+    func cut(where isSeparator: (Unicode.Scalar) -> Bool) -> (before: String, after: String)? {
+        let scalars = unicodeScalars
+        guard let index = scalars.firstIndex(where: isSeparator) else { return nil }
+        return (String(scalars: scalars[..<index]), String(scalars: scalars[scalars.index(after: index)...]))
+    }
+
+    /// What comes before and after the first occurrence of a scalar.
+    func cut(at separator: Unicode.Scalar) -> (before: String, after: String)? {
+        cut { $0 == separator }
+    }
+
+    /// Whether the text's scalars begin with another's.
+    func begins(with prefix: String) -> Bool {
+        unicodeScalars.starts(with: prefix.unicodeScalars)
+    }
+
+    /// Whether the text's scalars end with another's.
+    func ends(with suffix: String) -> Bool {
+        unicodeScalars.reversed().starts(with: suffix.unicodeScalars.reversed())
+    }
+
+    /// Whether two texts are the same scalars: what a file system compares,
+    /// which takes two spellings of one text for two names.
+    func isSame(as other: String) -> Bool {
+        unicodeScalars.elementsEqual(other.unicodeScalars)
+    }
+
+    /// Whether two paths are the same but for the case of their letters.
+    func isSamePath(as other: String) -> Bool {
+        lowercased().isSame(as: other.lowercased())
+    }
+
+    /// The text with every forward slash a backslash: a Windows path.
+    var backslashed: String {
+        String(scalars: unicodeScalars.lazy.map { $0 == "/" ? "\\" : $0 })
+    }
+
+    /// The text without the scalars `isDropped` picks.
+    func dropping(_ isDropped: (Unicode.Scalar) -> Bool) -> String {
+        String(scalars: unicodeScalars.filter { !isDropped($0) })
+    }
+}
+
+extension String {
+    /// A text of the scalars given.
+    init<Scalars: Sequence>(scalars: Scalars) where Scalars.Element == Unicode.Scalar {
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: scalars)
+        self.init(view)
+    }
+
+    /// The path without the backslashes at its end, down to a drive's root (`C:\`).
+    var withoutTrailingBackslashes: String {
+        var scalars = Array(unicodeScalars)
+        while scalars.count > 3, scalars.last == "\\" { scalars.removeLast() }
+        return String(scalars: scalars)
+    }
+}
+
 internal enum ProcessLaunch {
     // MARK: Step 1, virtual executables
 
@@ -56,12 +144,12 @@ internal enum ProcessLaunch {
     /// The entries `WSU_VIRTUAL_EXECUTABLES` adds. A malformed entry is left out.
     static func configuredVirtualExecutables(_ value: String?) -> [String: String] {
         var table: [String: String] = [:]
-        for entry in (value ?? "").split(separator: ";") {
-            guard let equals = entry.firstIndex(of: "=") else { continue }
-            let name = entry[..<equals].trimmingCharacters(in: .whitespaces)
-            let target = entry[entry.index(after: equals)...].trimmingCharacters(in: .whitespaces)
-            guard name.hasPrefix("/"), !target.isEmpty else { continue }
-            table[name] = target.replacingOccurrences(of: "/", with: "\\")
+        for entry in (value ?? "").parts(separatedBy: ";") {
+            guard let pair = entry.cut(at: "=") else { continue }
+            let name = pair.before.trimmingCharacters(in: .whitespaces)
+            let target = pair.after.trimmingCharacters(in: .whitespaces)
+            guard name.begins(with: "/"), !target.isEmpty else { continue }
+            table[name] = target.backslashed
         }
         return table
     }
@@ -70,7 +158,7 @@ internal enum ProcessLaunch {
     /// `/c/Users/me/tool`, which names drive C, nor `/tmp/tool`, which is in
     /// the user's temporary folder (Docs/path-form.md, "A Mac's /tmp").
     static func isMacPath(_ path: String) -> Bool {
-        path.hasPrefix("/") && _wsuWindowsPath(path) == path && SandboxProfile.windowsLocation(path) == nil
+        path.begins(with: "/") && _wsuWindowsPath(path).isSame(as: path) && SandboxProfile.windowsLocation(path) == nil
     }
 
     // MARK: Step 2, executable resolution
@@ -125,11 +213,20 @@ internal enum ProcessLaunch {
                 return Resolution(program: program)
             }
         }
-        if let program = context.configured[written] {
+        if let program = context.configured.first(where: { $0.key.isSame(as: written) })?.value {
             guard context.isFile(program) else {
                 throw LaunchFailure(
                     code: WSUDarwin.ENOENT,
                     message: "\(written) is set by \(configurationVariable) to \(program), which does not exist", path: written)
+            }
+            // A program, as any other the launcher starts: Windows would run
+            // a `.cmd` or `.bat` file given as the program through `cmd.exe`,
+            // which reads the arguments by rules of its own, under which a
+            // quote and an ampersand in one start a second command.
+            guard context.head(program).starts(with: [0x4D, 0x5A]) else {
+                throw LaunchFailure(
+                    code: WSUDarwin.ENOEXEC,
+                    message: "\(written) is set by \(configurationVariable) to \(program), which is not a program", path: written)
             }
             return Resolution(program: program, isMacPython: MacPython.isInterpreter(program))
         }
@@ -137,11 +234,11 @@ internal enum ProcessLaunch {
             throw LaunchFailure(code: WSUDarwin.ENOENT, message: "The file \(written) doesn't exist: Windows has no such program", path: written)
         }
 
-        var path = _wsuWindowsPath(written).replacingOccurrences(of: "/", with: "\\")
-        if path.hasPrefix("\\"), let location = SandboxProfile.windowsLocation(path) { path = location }
+        var path = _wsuWindowsPath(written).backslashed
+        if path.begins(with: "\\"), let location = SandboxProfile.windowsLocation(path) { path = location }
         if !context.isFile(path) {
-            let name = path.split(separator: "\\").last.map(String.init) ?? path
-            guard !name.contains("."), context.isFile(path + ".exe") else {
+            let name = path.parts(separatedBy: "\\").last ?? path
+            guard !name.holds("."), context.isFile(path + ".exe") else {
                 throw LaunchFailure(code: WSUDarwin.ENOENT, message: "The file \(written) doesn't exist", path: written)
             }
             path += ".exe"
@@ -169,9 +266,9 @@ internal enum ProcessLaunch {
 
         // `#!/usr/bin/env name`: unless something stands for `env` itself,
         // the name is looked for in `PATH`, which is all `env` does with it.
-        if line.interpreter == "/usr/bin/env", context.configured[line.interpreter] == nil {
-            let words = (line.argument ?? "").split(separator: " ").map(String.init)
-            guard let name = words.first, !name.hasPrefix("-"), !name.contains("=") else {
+        if line.interpreter.isSame(as: "/usr/bin/env"), !context.configured.keys.contains(where: { $0.isSame(as: line.interpreter) }) {
+            let words = (line.argument ?? "").parts(separatedBy: " ")
+            guard let name = words.first, !name.begins(with: "-"), !name.holds("=") else {
                 throw LaunchFailure(code: WSUDarwin.ENOEXEC, message: "\(written): #!/usr/bin/env is understood with a program's name only", path: written)
             }
             guard let program = search(name, in: context.searchDirectories, isFile: context.isFile) else {
@@ -204,17 +301,17 @@ internal enum ProcessLaunch {
         let end = head.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) ?? head.count
         let line = String(decoding: head[2..<end], as: UTF8.self).trimmingCharacters(in: .whitespaces)
         guard !line.isEmpty else { return nil }
-        guard let space = line.firstIndex(where: { $0 == " " || $0 == "\t" }) else { return (line, nil) }
-        let argument = line[space...].trimmingCharacters(in: .whitespaces)
-        return (String(line[..<space]), argument.isEmpty ? nil : argument)
+        guard let pair = line.cut(where: { $0 == " " || $0 == "\t" }) else { return (line, nil) }
+        let argument = pair.after.trimmingCharacters(in: .whitespaces)
+        return (pair.before, argument.isEmpty ? nil : argument)
     }
 
     /// The first file called `name`, or `name.exe`, in the directories.
     static func search(_ name: String, in directories: [String], isFile: (String) -> Bool) -> String? {
-        guard !name.contains("/"), !name.contains("\\") else { return nil }
+        guard !name.holds("/"), !name.holds("\\") else { return nil }
         for directory in directories {
-            let base = directory.hasSuffix("\\") ? directory + name : directory + "\\" + name
-            if !name.contains("."), isFile(base + ".exe") { return base + ".exe" }
+            let base = directory.ends(with: "\\") ? directory + name : directory + "\\" + name
+            if !name.holds("."), isFile(base + ".exe") { return base + ".exe" }
             if isFile(base) { return base }
         }
         return nil
@@ -248,7 +345,7 @@ internal enum ProcessLaunch {
     ) -> (arguments: [String], fifos: [String]) {
         var fifos: [String] = []
         let replaced = arguments.map { argument -> String in
-            guard !argument.isEmpty, !argument.hasPrefix("-"), let name = pipeName(argument) else { return argument }
+            guard !argument.isEmpty, !argument.begins(with: "-"), let name = pipeName(argument) else { return argument }
             fifos.append(_wsuWindowsPath(argument))
             return name
         }
@@ -309,6 +406,11 @@ internal enum ProcessLaunch {
                     inherited.removeValue(forKey: key)
                     changed = true
                 }
+                let confined = MacPython.withoutSiteFolder(inherited)
+                if confined != inherited {
+                    inherited = confined
+                    changed = true
+                }
             }
             if pythonShouldUseUTF8(in: inherited) {
                 inherited["PYTHONUTF8"] = "1"
@@ -330,16 +432,18 @@ internal enum ProcessLaunch {
         }
         if key("SystemRoot") == nil, let root = parentValue("SystemRoot") { environment["SystemRoot"] = root }
         if let name = key("TMPDIR"), let directory = environment[name], !directory.isEmpty {
-            let windows = _wsuWindowsPath(directory).replacingOccurrences(of: "/", with: "\\")
+            let windows = _wsuWindowsPath(directory).backslashed
             if key("TEMP") == nil { environment["TEMP"] = windows }
             if key("TMP") == nil { environment["TMP"] = windows }
         }
         if let name = key("HOME"), let home = environment[name], !home.isEmpty, key("USERPROFILE") == nil {
-            environment["USERPROFILE"] = _wsuWindowsPath(home).replacingOccurrences(of: "/", with: "\\")
+            environment["USERPROFILE"] = _wsuWindowsPath(home).backslashed
         }
         if pythonShouldUseUTF8(in: environment) { environment["PYTHONUTF8"] = "1" }
         if sandboxed {
-            if let name = key(configurationVariable) { environment.removeValue(forKey: name) }
+            // Every spelling of the name: Windows reads names without regard to case.
+            while let name = key(configurationVariable) { environment.removeValue(forKey: name) }
+            environment = MacPython.withoutSiteFolder(environment)
             // Windows refuses to create a process in an AppContainer whose
             // environment has no LOCALAPPDATA. It then gives the child its
             // own: the AppContainer's folder, with TEMP and TMP inside it.
@@ -375,11 +479,10 @@ internal enum ProcessLaunch {
     /// Whether a locale name makes Python on a Mac use UTF-8: the C and
     /// POSIX locales, which it coerces, and any locale whose codeset is UTF-8.
     static func asksForUTF8(locale: String) -> Bool {
-        let name = locale.split(separator: "@").first.map(String.init) ?? locale
-        if name == "C" || name == "POSIX" { return true }
-        guard let dot = name.firstIndex(of: ".") else { return false }
-        let codeset = name[name.index(after: dot)...].lowercased()
-        return codeset == "utf-8" || codeset == "utf8"
+        let name = locale.parts(separatedBy: "@").first ?? locale
+        if name.isSame(as: "C") || name.isSame(as: "POSIX") { return true }
+        guard let codeset = name.cut(at: ".")?.after.lowercased() else { return false }
+        return codeset.isSame(as: "utf-8") || codeset.isSame(as: "utf8")
     }
 
     // MARK: A virtual environment's interpreter, in a sandbox
@@ -415,20 +518,20 @@ internal enum ProcessLaunch {
         ofProgram program: String, isFile: (String) -> Bool = ProcessLaunch.isFile,
         contents: (String) -> String? = { try? String(contentsOfFile: $0, encoding: .utf8) }
     ) -> VirtualEnvironment? {
-        var components = program.split(separator: "\\", omittingEmptySubsequences: false).map(String.init)
-        guard components.count >= 3, let name = components.popLast(), ["python.exe", "pythonw.exe"].contains(name.lowercased())
+        var components = program.parts(separatedBy: "\\", omittingEmpty: false)
+        guard components.count >= 3, let name = components.popLast(),
+              ["python.exe", "pythonw.exe"].contains(where: { $0.isSame(as: name.lowercased()) })
         else { return nil }
         components.removeLast()
         let configuration = (components + ["pyvenv.cfg"]).joined(separator: "\\")
         guard isFile(configuration), let text = contents(configuration) else { return nil }
         for line in text.split(whereSeparator: \.isNewline) {
-            guard let equals = line.firstIndex(of: "="), line[..<equals].trimmingCharacters(in: .whitespaces).lowercased() == "home"
+            guard let pair = line.cut(at: "="), pair.before.trimmingCharacters(in: .whitespaces).lowercased().isSame(as: "home")
             else { continue }
-            let value = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
-            guard var home = SandboxProfile.windowsLocation(cString(value)) else { return nil }
-            while home.count > 3, home.hasSuffix("\\") { home.removeLast() }
+            let value = pair.after.trimmingCharacters(in: .whitespaces)
+            guard let home = SandboxProfile.windowsLocation(cString(value)) else { return nil }
             let interpreter = home + "\\" + name
-            guard isFile(interpreter), interpreter.lowercased() != program.lowercased() else { return nil }
+            guard isFile(interpreter), !interpreter.isSamePath(as: program) else { return nil }
             return VirtualEnvironment(interpreter: interpreter, home: home)
         }
         return nil
@@ -440,10 +543,12 @@ internal enum ProcessLaunch {
     /// `resolving` gives a location's path as the system resolves it; a
     /// location it gives nothing for is compared as written.
     static func policy(_ policy: SandboxPolicy, letsRead path: String, resolving: (String) -> String? = { _ in nil }) -> Bool {
+        // By scalar, as the file system compares names: a folder whose name
+        // is another spelling of a readable one's is another folder.
         let path = path.lowercased()
         return policy.readable.contains { location in
             let allowed = (resolving(location.path) ?? location.path).lowercased()
-            return path == allowed || (location.coversSubtree && path.hasPrefix(allowed.hasSuffix("\\") ? allowed : allowed + "\\"))
+            return path.isSame(as: allowed) || (location.coversSubtree && path.begins(with: allowed.ends(with: "\\") ? allowed : allowed + "\\"))
         }
     }
 
@@ -465,8 +570,8 @@ internal enum ProcessLaunch {
         let length = GetFinalPathNameByHandleW(handle, &buffer, DWORD(buffer.count), 0)
         guard length > 0, Int(length) < buffer.count else { return nil }
         let text = String(decoding: buffer[..<Int(length)], as: UTF16.self)
-        if text.hasPrefix("\\\\?\\UNC\\") { return "\\\\" + text.dropFirst(8) }
-        if text.hasPrefix("\\\\?\\") { return String(text.dropFirst(4)) }
+        if text.begins(with: "\\\\?\\UNC\\") { return "\\\\" + String(scalars: text.unicodeScalars.dropFirst(8)) }
+        if text.begins(with: "\\\\?\\") { return String(scalars: text.unicodeScalars.dropFirst(4)) }
         return text
     }
 
@@ -474,7 +579,7 @@ internal enum ProcessLaunch {
     static func searchDirectories(childEnvironment: [String: String]?, parent: [String: String]) -> [String] {
         let source = childEnvironment ?? parent
         let value = source.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
-        return value.split(separator: ";").map { String($0).replacingOccurrences(of: "\"", with: "") }
+        return value.parts(separatedBy: ";").map { $0.dropping { $0 == "\"" } }
     }
 
     // MARK: Step 5, the command line
@@ -507,24 +612,35 @@ internal enum ProcessLaunch {
     }
 
     /// One argument, quoted so that the C runtime's parser gives it back unchanged.
+    ///
+    /// The argument is read scalar by scalar, as that parser reads it. Read
+    /// by character, a quote or a space followed by a combining scalar is
+    /// neither, and went into the command line as it was: text in one
+    /// argument could then end it and begin others.
     static func quoted(_ argument: String) -> String {
-        guard argument.isEmpty || argument.contains(where: { $0 == " " || $0 == "\t" || $0 == "\"" || $0 == "\n" }) else {
+        let scalars = argument.unicodeScalars
+        guard scalars.isEmpty || scalars.contains(where: { $0 == " " || $0 == "\t" || $0 == "\"" || $0 == "\n" }) else {
             return argument
         }
-        var result = "\""
+        var result = String.UnicodeScalarView()
+        result.append("\"")
         var backslashes = 0
-        for character in argument {
-            if character == "\\" {
+        for scalar in scalars {
+            if scalar == "\\" {
                 backslashes += 1
-            } else if character == "\"" {
-                result += String(repeating: "\\", count: backslashes * 2 + 1) + "\""
+            } else if scalar == "\"" {
+                result.append(contentsOf: repeatElement("\\", count: backslashes * 2 + 1))
+                result.append("\"")
                 backslashes = 0
             } else {
-                result += String(repeating: "\\", count: backslashes) + String(character)
+                result.append(contentsOf: repeatElement("\\", count: backslashes))
+                result.append(scalar)
                 backslashes = 0
             }
         }
-        return result + String(repeating: "\\", count: backslashes * 2) + "\""
+        result.append(contentsOf: repeatElement("\\", count: backslashes * 2))
+        result.append("\"")
+        return String(result)
     }
 
     static func commandLine(program: String, arguments: [String]) -> String {
@@ -537,7 +653,7 @@ internal enum ProcessLaunch {
         var seen = Set<String>()
         var block: [UInt16] = []
         for (name, value) in cStrings(environment).sorted(by: { $0.key.uppercased() < $1.key.uppercased() }) {
-            guard !name.isEmpty, !name.contains("="), seen.insert(name.uppercased()).inserted else { continue }
+            guard !name.isEmpty, !name.holds("="), seen.insert(name.uppercased()).inserted else { continue }
             block += Array("\(name)=\(value)".utf16) + [0]
         }
         if block.isEmpty { block.append(0) }
@@ -590,8 +706,8 @@ extension FileManager {
         let windows = _wsuWindowsPath(path)
         if fileExists(atPath: windows, isDirectory: isDirectory) { return true }
         // A program a Mac app names without the extension Windows gives it.
-        let name = windows.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? windows
-        guard !name.isEmpty, !name.contains("."), ProcessLaunch.isFile(windows + ".exe") else { return false }
+        let name = windows.parts(separatedWhere: { $0 == "/" || $0 == "\\" }).last ?? windows
+        guard !name.isEmpty, !name.holds("."), ProcessLaunch.isFile(windows + ".exe") else { return false }
         isDirectory?.pointee = false
         return true
     }

@@ -55,7 +55,8 @@ final class GrantRaceTests: XCTestCase {
             let results = NSLock()
             DispatchQueue.concurrentPerform(iterations: identifiers.count) { index in
                 // What a launch does for a location it may read (Sandbox.Session.grantLocations).
-                let code = (try? AccessList.serialized { () -> DWORD in
+                let code = AccessList.withLock { locked -> DWORD in
+                    guard locked else { return DWORD.max }
                     guard let reader = AccessList.open(path, write: false) else { return GetLastError() }
                     let reachable = AccessList.allows(reader, mask: AccessList.read, toAnyOf: [identifiers[index]])
                     CloseHandle(reader)
@@ -63,7 +64,7 @@ final class GrantRaceTests: XCTestCase {
                     guard let writer = AccessList.open(path) else { return GetLastError() }
                     defer { CloseHandle(writer) }
                     return AccessList.edit(writer, removing: { _ in false }, adding: (identifiers[index], AccessList.read, AccessList.subtree))
-                }) ?? DWORD.max
+                }
                 results.lock()
                 failures[index] = code
                 results.unlock()
@@ -76,12 +77,12 @@ final class GrantRaceTests: XCTestCase {
 
     func testTheLockIsOneForEveryLaunch() throws {
         // Taken again on the same thread, as a launch's grant and its removal may be.
-        XCTAssertEqual(try AccessList.serialized { try AccessList.serialized { 7 } }, 7)
+        XCTAssertEqual(AccessList.serialized { AccessList.withLock { $0 ? 7 : 0 } }, 7)
         // Another thread waits for it.
         let holding = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
         let order = Mutex<[String]>([])
         Thread {
-            try? AccessList.serialized {
+            AccessList.serialized {
                 holding.signal()
                 release.wait()
                 order.withLock { $0.append("first") }
@@ -89,7 +90,7 @@ final class GrantRaceTests: XCTestCase {
         }.start()
         holding.wait()
         let second = Thread {
-            try? AccessList.serialized { order.withLock { $0.append("second") } }
+            AccessList.serialized { order.withLock { $0.append("second") } }
         }
         second.start()
         Thread.sleep(forTimeInterval: 0.2)
@@ -102,5 +103,53 @@ final class GrantRaceTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.01)
         }
         XCTAssertEqual(order.withLock { $0 }, ["first", "second"])
+    }
+
+    func testTheWaitForTheLockRunsOutAndTheWorkGoesAheadWithoutIt() throws {
+        // Something holds the lock and does not let go: here a thread of the
+        // test's own; in life any program of the user's, stopped or hostile.
+        let holding = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0), released = DispatchSemaphore(value: 0)
+        Thread {
+            AccessList.serialized {
+                holding.signal()
+                release.wait()
+            }
+            released.signal()
+        }.start()
+        holding.wait()
+        defer {
+            release.signal()
+            released.wait()
+        }
+
+        // The work is done all the same, once the wait has run out, and is told it has no lock.
+        let started = Date()
+        let outcome = AccessList.withLock(wait: 300) { locked in locked ? "locked" : "went ahead without the lock" }
+        let waited = Date().timeIntervalSince(started)
+        XCTAssertEqual(outcome, "went ahead without the lock")
+        XCTAssertGreaterThanOrEqual(waited, 0.25, "it did not wait for the lock at all")
+        XCTAssertLessThan(waited, 5, "it waited far past its bound")
+
+        // So does a launch's own change of a list, which is what must never wait for ever:
+        // an entry is added and taken away again while the lock is held elsewhere.
+        let path = Probe.windows(folder)
+        let identifier = madeUpIdentifier()
+        let before = Probe.accessList(path)
+        let added: DWORD = AccessList.serialized(wait: 100) {
+            guard let handle = AccessList.open(path) else { return GetLastError() }
+            defer { CloseHandle(handle) }
+            return AccessList.edit(handle, removing: { _ in false }, adding: (identifier, AccessList.read, AccessList.subtree))
+        }
+        XCTAssertEqual(added, 0)
+        XCTAssertTrue(Probe.accessList(path)?.contains(identifier.text) == true)
+        let removed: DWORD = AccessList.serialized(wait: 100) {
+            guard let handle = AccessList.open(path) else { return GetLastError() }
+            defer { CloseHandle(handle) }
+            return AccessList.edit(handle, removing: { EqualSid($0, identifier.pointer) }, adding: nil)
+        }
+        XCTAssertEqual(removed, 0)
+        XCTAssertEqual(Probe.accessList(path), before)
+        // The bound every launch uses is one, and not for ever.
+        XCTAssertLessThanOrEqual(AccessList.lockWait, 60_000)
     }
 }

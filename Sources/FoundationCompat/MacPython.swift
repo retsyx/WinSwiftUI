@@ -13,20 +13,29 @@
 // `sitecustomize` makes it a Mac's in those respects and changes nothing else
 // (`MacPython.source`, which says what in full).
 //
-// The folder is written out at run time, into the user's temporary folder,
-// named by its contents' digest. Nothing has to be shipped beside the app or
-// its tests, the text always matches the launcher that uses it, and a folder
-// already there with the same name is used as it is.
+// The folder is written out at run time, into the launcher's own folder for
+// the user (`%LOCALAPPDATA%\WSU`), named by its contents' digest. Nothing has
+// to be shipped beside the app or its tests, and the text always matches the
+// launcher that uses it.
+//
+// Python reads `PYTHONPATH` before its own library, so any module in that
+// folder stands for the library's of the same name, and a cached bytecode
+// file beside `sitecustomize.py` is run in its place without the source
+// being read (measured with Python 3.12). So the folder is the user's alone
+// (mode 0700, checked as Mac code checks a private folder), and before each
+// use the launcher removes everything in it that is not that one file.
+
+import WinSDK
 
 enum MacPython {
     /// Whether a program a Mac path was mapped to is a Python interpreter:
     /// `python.exe`, `python3.exe`, `python3.12.exe`, or the same with `w`.
     static func isInterpreter(_ program: String) -> Bool {
-        let name = (program.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? program).lowercased()
-        guard name.hasPrefix("python"), name.hasSuffix(".exe") else { return false }
-        var middle = name.dropFirst("python".count).dropLast(".exe".count)
-        if middle.hasPrefix("w") { middle = middle.dropFirst() }
-        return middle.allSatisfy { $0 == "." || $0.isASCII && $0.isNumber }
+        let name = (program.parts(separatedWhere: { $0 == "\\" || $0 == "/" }).last ?? program).lowercased()
+        guard name.begins(with: "python"), name.ends(with: ".exe") else { return false }
+        var middle = name.unicodeScalars.dropFirst("python".count).dropLast(".exe".count)
+        if middle.first == "w" { middle = middle.dropFirst() }
+        return middle.allSatisfy { $0 == "." || ("0"..."9").contains($0) }
     }
 
     /// The site folder's name: `wsu-mac-python-` and a digest of its text
@@ -42,26 +51,130 @@ enum MacPython {
         return "wsu-mac-python-" + String(repeating: "0", count: 16 - digits.count) + digits
     }
 
-    /// The site folder in `temporaryFolder`, made and written if it is not
-    /// there with this text already. A Windows path with backslashes.
-    static func siteFolder(in temporaryFolder: String) throws -> String {
-        let folder = temporaryFolder.replacingOccurrences(of: "/", with: "\\") + "\\" + folderName
-        let file = folder + "\\sitecustomize.py"
+    /// The one file the site folder holds.
+    static let fileName = "sitecustomize.py"
+
+    private static let lock = NSLock()
+    private static var chosenBase: String?
+
+    /// Keeps the site folder somewhere else. For tests.
+    static func setBaseFolder(_ folder: String?) {
+        lock.lock()
+        chosenBase = folder
+        lock.unlock()
+    }
+
+    /// The folder the site folder is kept in: the launcher's own for the
+    /// user, `%LOCALAPPDATA%\WSU`. The process's own `LOCALAPPDATA` is asked
+    /// first, so that a run given folders of its own keeps this inside them,
+    /// and the system's answer is taken when it names no folder.
+    static func baseFolder() throws -> String {
+        lock.lock()
+        let chosen = chosenBase
+        lock.unlock()
+        if let chosen { return chosen.backslashed }
+        let named = ProcessInfo.processInfo.environment.first { $0.key.caseInsensitiveCompare("LOCALAPPDATA") == .orderedSame }?.value
+        guard let local = named.flatMap(SandboxProfile.windowsLocation) ?? Sandbox.localApplicationData() else {
+            throw LaunchFailure(
+                code: WSUDarwin.EIO,
+                message: "The site folder for a Mac's python3 has nowhere to be: the user's local application data folder could not be found. Nothing was started.")
+        }
+        return local + "\\WSU"
+    }
+
+    /// The site folder in `base`, made if it is not there, made the user's
+    /// alone, emptied of everything but its one file, and that file written
+    /// if it has not this text already. A Windows path with backslashes.
+    ///
+    /// Throws, and the launch starts nothing, if any of that cannot be done:
+    /// a child would otherwise run whatever somebody else left in the folder.
+    static func siteFolder(in base: String) throws -> String {
+        let base = base.backslashed
+        let folder = base + "\\" + folderName
+        let file = folder + "\\" + fileName
         let text = Data(source.utf8)
-        if FileManager.default.contents(atPath: file) == text { return folder }
+        let manager = FileManager.default
+        func failure(_ what: String) -> LaunchFailure {
+            LaunchFailure(
+                code: WSUDarwin.EIO, message: "The site folder for a Mac's python3, \(folder), \(what). Nothing was started.", path: folder)
+        }
+        func isLink(_ path: String) -> Bool {
+            let attributes = path.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+            return attributes != INVALID_FILE_ATTRIBUTES && attributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        }
+        /// Whether the folder is a folder, the user's, and open to nobody
+        /// else: what Mac code asks of a private folder, by the descriptor
+        /// layer's reading of its owner and access control list.
+        func isPrivate() -> Bool {
+            var information = WSUDarwin.stat()
+            return WSUDarwin.lstat(folder, &information) == 0 && information.st_mode & S_IFMT == S_IFDIR
+                && information.st_uid == WSUDarwin.getuid() && information.st_mode & 0o777 == 0o700
+        }
+
         do {
-            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-            try text.write(to: URL(fileURLWithPath: file), options: .atomic)
+            try manager.createDirectory(atPath: base, withIntermediateDirectories: true)
         } catch {
-            // Another launch may have written it in the meantime.
-            guard FileManager.default.contents(atPath: file) == text else {
-                throw LaunchFailure(
-                    code: WSUDarwin.EIO,
-                    message: "The site folder for a Mac's python3 could not be written at \(folder): \(error.localizedDescription). Nothing was started.",
-                    path: file)
+            throw failure("could not be made (\(error.localizedDescription))")
+        }
+        // A link where the folder should be is taken away, never followed.
+        if isLink(folder) { Sandbox.removeWithoutFollowing(folder) }
+        if !Sandbox.exists(folder) {
+            // Another launch may make it at the same moment; what counts is what is there afterwards.
+            try? manager._wsuCreateDirectory(
+                at: URL(fileURLWithPath: folder), withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
+        if !isPrivate() { try? manager._wsuSetAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+        guard !isLink(folder), isPrivate() else {
+            throw failure("is not a folder of the user's own that nobody else may open, and could not be made one")
+        }
+
+        // Nothing but the one file: whatever else is there Python would run.
+        func others() throws -> [String] {
+            do {
+                return try manager.contentsOfDirectory(atPath: folder).filter { !$0.lowercased().isSame(as: fileName) }
+            } catch {
+                throw failure("could not be listed (\(error.localizedDescription))")
             }
         }
+        for name in try others() { Sandbox.removeWithoutFollowing(folder + "\\" + name) }
+        // The file itself: a file of the user's own. A file can be opened by
+        // its path whatever its folder's list says, so its owner and its own
+        // list count, and are checked as the folder's are.
+        func isPrivateFile(mode: mode_t? = nil) -> Bool {
+            var information = WSUDarwin.stat()
+            return WSUDarwin.lstat(file, &information) == 0 && information.st_mode & S_IFMT == S_IFREG
+                && information.st_uid == WSUDarwin.getuid() && (mode == nil || information.st_mode & 0o777 == mode)
+        }
+        // A link, a folder of the name, somebody else's file or another text is taken away.
+        if Sandbox.exists(file), !isPrivateFile() || manager.contents(atPath: file) != text { Sandbox.removeWithoutFollowing(file) }
+        if !Sandbox.exists(file) {
+            // Written beside the folder and moved in, so that a Python that
+            // reads it never finds half of it and the folder never holds a
+            // second file.
+            let fresh = base + "\\" + folderName + "." + UUID().uuidString + ".new"
+            defer { _ = fresh.withCString(encodedAs: UTF16.self) { DeleteFileW($0) } }
+            let moved = (try? text.write(to: URL(fileURLWithPath: fresh))) != nil
+                && fresh.withCString(encodedAs: UTF16.self) { from in
+                    file.withCString(encodedAs: UTF16.self) { MoveFileExW(from, $0, 0) }
+                }
+            // Another launch may have written it in the meantime.
+            guard moved || manager.contents(atPath: file) == text else { throw failure("could not be written") }
+        }
+        if !isPrivateFile(mode: 0o600) { try? manager._wsuSetAttributes([.posixPermissions: 0o600], ofItemAtPath: file) }
+        guard try others().isEmpty, isPrivateFile(mode: 0o600), manager.contents(atPath: file) == text else {
+            throw failure("holds something that is not the launcher's, which could not be removed")
+        }
         return folder
+    }
+
+    /// Whether a folder's name is a site folder's, of this launcher or of
+    /// another version of it: `wsu-mac-python-` and sixteen hexadecimal digits.
+    static func isSiteFolderName(_ name: String) -> Bool {
+        let stem = "wsu-mac-python-"
+        let name = name.lowercased()
+        guard name.begins(with: stem) else { return false }
+        let digits = name.unicodeScalars.dropFirst(stem.unicodeScalars.count)
+        return digits.count == 16 && digits.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
     }
 
     /// The child's environment with the site folder at the front of
@@ -69,13 +182,34 @@ enum MacPython {
     /// this process tree, which is this process's (the child may have been
     /// given another temporary folder of its own, as LAD's agents are).
     static func environment(_ environment: [String: String], siteFolder: String, temporaryFolder: String) -> [String: String] {
-        var result = environment
+        // A site folder already there, which this process was given by the
+        // Mac's Python that started it, is not passed on twice.
+        var result = withoutSiteFolder(environment)
         let existing = result.keys.filter { $0.caseInsensitiveCompare("PYTHONPATH") == .orderedSame }
         let rest = existing.sorted().compactMap { result[$0] }.first { !$0.isEmpty }
         for key in existing { result.removeValue(forKey: key) }
         result["PYTHONPATH"] = rest.map { siteFolder + ";" + $0 } ?? siteFolder
         for key in result.keys where key.caseInsensitiveCompare("WSU_TMP") == .orderedSame { result.removeValue(forKey: key) }
         result["WSU_TMP"] = temporaryFolder
+        return result
+    }
+
+    /// An environment whose `PYTHONPATH` names no site folder: what a
+    /// sandboxed child is given. The folder is for a mapped Python outside a
+    /// sandbox; a process that was started by one has it in its own
+    /// environment, and a child that inherits that environment would have it
+    /// too. A `PYTHONPATH` with nothing left is removed.
+    static func withoutSiteFolder(_ environment: [String: String]) -> [String: String] {
+        var result = environment
+        for (key, value) in environment where key.caseInsensitiveCompare("PYTHONPATH") == .orderedSame {
+            let entries = value.parts(separatedBy: ";", omittingEmpty: false)
+            let kept = entries.filter { entry in
+                let name = entry.dropping { $0 == "\"" }.parts(separatedWhere: { $0 == "\\" || $0 == "/" }).last ?? ""
+                return !isSiteFolderName(name)
+            }
+            guard kept.count != entries.count else { continue }
+            if kept.allSatisfy(\.isEmpty) { result.removeValue(forKey: key) } else { result[key] = kept.joined(separator: ";") }
+        }
         return result
     }
 
@@ -105,8 +239,8 @@ which it differs from Windows' Python. This makes them as on a Mac:
    that WSU_VIRTUAL_EXECUTABLES names (/bin/sh, /bin/sleep) is the program the
    table names, as for the app itself; and its arguments and working
    directory reach it as the launcher gives a Windows program the app's: a
-   path in a Mac app's form or in /tmp, whole or inside an argument, in
-   Windows' form.
+   path in a Mac app's form, whole or inside an argument, and a path in /tmp
+   that begins an argument or follows an = in it, in Windows' form.
 4. A child and a pipe being read. On a Mac a child may share its parent's
    standard input while a thread of the parent reads it. On Windows such a
    pipe is synchronous, and a child that shares it cannot start until the
@@ -134,13 +268,15 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 
 # A Mac's shared temporary folder at the front of a path, followed by a separator or the end.
 _TEMPORARY = re.compile(r"[/\\](?:private[/\\])?(?:var[/\\])?tmp(?=[/\\]|\Z)")
-# In a text, by the launcher's rule (WinSwiftUI's _wsuWin32Text): a path in a Mac app's form, or in a
-# Mac's /tmp, at the start or after whitespace, a quote, =, a comma, an opening bracket or a colon.
+# In a text, by the launcher's rule (WinSwiftUI's _wsuWin32Text): a path in a Mac app's form at the start
+# or after whitespace, a quote, =, a comma, an opening bracket or a colon; a path in a Mac's /tmp at the
+# start or directly after = and nowhere else.
 _BEFORE = r"""(?<![^ \t\n\v\f\r"'=,(\[{:])"""
+_BEFORE_TEMPORARY = r"(?<![^=])"
 _SLASH = r"(?:\\/|/)"
 _EMBEDDED_DRIVE = re.compile(_BEFORE + _SLASH + r"([A-Za-z]):(\\/|/|\\|\Z)")
 _EMBEDDED_TEMPORARY = re.compile(
-    _BEFORE + _SLASH + r"(?:private" + _SLASH + r")?(?:var" + _SLASH + r")?tmp(?=[/\\ \t\n\v\f\r\"',;:)\]}]|\Z)")
+    _BEFORE_TEMPORARY + _SLASH + r"(?:private" + _SLASH + r")?(?:var" + _SLASH + r")?tmp(?=[/\\ \t\n\v\f\r\"',;:)\]}]|\Z)")
 
 
 def _temporary_folder():
