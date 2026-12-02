@@ -55,20 +55,30 @@ Updated as work lands. Newest state wins over anything written further down.
 | 2.10 A Mac's file semantics, the rest | merged 2026-12-01 | Report `Docs/reports/2.10-mac-file-semantics.md`. A file the app holds through `FileHandle` may be removed or renamed, as on a Mac; `replaceItemAt` (LAD's autosave and migration); extended attributes over NTFS named streams; `.eventTracking` and `.modalPanel` run the default mode in app modules; `python3` on the test shell's `PATH`. LAD's whole suite on the agent's runs: 1188 → 1199 of 1332 |
 | 3.19 What AppKit still lacked for LAD | merged 2026-12-01 | Report `Docs/reports/3.19-appkit-odds.md`. Hiding and unhiding the app; full screen through the seam's second amendment to version 2 (`wsu_window_set_full_screen`, `full_screen_changed`); marked text; undo in text views and the window, and the Edit menu's Undo and Redo; Escape in SwiftUI content; the window buttons' and an outside click's hit tests; a text view's size in a scroll view. 7 more of LAD's tests pass |
 | 3.18 SwiftUI content seen from AppKit | all five merged 2026-11-30 (`Docs/reports/3.18E-textfield.md`: a `TextField` in a hosting view is an `NSTextField`; `SecureField` added) | Design `Docs/design/swiftui-seen-from-appkit.md` (proposal by an Opus 5.5 agent, with probes; section 9 is the lead's ruling: synthetic clicks are hit-tested by the platform, through a new seam query `wsu_window_element_at`, an amendment to version 2). Brief `Docs/briefs/3.18-build.md`: A, AppKit groundwork (the clip view kept inside its document, `postEvent`/`nextEvent`, platform events marked, common run-loop modes); B, a SwiftUI `ScrollView` as a real `NSScrollView` (LAD's scroll anchor and drag scrolling); C, AppKit mouse events into SwiftUI. Then D, one stand-in view per control, and E, `TextField` as `NSTextField`. Reports `Docs/reports/3.18A-appkit-groundwork.md`, `3.18B-scrollview.md`, `3.18C-appkit-events.md`. With B, LAD's Parts-list scroll anchor and drag scrolling work, and 6 of the 11 scroll-dependent tests pass (from 0); with D (`Docs/reports/3.18D-stand-ins.md`), 13 more (all the Parts sidebar's interaction tests, the motion slider). WinUI's slider is at least 32 points high at every size, where a Mac's mini slider is about 15. Cannot be done on Windows Foundation: `.eventTracking` as a common run-loop mode (`CFRunLoopAddCommonMode` is not exported), which keeps `testStationaryDragScrolls…` red |
-| LAD's own tests, baseline on `main` | 1068 of 1332 pass (2026-11-30 20:30) | With everything merged by 20:00 (revision 2 throughout, 2.5B, 2.7B, 5.2; not 2.8), the CAD runtime installed (`-RuntimePayload`, `-InstalledRuntime`, `LAD_RUN_ENGINE_TESTS=1`) and `/usr/bin/true`, `/usr/bin/false`, `/bin/sleep` mapped: 1068 passed, 185 failed, 35 timed out, 27 skipped, 14 trapped, 3 crashed. Earlier: 615, 784, 966. The failures by cause are in "What comes next" |
+| LAD's own tests, baseline on `main` | 1212 of 1332 pass (2026-12-01) | 86 failed, 27 skipped, 3 timed out, 2 trapped, 2 crashed. Earlier: 615, 784, 966, 1068. By cause in "What comes next" |
 
 ## What comes next
 
-Resumed 2026-12-01 with Fable as lead. `AGENTS.md` holds the user's rules for all work. In order of what unblocks most:
+Resumed 2026-12-01 with Fable as lead. `AGENTS.md` holds the user's rules for all work.
 
-0. **Fable reviews of what was designed on Opus** (decision 2), and **a build with no warnings** (`AGENTS.md`).
-1. **A new baseline of LAD's whole suite on `main`**, with the runtime installed from the payload rebuilt at 22:55 (reinstall `%LOCALAPPDATA%\Temp\lad-rt` first: it predates the current shims). The packages' own runs put it near 1200 of 1332.
-2. **The machine's settings** (decisions 3 and 4): symbolic links and long paths each hold back a dozen or more tests.
-3. **Pixels under the headless platform.** `renderImage` gives no pixels there, so LAD's tests that check a drawn image cannot pass headless (activity images, image cards). Either the headless platform draws with Core Graphics, or those tests run on the bridge.
-4. **Rendering:** translucency and part opacity in the viewport (about 9 tests); text drawn into a bitmap (Core Graphics has no DirectWrite text).
-5. **Bridge findings from 3.19:** `wsu_window_show(w, false)` can take the foreground after hide-then-show or when a menu bar is set on a visible window (`Input.cpp`, the focus sync after a show); `occlusion_changed` is not reported for hide and show. And WinUI's slider is at least 32 points high at every size (a Mac's mini slider is about 15).
-6. **Small pieces:** AppKit's `nextEvent` should run the loop through the run-loop pins (`RunLoop._wsuRun`); a short retry in `removeItem` on a sharing violation (a dying child's working directory); `NSWorkspace.setIcon` (traps; over `desktop.ini`, setting FinderInfo's custom-icon flag too); Escape in element-mode fields and popovers; `TextField(axis: .vertical)`; popover content with an owner view; `POSIXErrorCode` with Darwin's full list; a window resized by its content's constraints.
-7. Then the later milestones of DESIGN.md section 7: interaction details, state restoration, accessibility, and packaging (the Swift runtime and the Windows App Runtime beside the app, an icon, file associations).
+Running:
+
+- **Seam version 3** (`wp/seam-v3`): the Fable review of version 2 found that its compatibility rule protected nothing; the rulings are in `Bridge/INTERFACE-RULINGS.md`, "Version 3".
+- **A Fable review of the launcher and sandbox.**
+- **A build with no warnings** (`wp/warnings`).
+- **LAD end to end** (`wp/lad-end-to-end`): LAD's own runtime installer writes `/C:/…` into `pyvenv.cfg`, so the real app cannot build; fix it in LAD's overlay, survey the other files LAD writes for other programs, and show `LAD.exe` opening and building an example on WinUI.
+
+LAD's 93 tests that do not pass, by cause (2026-12-01):
+
+1. **Symbolic links** (19): this account may not create them (decision 3).
+2. **Paths past 260 characters** (13): decision 4 assumed only the machine's setting helps. To check first: whether the failing calls are the shim's own (Windows Foundation uses the long form itself).
+3. **Viewport rendering** (12): translucency, part opacity, a dashed edge, one crash, one time-out.
+4. **Pixels under the headless platform** (6) and **text drawn into a bitmap** (2).
+5. **AppKit:** an alert's buttons as `NSButton`s (4), the split view's divider (3), several images on the pasteboard (2), a text drop (1), quitting with unsaved work (3).
+6. **Tests that compare what a fake agent received** (Windows' form) with LAD's own path (about 8): the accepted cost of the path form.
+7. The rest, one or two each: `/usr/bin/unzip` unmapped, signals, a dying child's working directory, saves reported "failed", version-context fixtures.
+
+Also owed: the bridge taking the foreground on `wsu_window_show(w, false)` and not reporting occlusion (3.19); WinUI's slider height; `NSWorkspace.setIcon`; Escape in element-mode fields; `TextField(axis: .vertical)`; popover content with an owner view. Then DESIGN.md section 7: state restoration, accessibility, packaging.
 
 ## Decisions waiting for the user
 
