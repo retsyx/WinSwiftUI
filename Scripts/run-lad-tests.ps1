@@ -25,9 +25,12 @@
 #
 # What keeps a run off the user's desktop:
 # - Each test runs with its own empty folder as working directory, as TEMP and
-#   TMP, and as the profile folders (USERPROFILE, APPDATA, LOCALAPPDATA), so
-#   that what Foundation derives from those lands there. The folder is deleted
-#   when the test ends.
+#   TMP, as the profile folders (USERPROFILE, APPDATA, LOCALAPPDATA), so
+#   that what Foundation derives from those lands there, and as its home
+#   (HOME, and CFFIXED_USER_HOME, which the shim's home lookups answer with,
+#   as a Mac's do). The folder is deleted when the test ends.
+# - Its PATH holds the test libraries, the Swift runtime and the system's own
+#   folders, and none of the user's: no test finds the user's programs.
 # - Foundation writes `UserDefaults.standard` to %LOCALAPPDATA%\<executable
 #   name>.plist of the real profile whatever the environment says. Each worker
 #   therefore runs the tests through its own hard link to the test product,
@@ -84,11 +87,17 @@ if (-not $UpstreamRoot) {
 if (-not (Test-Path (Join-Path $UpstreamRoot 'Engine\agent-tools.json'))) { throw "LAD's checkout not found at $UpstreamRoot" }
 
 # XCTest and Testing are not beside the Swift runtime; `swift test` adds them
-# to the path, and so must anything else that starts the test product.
+# to the path, and so must anything else that starts the test product. The
+# tests' PATH is those, the Swift runtime's folders (which env.ps1 put on
+# PATH) and the system's own folders, and nothing else of the user's: a test
+# must not find the user's programs, an agent least of all.
 $developer = Split-Path -Parent (Split-Path -Parent $env:SDKROOT.TrimEnd('\'))
 $testLibraries = @(Get-ChildItem (Join-Path $developer 'Library') -Directory |
     ForEach-Object { Join-Path $_.FullName 'usr\bin64' } | Where-Object { Test-Path $_ })
-$childPath = (@($testLibraries) + @($env:Path)) -join ';'
+$system = [Environment]::GetFolderPath('System')
+$childPath = (@($testLibraries) + @($env:Path -split ';' | Where-Object { $_ -match '\\Swift\\' }) +
+    @($system, [Environment]::GetFolderPath('Windows'), (Join-Path $system 'Wbem'),
+      (Join-Path $system 'WindowsPowerShell\v1.0')) | Select-Object -Unique) -join ';'
 
 # ---------------------------------------------------------------------------
 # Native helpers: a job object per test, and no crash dialogs.

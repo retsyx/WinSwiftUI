@@ -67,6 +67,12 @@ func fstat(_ fd: Int32, _ buf: UnsafeMutablePointer<stat>!) -> Int32 { Darwin.fs
 func rename(_ old: UnsafePointer<CChar>!, _ new: UnsafePointer<CChar>!) -> Int32 { Darwin.rename(old, new) }
 
 @inline(__always) @discardableResult
+func unlink(_ path: UnsafePointer<CChar>!) -> Int32 { Darwin.unlink(path) }
+
+@inline(__always) @discardableResult
+func rmdir(_ path: UnsafePointer<CChar>!) -> Int32 { Darwin.rmdir(path) }
+
+@inline(__always) @discardableResult
 func signal(_ sig: Int32, _ handler: sig_t!) -> sig_t! { Darwin.signal(sig, handler) }
 
 @inline(__always)

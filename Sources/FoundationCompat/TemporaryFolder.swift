@@ -111,8 +111,9 @@ extension FileManager {
         try contentsOfDirectory(at: _wsuFileSystemURL(url), includingPropertiesForKeys: keys, options: mask)
     }
 
+    /// Past MAX_PATH too, with `/` between components as on a Mac (LongPaths.swift).
     public func _wsuEnumerator(atPath path: String) -> DirectoryEnumerator? {
-        enumerator(atPath: _wsuFileSystemPath(path))
+        _wsuLongEnumerator(atPath: _wsuFileSystemPath(path))
     }
 
     /// As `_wsuContentsOfDirectory(at:...)`, the URLs are of the folder the given URL names.
@@ -123,12 +124,15 @@ extension FileManager {
         enumerator(at: _wsuFileSystemURL(url), includingPropertiesForKeys: keys, options: mask, errorHandler: handler)
     }
 
+    // Removing and moving are tried again while Windows refuses for a moment,
+    // because a handle somebody else holds is in the way: MomentaryRefusals.swift.
+
     public func _wsuRemoveItem(atPath path: String) throws {
-        try removeItem(atPath: _wsuFileSystemPath(path))
+        try removeItemTryingAgain(atPath: _wsuFileSystemPath(path))
     }
 
     public func _wsuRemoveItem(at url: URL) throws {
-        try removeItem(at: _wsuFileSystemURL(url))
+        try removeItemTryingAgain(at: _wsuFileSystemURL(url))
     }
 
     public func _wsuCopyItem(atPath source: String, toPath destination: String) throws {
@@ -140,11 +144,11 @@ extension FileManager {
     }
 
     public func _wsuMoveItem(atPath source: String, toPath destination: String) throws {
-        try moveItem(atPath: _wsuFileSystemPath(source), toPath: _wsuFileSystemPath(destination))
+        try moveItemTryingAgain(atPath: _wsuFileSystemPath(source), toPath: _wsuFileSystemPath(destination))
     }
 
     public func _wsuMoveItem(at source: URL, to destination: URL) throws {
-        try moveItem(at: _wsuFileSystemURL(source), to: _wsuFileSystemURL(destination))
+        try moveItemTryingAgain(at: _wsuFileSystemURL(source), to: _wsuFileSystemURL(destination))
     }
 }
 
@@ -153,11 +157,12 @@ extension FileManager {
 // open: FileHandleOpening.swift.
 
 extension URL {
-    /// `resourceValues(forKeys:)`, for a URL in a Mac's `/tmp` too.
+    /// `resourceValues(forKeys:)`, for a URL in a Mac's `/tmp` too, and past
+    /// MAX_PATH (LongPaths.swift).
     ///
     /// Not Apple API. The standard overlay pins `resourceValues(forKeys:)` to this.
     public func _wsuResourceValues(forKeys keys: Set<URLResourceKey>) throws -> URLResourceValues {
-        try _wsuFileSystemURL(self).resourceValues(forKeys: keys)
+        try _wsuFileSystemURL(self)._wsuLongResourceValues(forKeys: keys)
     }
 
     /// `checkResourceIsReachable()`, for a URL in a Mac's `/tmp` too.

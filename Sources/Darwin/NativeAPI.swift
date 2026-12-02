@@ -58,6 +58,10 @@ internal enum Native {
     static let notSupported = NTSTATUS(bitPattern: 0xC000_00BB)
     static let notImplemented = NTSTATUS(bitPattern: 0xC000_0002)
     static let objectNameCollision = NTSTATUS(bitPattern: 0xC000_0035)
+    static let accessDenied = NTSTATUS(bitPattern: 0xC000_0022)
+    static let sharingViolation = NTSTATUS(bitPattern: 0xC000_0043)
+    static let deletePending = NTSTATUS(bitPattern: 0xC000_0056)
+    static let cannotDelete = NTSTATUS(bitPattern: 0xC000_0121)
 
     /// Whether a status means the file system does not know an information
     /// class or its flags, so the older class should be tried.
@@ -119,7 +123,7 @@ internal enum Native {
                 let status = createFile(
                     &handle, wanted, &object, &block, nil, attributes,
                     ULONG(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), ULONG(disposition), ULONG(options), nil, 0)
-                guard status >= 0, let handle else { return .failure(NativeFailure(errorNumber: errorNumber(status))) }
+                guard status >= 0, let handle else { return .failure(NativeFailure(errorNumber: errorNumber(status), status: status)) }
                 return .success(Opened(handle: handle, created: block.Information == fileCreated))
             }
         }
@@ -191,9 +195,11 @@ internal enum Native {
     }
 }
 
-/// Why a native call failed, as an error number.
+/// Why a native call failed, as an error number, and the status the system
+/// gave where there was one (0 where the failure was found before the call).
 internal struct NativeFailure: Error {
     var errorNumber: Int32
+    var status: NTSTATUS = 0
 }
 
 /// What the pipe file system reports about one end of a pipe.

@@ -127,8 +127,8 @@ extension FileManager {
     /// One rename with POSIX semantics over the original, after a backup made as a hard link.
     private func replaceFileByRenaming(_ original: String, with new: String, backup: String?, url: URL) throws {
         if let backup {
-            let linked = backup.withCString(encodedAs: UTF16.self) { link in
-                original.withCString(encodedAs: UTF16.self) { CreateHardLinkW(link, $0, nil) }
+            let linked = _wsuExtendedPath(backup).withCString(encodedAs: UTF16.self) { link in
+                _wsuExtendedPath(original).withCString(encodedAs: UTF16.self) { CreateHardLinkW(link, $0, nil) }
             }
             if !linked {
                 do { try copyItem(atPath: original, toPath: backup) } catch { throw Self.replacementError(error, url) }
@@ -147,16 +147,35 @@ extension FileManager {
         let aside = backup ?? ((original as NSString).deletingLastPathComponent as NSString)
             .appendingPathComponent(".\(name).wsu-replaced-\(UUID().uuidString)")
         let flags = DWORD(REPLACEFILE_IGNORE_MERGE_ERRORS) | DWORD(REPLACEFILE_IGNORE_ACL_ERRORS)
-        let replaced = original.withCString(encodedAs: UTF16.self) { replacedName in
-            new.withCString(encodedAs: UTF16.self) { replacementName in
-                aside.withCString(encodedAs: UTF16.self) { ReplaceFileW(replacedName, replacementName, $0, flags, nil, nil) }
+        struct Refused: Error { var code: DWORD }
+        var code = DWORD(NO_ERROR)
+        do {
+            // Tried again while Windows refuses for a moment, as long as both
+            // names are as they were (MomentaryRefusals.swift). The paths are
+            // in the extended-length form, which reaches past MAX_PATH
+            // (Docs/mac-file-semantics.md, "Long paths").
+            try _wsuRetryingMomentaryRefusals({
+                let replaced = _wsuExtendedPath(original).withCString(encodedAs: UTF16.self) { replacedName in
+                    _wsuExtendedPath(new).withCString(encodedAs: UTF16.self) { replacementName in
+                        _wsuExtendedPath(aside).withCString(encodedAs: UTF16.self) {
+                            ReplaceFileW(replacedName, replacementName, $0, flags, nil, nil)
+                        }
+                    }
+                }
+                if !replaced { throw Refused(code: GetLastError()) }
+            }) { error in
+                switch Int32(bitPattern: (error as? Refused)?.code ?? 0) {
+                case ERROR_SHARING_VIOLATION, ERROR_ACCESS_DENIED, ERROR_UNABLE_TO_REMOVE_REPLACED, ERROR_UNABLE_TO_MOVE_REPLACEMENT:
+                    return _wsuRemovalIsMomentary(original) && _wsuRemovalIsMomentary(new)
+                default:
+                    return false
+                }
             }
-        }
-        if replaced {
-            if backup == nil { try? removeItem(atPath: aside) }
+            if backup == nil { try? removeItemTryingAgain(atPath: aside) }
             return
+        } catch let refused as Refused {
+            code = refused.code
         }
-        let code = GetLastError()
         // The original is under the backup name and its own name is free: it
         // goes back. Every other failure leaves both names as they were.
         if code == DWORD(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2), !fileExists(atPath: original), fileExists(atPath: aside) {
@@ -182,7 +201,7 @@ extension FileManager {
             throw Self.replacementError(reason, url)
         }
         // What was set aside under a temporary name goes; a backup is dealt with by the caller.
-        if backup == nil { try? removeItem(atPath: aside) }
+        if backup == nil { try? removeItemTryingAgain(atPath: aside) }
     }
 
     // MARK: Helpers
@@ -196,7 +215,7 @@ extension FileManager {
     private func removeIfPresent(_ path: String, reporting url: URL) throws {
         var status = WSUDarwin.stat()
         guard lstat(path, &status) == 0 else { return }
-        do { try removeItem(atPath: path) } catch { throw Self.replacementError(error, url) }
+        do { try removeItemTryingAgain(atPath: path) } catch { throw Self.replacementError(error, url) }
     }
 
     /// The original's creation date, permissions and the extended attributes
@@ -207,7 +226,7 @@ extension FileManager {
         guard lstat(original, &status) == 0 else { return }
 
         // The creation date.
-        let handle = new.withCString(encodedAs: UTF16.self) {
+        let handle = _wsuExtendedPath(new).withCString(encodedAs: UTF16.self) {
             CreateFileW(
                 $0, DWORD(FILE_WRITE_ATTRIBUTES), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
                 DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)

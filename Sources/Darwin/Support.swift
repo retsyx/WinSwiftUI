@@ -57,14 +57,24 @@ internal func isSeparator(_ unit: UInt8) -> Bool {
 ///
 /// An app writes an absolute path in a Mac app's form, `/C:/dir/file`, which
 /// is not a Win32 path; it loses its first slash (`_wsuWin32Path`,
-/// PathForm.swift). Every other path is passed as it is.
+/// PathForm.swift). Every other path is passed as it is. This is the form to
+/// look at (is it absolute, what are its components); a call that opens or
+/// changes the item takes `extendedPath`.
 internal func windowsPath(_ path: UnsafePointer<CChar>) -> String {
     _wsuWin32Path(String(cString: path))
 }
 
-/// Calls `body` with `path` as a null-terminated UTF-16 string in Win32 form.
+/// A path for a Win32 or native call on the item it names: absolute, in the
+/// extended-length form, so that it reaches past `MAX_PATH` as a Mac's path
+/// reaches up to 1024 characters (`_wsuExtendedPath`, PathForm.swift).
+internal func extendedPath(_ path: UnsafePointer<CChar>) -> String {
+    _wsuExtendedPath(String(cString: path))
+}
+
+/// Calls `body` with `path` as a null-terminated UTF-16 string in the
+/// extended-length form.
 internal func withWindowsPath<Result>(_ path: UnsafePointer<CChar>, _ body: (UnsafePointer<WCHAR>) -> Result) -> Result {
-    windowsPath(path).withCString(encodedAs: UTF16.self, body)
+    extendedPath(path).withCString(encodedAs: UTF16.self, body)
 }
 
 /// Whether a path in Win32 form names its file without reference to a

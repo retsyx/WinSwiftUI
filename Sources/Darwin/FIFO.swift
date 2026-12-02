@@ -249,7 +249,7 @@ internal final class FIFO: @unchecked Sendable {
 /// use this module cannot open by the FIFO's path. Whoever starts the process
 /// that reads the FIFO must pass it this name in place of the path.
 public func _wsuPipeName(forFIFO path: String) -> String? {
-    path.withCString { FIFO.find(path: windowsPath($0))?.pipeName }
+    path.withCString { FIFO.find(path: extendedPath($0))?.pipeName }
 }
 
 /// Runs `body` with a handle on the pipe behind a FIFO made with `mkfifo`,
@@ -261,6 +261,6 @@ public func _wsuPipeName(forFIFO path: String) -> String? {
 /// not name yet: a sandboxed child (Docs/process-and-sandbox.md). Opening
 /// the pipe by name to change its list would take the one place a reader has.
 public func _wsuWithPipe<Result>(forFIFO path: String, _ body: (UnsafeMutableRawPointer) -> Result) -> Result? {
-    guard let fifo = path.withCString({ FIFO.find(path: windowsPath($0)) }) else { return nil }
+    guard let fifo = path.withCString({ FIFO.find(path: extendedPath($0)) }) else { return nil }
     return fifo.withPipe(body)
 }

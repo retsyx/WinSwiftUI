@@ -31,6 +31,8 @@ typealias stat = WSUDarwin.stat
 }
 @discardableResult func fstat(_ fd: Int32, _ buf: UnsafeMutablePointer<stat>!) -> Int32 { WSUDarwin.fstat(fd, buf) }
 @discardableResult func rename(_ old: UnsafePointer<CChar>!, _ new: UnsafePointer<CChar>!) -> Int32 { WSUDarwin.rename(old, new) }
+@discardableResult func unlink(_ path: UnsafePointer<CChar>!) -> Int32 { WSUDarwin.unlink(path) }
+@discardableResult func rmdir(_ path: UnsafePointer<CChar>!) -> Int32 { WSUDarwin.rmdir(path) }
 
 var errno: Int32 {
     get { WSUDarwin.errno }

@@ -1,6 +1,6 @@
 # A Mac's file and run-loop semantics, the rest
 
-Work package 2.10, 2026-11-30. After 2.8 and 2.9 app code sees Mac paths and a Mac's `/tmp`. Four Mac behaviours were still missing, and LAD reaches each of them: removing a file the app holds open, `FileManager.replaceItemAt` (LAD's autosave), extended attributes, and running the main run loop in AppKit's event-tracking mode. Each is built here from Apple's documentation, on what Windows was measured to do.
+Work package 2.10, 2026-11-30. After 2.8 and 2.9 app code sees Mac paths and a Mac's `/tmp`. Four Mac behaviours were still missing, and LAD reaches each of them: removing a file the app holds open, `FileManager.replaceItemAt` (LAD's autosave), extended attributes, and running the main run loop in AppKit's event-tracking mode. Each is built here from Apple's documentation, on what Windows was measured to do. Four more followed on 2026-12-01: paths past 260 characters, a rename or removal Windows refuses for a moment, a home directory fixed by `CFFIXED_USER_HOME`, and numbers in the JSON `JSONSerialization` writes.
 
 ## Measured
 
@@ -147,6 +147,105 @@ As getxattr(2), setxattr(2), removexattr(2) and listxattr(2) document:
 
 LAD's `PartsSidebarScrollTests/testStationaryDragScrollsAtBothEdgesAndStopsOnExit` runs `RunLoop.main.run(mode: .eventTracking, before:)` while its drag timer, added for `.common`, scrolls.
 
+## Long paths
+
+A Mac takes a path of up to 1024 characters (`PATH_MAX`). Win32 takes 259 unless the machine's `LongPathsEnabled` is on, and on most machines, this one included, it is off. Thirteen of LAD's tests failed on it, on paths of 273 to 502 characters: an explicit copy of a design writes its package beside the destination (`.LAD-copy-<UUID>.lad/revisions/<UUID>/recipe-<64 hex>.json`), and with the test's temporary folder in front the paths pass 260. Each of the thirteen was run under a debugger with a stop at every Swift throw: all thirteen fail at `FileHandle(forWritingTo:)` in LAD's `ProjectPackage.writeAtomic` (`ProjectPackage.swift:1192`), right after a `Data.write(to:options: .atomic)` that succeeded. The standard overlay's pin opened the file through WSUDarwin's `lstat` and `open`, which called `CreateFileW` without the extended-length form and failed, and then Foundation's own initialiser, which fails past MAX_PATH too ("The file doesn't exist", NSCocoaErrorDomain 4 over POSIX 2). LAD's `safeURL` and `requireRegularFile` read the package back with `URL.resourceValues(forKeys:)`, which failed as well (under `try?`, unseen).
+
+### Measured
+
+`Scripts/longpath-probe.swift`, Windows Foundation alone, every path-taking member LAD calls in its sources and tests, at about 150, 300 and 1000 characters:
+
+| Past MAX_PATH | Members |
+| --- | --- |
+| Work | `createDirectory` (both), `createFile`, `Data.write` (plain and atomic), `String.write` (both), `fileExists` (both), `isReadableFile` and the rest, `attributesOfItem`, `setAttributes`, `Data(contentsOf:)` (mapped too), `String(contentsOf:)`, `String(contentsOfFile:)`, `contents(atPath:)`, `contentsOfDirectory` (both), `enumerator(at:...)`, `subpathsOfDirectory`, `FileHandle`'s three path initialisers, `checkResourceIsReachable`, `resolvingSymlinksInPath`, `standardizedFileURL`, `copyItem`, `moveItem`, `removeItem` (a folder of folders too), `url(for: .itemReplacementDirectory, appropriateFor:create:)` |
+| Fail | `URL.resourceValues(forKeys:)` (NSCocoaErrorDomain 4 over Win32 error 3, for every key LAD asks for); `FileHandle(forReadingFrom:)`, `(forWritingTo:)`, `(forUpdating:)` (NSCocoaErrorDomain 260 or 4 over POSIX 2); `enumerator(atPath:)` lists what is past MAX_PATH but does not descend into it |
+| Win32 | `CreateFileW` and `CreateDirectoryW` fail with error 3 without the `\\?\` prefix and work with it; `GetFullPathNameW` takes a long path without it |
+| A `\\?\` URL | `resourceValues` and `FileHandle(forReadingFrom:)` work; `path` is `//?/C:/...`; `enumerator(atPath:)` of a `\\?\` path lists nothing |
+| At any length | `linkItem` and `createSymbolicLink` fail (Win32 error 1314: Windows Foundation's `linkItem` makes a symbolic link, which needs a privilege, where Apple's makes a hard link); `.totalFileAllocatedSizeKey` gives no value |
+
+### Built
+
+**One function makes the extended-length form**, `_wsuExtendedPath` (WSUDarwin, `Sources/Darwin/PathForm.swift`). It takes a path in every form the shim takes (`_wsuWin32Path` first: the Mac form, a Mac's `/tmp`), makes it what Windows would have made of it with `GetFullPathNameW` (separators, `.` and `..`, a trailing dot or space, a relative or drive-relative path against the current directory), since the extended form is passed on unparsed, and writes it `\\?\C:\...` or `\\?\UNC\server\share\...`. A path already extended and a device name (`\\.\pipe\x`) are kept. It is used always, not only past 260 characters, so that every test of the layer runs through it.
+
+**What takes it**: every Win32 and native call of the Darwin layer on a path that is absolute or relative to the working directory (`open`, `openat` with `AT_FDCWD`, `lstat`, `realpath`, `copyfile`, `mkfifo` and the FIFO lookups, the extended attributes, `chmod` for `FileManager`, and the parent a `Location` opens for `rename`, `renameat`, `renamex_np`, `unlinkat`, `mkdirat`); a lookup relative to a directory descriptor is a short name below a handle and needs nothing. In FoundationCompat: `replaceItemAt`'s `ReplaceFileW`, `CreateHardLinkW` and `CreateFileW`, and the lookups' `FindFirstFileW` (which had a prefix of its own). Everything behind `_wsuWindowsPath` that reaches Win32 goes through one of those.
+
+**Windows Foundation's three failures**, each already pinned for `/tmp`: the `FileHandle` initialisers open through WSUDarwin's `open`, and so reach the file; `resourceValues(forKeys:)` gives Foundation the item's extended-length path as a URL when its path is 248 characters or more (MAX_PATH less the twelve Win32 keeps for a name below a folder), and the path as given otherwise, so that a key that gives back a path or a URL (`.pathKey`, `.parentDirectoryURLKey`) gives what it gave before for a short path and the extended form for a long one; an error names the URL as it was given. `enumerator(atPath:)` lists through `enumerator(at:...)`, each item by its path relative to the folder with `/` between components, as on a Mac (Windows Foundation's own wrote `\`); `fileAttributes`, `directoryAttributes`, `level` and `skipDescendants()` are as Foundation's. `Sources/FoundationCompat/LongPaths.swift`.
+
+**What cannot be made long**, while `LongPathsEnabled` is off: a child's working directory and the process's own (`SetCurrentDirectoryW` takes no more than MAX_PATH in any form), a program's own path for `CreateProcessW`, a library's path for `LoadLibraryW`, and whatever a child does with a long path it is given (an argument stays as written: the extended form is for the shim's own calls). The launcher (`Process*.swift`) and the sandbox (`Sandbox*.swift`) are another package's; they still call `CreateFileW`, `FindFirstFileW`, `GetFileAttributesW`, `DeleteFileW` and `RemoveDirectoryW` on plain paths (`ProcessLaunch.finalPath`, `Sandbox.open`, `descendants`, `exists`, `removeWithoutFollowing`), and should take `_wsuExtendedPath` there too. Not changed: `linkItem` (not a matter of length).
+
+Tests: `DarwinTests.LongPathTests` (the function's forms; every Darwin call at 300, 1000 and 1500 characters, by path, in the Mac form and through a descriptor), `FoundationCompatTests.LongPathFoundationTests` (the `FileHandle` initialisers, `resourceValues`, the enumerator, the permission pins, `replaceItemAt` of files and packages, the lookups' spelling, at 300 and 1000), `StandardOverlayTests.LongPathPinsTests` (LAD's `writeAtomic` and `readFile` as LAD calls them, and the Darwin calls in the Mac form).
+
+## Refused for a moment
+
+A Mac never refuses to rename or remove a file because another process has it open. Windows does while a handle somebody holds does not share deletion, and refuses to rename a folder while anything inside it is open, however it was opened (Docs/darwin-descriptors.md). The search indexer and virus scanners open new files for a moment: moving a freshly unpacked folder under `Documents` failed with "access denied" for 150 to 350 ms in 4 of 7 tries, and LAD's runtime installer then failed with "You don't have permission"; a retry always succeeded. A process holds its working directory until it ends, which is how a dying worker's build folder resists removal (above, "A file held open").
+
+### Measured
+
+`Scripts/held-item-probe.swift`, Windows Foundation and the native API alone; the handles in the way are the probe's own:
+
+| What | Opened for deletion (`NtCreateFile`, sharing all) | `moveItem` | `removeItem` |
+| --- | --- | --- | --- |
+| A file held without sharing deletion | sharing violation (`0xC0000043`) | 513 over Win32 32, at once | 513 over 32, at once |
+| A folder with a file inside held, sharing deletion or not | succeeds | 513 over Win32 5 | (held without sharing deletion) 513 over 32, naming the file inside by its name alone |
+| A folder that is a running child's working directory | sharing violation | 513 over 32 | 513 over 32 |
+| A read-only file | succeeds | done | done |
+| A file whose list and whose folder's list refuse deleting it | access denied (`0xC0000022`) | 513 over 5 | 513 over 5, and over a folder holding it, 513 naming the file alone |
+| A file renamed over an empty folder (`MoveFileExW`) | | Win32 error 5 | |
+
+So Foundation reports a holder and a refusal by the lists alike (NSCocoaErrorDomain 513, "no permission"), and so does Win32 (error 5) for a folder with something open inside it.
+
+### Built
+
+A rename or a removal that Windows refuses for a moment is tried again, for about two seconds (a first pause of 10 ms, doubling to 200 ms, and no try begun after two seconds), and its last failure reported. Where: WSUDarwin's `rename`, `renameat`, `renamex_np` (each rename of a `RENAME_SWAP` alike), `unlinkat`, and `unlink` and `rmdir`, which WSUDarwin did not have and now does (pinned in `DarwinPins.swift`, as the C runtime declares both); the pinned `moveItem` and `removeItem` (path and URL forms), and `replaceItemAt` (its `ReplaceFileW`, its renames, and its removals of what it set aside). `Sources/Darwin/Refusals.swift`, `Sources/FoundationCompat/MomentaryRefusals.swift`.
+
+**Telling a holder from a refusal, without waiting.** The item is opened for deletion, sharing everything. A sharing violation, or a deletion already pending, is a holder: momentary. "Access denied" is the access control lists, the item's own granting no deletion and its folder's no deletion of its children: final, at once. When the item opens for deletion and the system still refuses with "access denied" (or "cannot delete", a running program's image), the lists did not refuse it; for a rename, the folder it goes to must grant adding an entry (else final), an item in the way must open for deletion too (a holder: momentary; the lists: final), and a file renamed over a folder is final. What remains is a holder (inside a folder being renamed, say): momentary. Anything else (no such item, a folder not empty, a name in the way when none may be replaced, a read-only file on a volume without POSIX deletion) is final. WSUDarwin reads the system's own status at each step; for Foundation's members, which report only "no permission", the item it names is looked at the same way (`_wsuRemovalIsMomentary`, `_wsuRenameIsMomentary`), and an item inside a folder, which Foundation names by its name alone, is looked for below the folder.
+
+**What a real refusal costs**, measured by the tests on this machine, 100 to 200 calls each: `unlink` of a file the lists refuse, 389 µs a call against 295 µs for the same calls without retrying (the parent opened and the item opened for deletion, which is what it did before); the pinned `removeItem`, 412 µs against 264 µs for Foundation's own. Neither waits.
+
+**What a Mac app can notice**: a removal or rename that a holder blocks for longer than two seconds now fails after two seconds rather than at once. One the lists refuse fails at once, as before.
+
+Tests: `DarwinTests.MomentaryRefusalTests` (a file and a folder held by a handle of the test's own and released after 300 ms: removed and renamed once released, through a path and a descriptor; a folder with a file held inside renamed; a holder that stays: `EACCES` after about two seconds; a file and folder whose lists refuse, a folder that refuses adding, a file over a folder, a folder not empty: at once; the cost), `FoundationCompatTests.MomentaryRefusalFoundationTests` (the same through `moveItem`, `removeItem` and `replaceItemAt`, LAD's installer's move of an unpacked folder, a held file inside a folder being removed, and a refusal by the lists inside a folder).
+
+## A home directory fixed by the environment
+
+On a Mac, Core Foundation takes the current user's home directory from the environment variable `CFFIXED_USER_HOME` when it is set, and tools give a program a home of its own that way. Apple does not document the variable. Windows Foundation ignores it, and `HOME` and `USERPROFILE` too: measured with every one of them set to a folder of the probe's, `NSHomeDirectory()`, `NSHomeDirectoryForUser`, `homeDirectoryForCurrentUser` and `homeDirectory(forUser:)` still gave `C:\Users\me`. So LAD run "in an empty profile" by `Scripts\run-lad-tests.ps1` or `snapshot-app.ps1` still found the user's real Codex and Claude installations under the real home.
+
+**Built**: when `CFFIXED_USER_HOME` is an absolute path (in any form the launcher takes: Windows', the Mac form, the POSIX drive form, a Mac's `/tmp`), the pinned home lookups answer with it, in a Mac app's form and the disk's spelling: `NSHomeDirectory()`, `NSHomeDirectoryForUser` and `homeDirectory(forUser:)` for the current user (without a name, and by name; Core Foundation reads the variable only for the former, and a program is given one home here by either: a choice), `homeDirectoryForCurrentUser`, and so `expandingTildeInPath` (`~` and `~<the user>`), `abbreviatingWithTildeInPath` (the fixed home alone), and `ProcessInfo.environment["HOME"]` as the app sees it. Another user's home is the account's. A relative or empty value is ignored. `Sources/FoundationCompat/DirectoryLookups.swift`; the pin of `ProcessInfo.environment` forwards to `_wsuAppEnvironment`, which is `_wsuEnvironment` with that `HOME`.
+
+**The user domain's other directories** (`urls(for:in:)`) need nothing: on a Mac they are folders inside the home (`~/Library/Application Support`), so `CFFIXED_USER_HOME` moves them; on Windows they are the profile's known folders, which Windows Foundation finds through `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and `TMP` in the environment (measured: with those set to a box, Application Support is `<box>/AppData/Local`, the caches `<box>/t`, and Documents, Desktop and Downloads are reported only when the box has them), as a child program finds them. A tool that boxes a program sets those too, as both scripts do; moving them under `CFFIXED_USER_HOME` would put the app's folders where its children do not look.
+
+**The two scripts' isolation**: each program they start gets the box as `HOME` and `CFFIXED_USER_HOME` (as before) and now a `PATH` of the Swift runtime's folders, the test libraries (`run-lad-tests.ps1`) and the system's own folders, and nothing else of the user's. Checked with a program of its own built through the Hello adapter and run by `snapshot-app.ps1`: every lookup above gave the box, and `PATH` was the Swift toolchain's and runtime's folders, `system32`, the Windows folder, `Wbem` and Windows PowerShell's.
+
+Tests: `FoundationCompatTests.FixedHomeTests` (each lookup, with the value in four forms, trailing separator or not; a relative or empty value; another user), `StandardOverlayTests.FixedHomePinsTests` (the pins as app code calls them).
+
+## Numbers in JSON
+
+Apple's `JSONSerialization` writes a floating-point number as `snprintf(buffer, size, "%0.*g", DBL_DECIMAL_DIG, [number doubleValue])`: seventeen significant digits of its value as a double (Itai Ferber of Apple's Foundation team, swift-corelibs-foundation issue 3727, formerly SR-7195, which also shows macOS writing `7.7087009966199993`). Published output agrees: `0.1` is `0.10000000000000001`, `4.18` is `4.1799999999999997` (Swift forums, "JSONEncoder / Encodable: Floating point rounding error", from the time JSONEncoder wrote through JSONSerialization), and a `Float` of 7.6 is `7.5999999046325684` (Apple's developer forums, thread 110414, where an `NSDecimalNumber` of 7.6 is `7.6` and integers are plain). LAD hashes such output (`ProjectPackage.legacyDigest`, with `.sortedKeys`): a design of format 5 or 6 made on a Mac got another identity here, and its saved thumbnail was dropped (`ProjectPackageFormatTests/testEarlierFormatsOpenWithFullHistoryAndTheNextSaveRewritesEveryRecord`).
+
+`Scripts/json-number-probe.swift`, Windows Foundation alone:
+
+| Value | Windows Foundation | `%.17g`, a Mac |
+| --- | --- | --- |
+| `0.1`, `4.18`, `2.0 / 3.0` | `0.1`, `4.18`, `0.6666666666666666` | `0.10000000000000001`, `4.1799999999999997`, `0.66666666666666663` |
+| `1.0`, `0.0`, `-0.0`, `100.0`, `-12.5`, `123.456` | `1`, `0`, `-0`, `100`, `-12.5`, `123.456` | the same |
+| `1e16`, `1e17`, `1.5e300` | `1e+16`, `1e+17`, `1.5e+300` | `10000000000000000`, `1e+17`, `1.5000000000000001e+300` |
+| `0.0001`, `0.00001`, `1e-7`, `5e-324` | `0.0001`, `1e-05`, `1e-07`, `5e-324` | `0.0001`, `1.0000000000000001e-05`, `9.9999999999999995e-08`, `4.9406564584124654e-324` |
+| `Double.greatestFiniteMagnitude` | `1.7976931348623157e+308` | the same |
+| `Float(7.6)`, `Float(0.1)` | `7.6`, `0.1` | `7.5999999046325684`, `0.10000000149011612` |
+| `CGFloat(0.1)` | refused (3840) | `0.10000000000000001` |
+| `NSNumber(value: 0.1)` | `0.1` | `0.10000000000000001` |
+| `true`, `NSNumber(value: true)`, `3`, `Int.max`, `UInt64.max`, `Int8(-5)` | `true`, `true`, `3`, `9223372036854775807`, `18446744073709551615`, `-5` | the same |
+| `Decimal(string: "7.6")`, `NSDecimalNumber(string: "0.1")` | `7.6`, `0.1` | the same |
+| NaN, infinity | refused (NSCocoaErrorDomain 3840) | refused (an exception) |
+
+**Built**: in app modules `JSONSerialization.data(withJSONObject:options:)` writes every floating-point number, a `Double`, a `Float`, a `CGFloat` or an `NSNumber` of one (`objCType` `d` or `f`), as `%.17g` of its value as a double; everything else is Windows Foundation's text. Each such number is replaced by a string that cannot occur in the app's own (a private-use character and a fresh UUID with the number's index), Foundation writes the object with the options asked for, and each such string with its quotes is replaced in the text by the number; an object without one is written untouched. A number that is not finite is refused as Foundation refuses it (a Mac's raises an exception, which an app cannot catch in Swift). Reading is Foundation's. `Overlay/Standard/JSONPins.swift` forwards to `JSONSerialization._wsuData(withJSONObject:options:)`, `Sources/FoundationCompat/JSONNumbers.swift`.
+
+**With LAD's adapter**, which converted the paths in LAD's agent messages by pinning the same member: two pins of one signature in one module are a redeclaration, so the adapter now pins the function the standard pin forwards to, `_wsuData(withJSONObject:options:)`, converts an agent message's paths, and forwards to FoundationCompat's by module selector (`Apps/LAD/Overlay/AgentMessages.swift`), as `VirtualEnvironment.swift` does for `_wsuWrite`. An agent message so gets Windows-form paths and a Mac's numbers; LAD's tests, which see the adapter's member beside FoundationCompat's through `@testable import`, keep FoundationCompat's, as before.
+
+**`JSONEncoder` is not changed.** On Windows it is swift-foundation's, the same code as Apple's own `JSONEncoder` since macOS 14 and iOS 17, and writes the shortest text that reads back alike (`0.1`, `1e-05`, a `Float` of 7.6 as `7.6`; the probe's last column); before that Apple's wrote through `JSONSerialization` and gave seventeen digits. Apple documents neither, so it is not plainly wrong.
+
+Tests: `FoundationCompatTests.JSONNumberTests` (each value above, in a `Double` and an `NSNumber`; `Float` and `CGFloat`; integers, booleans and decimals unchanged and equal to Foundation's text; nested containers, `.sortedKeys`, `.prettyPrinted`, Foundation's own containers, a string that resembles the marker; non-finite values refused), `StandardOverlayTests.JSONNumberPinsTests`.
+
 ## The test environment
 
 `Scripts/run-lad-tests.ps1`:
@@ -157,7 +256,7 @@ LAD's `PartsSidebarScrollTests/testStationaryDragScrollsAtBothEdgesAndStopsOnExi
 
 ## Not covered
 
-- A folder that is another process's working directory cannot be removed while that process runs (measured above); on a Mac it can. Windows opens a process's working directory itself, without sharing deletion, in the child; the launcher cannot ask otherwise. Retrying a removal that a sharing violation stops, for a short time, would cover a process that is ending, as in LAD's build folders; it is not done.
+- A folder that is another process's working directory cannot be removed while that process runs (measured above); on a Mac it can. Windows opens a process's working directory itself, without sharing deletion, in the child; the launcher cannot ask otherwise. A removal is tried again for about two seconds ("Refused for a moment"), which covers a process that is ending, as in LAD's build folders; one that keeps running keeps its folder.
 - `InputStream`, `OutputStream`, the C runtime's file calls; a folder cannot be renamed while a file inside it is open (Docs/darwin-descriptors.md, "Where Windows differs").
 - An extended attribute's write is not atomic; names are compared without case.
 - `nextEvent` in `.eventTracking` (above).

@@ -154,7 +154,8 @@ extension FileManager {
 func NSTemporaryDirectory() -> String { _wsuNSTemporaryDirectory() }
 
 /// The home directory for the current user, in the file system's spelling
-/// and a Mac app's form: `/C:/Users/me`.
+/// and a Mac app's form: `/C:/Users/me`, or the one `CFFIXED_USER_HOME`
+/// fixes, when that is set, as on a Mac (FoundationCompat/DirectoryLookups.swift).
 func NSHomeDirectory() -> String { _wsuNSHomeDirectory() }
 
 /// The home directory for a user, in the file system's spelling and a Mac app's form.
@@ -170,9 +171,10 @@ func NSSearchPathForDirectoriesInDomains(
 extension ProcessInfo {
     /// The environment, with `PATH` in POSIX form: entries separated by
     /// `:`, each written `/c/Users/...`. A Mac app splits it on colons.
-    /// `HOME` and `TMPDIR`, where they are set, are in a Mac app's form.
+    /// `HOME` and `TMPDIR`, where they are set, are in a Mac app's form;
+    /// `HOME` is the home `CFFIXED_USER_HOME` fixes, when that is set.
     var environment: [String: String] {
-        _wsuEnvironment
+        _wsuAppEnvironment
     }
 
     /// The program's arguments, the first, its own path, in a Mac app's form.

@@ -49,8 +49,11 @@
 # The picture is taken with PrintWindow, which asks the window to draw itself
 # into a bitmap: it shows the app's own window and nothing else that is on the
 # screen, and works when the window is covered. The app runs with an empty
-# folder as its profile (USERPROFILE, APPDATA, LOCALAPPDATA, TEMP), so that it
-# reads and writes nothing of the user's.
+# folder as its profile (USERPROFILE, APPDATA, LOCALAPPDATA, TEMP) and as its
+# home (HOME, and CFFIXED_USER_HOME, which the shim's home lookups answer
+# with, as a Mac's do), so that it reads and writes nothing of the user's;
+# and with a PATH of the Swift runtime and the system's own folders alone, so
+# that it finds none of the user's programs (an agent the app would start).
 #
 # It takes the machine-wide lock of the bridge's tests, because it shows a
 # window. Prints each window's title, size and file, then the app's output.
@@ -418,10 +421,16 @@ $info.UseShellExecute = $false
 $info.RedirectStandardOutput = $true
 $info.RedirectStandardError = $true
 $info.WorkingDirectory = Split-Path $Exe
+# The Swift runtime's folders, which env.ps1 put on PATH, and the system's.
+$system = [Environment]::GetFolderPath('System')
+$minimalPath = (@($env:Path -split ';' | Where-Object { $_ -match '\\Swift\\' }) +
+    @($system, [Environment]::GetFolderPath('Windows'), (Join-Path $system 'Wbem'),
+      (Join-Path $system 'WindowsPowerShell\v1.0')) | Select-Object -Unique) -join ';'
 $variables = @{
     TEMP = (Join-Path $box 't'); TMP = (Join-Path $box 't'); TMPDIR = (Join-Path $box 't')
     USERPROFILE = $box; HOME = $box; CFFIXED_USER_HOME = $box
     APPDATA = (Join-Path $box 'AppData\Roaming'); LOCALAPPDATA = (Join-Path $box 'AppData\Local')
+    Path = $minimalPath
 }
 foreach ($name in $variables.Keys) { $info.EnvironmentVariables[$name] = $variables[$name] }
 foreach ($name in $Environment.Keys) { $info.EnvironmentVariables[$name] = $Environment[$name] }

@@ -7,7 +7,8 @@ extension NSString {
     /// The home directory is recognised in a Mac app's form (`/C:/Users/me`,
     /// as `NSHomeDirectory()` gives it to an app) and in Windows' forms
     /// (`C:\Users\me`, `C:/Users/me`), without regard to case, in the
-    /// spelling Windows keeps for it and in the disk's. What follows `~` is
+    /// spelling Windows keeps for it and in the disk's. It is the one
+    /// `CFFIXED_USER_HOME` fixes, when that is set. What follows `~` is
     /// written with forward slashes, as a Mac writes it. See PathForm.swift.
     public var abbreviatingWithTildeInPath: String {
         let path = self as String
@@ -17,7 +18,10 @@ extension NSString {
             _wsuWin32DrivePath(text).replacingOccurrences(of: "\\", with: "/")
         }
         let written = comparable(path)
-        for candidate in [NSHomeDirectory(), _wsuNSHomeDirectory()] {
+        // The home `CFFIXED_USER_HOME` fixes, when it is set, is the only one
+        // (DirectoryLookups.swift).
+        let homes = _wsuFixedHomeDirectory().map { [$0, _wsuNSHomeDirectory()] } ?? [NSHomeDirectory(), _wsuNSHomeDirectory()]
+        for candidate in homes {
             var home = comparable(candidate)
             while home.count > 1, home.hasSuffix("/") { home.removeLast() }
             guard !home.isEmpty, written.count >= home.count,

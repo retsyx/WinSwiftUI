@@ -19,9 +19,14 @@
 // LAD builds and sends them in functions of its own (`frame`, private and
 // static) and writes them with a qualified `Darwin.write`, which no overlay
 // reaches. What every one of them goes through is the Foundation call that
-// encodes them, `JSONSerialization.data(withJSONObject:options:)`, so that is
-// what is pinned, for those messages only. A message of an agent protocol is
-// recognised by its shape:
+// encodes them, `JSONSerialization.data(withJSONObject:options:)`. The
+// standard overlay pins that member in every app module, to write numbers as
+// a Mac does (Overlay/Standard/JSONPins.swift), and a second pin in this
+// module would be a redeclaration; so what is pinned here is the function the
+// standard pin forwards to, `JSONSerialization._wsuData(withJSONObject:options:)`,
+// for those messages only, and it forwards to FoundationCompat's, which
+// writes the numbers. A message of an agent protocol is recognised by its
+// shape:
 //
 // - JSON-RPC as Codex's app server speaks it, without a version: a
 //   dictionary with a string `method` and no keys but `id` and `params`
@@ -51,16 +56,17 @@
 // Both pins are disfavoured for the sake of LAD's tests, as in
 // AgentSearch.swift: inside the LAD module a member of the module's own
 // hides an imported one, so the attribute changes nothing there; the tests
-// see this member beside Foundation's through `@testable import`, and with
-// the attribute Foundation's wins there.
+// see these members beside FoundationCompat's and Foundation's through
+// `@testable import`, and with the attribute those win there.
 
 import Foundation
 import FoundationCompat
 
 extension JSONSerialization {
     @_disfavoredOverload
-    static func data(withJSONObject obj: Any, options opt: JSONSerialization.WritingOptions = []) throws -> Data {
-        try _wsuData(withJSONObject: WSUAgentMessageShape.isAgentMessage(obj) ? _wsuWindowsFormStrings(in: obj) : obj, options: opt)
+    static func _wsuData(withJSONObject obj: Any, options opt: JSONSerialization.WritingOptions = []) throws -> Data {
+        let message = WSUAgentMessageShape.isAgentMessage(obj) ? _wsuWindowsFormStrings(in: obj) : obj
+        return try JSONSerialization.FoundationCompat::_wsuData(withJSONObject: message, options: opt)
     }
 
     @_disfavoredOverload

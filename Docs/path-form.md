@@ -171,7 +171,7 @@ What follows from it:
 - **`destinationOfSymbolicLink` gives backslashes**, `C:\…\dir`. Pinned.
 - **`NSString`'s members keep the form they are given**, except three: `standardizingPath` drops the slash (`/C:/…` gives `C:/…`); `expandingTildeInPath` writes the home directory with backslashes before a rest with slashes (`C:\Users\me/x`); `resolvingSymlinksInPath`, through a junction, gives the resolved part with backslashes (`C:\…\dir/sub`). Those three are pinned. `appendingPathComponent`, `deletingLastPathComponent`, `deletingPathExtension`, `appendingPathExtension` and `path(withComponents:)` keep the Mac form when given it, and are not.
 - **`replaceItemAt(_:withItemAt:)` traps in Windows Foundation**, whatever the form ("not yet implemented"). LAD calls it (`ProjectAutosaveStore`); it is a gap of its own, not of the path form. Since 2.10 it is pinned (Docs/mac-file-semantics.md, "Replacing an item"), and takes every form, `/tmp` included.
-- **`enumerator(atPath:)` gives relative paths with backslashes** (`a b\space.txt`), where `subpathsOfDirectory(atPath:)` and `subpaths(atPath:)` give `a b/space.txt`. A separator matter, not an absolute path; not pinned (LAD does not use it).
+- **`enumerator(atPath:)` gives relative paths with backslashes** (`a b\space.txt`), where `subpathsOfDirectory(atPath:)` and `subpaths(atPath:)` give `a b/space.txt`. Since it was pinned for long paths (Docs/mac-file-semantics.md, "Long paths"), it gives them with `/`, as a Mac does.
 - **`Bundle.path(forResource:ofType:inDirectory:)`, the class method, traps** in Windows Foundation. Not pinned: a pin would only move the trap.
 - Python and Node on Windows cannot open the Mac form (measured with the system's Python 3.12 and Node 20): Python's `open("/C:/…")` fails with `EINVAL`, and `pathlib.Path("/C:/…").is_absolute()` is false; Node resolves it to `C:\C:\…`. Hence the launcher's rule for children, the LAD worker's shim, and the limit at the end of this document.
 
@@ -189,18 +189,18 @@ Through the standard overlay (`Overlay/Standard/FoundationPins.swift`, `DarwinPi
 | `Bundle`'s `bundlePath`, `resourcePath`, `executablePath`, `privateFrameworksPath`, `sharedFrameworksPath`, `sharedSupportPath`, `builtInPlugInsPath`, `path(forAuxiliaryExecutable:)`, `path(forResource:ofType:)` and its `inDirectory:` and `forLocalization:` forms, `paths(forResourcesOfType:inDirectory:)` and its `forLocalization:` form | `_wsu…` of the same name | |
 | `NSString.standardizingPath`, `resolvingSymlinksInPath`, `expandingTildeInPath` | `_wsuStandardizingPath`, `_wsuResolvingSymlinksInPath`, `_wsuExpandingTildeInPath` | `~` expands to `NSHomeDirectory()` as pinned |
 | `ProcessInfo.arguments` | `_wsuArguments` | The first, the program's own path; the rest are what it was given |
-| `ProcessInfo.environment` | `_wsuEnvironment` | `PATH` in POSIX form as before; `HOME` and `TMPDIR`, when set, in the Mac form |
+| `ProcessInfo.environment` | `_wsuAppEnvironment` (`_wsuEnvironment`) | `PATH` in POSIX form as before; `HOME` and `TMPDIR`, when set, in the Mac form; `HOME` the home `CFFIXED_USER_HOME` fixes, when that is set (Docs/mac-file-semantics.md) |
 | `getcwd` | `Darwin.getcwd` | The C runtime declares one with an `Int32` size, so it is pinned in both signatures |
 
 Not a pin, but FoundationCompat's own: `NSString.abbreviatingWithTildeInPath`, which Windows Foundation lacks, recognises the home directory in either form, in Windows' spelling and the disk's, and writes what follows `~` with forward slashes. `Process.launchPath` and `Process.currentDirectoryPath`, the shim's own `Process`, give the Mac form.
 
-The Darwin layer: `realpath` gives the Mac form (`/C:/Users/me/…`: long names, the disk's case, an upper-case drive letter). `getcwd` and `mkdtemp`, which WSUDarwin did not have, are added: `getcwd` gives the Mac form; `mkdtemp` makes a private (`0700`) directory and returns its template, changed in place, in the form the template was written in (a template made from `NSTemporaryDirectory()` is in the Mac form). Every Darwin call that takes a path reads it through `windowsPath`, which is `_wsuWin32Path`.
+The Darwin layer: `realpath` gives the Mac form (`/C:/Users/me/…`: long names, the disk's case, an upper-case drive letter). `getcwd` and `mkdtemp`, which WSUDarwin did not have, are added: `getcwd` gives the Mac form; `mkdtemp` makes a private (`0700`) directory and returns its template, changed in place, in the form the template was written in (a template made from `NSTemporaryDirectory()` is in the Mac form). Every Darwin call that takes a path reads it through `windowsPath`, which is `_wsuWin32Path`, and hands Win32 the extended-length form made from it (`_wsuExtendedPath`, Docs/mac-file-semantics.md, "Long paths").
 
 Not pinned, with the reason:
 
 - `CommandLine.arguments`: the standard library's, an enumeration's static property; `ProcessInfo.arguments` is the Foundation spelling, and is pinned. LAD uses neither.
 - `withUnsafeFileSystemRepresentation` and `fileSystemRepresentation`: they give the system's own representation (`C:\…`) for a system call, and every Darwin call takes it.
-- `enumerator(atPath:)`'s relative paths with backslashes, and the two traps above.
+- The two traps above.
 - `ProcessInfo.environment`'s other variables (`LAD_ROOT` and the like): whatever the parent set; `URL(fileURLWithPath:)` takes any form.
 
 ## What takes paths from app code, and accepts the form

@@ -64,15 +64,11 @@ public func _wsuMacFormPaths(in value: Any) -> Any {
 }
 
 extension JSONSerialization {
-    /// Foundation's `data(withJSONObject:options:)`, for an adapter's pin of
-    /// that member to forward to: inside an app module the pin would find itself.
-    ///
-    /// Not Apple API.
-    public static func _wsuData(withJSONObject object: Any, options: WritingOptions = []) throws -> Data {
-        try data(withJSONObject: object, options: options)
-    }
+    // `_wsuData(withJSONObject:options:)`, which the standard overlay's pin of
+    // `data(withJSONObject:options:)` forwards to, is in JSONNumbers.swift.
 
-    /// Foundation's `jsonObject(with:options:)`, likewise.
+    /// Foundation's `jsonObject(with:options:)`, for an adapter's pin of that
+    /// member to forward to: inside an app module the pin would find itself.
     ///
     /// Not Apple API.
     public static func _wsuJSONObject(with data: Data, options: ReadingOptions = []) throws -> Any {
@@ -125,11 +121,14 @@ extension FileManager {
     }
 }
 
-/// `NSHomeDirectoryForUser(_:)`, in the disk's spelling and a Mac app's form.
+/// `NSHomeDirectoryForUser(_:)`, in the disk's spelling and a Mac app's
+/// form; for the current user the home `CFFIXED_USER_HOME` fixes, when it
+/// is set (DirectoryLookups.swift).
 ///
 /// Not Apple API. The standard overlay pins `NSHomeDirectoryForUser(_:)` to this.
 public func _wsuNSHomeDirectoryForUser(_ user: String?) -> String? {
-    NSHomeDirectoryForUser(user).map { _wsuMacPath(canonicalPathString($0)) }
+    if let fixed = fixedHomeDirectory(forUser: user) { return _wsuMacPath(fixed) }
+    return NSHomeDirectoryForUser(user).map { _wsuMacPath(canonicalPathString($0)) }
 }
 
 /// `NSSearchPathForDirectoriesInDomains(_:_:_:)`, each in the disk's
@@ -221,13 +220,19 @@ extension NSString {
 
     /// `expandingTildeInPath`: a leading `~` becomes the current user's home
     /// directory as `NSHomeDirectory()` gives it, and `~name` that user's, in
-    /// a Mac app's form. Any other path is returned as it is.
+    /// a Mac app's form (the current user's by name too: the home
+    /// `CFFIXED_USER_HOME` fixes, when it is set). Any other path is
+    /// returned as it is.
     public var _wsuExpandingTildeInPath: String {
         let path = self as String
         guard path.hasPrefix("~") else { return path }
         let rest = path.dropFirst()
         if rest.isEmpty || rest.first == "/" || rest.first == "\\" {
             return _wsuMacPath(_wsuNSHomeDirectory() + rest)
+        }
+        let name = rest.prefix { $0 != "/" && $0 != "\\" }
+        if let fixed = fixedHomeDirectory(forUser: String(name)) {
+            return _wsuMacPath(fixed + rest.dropFirst(name.count))
         }
         let expanded = (path as NSString).expandingTildeInPath
         return expanded == path ? path : _wsuMacPath(expanded)

@@ -31,7 +31,7 @@ public func openat(_ fd: Int32, _ path: UnsafePointer<CChar>, _ oflag: Int32, _ 
 @discardableResult
 public func lstat(_ path: UnsafePointer<CChar>!, _ buf: UnsafeMutablePointer<stat>!) -> Int32 {
     guard let path, path.pointee != 0 else { return fail(ENOENT) }
-    let text = windowsPath(path)
+    let text = extendedPath(path)
     func handle(access: DWORD) -> HANDLE? {
         let handle = text.withCString(encodedAs: UTF16.self) {
             CreateFileW(
@@ -92,30 +92,54 @@ public func renamex_np(_ from: UnsafePointer<CChar>!, _ to: UnsafePointer<CChar>
 }
 
 /// Removes a file, or with `AT_REMOVEDIR` a directory, named relative to the directory `fd`.
+///
+/// Windows refuses to remove an item while a handle somebody else holds does
+/// not share deletion, as the search indexer's and a virus scanner's do for a
+/// moment; a Mac never does. Such a refusal is tried again for about two
+/// seconds, and one the access control lists explain fails at once
+/// (Refusals.swift).
 @discardableResult
 public func unlinkat(_ fd: Int32, _ path: UnsafePointer<CChar>!, _ flag: Int32) -> Int32 {
     guard flag & ~AT_REMOVEDIR == 0 else { return fail(EINVAL) }
     guard let location = Location(directory: fd, path: path) else { return -1 }
     defer { location.close() }
+    return retryingMomentaryRefusals { removeEntry(location, directory: flag & AT_REMOVEDIR != 0) }
+}
 
+/// Removes a file. A directory is not removed (`EPERM`), as on a Mac.
+@discardableResult
+public func unlink(_ path: UnsafePointer<CChar>!) -> Int32 {
+    unlinkat(AT_FDCWD, path, 0)
+}
+
+/// Removes an empty directory: `ENOTEMPTY` if it is not, `ENOTDIR` if it is
+/// not a directory.
+@discardableResult
+public func rmdir(_ path: UnsafePointer<CChar>!) -> Int32 {
+    unlinkat(AT_FDCWD, path, AT_REMOVEDIR)
+}
+
+/// One try of `unlinkat`: 0, or -1 with `errno` set and whether the refusal
+/// was momentary.
+private func removeEntry(_ location: Location, directory removesDirectory: Bool) -> (result: Int32, momentary: Bool) {
     let opened: HANDLE
     switch Native.open(
         relativeTo: location.directory, name: location.name, access: DWORD(DELETE), disposition: FILE_OPEN,
         options: Native.synchronous | FILE_OPEN_REPARSE_POINT)
     {
     case .success(let result): opened = result.handle
-    case .failure(let failure): return fail(failure.errorNumber)
+    case .failure(let failure): return (fail(failure.errorNumber), deletionIsHeld(failure.status))
     }
     defer { CloseHandle(opened) }
 
     // A link to a directory is not a directory: it is removed as a file is,
     // and what it points at is left alone.
-    guard let kind = FileKind(opened) else { return failWithLastError() }
+    guard let kind = FileKind(opened) else { return (failWithLastError(), false) }
     let isDirectory = kind.isDirectory && !kind.isLink
-    if flag & AT_REMOVEDIR != 0 {
-        guard isDirectory else { return fail(ENOTDIR) }
+    if removesDirectory {
+        guard isDirectory else { return (fail(ENOTDIR), false) }
     } else {
-        guard !isDirectory else { return fail(EPERM) }
+        guard !isDirectory else { return (fail(EPERM), false) }
     }
     let marker = isDirectory ? nil : FIFO.Marker(opened)
 
@@ -124,12 +148,23 @@ public func unlinkat(_ fd: Int32, _ path: UnsafePointer<CChar>!, _ flag: Int32) 
     // not know that way get the older one.
     let disposition = Native.dispositionDelete | Native.dispositionPOSIXSemantics | Native.dispositionIgnoreReadOnly
     var status = Native.setInformation(opened, Native.fileDispositionInformationEx, disposition)
+    var readOnlyRefuses = false
     if Native.isUnsupported(status) {
         status = Native.setInformation(opened, Native.fileDispositionInformation, BOOLEAN(1))
+        // The older way refuses a read-only file, which waiting does not change.
+        var basic = FILE_BASIC_INFO()
+        readOnlyRefuses = GetFileInformationByHandleEx(opened, FileBasicInfo, &basic, DWORD(MemoryLayout<FILE_BASIC_INFO>.size))
+            && basic.FileAttributes & DWORD(FILE_ATTRIBUTE_READONLY) != 0
     }
-    guard status >= 0 else { return Native.fail(status) }
+    guard status >= 0 else {
+        // The item is open for deletion, so the lists allow it: whatever still
+        // refuses is a handle in the way.
+        let momentary = deletionIsHeld(status) || status == Native.accessDenied
+            || (status == Native.cannotDelete && !readOnlyRefuses)
+        return (Native.fail(status), momentary)
+    }
     if let marker { FIFO.forget(marker) }
-    return 0
+    return (0, false)
 }
 
 /// Creates a directory named relative to the directory `fd`.
@@ -155,7 +190,7 @@ public func mkdirat(_ fd: Int32, _ path: UnsafePointer<CChar>!, _ mode: mode_t) 
 @discardableResult
 public func mkfifo(_ path: UnsafePointer<CChar>!, _ mode: mode_t) -> Int32 {
     guard let path, path.pointee != 0 else { return fail(ENOENT) }
-    return FIFO.make(path: windowsPath(path), mode: mode)
+    return FIFO.make(path: extendedPath(path), mode: mode)
 }
 
 /// Changes a file's permission bits, as `chmod` does. Not Apple API by this
@@ -168,8 +203,8 @@ public func mkfifo(_ path: UnsafePointer<CChar>!, _ mode: mode_t) -> Int32 {
 /// is followed. Returns 0, or -1 with `errno` set: `EPERM` when the caller
 /// may not change the file's list, which its owner always may.
 public func _wsuChangeMode(ofItemAtPath path: String, to mode: mode_t) -> Int32 {
-    let text = path.withCString { windowsPath($0) }
-    guard !text.isEmpty else { return fail(ENOENT) }
+    guard !path.isEmpty else { return fail(ENOENT) }
+    let text = _wsuExtendedPath(path)
     func open(_ access: DWORD) -> HANDLE? {
         let handle = text.withCString(encodedAs: UTF16.self) {
             CreateFileW(
@@ -395,7 +430,7 @@ public func copyfile(
 /// resolves the name below the directory's handle. When the directory is a
 /// descriptor the caller holds, that is what makes the call immune to an
 /// ancestor being renamed or replaced meanwhile.
-private struct Location {
+internal struct Location {
     let directory: HANDLE
     let name: String
     /// The directory is one opened here, to close after the call.
@@ -413,9 +448,10 @@ private struct Location {
 
         if fd == AT_FDCWD || isAbsolute(text) {
             // An absolute path, or one relative to the working directory:
-            // Win32 finds the directory, and the last component is resolved
+            // Win32 finds the directory, by the extended-length form so that
+            // a long path is found too, and the last component is resolved
             // below it.
-            guard let (parent, name) = splitLastComponent(text) else {
+            guard let (parent, name) = splitLastComponent(_wsuExtendedPath(text)) else {
                 errno = EINVAL
                 return nil
             }
@@ -533,6 +569,7 @@ private func openFile(_ directory: Int32, _ path: UnsafePointer<CChar>, _ oflag:
     var created = false
     let opened: Int32
     if directory == AT_FDCWD || isAbsolute(text) {
+        let extended = _wsuExtendedPath(text)
         opened = CreationSecurity.with(mode: mode, creates: creates) { security in
             var inheritance = SECURITY_ATTRIBUTES(
                 nLength: DWORD(MemoryLayout<SECURITY_ATTRIBUTES>.size), lpSecurityDescriptor: security, bInheritHandle: false)
@@ -540,7 +577,7 @@ private func openFile(_ directory: Int32, _ path: UnsafePointer<CChar>, _ oflag:
             var flags = DWORD(FILE_FLAG_BACKUP_SEMANTICS)
             if opensLink { flags |= DWORD(FILE_FLAG_OPEN_REPARSE_POINT) }
             SetLastError(DWORD(NO_ERROR))
-            let result = text.withCString(encodedAs: UTF16.self) {
+            let result = extended.withCString(encodedAs: UTF16.self) {
                 CreateFileW(
                     $0, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), &inheritance,
                     DWORD(disposition), flags | attributes, nil)
@@ -651,14 +688,23 @@ private func renameFile(
 /// without `replacing`, the rename fails with `EEXIST` if the destination
 /// exists. That check and the rename are one step in the file system, which
 /// is what publishing a file without overwriting another relies on.
+///
+/// A rename Windows refuses for a moment, because a handle somebody else
+/// holds is in the way, is tried again for about two seconds; one the access
+/// control lists explain fails at once (Refusals.swift).
 private func move(_ source: Location, to destination: Location, replacing: Bool) -> Int32 {
+    retryingMomentaryRefusals { tryMoving(source, to: destination, replacing: replacing) }
+}
+
+/// One try of `move`: 0, or -1 with `errno` set and whether the refusal was momentary.
+private func tryMoving(_ source: Location, to destination: Location, replacing: Bool) -> (result: Int32, momentary: Bool) {
     let opened: HANDLE
     switch Native.open(
         relativeTo: source.directory, name: source.name, access: DWORD(DELETE), disposition: FILE_OPEN,
         options: Native.synchronous | FILE_OPEN_REPARSE_POINT)
     {
     case .success(let result): opened = result.handle
-    case .failure(let failure): return fail(failure.errorNumber)
+    case .failure(let failure): return (fail(failure.errorNumber), deletionIsHeld(failure.status))
     }
     defer { CloseHandle(opened) }
 
@@ -667,7 +713,7 @@ private func move(_ source: Location, to destination: Location, replacing: Bool)
     guard let rootOffset = MemoryLayout<FILE_RENAME_INFO>.offset(of: \.RootDirectory),
           let lengthOffset = MemoryLayout<FILE_RENAME_INFO>.offset(of: \.FileNameLength),
           let nameOffset = MemoryLayout<FILE_RENAME_INFO>.offset(of: \.FileName)
-    else { return fail(ENOTSUP) }
+    else { return (fail(ENOTSUP), false) }
     let size = max(nameOffset + name.count * 2, MemoryLayout<FILE_RENAME_INFO>.size)
     let information = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: MemoryLayout<FILE_RENAME_INFO>.alignment)
     defer { information.deallocate() }
@@ -694,7 +740,9 @@ private func move(_ source: Location, to destination: Location, replacing: Bool)
         information.storeBytes(of: ULONG(0), as: ULONG.self)
         status = Native.setInformationFile(opened, &block, information, ULONG(size), Native.fileRenameInformation)
     }
-    return status >= 0 ? 0 : Native.fail(status)
+    guard status < 0 else { return (0, false) }
+    let momentary = renameRefusalIsMomentary(status, source: opened, to: destination, replacing: replacing)
+    return (Native.fail(status), momentary)
 }
 
 /// Whether the entry at `location` is the file open as `handle`.

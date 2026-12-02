@@ -150,6 +150,61 @@ private func startsAPath(after unit: UInt8) -> Bool {
     }
 }
 
+// MARK: Paths past MAX_PATH
+
+/// The path in the extended-length form, `\\?\C:\...` or
+/// `\\?\UNC\server\share\...`, for the shim's own file calls to Win32 and
+/// the native API. A Mac takes a path of up to 1024 characters; Win32 takes
+/// 259 unless the machine's `LongPathsEnabled` is on, which on most machines
+/// it is not, and the extended-length form is how a program reaches a longer
+/// one without it (Docs/mac-file-semantics.md, "Long paths").
+///
+/// Win32 passes that form on to the file system unparsed, so the path is
+/// first made what Windows would have made of it, by `GetFullPathNameW`:
+/// `_wsuWin32Path` first (the Mac form, a Mac's `/tmp`), then separators
+/// made backslashes, `.` and `..` resolved, a trailing dot or space of a
+/// component dropped, and a relative or drive-relative path (`x`, `\x`,
+/// `C:x`) made absolute against the current directory. A path already in
+/// the extended form, a device name (`\\.\pipe\x`, `\\.\CON`) and an empty
+/// path are returned as they are, and so is a path `GetFullPathNameW`
+/// refuses, for the call to fail on as it would have.
+///
+/// Only for a call that opens, creates, renames or removes a file system
+/// item by its path. Not for what a program is given (an argument, an
+/// environment value, a working directory, a program's own path, a library
+/// to load): another program cannot be relied on to read the form, and
+/// `CreateProcessW`, `SetCurrentDirectoryW` and `LoadLibraryW` do not take
+/// a path past `MAX_PATH` in any form while `LongPathsEnabled` is off.
+///
+/// Not Apple API.
+public func _wsuExtendedPath(_ path: String) -> String {
+    let text = _wsuWin32Path(path)
+    guard !text.isEmpty, !text.hasPrefix(#"\\?\"#) else { return text }
+    let source = Array(text.utf16) + [0]
+    var buffer = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 1)
+    var length = Int(GetFullPathNameW(source, DWORD(buffer.count), &buffer, nil))
+    if length >= buffer.count {
+        buffer = [WCHAR](repeating: 0, count: length + 1)
+        length = Int(GetFullPathNameW(source, DWORD(buffer.count), &buffer, nil))
+    }
+    guard length > 0, length < buffer.count else { return text }
+    let full = String(decoding: buffer[..<length], as: UTF16.self)
+    let head = Array(full.utf16.prefix(4))
+    let backslash16 = UInt16(backslash), colon16 = UInt16(colon)
+    // A device (`\\.\`), or already extended.
+    if head.count == 4, head[0] == backslash16, head[1] == backslash16, head[3] == backslash16,
+       head[2] == UInt16(UInt8(ascii: ".")) || head[2] == UInt16(UInt8(ascii: "?")) {
+        return full
+    }
+    // `\\server\share\...`.
+    if head.count >= 2, head[0] == backslash16, head[1] == backslash16 { return #"\\?\UNC\"# + full.dropFirst(2) }
+    // `C:\...`.
+    if head.count >= 3, head[0] < 0x80, isASCIILetter(UInt8(head[0])), head[1] == colon16, head[2] == backslash16 {
+        return #"\\?\"# + full
+    }
+    return full
+}
+
 /// The path in a Mac app's form, if it is an absolute drive or UNC path.
 ///
 /// `C:\Users\me` and `C:/Users/me` become `/C:/Users/me`; `/C:\Users\me`

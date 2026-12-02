@@ -68,13 +68,9 @@ public func _wsuCanonicalSpelling(ofPath path: String) -> String {
 /// The name a directory lists the item at `path` under, or nil if it lists
 /// none (missing, or a directory this user may not list).
 private func listedName(of path: String) -> String? {
-    // Past MAX_PATH only the \\?\ form reaches the item.
-    var query = path
-    if query.utf16.count >= Int(MAX_PATH) {
-        query = query.hasPrefix(#"\\"#) ? #"\\?\UNC\"# + query.dropFirst(2) : #"\\?\"# + query
-    }
+    // Past MAX_PATH only the extended-length form reaches the item.
     var data = WIN32_FIND_DATAW()
-    let handle = query.withCString(encodedAs: UTF16.self) { FindFirstFileW($0, &data) }
+    let handle = _wsuExtendedPath(path).withCString(encodedAs: UTF16.self) { FindFirstFileW($0, &data) }
     guard let handle, handle != INVALID_HANDLE_VALUE else { return nil }
     FindClose(handle)
     let name = withUnsafeBytes(of: &data.cFileName) { raw -> String in
@@ -109,9 +105,81 @@ public func _wsuNSTemporaryDirectory() -> String {
 }
 
 /// `NSHomeDirectory()`, in the disk's spelling and a Mac app's form:
-/// `/C:/Users/me`. See PathForm.swift.
+/// `/C:/Users/me`, or the home `CFFIXED_USER_HOME` fixes. See PathForm.swift.
 public func _wsuNSHomeDirectory() -> String {
-    _wsuMacPath(canonicalPathString(NSHomeDirectory()))
+    _wsuMacPath(canonicalPathString(_wsuFixedHomeDirectory() ?? NSHomeDirectory()))
+}
+
+// MARK: A home directory fixed by the environment
+//
+// On a Mac, Core Foundation takes the current user's home directory from the
+// environment variable `CFFIXED_USER_HOME` when it is set, and from the
+// user's account otherwise; tools give a program a home of its own that way.
+// Apple does not document the variable. Windows Foundation ignores it, and
+// `HOME` and `USERPROFILE` too: its home is always the account's profile
+// folder (measured). Here, when `CFFIXED_USER_HOME` is an absolute path, the
+// lookups of the current user's home answer with it: `NSHomeDirectory()`,
+// `NSHomeDirectoryForUser` and `homeDirectory(forUser:)` for the current
+// user, by name or without one (Core Foundation reads the variable only for
+// the latter; here a program is given the one home by either), and
+// `homeDirectoryForCurrentUser`, and so `~` and `ProcessInfo.environment`'s
+// `HOME`. Another user's home is the account's, as on a Mac.
+//
+// The other directories of the user domain (`urls(for:in:)`) are left as
+// Windows Foundation finds them: on a Mac they are folders inside the home,
+// on Windows they are the profile's known folders, which follow `USERPROFILE`,
+// `APPDATA`, `LOCALAPPDATA` and `TMP` in the environment (measured), as a
+// child program's do. A tool that boxes a program sets those too.
+
+/// The home directory `CFFIXED_USER_HOME` fixes, in Windows' form with no
+/// trailing separator, or nil when the variable is not set to an absolute
+/// path. A path in a Mac app's form, in POSIX drive form or in a Mac's `/tmp`
+/// is taken as the launcher takes it.
+///
+/// Not Apple API.
+public func _wsuFixedHomeDirectory() -> String? {
+    let name = Array("CFFIXED_USER_HOME".utf16) + [0]
+    let length = Int(GetEnvironmentVariableW(name, nil, 0))
+    guard length > 1 else { return nil }
+    var buffer = [WCHAR](repeating: 0, count: length)
+    let written = Int(GetEnvironmentVariableW(name, &buffer, DWORD(length)))
+    guard written > 0, written < length else { return nil }
+    var path = _wsuWindowsPath(String(decoding: buffer[..<written], as: UTF16.self))
+    let units = Array(path.utf8.prefix(3))
+    let separators = [UInt8(ascii: "/"), UInt8(ascii: "\\")]
+    let isDrivePath = units.count == 3 && units[0] < 0x80 && Character(Unicode.Scalar(units[0])).isLetter
+        && units[1] == UInt8(ascii: ":") && separators.contains(units[2])
+    let isUNCPath = units.count >= 2 && separators.contains(units[0]) && separators.contains(units[1])
+    guard isDrivePath || isUNCPath else { return nil }
+    while path.count > 3, path.hasSuffix("/") || path.hasSuffix("\\") { path.removeLast() }
+    return path
+}
+
+extension ProcessInfo {
+    /// `environment` as an app sees it: `_wsuEnvironment` (ProcessPaths.swift:
+    /// `PATH` in POSIX form, `HOME` and `TMPDIR` in a Mac app's form), with
+    /// `HOME` the home `CFFIXED_USER_HOME` fixes when that is set, in a Mac
+    /// app's form and the disk's spelling, as `NSHomeDirectory()` gives it.
+    ///
+    /// Not Apple API. The standard overlay pins `environment` to this.
+    public var _wsuAppEnvironment: [String: String] {
+        var environment = _wsuEnvironment
+        if let fixed = fixedHomeDirectory(forUser: nil) { environment["HOME"] = _wsuMacPath(fixed) }
+        return environment
+    }
+}
+
+/// Whether `userName` names the user this process runs as.
+private func isCurrentUser(_ userName: String?) -> Bool {
+    guard let userName else { return true }
+    return userName.isEmpty || userName.caseInsensitiveCompare(NSUserName()) == .orderedSame
+}
+
+/// The fixed home directory, when there is one and `userName` is the
+/// current user, in the disk's spelling.
+internal func fixedHomeDirectory(forUser userName: String?) -> String? {
+    guard isCurrentUser(userName), let fixed = _wsuFixedHomeDirectory() else { return nil }
+    return canonicalPathString(fixed)
 }
 
 extension FileManager {
@@ -120,14 +188,18 @@ extension FileManager {
         canonical(temporaryDirectory)
     }
 
-    /// `homeDirectoryForCurrentUser`, in the disk's spelling.
+    /// `homeDirectoryForCurrentUser`, in the disk's spelling, or the home
+    /// `CFFIXED_USER_HOME` fixes.
     public var _wsuHomeDirectoryForCurrentUser: URL {
-        canonical(homeDirectoryForCurrentUser)
+        if let fixed = fixedHomeDirectory(forUser: nil) { return URL(fileURLWithPath: fixed, isDirectory: true) }
+        return canonical(homeDirectoryForCurrentUser)
     }
 
-    /// `homeDirectory(forUser:)`, in the disk's spelling.
+    /// `homeDirectory(forUser:)`, in the disk's spelling, or for the current
+    /// user the home `CFFIXED_USER_HOME` fixes.
     public func _wsuHomeDirectory(forUser userName: String) -> URL? {
-        homeDirectory(forUser: userName).map(canonical)
+        if let fixed = fixedHomeDirectory(forUser: userName) { return URL(fileURLWithPath: fixed, isDirectory: true) }
+        return homeDirectory(forUser: userName).map(canonical)
     }
 
     /// `urls(for:in:)`, each in the disk's spelling.
