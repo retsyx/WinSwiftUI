@@ -121,6 +121,9 @@ void apply_window_theme(Window *window)
     menus_theme_changed(window);
     layers_theme_changed(window);
     apply_chrome_theme(window);
+    // Material paints are resolved in the theme, which XAML does not do for
+    // them (V10).
+    materials_follow_themes();
 }
 
 /// Gives the window the style, with a new overlapped presenter, or with
@@ -289,7 +292,8 @@ LRESULT CALLBACK refuse_activation(int code, WPARAM wparam, LPARAM lparam)
 /// back later), and its activation within the thread is refused (a CBT hook
 /// on this thread alone; the hook without the style would leave the
 /// foreground to this thread with no window active). A hidden window is not
-/// shown (WM_WINDOWPOSCHANGING).
+/// shown (WM_WINDOWPOSCHANGING), and a minimized one is not restored
+/// (WM_QUERYOPEN).
 struct FullScreenChanging
 {
     Window *window;
@@ -299,6 +303,7 @@ struct FullScreenChanging
     {
         window->full_screen_changing = true;
         window->full_screen_changing_hidden = !IsWindowVisible(window->hwnd);
+        window->full_screen_changing_iconic = IsIconic(window->hwnd) != FALSE;
         // Compared with the window itself only: nothing is done to another.
         window->full_screen_changing_inactive = GetForegroundWindow() != window->hwnd;
         if (!window->full_screen_changing_inactive) return;
@@ -313,6 +318,7 @@ struct FullScreenChanging
         window->full_screen_changing = false;
         window->full_screen_changing_hidden = false;
         window->full_screen_changing_inactive = false;
+        window->full_screen_changing_iconic = false;
         if (inactive)
         {
             if (hook) UnhookWindowsHookEx(hook);
@@ -407,6 +413,29 @@ bool own_window(HWND hwnd)
     return hwnd && GetWindowThreadProcessId(hwnd, &process) && process == GetCurrentProcessId();
 }
 
+/// Whether the window is minimized now: its overlapped presenter's state,
+/// or in full screen, where the presenter has no state, whether the system
+/// minimized it (V3).
+bool minimized_now(Window *window)
+{
+    if (window->full_screen) return IsIconic(window->hwnd) != FALSE;
+    auto overlapped = presenter(window);
+    return overlapped && overlapped.State() == muw::OverlappedPresenterState::Minimized;
+}
+
+/// Reports a change of the minimized state, from AppWindow's changes or, in
+/// full screen, from WM_SIZE.
+void update_minimized(Window *window)
+{
+    if (window->closed) return;
+    const bool minimized = minimized_now(window);
+    if (minimized == window->minimized) return;
+    window->minimized = minimized;
+    if (minimized) input_window_lost(window, false);
+    if (minimized) layers_window_lost(window, false);
+    if (window->callbacks.minimized_changed) window->callbacks.minimized_changed(window->callbacks.context, minimized);
+}
+
 /// The window's activation changed. A window's activation and the app's
 /// are reported in the order the header states: the app's becoming active
 /// before the window's, the window's deactivation (after its popovers
@@ -421,13 +450,25 @@ void window_activation(Window *window, bool active, bool decide_app = true)
         // The click that activated the window marks its press (B5).
         window->click_activation_time = window->activation_by_click ? monotonic_seconds() : -1;
         window->active = true;
+        // Popovers kept while a dialog of another window had activation
+        // close now that activation went elsewhere (V8).
+        window->popovers_kept_for_dialog = false;
+        for (auto other : std::vector<Window *>(app().windows))
+        {
+            if (other == window || other->closed || !other->popovers_kept_for_dialog) continue;
+            other->popovers_kept_for_dialog = false;
+            layers_window_deactivated(other);
+        }
         application_set_active(true);
         if (window->callbacks.activation_changed) window->callbacks.activation_changed(window->callbacks.context, true);
         return;
     }
     window->click_activation_time = -1;
-    // A popover closes when its window is deactivated (note 124).
-    layers_window_deactivated(window);
+    // A popover closes when its window is deactivated (note 124), but not
+    // when activation moves to a dialog the bridge shows for the window: a
+    // file dialog it owns, or the colour panel (V8).
+    if (dialog_shown_for(window, window->activation_other)) window->popovers_kept_for_dialog = true;
+    else layers_window_deactivated(window);
     window->active = false;
     if (window->callbacks.activation_changed) window->callbacks.activation_changed(window->callbacks.context, false);
     HWND next = window->activation_other;
@@ -488,6 +529,21 @@ template <typename Next> LRESULT window_message(Window *window, UINT message, WP
         }
         return result;
     }
+    case WM_QUERYOPEN:
+        // A window the system minimized in full screen leaves it minimized:
+        // the overlapped presenter coming back does not restore it (V4).
+        if (window->full_screen_changing && window->full_screen_changing_iconic) return FALSE;
+        break;
+    case WM_SIZE:
+        // In full screen the presenter reports no state: the system's
+        // minimizing and restoring are seen here (V3).
+        if (window->full_screen && !window->full_screen_changing && (wparam == SIZE_MINIMIZED || wparam == SIZE_RESTORED))
+        {
+            const LRESULT result = next();
+            update_minimized(window);
+            return result;
+        }
+        break;
     case WM_ENTERSIZEMOVE:
         // A move or a resize by the user's drag begins; it is a live resize
         // once it sizes the window (B4).
@@ -534,8 +590,8 @@ template <typename Next> LRESULT window_message(Window *window, UINT message, WP
         // In full screen the user cannot minimize, maximize, restore, move
         // or resize the window: from the taskbar, the keyboard, or a drag of
         // a drag region (wsu_window_begin_drag posts SC_MOVE). A window the
-        // system minimized all the same (it has ways of its own) can still
-        // be restored.
+        // system minimized all the same (it has ways of its own, such as
+        // showing the desktop) is reported so, and can be restored (V3).
         if (window->full_screen)
         {
             switch (wparam & 0xFFF0)
@@ -663,28 +719,15 @@ void install_events(Window *window)
             const WSURect frame = window_visible_frame(window);
             callbacks.moved(callbacks.context, {frame.x, frame.y});
         }
-        // In full screen the window is not minimized, and the full-screen
-        // presenter has no state to say otherwise: nothing changes until it
-        // leaves (by then the overlapped presenter is back).
-        if (!window->full_screen && (args.DidPresenterChange() || args.DidSizeChange() || args.DidVisibilityChange()))
-        {
-            auto overlapped = presenter(window);
-            const bool minimized = overlapped && overlapped.State() == muw::OverlappedPresenterState::Minimized;
-            if (minimized != window->minimized)
-            {
-                window->minimized = minimized;
-                if (minimized) input_window_lost(window, false);
-                if (minimized) layers_window_lost(window, false);
-                if (callbacks.minimized_changed) callbacks.minimized_changed(callbacks.context, minimized);
-            }
-        }
+        if (args.DidPresenterChange() || args.DidSizeChange() || args.DidVisibilityChange()) update_minimized(window);
     });
 }
 
 /// Puts the window in full screen: WinUI's full-screen presenter, over the
 /// monitor most of the window is on. The overlapped presenter (with its
 /// state, maximized or not), the style and the visible frame are kept to
-/// give back.
+/// give back. The window is in full screen from the start, so that the moves
+/// and resizes the presenter's change reports see it so (V2).
 void enter_full_screen(Window *window)
 {
     auto overlapped = presenter(window);
@@ -692,6 +735,8 @@ void enter_full_screen(Window *window)
     window->kept_style = window->style;
     window->kept_maximized = overlapped && overlapped.State() == muw::OverlappedPresenterState::Maximized;
     window->kept_frame = window_visible_frame(window);
+    window->full_screen = true;
+    try
     {
         // The window takes its monitor's size whatever its limits, and is
         // not activated by it.
@@ -699,9 +744,52 @@ void enter_full_screen(Window *window)
         FullScreenChanging changing(window);
         window->app_window.SetPresenter(muw::AppWindowPresenterKind::FullScreen);
     }
+    catch (...)
+    {
+        // A window whose presenter did not change is not in full screen.
+        bool changed = false;
+        try
+        {
+            changed = !window->closed && window->app_window.Presenter().Kind() == muw::AppWindowPresenterKind::FullScreen;
+        }
+        catch (...)
+        {
+        }
+        if (!changed)
+        {
+            window->full_screen = false;
+            window->kept_presenter = nullptr;
+        }
+        throw;
+    }
     // (A window closed by a callback meanwhile has ended it already.)
-    if (!window->closed) window->full_screen = true;
-    else window->kept_presenter = nullptr;
+    if (window->closed) window->kept_presenter = nullptr;
+}
+
+/// Keeps a minimized window minimized, inactive, and has restoring it give
+/// it the visible frame `frame` (in points), maximized if `maximized`.
+void restore_placement_minimized(Window *window, WSURect frame, bool maximized)
+{
+    const double scale = dpi_scale(window->hwnd);
+    const RECT border = invisible_border(window);
+    RECT outer{static_cast<LONG>(std::lround(frame.x * scale)) - border.left,
+               static_cast<LONG>(std::lround(frame.y * scale)) - border.top,
+               static_cast<LONG>(std::lround((frame.x + frame.width) * scale)) + border.right,
+               static_cast<LONG>(std::lround((frame.y + frame.height) * scale)) + border.bottom};
+    // A placement is in workspace coordinates, which start at the work area
+    // of the monitor, but a tool window's, which are the screen's.
+    if (!(GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
+    {
+        MONITORINFO monitor{sizeof monitor};
+        if (GetMonitorInfoW(MonitorFromRect(&outer, MONITOR_DEFAULTTONEAREST), &monitor))
+            OffsetRect(&outer, -(monitor.rcWork.left - monitor.rcMonitor.left), -(monitor.rcWork.top - monitor.rcMonitor.top));
+    }
+    WINDOWPLACEMENT placement{sizeof placement};
+    if (!GetWindowPlacement(window->hwnd, &placement)) return;
+    placement.flags = maximized ? WPF_RESTORETOMAXIMIZED : 0;
+    placement.showCmd = SW_SHOWMINNOACTIVE;
+    placement.rcNormalPosition = outer;
+    SetWindowPlacement(window->hwnd, &placement);
 }
 
 /// Takes the window out of full screen: the overlapped presenter it had
@@ -721,6 +809,13 @@ void leave_full_screen(Window *window)
     SizingByCall sizing(window);
     FullScreenChanging changing(window);
     apply_style(window, window->style, same_kind ? kept : nullptr);
+    if (window->full_screen_changing_iconic)
+    {
+        // Minimized by the system, it stays minimized (V4): restoring it
+        // gives back the frame and the maximized state it had.
+        restore_placement_minimized(window, frame, window->kept_maximized);
+        return;
+    }
     // The kept presenter comes back maximized if it was. A new one is
     // maximized here, unless the window is hidden (it would show it); its
     // activation is refused as the presenter's is.
@@ -807,10 +902,17 @@ void application_activation(bool active)
         return;
     }
     // No window of the app is active any more. One still marked active
-    // hears it first, so that the app's change comes after the window's.
+    // hears it first, so that the app's change comes after the window's;
+    // popovers kept while a dialog had activation close too (V8).
     for (auto window : std::vector<Window *>(app().windows))
     {
-        if (window->closed || !window->active) continue;
+        if (window->closed) continue;
+        if (window->popovers_kept_for_dialog)
+        {
+            window->popovers_kept_for_dialog = false;
+            layers_window_deactivated(window);
+        }
+        if (!window->active) continue;
         window->activation_other = nullptr;
         window_activation(window, false, false);
     }
@@ -1118,8 +1220,17 @@ extern "C" WSU_API void wsu_window_restore(WSUWindow handle)
 {
     WSU_UI_THREAD();
     auto window = checked(handle, __func__);
-    // In full screen the window is not restored.
-    if (!window || window->full_screen) return;
+    if (!window) return;
+    if (window->full_screen)
+    {
+        // In full screen only a window the system minimized is restored,
+        // still in full screen (V3). The full-screen presenter has no
+        // Restore, so the window's own placement brings it back; as entering
+        // and leaving do, it takes no activation (the shim activates the
+        // window when it wants to).
+        if (IsIconic(window->hwnd)) ShowWindow(window->hwnd, SW_SHOWNOACTIVATE);
+        return;
+    }
     guarded_void(__func__, [&] {
         if (auto overlapped = presenter(window)) overlapped.Restore();
         else set_error(E_NOT_VALID_STATE, "wsu_window_restore: the window cannot be restored");
@@ -1164,11 +1275,9 @@ extern "C" WSU_API bool wsu_window_is_minimized(WSUWindow handle)
 {
     WSU_UI_THREAD();
     auto window = checked(handle, __func__, false);
-    if (!window || window->closed || window->full_screen) return false;
-    return guarded(__func__, false, [&] {
-        auto overlapped = presenter(window);
-        return overlapped && overlapped.State() == muw::OverlappedPresenterState::Minimized;
-    });
+    if (!window || window->closed) return false;
+    // In full screen, whether the system minimized it (V3).
+    return guarded(__func__, false, [&] { return minimized_now(window); });
 }
 
 extern "C" WSU_API bool wsu_window_is_maximized(WSUWindow handle)
@@ -1211,6 +1320,15 @@ extern "C" WSU_API void wsu_window_set_full_screen(WSUWindow handle, bool full_s
     // closed meanwhile is not reported.
     if (window->full_screen == full_screen && !window->closed && window->callbacks.full_screen_changed)
         window->callbacks.full_screen_changed(window->callbacks.context, full_screen);
+}
+
+extern "C" WSU_API bool wsu_window_is_full_screen(WSUWindow handle)
+{
+    WSU_UI_THREAD();
+    auto window = checked(handle, __func__, false);
+    // Set from the start of entering and cleared from the start of leaving
+    // (V2); a closed window is not in full screen.
+    return window && !window->closed && window->full_screen;
 }
 
 extern "C" WSU_API void wsu_window_set_owner(WSUWindow handle, WSUWindow owner_handle)

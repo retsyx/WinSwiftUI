@@ -7,9 +7,12 @@
 # edited: objc-lower writes lowered copies to Apps\<App>\Generated\<App>, and
 # the adapter compiles those. See "Build pipeline for a target app" in PLAN.md.
 #
-# Unless -NoBridge is given, the native bridge is built if it is missing, and
-# WSUBridge.dll, the Windows App Runtime's bootstrap DLL and an application
-# manifest are put beside the executable, which is all it needs to run.
+# Unless -NoBridge is given, the native bridge is built (Bridge\build.ps1,
+# which is incremental), and WSUBridge.dll, the Windows App Runtime's
+# bootstrap DLL and an application manifest are put beside the executable,
+# which is all it needs to run. The bridge is built every time, so that the
+# DLL given to the app is the one its header describes: the shim refuses a
+# DLL of another version.
 #
 # LAD has a script of its own (build-lad.ps1), which also prints the census
 # of compiler errors.
@@ -59,11 +62,9 @@ if (-not (Test-Path $exe)) { throw "$exe was not produced" }
 
 if (-not $NoBridge) {
     $bridgeOut = Join-Path $root 'Bridge\build\Release'
-    if (-not (Test-Path (Join-Path $bridgeOut 'WSUBridge.dll'))) {
-        & (Join-Path $root 'Bridge\build.ps1') -NoTests | Select-Object -Last 1
-        # The bridge's build takes over PATH with the compiler's environment.
-        . (Join-Path $PSScriptRoot 'env.ps1')
-    }
+    & (Join-Path $root 'Bridge\build.ps1') -NoTests | Select-Object -Last 1
+    # The bridge's build takes over PATH with the compiler's environment.
+    . (Join-Path $PSScriptRoot 'env.ps1')
     foreach ($file in 'WSUBridge.dll', 'Microsoft.WindowsAppRuntime.Bootstrap.dll') {
         Copy-Item (Join-Path $bridgeOut $file) $bin -Force
     }

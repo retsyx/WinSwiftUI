@@ -1,6 +1,7 @@
 // FullScreenTests.cpp: `wsu_window_set_full_screen` and the window callback
 // `full_screen_changed`, the second amendment to version 2 (work package
-// 3.19).
+// 3.19), with version 3's rulings V2 to V4: `wsu_window_is_full_screen` and
+// the state during the change, the system's minimizing, and leaving always.
 //
 // Full screen covers the user's screen, so the scenario keeps it as short as
 // it can: only the test's own windows (by handle, their HWNDs checked to be
@@ -57,7 +58,20 @@ struct Probe
     int activations = 0;
     /// `occlusion_changed` calls, as "visible," and "hidden,".
     std::string occlusion;
+    /// `moved` and `resized` calls made while `wsu_window_set_full_screen`
+    /// ran, each with the state `wsu_window_is_full_screen` gave during it,
+    /// as "moved(full)," or "resized(not),"; and those that came after
+    /// `full_screen_changed` (V2: it is the last report of the change).
+    std::string reports;
+    int reports_after_change = 0;
 };
+
+void note_report(Probe &p, const char *what)
+{
+    if (!p.in_call) return;
+    p.reports += std::string(what) + (wsu_window_is_full_screen(p.window) ? "(full)," : "(not),");
+    if (p.calls_in_call > 0) ++p.reports_after_change;
+}
 
 WSUWindowCallbacks probing(Probe *probe)
 {
@@ -82,6 +96,9 @@ WSUWindowCallbacks probing(Probe *probe)
     };
     c.minimized_changed = [](void *context, bool on) { static_cast<Probe *>(context)->heard += on ? "min(on)," : "min(off),"; };
     c.closed = [](void *context) { static_cast<Probe *>(context)->heard += "closed,"; };
+    // The window's state during the change's moves and resizes (V2).
+    c.moved = [](void *context, WSUPoint) { note_report(*static_cast<Probe *>(context), "moved"); };
+    c.resized = [](void *context, WSUSize) { note_report(*static_cast<Probe *>(context), "resized"); };
     return c;
 }
 
@@ -90,10 +107,24 @@ WSUWindowCallbacks probing(Probe *probe)
 int set_full(Probe &p, bool on)
 {
     p.calls_in_call = 0;
+    p.reports.clear();
+    p.reports_after_change = 0;
     p.in_call = true;
     wsu_window_set_full_screen(p.window, on);
     p.in_call = false;
     return p.calls_in_call;
+}
+
+/// Checks that every move and resize the last change reported saw the window
+/// in the state `full` already, that at least one came, that none came after
+/// the change was reported, and that the window is in that state (V2).
+void check_reports(Probe const &p, bool full)
+{
+    const std::string other = full ? "(not)" : "(full)";
+    check(!p.reports.empty() && p.reports.find(other) == std::string::npos && p.reports_after_change == 0 &&
+              wsu_window_is_full_screen(p.window) == full,
+          "the moves and resizes of %s see the window %s full screen already, and come before the report (%s)",
+          full ? "entering" : "leaving", full ? "in" : "out of", p.reports.c_str());
 }
 
 /// A window of this process by its title; never another process's.
@@ -205,6 +236,55 @@ bool activatable(HWND hwnd)
     return owned(hwnd) && !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE);
 }
 
+/// The system minimizes a window in full screen, as showing the desktop
+/// does (here the test minimizes its own window by its handle, without
+/// activating anything): reported as for any window, and restored by a call,
+/// in full screen throughout (V3). Minimized, it can still leave (V4), and
+/// restored afterwards it has the frame it had before. The window, shown and
+/// out of full screen, is left so.
+void check_system_minimizing(Probe &p, HWND hwnd, WSURect monitor, WSURect before)
+{
+    WSUWindow w = p.window;
+    p.heard.clear();
+    set_full(p, true);
+    ShowWindow(owned(hwnd), SW_SHOWMINNOACTIVE);
+    const std::string heard_minimized = p.heard;
+    const bool minimized = wsu_window_is_minimized(w);
+    const bool full_minimized_state = wsu_window_is_full_screen(w);
+    // Restoring in full screen takes no activation.
+    wsu_window_restore(w);
+    const std::string heard_restored = p.heard;
+    const bool restored = !wsu_window_is_minimized(w) && !IsIconic(hwnd);
+    const bool full_restored_state = wsu_window_is_full_screen(w);
+    const WSURect restored_frame = wsu_window_frame(w);
+    ShowWindow(owned(hwnd), SW_SHOWMINNOACTIVE);
+    p.heard.clear();
+    const int left_minimized = set_full(p, false);
+    make_sure_it_left(p, monitor);
+    const std::string heard_left = p.heard;
+    const bool full_after_leaving = wsu_window_is_full_screen(w);
+    const bool minimized_after_leaving = wsu_window_is_minimized(w) && IsIconic(hwnd);
+    // Restored as the system restores a window, without activation
+    // (`wsu_window_restore` would activate it now that it has left).
+    p.heard.clear();
+    ShowWindow(owned(hwnd), SW_SHOWNOACTIVATE);
+    const std::string heard_back = p.heard;
+    const WSURect back_after_minimized = wsu_window_frame(w);
+    check(minimized && full_minimized_state && heard_minimized == "full(on),min(on),",
+          "a window in full screen the system minimizes is reported minimized, still in full screen (%s)",
+          heard_minimized.c_str());
+    check(restored && full_restored_state && heard_restored == "full(on),min(on),min(off)," &&
+              same_rect(restored_frame, monitor),
+          "wsu_window_restore brings it back in full screen, over the monitor (%s, %s)", heard_restored.c_str(),
+          describe(restored_frame).c_str());
+    check(left_minimized == 1 && !full_after_leaving && heard_left == "full(off),",
+          "minimized, it leaves full screen (%d, %s)", left_minimized, heard_left.c_str());
+    check(minimized_after_leaving, "and stays minimized");
+    check(heard_back == "min(off)," && same_rect(back_after_minimized, before) && !wsu_window_is_maximized(w),
+          "restored, it has the frame it had before full screen (%s, %s)", heard_back.c_str(),
+          describe(back_after_minimized).c_str());
+}
+
 } // namespace
 
 Task scenario_full_screen()
@@ -246,6 +326,7 @@ Task scenario_full_screen()
     // and no insets already in effect. Every check that needs the window in
     // full screen is made before it leaves, in this same turn.
     const int entered = set_full(p, true);
+    check_reports(p, true);
     const WSURect full_frame = wsu_window_frame(w);
     const WSUInsets full_insets = wsu_window_content_insets(w);
     const WSUSize full_content = wsu_window_content_size(w);
@@ -286,6 +367,7 @@ Task scenario_full_screen()
     // Leaving, at once.
     const int left = set_full(p, false);
     make_sure_it_left(p, monitor);
+    check_reports(p, false);
     const WSURect back = wsu_window_frame(w);
     const WSUInsets insets_back = wsu_window_content_insets(w);
     const WSUSize content_back = wsu_window_content_size(w);
@@ -330,6 +412,13 @@ Task scenario_full_screen()
           "a moment later the frame is still the one it had: %s", describe(wsu_window_frame(w)).c_str());
     check(!wsu_window_is_active(w) || active_before, "the window was not activated");
     check(GetForegroundWindow() == foreground_before, "and the foreground window is still the one it was");
+    check(activatable(hwnd), "the window kept no WS_EX_NOACTIVATE from the change");
+
+    check_system_minimizing(p, hwnd, monitor, before);
+    co_await Delay{150};
+    check(same_rect(wsu_window_frame(w), before) && !wsu_window_is_minimized(w),
+          "a moment later it is still there: %s", describe(wsu_window_frame(w)).c_str());
+    check(GetForegroundWindow() == foreground_before, "the foreground window is still the one it was");
     check(activatable(hwnd), "the window kept no WS_EX_NOACTIVATE from the change");
 
     // A maximized window: neither maximized in full screen nor after it

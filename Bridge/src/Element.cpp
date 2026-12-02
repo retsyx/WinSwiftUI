@@ -534,6 +534,7 @@ Element::~Element()
 {
     if (kind == WSUElementImage)
         g_image_elements.erase(std::remove(g_image_elements.begin(), g_image_elements.end(), this), g_image_elements.end());
+    element_note_material(this, false, false);
     if (cursor_image) DestroyCursor(cursor_image);
     try
     {
@@ -703,10 +704,10 @@ void element_update_hit_testing(Element *element)
         host.Background(muxm::SolidColorBrush(element->background.alpha > 0 ? to_color(element->background) : clear));
         return;
     }
-    // An element with a cursor or a tooltip of its own is hit by WinUI too,
-    // so that WinUI shows them over it; routing is the bridge's (Input.cpp).
-    const bool hit = element_takes_pointer_input(element) || element->cursor != WSUCursorArrow ||
-                     element->cursor_image || element->has_tooltip;
+    // Only an element that takes presses is hit by WinUI: one with only a
+    // cursor or a tooltip lets a press through to what is behind it, a
+    // stock control included; the hover path shows them (Input.cpp, V5).
+    const bool hit = element_takes_pointer_input(element);
     host.Background(hit ? muxm::SolidColorBrush(clear) : nullptr);
     // A colour is drawn by a layer of its own that never takes input.
     if (element->background.alpha > 0)
@@ -1109,6 +1110,8 @@ extern "C" WSU_API void wsu_element_insert_child(WSUElement parent_handle, WSUEl
         control_enabled_changed(child);
         // The element may have left the window of a press or of the focus.
         input_tree_changed();
+        // Its materials take the theme of the window it is in now (V10).
+        materials_follow_themes();
     });
 }
 
@@ -1120,6 +1123,7 @@ extern "C" WSU_API void wsu_element_remove_from_parent(WSUElement handle)
     guarded_void(__func__, [&] {
         detach_from_parent(element);
         input_tree_changed();
+        materials_follow_themes();
     });
 }
 
@@ -1258,10 +1262,10 @@ extern "C" WSU_API void wsu_element_set_cursor(WSUElement handle, WSUCursor curs
         return;
     }
     guarded_void(__func__, [&] {
+        // A cursor image, while set, takes precedence. The hover path shows
+        // it (V5).
         element->cursor = cursor;
-        // A cursor image, while set, takes precedence.
-        if (!element->cursor_image) element->impl->set_cursor(cursor);
-        element_update_hit_testing(element);
+        input_shows_changed(element);
     });
 }
 
@@ -1279,11 +1283,7 @@ extern "C" WSU_API void wsu_element_set_cursor_image(WSUElement handle, WSUImage
     guarded_void(__func__, [&] {
         HCURSOR previous = element->cursor_image;
         element->cursor_image = nullptr;
-        if (!image)
-        {
-            element->impl->set_cursor(element->cursor);
-        }
-        else
+        if (image)
         {
             // Drawn at the element's scale: the image's size in points.
             const double scale = element_dpi(element) / 96.0;
@@ -1292,10 +1292,10 @@ extern "C" WSU_API void wsu_element_set_cursor_image(WSUElement handle, WSUImage
             auto pixels = image_pixels_at(*image, width, height);
             element->cursor_image = make_cursor(pixels, width, height, static_cast<int32_t>(std::lround(hot_spot.x * scale)),
                                                 static_cast<int32_t>(std::lround(hot_spot.y * scale)));
-            element->impl->set_cursor(element->cursor_image);
         }
+        // The hover path shows the new cursor (V5) before the old one goes.
+        input_shows_changed(element);
         if (previous) DestroyCursor(previous);
-        element_update_hit_testing(element);
     });
 }
 
@@ -1305,10 +1305,11 @@ extern "C" WSU_API void wsu_element_set_tooltip(WSUElement handle, const char *t
     auto element = checked(handle, __func__);
     if (!element) return;
     guarded_void(__func__, [&] {
+        // Shown by the hover path (V5), not by XAML's tooltip service, which
+        // would need the element hit by XAML.
         element->has_tooltip = text && *text;
-        if (element->has_tooltip) muxc::ToolTipService::SetToolTip(element->host, box_value(hstring(widen(text))));
-        else muxc::ToolTipService::SetToolTip(element->host, nullptr);
-        element_update_hit_testing(element);
+        element->tooltip = element->has_tooltip ? widen(text) : std::wstring();
+        input_shows_changed(element);
     });
 }
 

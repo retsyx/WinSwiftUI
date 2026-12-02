@@ -672,4 +672,99 @@ Task scenario_scroll()
     co_await Delay{100};
 }
 
+// MARK: Version 3, V5: a cursor or a tooltip never stops a press
+
+namespace {
+
+using TestingHover = bool (*)(WSUWindow, int32_t *, char *, int32_t);
+
+/// What the window's hover path shows: the cursor (-2 for none) and the
+/// open tooltip's text, empty for none.
+std::pair<int32_t, std::string> shown(WSUWindow window)
+{
+    static auto function = testing<TestingHover>("wsu_testing_hover");
+    int32_t cursor = -3;
+    char text[128] = {};
+    if (function) function(window, &cursor, text, sizeof text);
+    return {cursor, text};
+}
+
+int g_holder_presses = 0;
+
+} // namespace
+
+Task scenario_cursor_tooltip()
+{
+    if (!check(testing<TestingHover>("wsu_testing_hover") != nullptr, "the bridge exports its test-only hover entry"))
+        co_return;
+    WSUWindow window = wsu_window_create(WSUWindowStyleTitled, nullptr);
+    wsu_window_set_title(window, "WSU bridge cursor and tooltip test");
+    wsu_window_set_content_size(window, {320, 200});
+    WSUElement root = wsu_window_root(window);
+    wsu_window_show(window, false);
+    co_await Delay{400};
+
+    // Two buttons in an element that hears presses: a press a button does
+    // not take reaches it. Over the first, an element with only a cursor;
+    // over the second, one with only a tooltip.
+    g_holder_presses = 0;
+    WSUElement holder = make(root, WSUElementContainer, {0, 0, 320, 200});
+    WSUInputCallbacks input{};
+    input.pointer_down = [](void *, const WSUPointerEvent *) { g_holder_presses++; return true; };
+    input.pointer_up = [](void *, const WSUPointerEvent *) { return true; };
+    wsu_element_set_input_callbacks(holder, &input);
+    Logger la{"a"}, lb{"b"};
+    make(holder, WSUElementButton, {20, 20, 120, 40}, &la);
+    make(holder, WSUElementButton, {20, 100, 120, 40}, &lb);
+    WSUElement cursor_only = make(holder, WSUElementContainer, {10, 10, 140, 60});
+    wsu_element_set_cursor(cursor_only, WSUCursorIBeam);
+    WSUElement tooltip_only = make(holder, WSUElementContainer, {10, 90, 140, 60});
+    wsu_element_set_tooltip(tooltip_only, "Only a tooltip");
+    co_await Delay{200};
+    take();
+
+    // The test's pointer finds a stock control by XAML's own hit test, as a
+    // real press does: through the element with only a cursor, the button.
+    pointer(window, 1, {80, 40});
+    check(shown(window).first == WSUCursorIBeam, "over the cursor-only element its cursor shows (%d)", shown(window).first);
+    pointer(window, 0, {80, 40});
+    pointer(window, 2, {80, 40});
+    check(g_holder_presses == 0, "a press there is the button's, behind the cursor-only element (%d reached the holder)",
+          g_holder_presses);
+    pointer(window, 0, {250, 180});
+    pointer(window, 2, {250, 180});
+    check(g_holder_presses == 1, "a press beside the buttons reaches the holder (%d)", g_holder_presses);
+
+    // Through the element with only a tooltip, the second button; its
+    // tooltip opens after the hover time, and a press closes it.
+    pointer(window, 1, {80, 120});
+    check(shown(window).first == -2, "over the tooltip-only element no cursor of the shim's shows (%d)", shown(window).first);
+    check(shown(window).second.empty(), "and its tooltip waits for the hover time");
+    UINT hover = 400;
+    SystemParametersInfoW(SPI_GETMOUSEHOVERTIME, 0, &hover, 0);
+    co_await Delay{static_cast<int>(hover) + 400};
+    check(shown(window).second == "Only a tooltip", "then it opens (%s)", shown(window).second.c_str());
+    g_holder_presses = 0;
+    pointer(window, 0, {80, 120});
+    const bool closed_by_press = shown(window).second.empty();
+    pointer(window, 2, {80, 120});
+    check(g_holder_presses == 0, "a press there is the button's, behind the tooltip-only element (%d reached the holder)",
+          g_holder_presses);
+    check(closed_by_press, "the press closes the tooltip");
+    pointer(window, 1, {82, 121});
+    co_await Delay{static_cast<int>(hover) + 200};
+    check(shown(window).second.empty(), "which stays closed while the pointer stays on it");
+    pointer(window, 1, {250, 180});
+    pointer(window, 1, {80, 120});
+    co_await Delay{static_cast<int>(hover) + 400};
+    check(shown(window).second == "Only a tooltip", "back on it from elsewhere, it opens again");
+    pointer(window, 3, {});
+    check(shown(window).second.empty(), "the pointer leaving the window closes it");
+    check(take().empty(), "no control was operated by hovering");
+
+    wsu_window_close(window);
+    wsu_release(window);
+    co_await Delay{100};
+}
+
 } // namespace bridge_tests

@@ -59,15 +59,20 @@ $errorLines = Select-String -Path $log -Pattern '^(.*?\.swift:\d+:\d+): error: (
 $errors = $errorLines | ForEach-Object { ($_ -split '\|', 2)[1] }
 $files = $errorLines | ForEach-Object { (($_ -split '\|', 2)[0] -replace ':\d+:\d+$', '') } | Sort-Object -Unique
 # What LAD.exe needs beside it to show windows: the native bridge, the Windows
-# App Runtime's bootstrap DLL and an application manifest. They are copied when
-# the bridge has been built (Bridge\build.ps1); without them LAD still runs on
-# the headless platform (WSU_PLATFORM=headless), as its tests do.
+# App Runtime's bootstrap DLL and an application manifest. The bridge is built
+# first (Bridge\build.ps1, which is incremental), so that the DLL copied is the
+# one its header describes: the shim refuses a DLL of another version. Without
+# them LAD still runs on the headless platform (WSU_PLATFORM=headless), as its
+# tests do.
 if ($status -eq 0) {
     $bridgeOut = Join-Path $root 'Bridge\build\Release'
     $binArgs = @('build', '--package-path', $adapter, '--show-bin-path', '--build-system', 'native')
     if ($ScratchPath) { $binArgs += @('--scratch-path', $ScratchPath) }
     $bin = (swift @binArgs 2>$null | Select-Object -Last 1)
-    if ($bin -and (Test-Path (Join-Path $bin 'LAD.exe')) -and (Test-Path (Join-Path $bridgeOut 'WSUBridge.dll'))) {
+    if ($bin -and (Test-Path (Join-Path $bin 'LAD.exe'))) {
+        & (Join-Path $root 'Bridge\build.ps1') -NoTests | Select-Object -Last 1
+        # The bridge's build takes over PATH with the compiler's environment.
+        . (Join-Path $PSScriptRoot 'env.ps1')
         foreach ($file in 'WSUBridge.dll', 'Microsoft.WindowsAppRuntime.Bootstrap.dll') {
             Copy-Item (Join-Path $bridgeOut $file) $bin -Force
         }

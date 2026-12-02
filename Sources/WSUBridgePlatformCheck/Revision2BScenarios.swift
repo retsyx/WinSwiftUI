@@ -41,6 +41,16 @@ func revisionTwoControlsScenario(_ h: Harness, _ runner: Runner) async {
     h.check(picker.disabledItems == [1, 2], "disabled items read back")
     picker.items = ["x", "y"]
     h.check(picker.disabledItems.isEmpty, "new items are all enabled")
+    // Version 3 (V11): setting the same items again enables them all too,
+    // in the platform as well as in what the control reads back.
+    picker.frame = CGRect(x: 10, y: 190, width: 120, height: 32)
+    root.insertChild(picker, at: nil)
+    picker.disabledItems = [1]
+    picker.items = ["x", "y"]
+    h.check(picker.disabledItems.isEmpty, "setting the same items again enables them all")
+    await h.turns(2)
+    h.check(userChooses(picker, item: 1) && picker.value == 1,
+            "and the user can choose the one that was disabled (value \(picker.value))")
     let button = h.platform.makeControl(.button)
     button.title = "OK"
     button.frame = CGRect(x: 140, y: 10, width: 100, height: 32)
@@ -176,4 +186,18 @@ func revisionTwoControlsScenario(_ h: Harness, _ runner: Runner) async {
 
     window.close()
     await h.turns(2)
+}
+
+/// The user chooses a picker's item as a user can: the headless platform's
+/// `userSelects(index:)`, refused for a disabled item; on the bridge its
+/// test-only export `wsu_testing_control`, which selects the item in the
+/// picker as the user's choice, undone at once for a disabled item. Whether
+/// it was chosen shows in the control's value.
+@MainActor
+private func userChooses(_ control: any PlatformControl, item: Int) -> Bool {
+    if let headless = control as? HeadlessControl { return headless.userSelects(index: item) }
+    typealias TestingControl = @convention(c) (OpaquePointer?, Int32, Double) -> Int32
+    guard let control = control as? BridgeControl, let library = try? BridgeLoader.shared(),
+          let address = library.testingFunction(named: "wsu_testing_control") else { return false }
+    return unsafeBitCast(address, to: TestingControl.self)(control.handle, 1, Double(item)) == 0
 }

@@ -19,15 +19,19 @@ final class FullScreenTests: XCTestCase {
         var frames: [CGRect] = []
         var insets: [PlatformInsets] = []
         var states: [Bool] = []
+        /// `isFullScreen` as each move and resize found it.
+        var reportStates: [Bool] = []
 
         func windowShouldClose(_ window: any PlatformWindow) -> Bool { true }
         func windowDidClose(_ window: any PlatformWindow) { log.append("closed") }
         func window(_ window: any PlatformWindow, didChangeActivation isActive: Bool) { log.append("active(\(isActive))") }
         func window(_ window: any PlatformWindow, didResizeContentTo size: CGSize) {
             log.append("resize(\(Int(size.width))x\(Int(size.height)))")
+            reportStates.append(window.isFullScreen)
         }
         func window(_ window: any PlatformWindow, didMoveTo origin: CGPoint) {
             log.append("move(\(Int(origin.x)),\(Int(origin.y)))")
+            reportStates.append(window.isFullScreen)
         }
         func window(_ window: any PlatformWindow, didChangeScaleTo scale: Double) {}
         func window(_ window: any PlatformWindow, didChangeMinimized isMinimized: Bool) {
@@ -91,6 +95,72 @@ final class FullScreenTests: XCTestCase {
         XCTAssertEqual(r.states.last, false)
         XCTAssertEqual(w.frame, before)
         XCTAssertEqual(w.contentSize, CGSize(width: 400, height: 300))
+    }
+
+    /// Version 3 (V2): the window is in its new state before any report of
+    /// the change, and `didChangeFullScreen` is the last.
+    func testTheMoveAndResizeSeeTheNewState() {
+        let platform = HeadlessPlatform()
+        let (w, r) = shownWindow(platform)
+        w.setFullScreen(true)
+        XCTAssertEqual(r.reportStates, [true, true], "entering: the move and the resize see it in full screen")
+        XCTAssertEqual(r.log.last, "fullScreen(true)")
+        r.reportStates.removeAll()
+        r.log.removeAll()
+        w.setFullScreen(false)
+        XCTAssertEqual(r.reportStates, [false, false], "leaving: they see it out of full screen")
+        XCTAssertEqual(r.log.last, "fullScreen(false)")
+    }
+
+    /// Version 3 (V3): the system can minimize a window in full screen, as
+    /// showing the desktop does; it is reported as any minimizing is, and
+    /// `restore()` brings it back, in full screen throughout.
+    func testTheSystemCanMinimizeAWindowInFullScreen() {
+        let platform = HeadlessPlatform()
+        let (w, r) = shownWindow(platform)
+        w.userActivates()
+        w.setFullScreen(true)
+        r.log.removeAll()
+        w.simulateSystemMinimize()
+        XCTAssertEqual(r.log, ["active(false)", "minimized(true)"])
+        XCTAssertTrue(w.isMinimized)
+        XCTAssertTrue(w.isFullScreen, "still in full screen")
+        XCTAssertEqual(w.frame, screen)
+        r.log.removeAll()
+        w.simulateSystemMinimize()
+        XCTAssertEqual(r.log, [], "a minimized window is not minimized again")
+        w.restore()
+        XCTAssertEqual(r.log, ["minimized(false)"], "restored, without activation, as full screen's changes are")
+        XCTAssertFalse(w.isMinimized)
+        XCTAssertTrue(w.isFullScreen)
+        XCTAssertEqual(w.frame, screen, "over the screen again")
+
+        // From the taskbar too.
+        w.simulateSystemMinimize()
+        w.userRestores()
+        XCTAssertFalse(w.isMinimized)
+        XCTAssertTrue(w.isFullScreen)
+        w.setFullScreen(false)
+    }
+
+    /// Version 3 (V4): only entering fails on a hidden or minimized window;
+    /// leaving always works. A window the system minimized in full screen
+    /// leaves it minimized, and restored it has its frame back.
+    func testAMinimizedWindowCanLeave() {
+        let platform = HeadlessPlatform()
+        let (w, r) = shownWindow(platform)
+        let before = w.frame
+        w.setFullScreen(true)
+        w.simulateSystemMinimize()
+        r.log.removeAll()
+        w.setFullScreen(false)
+        XCTAssertFalse(w.isFullScreen)
+        XCTAssertTrue(w.isMinimized, "it stays minimized")
+        XCTAssertEqual(r.log.last, "fullScreen(false)")
+        XCTAssertEqual(w.frame, before)
+        w.restore()
+        XCTAssertFalse(w.isMinimized)
+        XCTAssertEqual(w.frame, before)
     }
 
     func testAskingForTheStateItIsInDoesNothing() {

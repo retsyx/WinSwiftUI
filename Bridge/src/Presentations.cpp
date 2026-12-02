@@ -190,6 +190,7 @@ void end_layer(std::shared_ptr<Layer> layer, bool later)
     layer->content->layer_origin = {};
     // The content left the window: a press or the focus in it ends.
     input_tree_changed();
+    materials_follow_themes();
     if (layer->kind != Layer::Kind::Popover || !layer->dismissed) return;
     if (later)
     {
@@ -268,6 +269,8 @@ void begin_layer_steps(std::shared_ptr<Layer> const &layer, const char *&step)
     step = "place";
     place(*layer);
     g_layers.push_back(layer);
+    // The content's materials take the window's theme (V10).
+    materials_follow_themes();
 }
 
 const char *refusal(Element *content)

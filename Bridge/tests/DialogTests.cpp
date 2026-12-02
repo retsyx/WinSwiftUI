@@ -611,4 +611,193 @@ Task scenario_color_panel()
     check(testing_color_panel()(red) != 0, "a hidden panel takes no choice");
 }
 
+// MARK: Popovers and the bridge's own dialogs (version 3, V8)
+
+namespace {
+
+using TestingMessage = intptr_t (*)(WSUWindow, uint32_t, uintptr_t, intptr_t);
+
+/// The bridge's own handling of a window message, without Windows: so the
+/// test plays activation moving between its own windows and dialogs, and
+/// nothing is activated.
+TestingMessage testing_message()
+{
+    static auto function = reinterpret_cast<TestingMessage>(
+        GetProcAddress(GetModuleHandleW(L"WSUBridge.dll"), "wsu_testing_window_message"));
+    return function;
+}
+
+struct DialogPopover
+{
+    WSUWindow window = nullptr;
+    WSUElement content = nullptr;
+    int dismissals = 0;
+    /// Set on the UI thread while the file dialog is up.
+    HWND dialog = nullptr;
+    std::atomic<bool> checked{false};
+    bool kept = false;
+};
+DialogPopover g_dialog_popover;
+
+void activate(WSUWindow window)
+{
+    testing_message()(window, WM_ACTIVATE, WA_ACTIVE, 0);
+}
+
+void deactivate_towards(WSUWindow window, HWND next)
+{
+    testing_message()(window, WM_ACTIVATE, WA_INACTIVE, reinterpret_cast<intptr_t>(next));
+}
+
+bool popover_shown()
+{
+    return wsu_element_window(g_dialog_popover.content) == g_dialog_popover.window;
+}
+
+} // namespace
+
+Task scenario_dialog_popovers()
+{
+    if (!check(testing_message() != nullptr, "the bridge exports its test-only window message entry")) co_return;
+    auto &s = g_dialog_popover;
+    s.dismissals = 0;
+    const wchar_t *title = L"WSU dialog popover test";
+    s.window = wsu_window_create(WSUWindowStyleTitled | WSUWindowStyleClosable, nullptr);
+    wsu_window_set_title(s.window, "WSU dialog popover test");
+    wsu_window_set_content_size(s.window, {300, 200});
+    wsu_window_set_frame(s.window, {120, 120, wsu_window_frame(s.window).width, wsu_window_frame(s.window).height});
+    // Another of the app's windows, never shown: only where activation goes.
+    WSUWindow other = wsu_window_create(WSUWindowStyleTitled, nullptr);
+    wsu_window_set_title(other, "WSU dialog popover other");
+    WSUElement anchor = container({20, 20, 60, 20}, {0.8f, 0.8f, 0.8f, 1});
+    wsu_element_insert_child(wsu_window_root(s.window), anchor, -1);
+    s.content = container({0, 0, 80, 40}, red);
+    auto show_popover = [&] {
+        return wsu_popover_show(s.content, {80, 40}, anchor, {0, 0, 60, 20}, WSUEdgeBottom,
+                                [](void *) { ++g_dialog_popover.dismissals; }, nullptr) == 0;
+    };
+    wsu_window_show(s.window, false);
+    co_await Delay{300};
+    HWND other_hwnd = own_window(nullptr, L"WSU dialog popover other", false);
+    // A window of another process, named only as where activation went.
+    HWND elsewhere = GetDesktopWindow();
+
+    // The colour panel.
+    wsu_color_panel_show(red, false, nullptr, nullptr);
+    co_await Delay{400};
+    HWND panel = own_window(nullptr, L"Colors", true);
+    check(panel != nullptr && show_popover(), "the colour panel and a popover are shown");
+    activate(s.window);
+    deactivate_towards(s.window, panel);
+    check(popover_shown() && s.dismissals == 0, "activation moving to the colour panel keeps the window's popover");
+    activate(s.window);
+    check(popover_shown() && s.dismissals == 0, "and so does activation coming back");
+    deactivate_towards(s.window, panel);
+    activate(other);
+    check(!popover_shown() && s.dismissals == 1, "from the panel to another of the app's windows, it closes (%d)",
+          s.dismissals);
+    deactivate_towards(other, elsewhere);
+    show_popover();
+    activate(s.window);
+    deactivate_towards(s.window, panel);
+    testing_message()(s.window, WM_ACTIVATEAPP, FALSE, 0);
+    check(!popover_shown() && s.dismissals == 2, "from the panel to another app, it closes (%d)", s.dismissals);
+    show_popover();
+    activate(s.window);
+    deactivate_towards(s.window, other_hwnd);
+    check(other_hwnd != nullptr && !popover_shown() && s.dismissals == 3,
+          "activation moving to another of the app's windows still closes it (%d)", s.dismissals);
+    testing_message()(s.window, WM_ACTIVATEAPP, FALSE, 0);
+    wsu_color_panel_hide();
+    co_await Delay{200};
+
+    // A file dialog the window owns: while it is up, activation moving to it
+    // (played on the UI thread, inside the dialog's own loop) keeps the
+    // popover. The dialog only sees the test's own folder, and is closed by
+    // the test.
+    const std::wstring folder = make_folder();
+    const std::string folder_utf8 = utf8(folder);
+    show_popover();
+    activate(s.window);
+    s.dialog = nullptr;
+    s.checked = false;
+    s.kept = false;
+    later(0, [] {
+        HWND dialog = nullptr;
+        for (int waited = 0; waited < 5000 && !dialog; waited += 100)
+        {
+            dialog = own_window(L"#32770", nullptr, true);
+            if (!dialog) Sleep(100);
+        }
+        if (!dialog) return;
+        Sleep(300);
+        g_dialog_popover.dialog = dialog;
+        wsu_post(
+            [](void *) {
+                auto &p = g_dialog_popover;
+                deactivate_towards(p.window, p.dialog);
+                p.kept = popover_shown() && p.dismissals == 3;
+                p.checked = true;
+            },
+            nullptr);
+        for (int waited = 0; waited < 3000 && !g_dialog_popover.checked; waited += 50) Sleep(50);
+        if (IsWindow(dialog)) post_to_own(dialog, WM_CLOSE, 0, 0);
+    });
+    WSUFileDialog open{};
+    open.title = "Open (the test closes this)";
+    open.directory = folder_utf8.c_str();
+    open.can_choose_files = true;
+    const bool confirmed = wsu_file_dialog_run(s.window, &open, nullptr, nullptr);
+    check(!confirmed && s.checked, "the file dialog was shown and closed by the test");
+    check(s.kept, "activation moving to the window's file dialog keeps its popover");
+    activate(s.window);
+    check(popover_shown() && s.dismissals == 3, "and it is there when activation comes back (%d)", s.dismissals);
+    deactivate_towards(s.window, elsewhere);
+    check(!popover_shown() && s.dismissals == 4, "deactivated towards another app, it closes (%d)", s.dismissals);
+    testing_message()(s.window, WM_ACTIVATEAPP, FALSE, 0);
+    remove_folder(folder);
+
+    // An alert over the window takes every press itself: while it is shown
+    // nothing in the window answers `wsu_window_element_at` (V6).
+    using TestingAlert = int32_t (*)(WSUAlertSession, int32_t, uint32_t, uint32_t, char *, int32_t);
+    static auto testing_alert =
+        reinterpret_cast<TestingAlert>(GetProcAddress(GetModuleHandleW(L"WSUBridge.dll"), "wsu_testing_alert"));
+    WSUElement target = logging({150, 100, 40, 40}, blue, "target");
+    wsu_element_insert_child(wsu_window_root(s.window), target, -1);
+    const bool there_before = wsu_window_element_at(s.window, {160, 110}) == target;
+    WSUAlertButton ok[] = {{"OK", WSUAlertButtonDefault}};
+    WSUAlert alert{};
+    alert.title = "The test closes this";
+    alert.buttons = ok;
+    alert.button_count = 1;
+    static int answered = 0;
+    answered = 0;
+    WSUAlertSession session = wsu_alert_present(s.window, &alert, [](void *, int32_t, bool) { ++answered; }, nullptr);
+    char name[64] = {};
+    for (int waited = 0; waited < 3000 && testing_alert && testing_alert(session, 2, 0, 0, name, sizeof name) == -2;
+         waited += 50)
+        co_await Delay{50};
+    const bool shown_alert = testing_alert && testing_alert(session, 2, 0, 0, name, sizeof name) != -2;
+    const bool none_under_alert = wsu_window_element_at(s.window, {160, 110}) == nullptr;
+    wsu_alert_dismiss(session, 0);
+    co_await wait_until([] { return answered > 0; }, 3000);
+    co_await Delay{200};
+    check(there_before && shown_alert && none_under_alert,
+          "while an alert is shown over the window, no element there answers (before %d, shown %d)", there_before,
+          shown_alert);
+    check(answered == 1 && wsu_window_element_at(s.window, {160, 110}) == target, "the alert gone, the element answers again");
+    wsu_release(session);
+    wsu_release(target);
+    take_log();
+
+    wsu_release(s.content);
+    wsu_release(anchor);
+    wsu_window_close(s.window);
+    wsu_window_close(other);
+    wsu_release(s.window);
+    wsu_release(other);
+    s.window = nullptr;
+    s.content = nullptr;
+}
+
 } // namespace bridge_tests

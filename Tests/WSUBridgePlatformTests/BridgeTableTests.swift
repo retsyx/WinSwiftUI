@@ -98,6 +98,23 @@ final class BridgeTableTests: XCTestCase {
         }
     }
 
+    /// A DLL of any version but the header's is refused, older or newer,
+    /// with both versions named and the way to rebuild it.
+    func testOnlyTheHeadersVersionIsTaken() {
+        XCTAssertNil(BridgeLibrary.versionMismatch(WSU_BRIDGE_VERSION, path: "C:\\app\\WSUBridge.dll"))
+        for version in [1, WSU_BRIDGE_VERSION - 1, WSU_BRIDGE_VERSION + 1] {
+            guard let error = BridgeLibrary.versionMismatch(version, path: "C:\\app\\WSUBridge.dll") else {
+                XCTFail("a DLL of version \(version) is taken by a program of version \(WSU_BRIDGE_VERSION)")
+                continue
+            }
+            let message = String(describing: error)
+            XCTAssertTrue(message.contains("version \(version) "), "names the DLL's version: \(message)")
+            XCTAssertTrue(message.contains("version \(WSU_BRIDGE_VERSION)"), "names the program's version: \(message)")
+            XCTAssertTrue(message.contains("C:\\app\\WSUBridge.dll"), "names the DLL: \(message)")
+            XCTAssertTrue(message.contains("Rebuild the bridge with Bridge\\build.ps1"), "says to rebuild it: \(message)")
+        }
+    }
+
     /// With the bridge built in this checkout, every function resolves.
     func testBuiltBridgeLoads() throws {
         let dll = Self.root.appendingPathComponent("Bridge/build/Release/WSUBridge.dll").path
@@ -105,8 +122,9 @@ final class BridgeTableTests: XCTestCase {
             throw XCTSkip("the bridge is not built here; run Bridge\\build.ps1")
         }
         let library = try BridgeLibrary.load(path: dll)
-        // Both halves of version 2 (3.16A and 3.16B) have landed: the bridge
-        // built here exports every function of the header, with none excused.
+        XCTAssertEqual(library.version, WSU_BRIDGE_VERSION, "the bridge built here is the header's version")
+        // The bridge built here exports every function of the header, with
+        // none excused.
         XCTAssertEqual(library.missingFunctions, [], "the header's functions the DLL does not export")
         XCTAssertNotNil(library.testingFunction(named: "wsu_testing_pointer"))
     }

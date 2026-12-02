@@ -230,6 +230,10 @@ struct Window : Object
     /// deactivation the window being activated.
     bool activation_by_click = false;
     HWND activation_other = nullptr;
+    /// The window was deactivated towards a dialog the bridge shows for it,
+    /// keeping its popovers, which close when activation goes anywhere else
+    /// but back to the window (V8).
+    bool popovers_kept_for_dialog = false;
     /// As `wsu_window_set_always_on_top` set it, for a presenter made later.
     bool always_on_top = false;
 
@@ -242,6 +246,9 @@ struct Window : Object
     bool full_screen_changing = false;
     bool full_screen_changing_hidden = false;
     bool full_screen_changing_inactive = false;
+    /// The system minimized the window in full screen, and it leaves so: it
+    /// stays minimized (V4).
+    bool full_screen_changing_iconic = false;
     /// While in full screen: the overlapped presenter the window had, set
     /// back when it leaves, with the style it had then, whether it was
     /// maximized, and its frame (the visible one, in points).
@@ -269,6 +276,8 @@ struct Window : Object
     Ref<Object> menu_bar;
     std::shared_ptr<struct WindowMenuBar> menu_bar_view;
     std::shared_ptr<struct WindowLayers> layers;
+    /// The cursor and the tooltip the hover path shows (Input.cpp, V5).
+    std::shared_ptr<struct PointerShows> shows;
 };
 
 /// Window scale in pixels per point, from its monitor's DPI.
@@ -330,6 +339,13 @@ void layers_window_lost(Window *window, bool closed);
 /// The window was deactivated: its popovers are dismissed, during the event
 /// (note 124).
 void layers_window_deactivated(Window *window);
+/// Whether an alert is shown over the window now, taking every press in it
+/// (V6). (Dialogs.cpp)
+bool alert_shown_over(Window const *window);
+/// Whether `hwnd` is a dialog the bridge shows for the window: the colour
+/// panel, or a file dialog the window owns while it is shown. Activation
+/// moving to one keeps the window's popovers (V8). (Dialogs.cpp)
+bool dialog_shown_for(Window const *window, HWND hwnd);
 /// The window's theme changed: its popover and sheet layers follow.
 void layers_theme_changed(Window *window);
 /// The window's content size changed: sheets and popovers keep their place.
@@ -482,6 +498,17 @@ std::vector<uint8_t> angular_gradient_pixels(PaintSpec const &paint, WSUSize bou
                                              int32_t &height);
 /// The solid a material paint falls back to, in the current theme.
 WSUColor material_color(int32_t thickness);
+/// A material paint follows the theme of the window its element is in (V10,
+/// note 149). A shape or canvas element that shows one is noted here
+/// (Graphics.cpp), with the theme its materials were resolved in.
+void element_note_material(Element *element, bool shows, bool dark);
+/// Resolves again the materials of every noted element whose theme is not
+/// the one they were resolved in: after a window's or the application's
+/// theme changed, or elements moved between windows. (Graphics.cpp)
+void materials_follow_themes();
+/// A canvas resolves its recorded materials again in the theme the element
+/// shows now, and paints again. (Canvas.cpp)
+void canvas_materials_changed(Element *element);
 struct CanvasState;
 struct SwapChainState;
 /// Gives a new canvas or swap-chain element its content and state.
@@ -510,6 +537,8 @@ struct HostPanel : muxc::CanvasT<HostPanel, IElementHost>
     muxap::AutomationPeer OnCreateAutomationPeer();
     void set_cursor(WSUCursor cursor);
     void set_cursor(HCURSOR cursor);
+    /// No cursor of its own: XAML's default, or a stock control's own.
+    void clear_cursor() { ProtectedCursor(nullptr); }
 };
 
 struct ControlState;
@@ -567,10 +596,14 @@ struct Element : Object
     bool enabled = true;
     bool focusable = false;
     bool tracks_pointer = false;
+    /// The cursor and tooltip shown over the element's frame. XAML does not
+    /// show them: the hover path does, on the window's root (Input.cpp, V5),
+    /// so that an element with only these stays transparent to presses.
     WSUCursor cursor = WSUCursorArrow;
     /// A cursor made from an image; owned by the element.
     HCURSOR cursor_image = nullptr;
     bool has_tooltip = false;
+    std::wstring tooltip;
     Ref<Path> clip;
     /// The clip as Direct2D geometry, made when hit testing first needs it.
     winrt::com_ptr<ID2D1Geometry> clip_geometry;
@@ -678,14 +711,19 @@ void input_drag_started(Element *source);
 void input_window_shown(Window *window);
 /// Drops the window's references to elements.
 void input_window_destroyed(Window *window);
+/// The element's cursor or tooltip changed: the window it is in shows the
+/// change at once if the pointer is over the element (V5).
+void input_shows_changed(Element *element);
 /// Whether the element counts for the press hit test (it takes presses: a
 /// control, a context menu, or a press, release, cancel, scroll or pinch
 /// callback, or a move callback while it does not track the pointer), so
 /// that XAML hit-tests it too (A1, at `wsu_element_set_hit_testable`).
 bool element_takes_pointer_input(Element const *element) noexcept;
-/// The three hit tests over a window's elements, with the same rules: where
-/// presses go, where hover goes, and which drop target is under a point.
-enum class HitTest { Press, Hover, Drop };
+/// The hit tests over a window's elements, with the same rules: where
+/// presses go, where hover goes, which drop target is under a point, and
+/// whose cursor and tooltip show there (an element that takes presses or has
+/// a cursor or a tooltip; V5).
+enum class HitTest { Press, Hover, Drop, Show };
 /// The element `point` (content coordinates) reaches by that test, or NULL.
 Element *window_hit_test(Window *window, WSUPoint point, HitTest kind);
 /// Whether `element` could hold focus in its window now.

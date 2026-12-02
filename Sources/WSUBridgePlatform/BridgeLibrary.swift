@@ -11,10 +11,11 @@ import WinSDK
 // the bridge has not been built, no linker search path is needed, and a
 // missing DLL is one clear message.
 //
-// A function the DLL does not export is filled with a stand-in that stops the
-// process naming it, as an unimplemented function would: the bridge and its
-// header move separately for a while, and one function a newer header added
-// must not refuse the whole DLL.
+// The DLL must implement exactly the version of the header this program was
+// built with (`WSU_BRIDGE_VERSION`): the two are built from one header and
+// shipped together, and a DLL of any other version, older or newer, is
+// refused. A function the DLL does not export is filled with a stand-in that
+// stops the process naming it, as an unimplemented function would.
 
 /// Why the bridge could not be loaded.
 public struct BridgeLoadError: Error, CustomStringConvertible {
@@ -30,18 +31,14 @@ public final class BridgeLibrary: @unchecked Sendable {
     public let functions: WSUBridgeFunctions
     /// The header's functions the DLL does not export, in the header's order.
     public let missingFunctions: [String]
-    /// The version of the header the DLL was built from: its
-    /// `wsu_bridge_version()`, or 1 when it does not export that. The event
-    /// fields a later version added are read only from a DLL that has them.
+    /// The version of the header the DLL was built from (its
+    /// `wsu_bridge_version()`), which is always `WSU_BRIDGE_VERSION`: a DLL
+    /// of another version is not loaded.
     public let version: Int32
 
     /// The environment variable that names the DLL, or a folder holding it.
     public static let pathVariable = "WSU_BRIDGE_PATH"
     public static let fileName = "WSUBridge.dll"
-    /// The oldest version of the header a DLL may implement. AppKit and
-    /// SwiftUI call what version 2 added, so a version-1 DLL (a stale build
-    /// left beside an app) is refused with a message naming its version.
-    public static let minimumVersion: Int32 = 2
 
     private let module: HMODULE
 
@@ -137,15 +134,23 @@ public final class BridgeLibrary: @unchecked Sendable {
                 + "the functions of WSUBridge.h (the first is \(WSUBridgeFunctionName(0).map { String(cString: $0) } ?? "?")).")
         }
         let functions = storage.load(as: WSUBridgeFunctions.self)
+        // A DLL that does not export the function implements version 1.
         let version = missing.contains("wsu_bridge_version") ? 1 : functions.wsu_bridge_version()
-        guard version >= minimumVersion else {
+        if let mismatch = versionMismatch(version, path: fullPath) {
             FreeLibrary(module)
-            throw BridgeLoadError(message: "WinSwiftUI: the WSUBridge.dll at \(fullPath) implements version \(version) of "
-                + "the bridge's interface, and this program needs version \(minimumVersion) or later. Rebuild it with "
-                + "Bridge\\build.ps1.")
+            throw mismatch
         }
         return BridgeLibrary(path: fullPath, module: module, functions: functions, missingFunctions: missing,
                              version: version)
+    }
+
+    /// Why a DLL at `path` that implements `version` of the header is
+    /// refused, or nil when it is this program's version.
+    public static func versionMismatch(_ version: Int32, path: String) -> BridgeLoadError? {
+        guard version != WSU_BRIDGE_VERSION else { return nil }
+        return BridgeLoadError(message: "WinSwiftUI: the WSUBridge.dll at \(path) implements version \(version) of the "
+            + "bridge's interface, and this program was built with version \(WSU_BRIDGE_VERSION); the two must be the "
+            + "same. Rebuild the bridge with Bridge\\build.ps1 and put the new WSUBridge.dll beside the program.")
     }
 
     /// The folder of the running executable.
@@ -197,8 +202,7 @@ public enum BridgeLoader {
         loadedPath = loaded.path
         WSUBridgeSetMissingFunctionHandler { name in
             fatalError("WinSwiftUI: \(String(cString: name)) is not implemented: the WSUBridge.dll at "
-                + "\(BridgeLoader.loadedPath) does not export it, so it is older than the header this program was "
-                + "built from")
+                + "\(BridgeLoader.loadedPath) does not export it")
         }
         if let first = loaded.missingFunctions.first {
             let count = loaded.missingFunctions.count
@@ -206,12 +210,6 @@ public enum BridgeLoader {
                 + (count == 1 ? "" : "s") + " of its header (\(loaded.missingFunctions.joined(separator: ", "))); "
                 + "\(count == 1 ? "it is" : "they are") treated as not implemented, and calling \(count == 1 ? "it" : "one") "
                 + "stops the program. The first is \(first).\n"
-            FileHandle.standardError.write(message.data(using: .utf8)!)
-        }
-        if loaded.version < WSU_BRIDGE_VERSION {
-            let message = "WinSwiftUI: the WSUBridge.dll at \(loaded.path) implements version \(loaded.version) of the "
-                + "bridge's interface, older than this program's \(WSU_BRIDGE_VERSION): the event fields the later "
-                + "versions added read as zero.\n"
             FileHandle.standardError.write(message.data(using: .utf8)!)
         }
     }
@@ -222,15 +220,6 @@ public enum BridgeLoader {
 let bridge: WSUBridgeFunctions = {
     do {
         return try BridgeLoader.shared().functions
-    } catch {
-        fatalError(String(describing: error))
-    }
-}()
-
-/// The version of the header the loaded DLL implements (`BridgeLibrary.version`).
-let bridgeVersion: Int32 = {
-    do {
-        return try BridgeLoader.shared().version
     } catch {
         fatalError(String(describing: error))
     }

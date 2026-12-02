@@ -93,4 +93,28 @@ final class ElementAtTests: XCTestCase {
         f.window.close()
         XCTAssertNil(f.window.element(at: point(10, 10)))
     }
+
+    /// Version 3 (V6): an alert over the window takes every press, so
+    /// nothing in the window answers while it is shown: one shown in the
+    /// window, or an app-wide one, which is over the active window.
+    func testAnAlertOverTheWindowAnswersNothing() {
+        let f = Fixture()
+        let a = f.target("a", rect(0, 0, 100, 100))
+        let other = f.platform.makeHeadlessWindow()
+        other.show(activating: false)
+        let alert = PlatformAlert(title: "Sure?", buttons: [.init(title: "OK")])
+        let inWindow = f.platform.presentAlert(alert, in: f.window, completion: { _ in })
+        XCTAssertNil(f.window.element(at: point(10, 10)), "an alert in the window")
+        inWindow?.dismiss(button: 0)
+        XCTAssertTrue(f.window.element(at: point(10, 10)) === a, "answered, the window answers again")
+
+        let appWide = f.platform.presentAlert(alert, in: nil, completion: { _ in })
+        XCTAssertNil(f.window.element(at: point(10, 10)), "an app-wide alert is over the active window")
+        appWide?.dismiss(button: 0)
+        XCTAssertTrue(f.window.element(at: point(10, 10)) === a)
+
+        let inOther = f.platform.presentAlert(alert, in: other, completion: { _ in })
+        XCTAssertTrue(f.window.element(at: point(10, 10)) === a, "an alert in another window is not over this one")
+        inOther?.dismiss(button: 0)
+    }
 }

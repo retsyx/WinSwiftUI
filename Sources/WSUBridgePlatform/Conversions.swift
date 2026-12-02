@@ -288,39 +288,6 @@ enum Convert {
 
 // MARK: Events
 
-// An event struct a DLL of version 1 passes ends before the fields version 2
-// added (the header's opening comment): those are read only from a DLL of
-// version 2 or later, and are zero ("as before") otherwise.
-
-/// The event the bridge passed, whole from a DLL of `version` or later; from
-/// an older DLL, its first `length` bytes, the rest zero.
-private func readEvent<Event>(_ pointer: UnsafePointer<Event>, _ empty: Event, fieldsUpTo length: Int?,
-                              since version: Int32) -> Event {
-    guard bridgeVersion < version, let length else { return pointer.pointee }
-    var event = empty
-    withUnsafeMutableBytes(of: &event) { $0.copyMemory(from: UnsafeRawBufferPointer(start: pointer, count: length)) }
-    return event
-}
-
-extension WSUPointerEvent {
-    static func read(_ pointer: UnsafePointer<WSUPointerEvent>) -> WSUPointerEvent {
-        readEvent(pointer, WSUPointerEvent(), fieldsUpTo: MemoryLayout<WSUPointerEvent>.offset(of: \.activated_window),
-                  since: 2)
-    }
-}
-
-extension WSUScrollEvent {
-    static func read(_ pointer: UnsafePointer<WSUScrollEvent>) -> WSUScrollEvent {
-        readEvent(pointer, WSUScrollEvent(), fieldsUpTo: MemoryLayout<WSUScrollEvent>.offset(of: \.phase), since: 2)
-    }
-}
-
-extension WSUMagnifyEvent {
-    static func read(_ pointer: UnsafePointer<WSUMagnifyEvent>) -> WSUMagnifyEvent {
-        readEvent(pointer, WSUMagnifyEvent(), fieldsUpTo: MemoryLayout<WSUMagnifyEvent>.offset(of: \.phase), since: 2)
-    }
-}
-
 extension Convert {
     static func phase(_ phase: WSUGesturePhase) -> GesturePhase {
         switch phase {

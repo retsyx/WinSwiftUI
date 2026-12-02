@@ -248,8 +248,18 @@ public final class BridgePlatform: PlatformServices {
     }
 
     /// Measured by the bridge on a window of the style on the primary screen.
+    /// Stops the program, naming itself, when the bridge cannot answer:
+    /// before the application has launched, as text measurement cannot. Its
+    /// zeros are no answer.
     public func windowContentInsets(for style: WindowStyle, hasMenuBar: Bool) -> PlatformInsets {
-        PlatformInsets(bridge.wsu_window_style_content_insets(style.rawValue, hasMenuBar))
+        let insets = bridge.wsu_window_style_content_insets(style.rawValue, hasMenuBar)
+        // A failure's message starts with the function's name. It is this
+        // call's: an earlier failure of the function stopped the program.
+        if let message = bridge.wsu_last_error_message().map({ String(cString: $0) }),
+           message.hasPrefix("wsu_window_style_content_insets") {
+            fatalError("WinSwiftUI: BridgePlatform.windowContentInsets(for:hasMenuBar:) has no answer: \(message)")
+        }
+        return PlatformInsets(insets)
     }
 
     public func makeContainer() -> any PlatformElement {

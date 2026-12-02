@@ -105,10 +105,10 @@ public class BridgeControl: BridgeElement, PlatformControl {
         checkImplemented("wsu_control_set_range")
     }
 
-    /// Setting them enables every item, here as in the bridge.
+    /// Setting them enables every item, here as in the bridge, also when
+    /// they are the items the control has.
     public var items: [String] = [] {
         didSet {
-            guard items != oldValue else { return }
             storedDisabledItems = []
             let arena = CallArena()
             withExtendedLifetime(arena) {

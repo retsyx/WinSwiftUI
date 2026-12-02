@@ -12,22 +12,15 @@ final class WindowLifetime: @unchecked Sendable {
     }
 
     /// The platform holds an open window, so a window's object goes only
-    /// after the window has closed. From version 2 of the header its
-    /// callbacks are removed (`wsu_window_set_callbacks`), which also drops
-    /// any the bridge had queued, so the boxes go at once; a DLL of version 1
-    /// cannot remove them, and the boxes go once the bridge has run what it
-    /// has queued, which includes its own release of the closed window.
+    /// after the window has closed. Its callbacks are removed
+    /// (`wsu_window_set_callbacks`), which also drops any the bridge had
+    /// queued, so the boxes go at once.
     @MainActor
     func dispose() {
         HandleTable.forget(handle)
         if clearsKeyPreview { bridge.wsu_window_set_key_preview(handle, nil, nil) }
-        if bridgeVersion >= 2 {
-            bridge.wsu_window_set_callbacks(handle, nil)
-            bridge.wsu_release(UnsafeMutableRawPointer(handle))
-        } else {
-            bridge.wsu_release(UnsafeMutableRawPointer(handle))
-            releaseAfterBridgeQueue(boxes)
-        }
+        bridge.wsu_window_set_callbacks(handle, nil)
+        bridge.wsu_release(UnsafeMutableRawPointer(handle))
         boxes.removeAll()
     }
 }
@@ -99,10 +92,7 @@ public final class BridgeWindow: PlatformWindow {
             WindowDispatch.notify(context) { $0.delegate?.window($0, didChangeLiveResize: resizing) }
         }
         c.full_screen_changed = { context, fullScreen in
-            WindowDispatch.notify(context) { window in
-                window.isFullScreen = fullScreen
-                window.delegate?.window(window, didChangeFullScreen: fullScreen)
-            }
+            WindowDispatch.notify(context) { $0.delegate?.window($0, didChangeFullScreen: fullScreen) }
         }
         guard let handle = bridge.wsu_window_create(style.rawValue, &c) else {
             fatalError("WinSwiftUI: the bridge could not make a window: \(bridgeLastError())")
@@ -130,7 +120,6 @@ public final class BridgeWindow: PlatformWindow {
     private func didClose() {
         guard !isClosed else { return }
         isClosed = true
-        isFullScreen = false
         sheets.removeAll()
         delegate?.windowDidClose(self)
         platform.windowDidClose(self)
@@ -232,10 +221,10 @@ public final class BridgeWindow: PlatformWindow {
     public var isMinimized: Bool { bridge.wsu_window_is_minimized(handle) }
     public var isMaximized: Bool { bridge.wsu_window_is_maximized(handle) }
 
-    /// As the bridge last reported it (`full_screen_changed`): the seam has
-    /// no getter, and the bridge reports a change a call makes before the
-    /// call returns. A closed window is not in full screen.
-    public private(set) var isFullScreen = false
+    /// The bridge's own state (`wsu_window_is_full_screen`), which is the
+    /// new one during the moves and resizes a change reports. A closed
+    /// window is not in full screen.
+    public var isFullScreen: Bool { bridge.wsu_window_is_full_screen(handle) }
 
     public func setFullScreen(_ fullScreen: Bool) {
         guard !isClosed else { return }

@@ -1864,6 +1864,7 @@ Task scenario_threads();
 Task scenario_pointer();
 Task scenario_clipboard();
 Task scenario_controls();
+Task scenario_cursor_tooltip();
 Task scenario_fields();
 Task scenario_scroll();
 Task scenario_measure();
@@ -1874,6 +1875,7 @@ Task scenario_presentations();
 Task scenario_alerts();
 Task scenario_file_dialogs();
 Task scenario_color_panel();
+Task scenario_dialog_popovers();
 Task scenario_file_icons();
 Task scenario_drag_and_drop();
 // WindowRevisionTests.cpp (3.16A)
@@ -1885,6 +1887,7 @@ Task scenario_clear_focus();
 Task scenario_context_menu_key();
 Task scenario_gesture_phases();
 Task scenario_window_theme();
+Task scenario_material_theme();
 Task scenario_app_icon();
 Task scenario_window_callbacks();
 void application_active_changed(void *context, bool active);
@@ -1933,6 +1936,7 @@ const Scenario scenarios[] = {
     {"system", scenario_system},
     {"clipboard", scenario_clipboard},
     {"controls", scenario_controls},
+    {"cursor-tooltip", scenario_cursor_tooltip},
     {"fields", scenario_fields},
     {"scroll", scenario_scroll},
     {"measure", scenario_measure},
@@ -1943,6 +1947,7 @@ const Scenario scenarios[] = {
     {"alerts", scenario_alerts},
     {"file-dialogs", scenario_file_dialogs},
     {"color-panel", scenario_color_panel},
+    {"dialog-popovers", scenario_dialog_popovers},
     {"file-icons", scenario_file_icons},
     {"drag-and-drop", scenario_drag_and_drop},
     {"hit-tests", scenario_hit_tests},
@@ -1953,6 +1958,7 @@ const Scenario scenarios[] = {
     {"context-menu-key", scenario_context_menu_key},
     {"gesture-phases", scenario_gesture_phases},
     {"window-theme", scenario_window_theme},
+    {"material-theme", scenario_material_theme},
     {"app-icon", scenario_app_icon},
     {"window-callbacks", scenario_window_callbacks},
     {"drawing-2", scenario_drawing_v2},

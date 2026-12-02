@@ -508,6 +508,20 @@ public final class HeadlessPlatform: PlatformServices {
         return presentation
     }
 
+    /// Whether an alert waiting for its answer is shown over `window`: one
+    /// shown in it, or an app-wide one, which is over the active window, or
+    /// else the first visible one (`wsu_alert_show`).
+    func isShowingAlert(over window: HeadlessWindow) -> Bool {
+        pendingAlerts.contains { alert in
+            if let target = alert.window { return target === window }
+            let usable = { (candidate: HeadlessWindow) in
+                !candidate.isClosed && candidate.isVisible && !candidate.isMinimized
+            }
+            if let active = activeWindow, usable(active) { return active === window }
+            return windows.first(where: usable) === window
+        }
+    }
+
     /// Queues the answer to the next `runModalAlert`.
     public func queueAlertResponse(_ result: AlertResult) {
         queuedAlertResults.append(result)

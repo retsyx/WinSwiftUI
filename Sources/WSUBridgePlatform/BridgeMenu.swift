@@ -2,21 +2,6 @@ import CWSUBridge
 import Foundation
 import WSUPlatform
 
-/// Lets `objects` go once the bridge has run everything queued on its UI
-/// loop so far. For the boxes of windows and menus, whose callbacks the
-/// header gives no way to clear: what the bridge has queued includes its own
-/// release of a closed window, after which nothing calls back with the box.
-@MainActor
-func releaseAfterBridgeQueue(_ objects: [AnyObject]) {
-    guard !objects.isEmpty else { return }
-    final class Held {
-        let objects: [AnyObject]
-        init(_ objects: [AnyObject]) { self.objects = objects }
-    }
-    let context = PendingCallbacks.register(Held(objects))
-    bridge.wsu_post({ context in _ = PendingCallbacks.take(context, as: Held.self) }, context)
-}
-
 final class MenuLifetime: @unchecked Sendable {
     let handle: OpaquePointer
     var boxes: [AnyObject] = []
@@ -31,17 +16,11 @@ final class MenuLifetime: @unchecked Sendable {
         // Whatever showed the menu let it go when its own Swift object went
         // (an element's context menu, a button's menu), or holds it in Swift
         // (a window's menu bar, a parent menu's items), and a menu keeps
-        // itself alive while it pops up; so nothing shows it now.
-        if BridgeMenu.clearsCallbacks {
-            // From version 2: once cleared, no callback comes, queued ones
-            // included, so the boxes can go at once.
-            bridge.wsu_menu_set_callbacks(handle, nil)
-            bridge.wsu_release(UnsafeMutableRawPointer(handle))
-            boxes.removeAll()
-            return
-        }
+        // itself alive while it pops up; so nothing shows it now. Once its
+        // callbacks are cleared no callback comes, queued ones included, so
+        // the boxes can go at once.
+        bridge.wsu_menu_set_callbacks(handle, nil)
         bridge.wsu_release(UnsafeMutableRawPointer(handle))
-        releaseAfterBridgeQueue(boxes)
         boxes.removeAll()
     }
 }
@@ -95,10 +74,6 @@ public final class BridgeMenu: PlatformMenu {
     nonisolated deinit {
         disposeOnMainQueue(lifetime) { $0.dispose() }
     }
-
-    /// Whether the DLL can clear a menu's callbacks (version 2 of the header).
-    nonisolated static let clearsCallbacks: Bool =
-        (try? BridgeLoader.shared())?.missingFunctions.contains("wsu_menu_set_callbacks") == false
 
     /// It can change at any time, open or not.
     public var title: String {

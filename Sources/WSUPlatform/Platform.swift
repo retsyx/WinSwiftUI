@@ -256,9 +256,11 @@ public protocol PlatformWindowDelegate: AnyObject {
     /// between the two.
     func window(_ window: any PlatformWindow, didChangeLiveResize isResizing: Bool)
     /// The window entered (true) or left (false) full screen, whatever made
-    /// it (`setFullScreen(_:)`). Called once the new frame and insets hold,
-    /// which the delegate reads again then; before `setFullScreen(_:)`
-    /// returns when that call made the change.
+    /// it (`setFullScreen(_:)`). It is the last report of the change: the
+    /// window's `isFullScreen` is already the new state during any move or
+    /// resize the change reports, and the new frame and insets hold when
+    /// this is called, which the delegate reads again then. All of it comes
+    /// before `setFullScreen(_:)` returns when that call made the change.
     func window(_ window: any PlatformWindow, didChangeFullScreen isFullScreen: Bool)
 }
 
@@ -321,7 +323,9 @@ public protocol PlatformWindow: AnyObject {
     var isMinimized: Bool { get }
     var isMaximized: Bool { get }
     /// Whether the window is in full screen: covering its monitor with no
-    /// title bar or border, its menu bar kept at the top.
+    /// title bar or border, its menu bar kept at the top
+    /// (`wsu_window_is_full_screen`). True from the start of entering,
+    /// before any report of the change, and false from the start of leaving.
     var isFullScreen: Bool { get }
     /// Puts the window in full screen or takes it out, as
     /// `NSWindow.toggleFullScreen(_:)` does (`wsu_window_set_full_screen`).
@@ -329,10 +333,12 @@ public protocol PlatformWindow: AnyObject {
     /// bar's alone; leaving gives back the style, frame and maximized state
     /// the window had. The delegate hears `didChangeFullScreen` before this
     /// returns; asking for the state the window is in does nothing, and a
-    /// hidden or minimized window cannot enter. While in full screen the
-    /// window is not minimized, maximized, restored, moved or resized, by
-    /// the user or by these members, and a style set meanwhile waits until
-    /// it leaves.
+    /// hidden or minimized window cannot enter (leaving always works).
+    /// While in full screen the window is not maximized, moved or resized,
+    /// by the user or by these members, nor minimized by `minimize()`, and a
+    /// style set meanwhile waits until it leaves. The system can still
+    /// minimize it; that is reported as for any window, and `restore()`
+    /// brings it back, in full screen throughout.
     func setFullScreen(_ fullScreen: Bool)
 
     /// A window that floats above its owner and closes with it.
@@ -361,7 +367,8 @@ public protocol PlatformWindow: AnyObject {
     /// would reach: the target of the press hit test (stated at
     /// `wsu_element_set_hit_testable`), through the window's popovers, its
     /// sheet and its root as a press is; nil when nothing there takes
-    /// presses, or the window is closed. It changes nothing and calls no
+    /// presses, when the window is closed, and while an alert is shown over
+    /// the window, which takes every press itself. It changes nothing and calls no
     /// handler; capture, and the popovers a press outside them would
     /// dismiss, are not considered. For input that did not come from the
     /// platform, so that it lands where a real press would.

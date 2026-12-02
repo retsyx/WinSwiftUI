@@ -16,12 +16,29 @@ final class FullScreenRecorder: PlatformWindowDelegate {
     var insets: [PlatformInsets] = []
     var states: [Bool] = []
     var activations = 0
+    /// `isFullScreen` as each move and resize found it, and how many came
+    /// after the change was reported (version 3, V2: none; it is the last
+    /// report). `begin()` starts a change.
+    var reportStates: [Bool] = []
+    var reportsAfterChange = 0
+    private var changeHeard = false
+
+    func begin() {
+        reportStates.removeAll()
+        reportsAfterChange = 0
+        changeHeard = false
+    }
+
+    private func report(_ window: any PlatformWindow) {
+        reportStates.append(window.isFullScreen)
+        if changeHeard { reportsAfterChange += 1 }
+    }
 
     func windowShouldClose(_ window: any PlatformWindow) -> Bool { true }
     func windowDidClose(_ window: any PlatformWindow) { log.append("closed") }
     func window(_ window: any PlatformWindow, didChangeActivation isActive: Bool) { if isActive { activations += 1 } }
-    func window(_ window: any PlatformWindow, didResizeContentTo size: CGSize) {}
-    func window(_ window: any PlatformWindow, didMoveTo origin: CGPoint) {}
+    func window(_ window: any PlatformWindow, didResizeContentTo size: CGSize) { report(window) }
+    func window(_ window: any PlatformWindow, didMoveTo origin: CGPoint) { report(window) }
     func window(_ window: any PlatformWindow, didChangeScaleTo scale: Double) {}
     func window(_ window: any PlatformWindow, didChangeMinimized isMinimized: Bool) { log.append("minimized(\(isMinimized))") }
     func window(_ window: any PlatformWindow, didChangeOcclusion isVisible: Bool) {}
@@ -30,6 +47,7 @@ final class FullScreenRecorder: PlatformWindowDelegate {
         frames.append(window.frame)
         insets.append(window.contentInsets)
         states.append(window.isFullScreen)
+        changeHeard = true
     }
 }
 
@@ -77,7 +95,10 @@ func fullScreenScenario(_ h: Harness, _ runner: Runner) async {
     let screen = screenShowingMost(of: before, in: h.platform.screens)
 
     // Entering and leaving, in one turn.
+    recorder.begin()
     window.setFullScreen(true)
+    let statesEntering = recorder.reportStates
+    let lateEntering = recorder.reportsAfterChange
     let heardEntering = recorder.log
     let fullFrame = window.frame
     let fullInsets = window.contentInsets
@@ -92,7 +113,10 @@ func fullScreenScenario(_ h: Harness, _ runner: Runner) async {
     window.minimize()
     let frameAfterCalls = window.frame
     let stateAfterCalls = window.isFullScreen && !window.isMinimized && !window.isMaximized
+    recorder.begin()
     window.setFullScreen(false)
+    let statesLeaving = recorder.reportStates
+    let lateLeaving = recorder.reportsAfterChange
     let heardLeaving = recorder.log
     let back = window.frame
     let insetsBack = window.contentInsets
@@ -108,6 +132,10 @@ func fullScreenScenario(_ h: Harness, _ runner: Runner) async {
 
     h.check(heardEntering == ["full(true)"] && fullState && recorder.states.first == true,
             "entering is reported once, before setFullScreen returns, and isFullScreen already says so (\(heardEntering))")
+    h.check(!statesEntering.isEmpty && statesEntering.allSatisfy { $0 } && lateEntering == 0,
+            "the moves and resizes of entering see isFullScreen true, and come before the report (\(statesEntering))")
+    h.check(!statesLeaving.isEmpty && statesLeaving.allSatisfy { !$0 } && lateLeaving == 0,
+            "the moves and resizes of leaving see isFullScreen false, and come before the report (\(statesLeaving))")
     if let screen {
         h.check(sameFrame(recorder.frames.first ?? .zero, screen.frame) && sameFrame(fullFrame, screen.frame),
                 "the frame is the screen's when the delegate hears it and after: \(fullFrame), screen \(screen.frame)")

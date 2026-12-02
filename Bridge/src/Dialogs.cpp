@@ -113,6 +113,8 @@ struct Alert : std::enable_shared_from_this<Alert>
     ModalLoop *modal = nullptr;
     /// A window made to hold an alert that has none.
     mux::Window own_window{nullptr};
+    /// The window it is shown over, once shown there.
+    Ref<Window> shown_over;
     /// The buttons of the extra row, by index.
     std::vector<std::pair<int32_t, muxc::Button>> extra_buttons;
 
@@ -449,6 +451,7 @@ void show_alert_now(std::shared_ptr<Alert> const &alert)
     Window *window = window_for_alert(alert->window.get());
     if (window)
     {
+        alert->shown_over = Ref<Window>(window);
         present(alert, window, window->root->host.XamlRoot());
         return;
     }
@@ -619,6 +622,9 @@ std::wstring file_dialog_path(IShellItem *item)
     return result;
 }
 
+/// The owners of the file dialogs shown now, innermost last.
+std::vector<HWND> g_file_dialog_owners;
+
 } // namespace
 
 // MARK: The colour panel
@@ -695,6 +701,26 @@ void make_color_panel()
 }
 
 } // namespace
+
+bool alert_shown_over(Window const *window)
+{
+    auto const &alert = g_alert_showing;
+    return window && alert && !alert->finished && alert->shown_over.get() == window;
+}
+
+bool dialog_shown_for(Window const *window, HWND hwnd)
+{
+    if (!window || !hwnd) return false;
+    // The colour panel, shared by the app's windows.
+    if (auto const &panel = color_panel().window)
+    {
+        HWND panel_hwnd = nullptr;
+        if (SUCCEEDED(panel.as<IWindowNative>()->get_WindowHandle(&panel_hwnd)) && panel_hwnd == hwnd) return true;
+    }
+    // A file dialog the window owns, while it is shown.
+    return std::find(g_file_dialog_owners.begin(), g_file_dialog_owners.end(), window->hwnd) != g_file_dialog_owners.end() &&
+           GetWindow(hwnd, GW_OWNER) == window->hwnd;
+}
 
 } // namespace wsu
 
@@ -908,8 +934,11 @@ extern "C" WSU_API bool wsu_file_dialog_run(WSUWindow parent_handle, WSUFileDial
             for (auto w : app().windows)
                 if (w->active && !w->closed) owner = w->hwnd;
         // Show runs the dialog's own message loop, which also runs posted
-        // functions, watched events and the app's other windows.
+        // functions, watched events and the app's other windows. Meanwhile
+        // activation moving to the dialog keeps the owner's popovers (V8).
+        g_file_dialog_owners.push_back(owner);
         const HRESULT shown = files->Show(owner);
+        g_file_dialog_owners.erase(std::find(g_file_dialog_owners.begin(), g_file_dialog_owners.end(), owner));
         if (customize)
         {
             for (int32_t i = 0; i < dialog->option_count; ++i)

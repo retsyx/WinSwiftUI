@@ -1,7 +1,7 @@
 // WSUBridge.h: the interface between the Swift shim modules and the native
 // Windows bridge (a C++/WinRT DLL hosting WinUI 3 and Direct3D 11).
 //
-// Status: version 2. Version 0 was written from the findings of spike 3.1
+// Status: version 3. Version 0 was written from the findings of spike 3.1
 // (Docs/winui-bridge-spike.md) and implemented in part by work package 3.3.
 // Version 1 rules on the questions that implementation raised
 // (Bridge/INTERFACE-NOTES.md; the rulings are in Bridge/INTERFACE-RULINGS.md)
@@ -37,29 +37,23 @@
 //   the application's icon, badge and activation; a synchronous render of
 //   an element to an image; and `wsu_bridge_version`.
 //
-// Amendment to version 2 (work package 3.18C; the lead's ruling is section 9
-// of Docs/design/swiftui-seen-from-appkit.md): `wsu_window_element_at`, the
-// element a press at a point would reach. It amends version 2 rather than
-// making a version 3, so `WSU_BRIDGE_VERSION` stays 2; a DLL built before the
-// amendment does not export the function, and the shim's table of functions
-// refuses such a DLL by the function's name.
+// Version 3 takes in what was added to version 2 afterwards
+// (`wsu_window_element_at`; full screen: `wsu_window_set_full_screen` and
+// the window callback `full_screen_changed`), adds
+// `wsu_window_is_full_screen`, and rules on what a review of version 2
+// found (Bridge/INTERFACE-RULINGS.md, "Version 3"): the versioning rule
+// below; a window's state during a full-screen change; that a cursor or a
+// tooltip never stops a press; what `wsu_window_element_at` answers under an
+// alert; popovers and the bridge's own dialogs.
 //
-// Second amendment to version 2 (work package 3.19; the lead's ruling is in
-// Bridge/INTERFACE-RULINGS.md): full screen, `wsu_window_set_full_screen`
-// and the window callback `full_screen_changed`, added at the end of
-// `WSUWindowCallbacks` (a struct passed singly by pointer, so a DLL built
-// before the amendment reads the struct as it knew it and never calls the
-// new field). `WSU_BRIDGE_VERSION` stays 2 here too.
-//
-// Compatibility. From version 2 on, a struct that is passed as an array
-// (`WSUMenuItem`, `WSUAlertButton`, `WSUTextRun`, ...) or by value keeps its
-// size, so that arrays keep their stride; a struct passed singly by pointer
-// grows only at its end, and a field added there is zero for "as before".
-// A DLL built from an earlier header therefore reads a later caller's
-// structs correctly, ignoring what it does not know. The reverse is not so:
-// an event struct a version 1 DLL passes ends before the fields version 2
-// added, so a caller reads them only from a DLL whose `wsu_bridge_version`
-// is at least the version that added them.
+// Versions. The bridge is not a public interface: the DLL and the shim that
+// loads it are built from this one header and shipped together. So there is
+// no compatibility between versions, in either direction. Every change to
+// what crosses the boundary (a function, a struct's fields, a callback, an
+// enum's cases, what a value means) raises `WSU_BRIDGE_VERSION`, and the
+// shim refuses a DLL whose `wsu_bridge_version` is not exactly the version
+// it was built with. Neither side ever reads a struct as another version
+// knew it.
 //
 // Shape of the interface
 // ----------------------
@@ -113,8 +107,8 @@ extern "C" {
 
 // MARK: Basic types
 
-/// The version of this header.
-#define WSU_BRIDGE_VERSION 2
+/// The version of this header. See "Versions" above for when it changes.
+#define WSU_BRIDGE_VERSION 3
 
 typedef int32_t WSUStatus;
 
@@ -357,13 +351,15 @@ typedef struct WSUWindowCallbacks {
     /// maximizing and restoring are not live resizes, nor is a size set by a
     /// call. May be NULL.
     void (*live_resize_changed)(void *context, bool is_resizing);
-    /// Amendment to version 2. The window entered (true) or left (false)
-    /// full screen (`wsu_window_set_full_screen`), whatever made it. Called
-    /// once the window has its new frame and insets, which the shim reads
-    /// again then (a frame that changed may or may not have been reported
-    /// through `moved` and `resized` before it); when a call made the change,
-    /// before that call returns. Never called twice in a row with the same
-    /// value. May be NULL.
+    /// The window entered (true) or left (false) full screen
+    /// (`wsu_window_set_full_screen`), whatever made it. It is the last
+    /// report of the change: the window is already in its new state
+    /// (`wsu_window_is_full_screen`) when any `moved` or `resized` of the
+    /// change is called, and has its new frame and insets when this is,
+    /// which the shim reads again then (a frame that changed may or may not
+    /// have been reported through `moved` and `resized`). When a call made
+    /// the change, all of it comes before that call returns. Never called
+    /// twice in a row with the same value. May be NULL.
     void (*full_screen_changed)(void *context, bool is_full_screen);
 } WSUWindowCallbacks;
 
@@ -433,7 +429,10 @@ WSU_API double wsu_window_title_bar_height(WSUWindow window);
 WSU_API WSUInsets wsu_window_content_insets(WSUWindow window);
 /// Since version 2. The insets a window of `style` would have on the primary
 /// screen, with or without a menu bar, for the shim's arithmetic before it
-/// has a window (`NSWindow.frameRect(forContentRect:styleMask:)`).
+/// has a window (`NSWindow.frameRect(forContentRect:styleMask:)`). Like
+/// `wsu_text_measure`, it needs the application running: before `launched`
+/// it fails (`wsu_last_error_message` says so) and returns zeros, which the
+/// shim must not take for an answer.
 WSU_API WSUInsets wsu_window_style_content_insets(uint32_t style, bool has_menu_bar);
 WSU_API double wsu_window_scale(WSUWindow window);
 WSU_API void wsu_window_show(WSUWindow window, bool activate);
@@ -447,7 +446,7 @@ WSU_API bool wsu_window_is_visible(WSUWindow window);
 WSU_API bool wsu_window_is_active(WSUWindow window);
 WSU_API bool wsu_window_is_minimized(WSUWindow window);
 WSU_API bool wsu_window_is_maximized(WSUWindow window);
-/// Amendment to version 2. Puts the window in full screen (true) or takes
+/// Puts the window in full screen (true) or takes
 /// it out (false), as `NSWindow.toggleFullScreen(_:)` does: Windows has no
 /// full-screen space, so a window in full screen covers the whole of the
 /// monitor most of it is on, above the taskbar, with no title bar and no
@@ -456,19 +455,27 @@ WSU_API bool wsu_window_is_maximized(WSUWindow window);
 /// bar's height at the top and nothing else. Leaving full screen gives the
 /// window back the style, frame and maximized state it had before.
 ///
-/// `full_screen_changed` reports the change before this returns; a call
-/// that asks for the state the window is in does nothing. Calling it on a
-/// hidden or minimized window fails (E_NOT_VALID_STATE) and changes nothing.
-/// While the window is in full screen it cannot be minimized, maximized,
-/// restored, moved or resized, by the user or by a call
-/// (`wsu_window_minimize`, `wsu_window_restore`, `wsu_window_toggle_maximize`,
+/// `full_screen_changed` reports the change before this returns (see there
+/// for the window's state during it); a call that asks for the state the
+/// window is in does nothing. Entering on a hidden or minimized window fails
+/// (E_NOT_VALID_STATE) and changes nothing; leaving always works.
+/// While the window is in full screen it cannot be maximized, moved or
+/// resized, by the user or by a call, nor minimized by a call
+/// (`wsu_window_minimize`, `wsu_window_toggle_maximize`,
 /// `wsu_window_set_frame` and `wsu_window_set_content_size` do nothing), and
-/// `wsu_window_is_minimized` and `wsu_window_is_maximized` are false; a
-/// style set meanwhile (`wsu_window_set_style`) is kept and takes effect when
-/// it leaves. Hiding the window (`wsu_window_hide`) keeps it in full screen,
-/// and showing it again shows it so. Closing it ends full screen with it,
-/// without a callback.
+/// `wsu_window_is_maximized` is false; a style set meanwhile
+/// (`wsu_window_set_style`) is kept and takes effect when it leaves. The
+/// system can still minimize it (the user showing the desktop, for one):
+/// that is reported as for any window (`minimized_changed`,
+/// `wsu_window_is_minimized`), `wsu_window_restore` brings it back, and it
+/// is in full screen throughout. Hiding the window (`wsu_window_hide`) keeps
+/// it in full screen, and showing it again shows it so. Closing it ends
+/// full screen with it, without a callback.
 WSU_API void wsu_window_set_full_screen(WSUWindow window, bool full_screen);
+/// Since version 3. Whether the window is in full screen. True from the
+/// start of entering, before any report of the change, and false from the
+/// start of leaving.
+WSU_API bool wsu_window_is_full_screen(WSUWindow window);
 /// Makes `window` float above `owner` and close with it. NULL clears.
 WSU_API void wsu_window_set_owner(WSUWindow window, WSUWindow owner);
 WSU_API void wsu_window_set_always_on_top(WSUWindow window, bool on_top);
@@ -481,9 +488,9 @@ WSU_API void wsu_window_set_opacity(WSUWindow window, double opacity);
 /// shrinks instead, and `resized` is called. Either way the new frame and
 /// insets are in effect when the call returns: no callback reports a frame
 /// that only grew, so a shim that keeps its own copy of the frame reads it
-/// again then. The content size, the content
-/// insets, the minimum and maximum content sizes, the drag region and the
-/// root's render all leave the menu bar out.
+/// again then. The content size, the minimum and maximum content sizes, the
+/// drag region and the root's render all leave the menu bar out; the content
+/// insets' top includes it.
 WSU_API void wsu_window_set_menu_bar(WSUWindow window, WSUMenu menu);
 /// With full-size content: the region that drags the window, in content
 /// coordinates. Everything else in the title area stays interactive.
@@ -587,8 +594,10 @@ WSU_API void wsu_element_set_clip(WSUElement element, WSUPath path);
 /// whether or not they count for the hit test.
 ///
 /// A cursor and a tooltip do not depend on input callbacks: an element that
-/// has either shows it over its frame, and stays transparent to the routing
-/// of events unless it counts for a hit test by the rules above.
+/// has either shows it over its frame, and stays transparent to presses and
+/// to the routing of events unless it counts for a hit test by the rules
+/// above. A press over an element that has only a cursor or a tooltip
+/// reaches what is behind it, a stock control included.
 WSU_API void wsu_element_set_hit_testable(WSUElement element, bool hit_testable);
 /// A disabled element takes no input, and neither does anything inside it;
 /// it leaves the tab order. A disabled control is dimmed. Dimming anything
@@ -769,9 +778,14 @@ typedef struct WSUScrollEvent {
     /// gesture: `phase` is Began with its first event, Changed while the
     /// fingers move, and Ended when they lift (Cancelled if the system takes
     /// it over); scrolling that goes on by inertia after they lift follows
-    /// with `phase` None and `momentum_phase` Began, Changed and Ended. A
-    /// touchpad whose scrolling reaches the bridge only as wheel messages
-    /// has phase None, like a wheel.
+    /// with `phase` None and `momentum_phase` Began, Changed and Ended.
+    ///
+    /// A platform reports phases only where it can tell a gesture from a
+    /// wheel, and code above the seam must work without them. The bridge
+    /// cannot: WinUI hands it every scroll outside its own scroll elements
+    /// as wheel messages, a precision touchpad's included, so it reports
+    /// None for all of them, and a pan on a touch screen arrives as pointer
+    /// events (note 141).
     WSUGesturePhase phase;
     WSUGesturePhase momentum_phase;
 } WSUScrollEvent;
@@ -907,13 +921,15 @@ WSU_API WSUElement wsu_window_focused_element(WSUWindow window);
 /// ends), `wsu_window_focused_element` is NULL at once, and keys go to the
 /// root as with nothing focused. Does nothing when nothing is focused.
 WSU_API void wsu_window_clear_focus(WSUWindow window);
-/// Amendment to version 2. The element a press at `point`, in the window's
+/// The element a press at `point`, in the window's
 /// content coordinates, would reach under the press rule (A1): the target of
 /// the press hit test stated at `wsu_element_set_hit_testable`, found through
 /// the window's layers as a press is (the popovers, the latest first, then
 /// the sheet, then the root; while a sheet is shown, a point outside it and
 /// outside every popover reaches nothing). NULL when nothing there takes
-/// presses, or when the window is closed. Borrowed; do not release.
+/// presses, when the window is closed, and while an alert is shown over the
+/// window (`wsu_alert_show`, `wsu_alert_present`), which takes every press
+/// itself. Borrowed; do not release.
 ///
 /// It is the hit test alone, and changes nothing: no callback is called, and
 /// hover, focus, capture and popovers stay as they are. A real press there
@@ -1093,8 +1109,9 @@ typedef enum WSUPaintKind {
     WSUPaintRadialGradient,
     WSUPaintAngularGradient,
     /// A translucent system material. Until the bridge draws real materials
-    /// it is a translucent solid in the theme's background colour, more
-    /// opaque the thicker the material.
+    /// it is a translucent solid, more opaque the thicker the material, in
+    /// the background colour of the theme of the window the element is in
+    /// (`wsu_window_set_theme`), following that theme when it changes.
     WSUPaintMaterial,
 } WSUPaintKind;
 
@@ -1578,7 +1595,11 @@ typedef enum WSUEdge { WSUEdgeTop = 0, WSUEdgeLeading, WSUEdgeBottom, WSUEdgeTra
 /// would leave it. It does not flip to another edge (note 123).
 /// `dismissed` is called once, however it closes: a press outside every
 /// popover, an Escape nothing handles, `wsu_popover_dismiss`, or its window
-/// being deactivated, hidden, minimized or closed (note 124). When the user
+/// being deactivated, hidden, minimized or closed (note 124). Activation
+/// that moves to a dialog the bridge itself shows for that window (a file
+/// dialog, the colour panel) does not count as deactivating it: a popover
+/// whose button opens a file dialog is still there when the dialog closes.
+/// When the user
 /// closes it, `dismissed` comes during that event; when a call closes it, it
 /// may come before the call returns or on a later turn, and the shim must
 /// not depend on which.

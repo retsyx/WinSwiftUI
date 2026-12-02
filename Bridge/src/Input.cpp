@@ -13,11 +13,12 @@
 // moves with no button held also to elements that track hover. Drop targets
 // are found by the same walk (DragDrop.cpp).
 //
-// XAML's own hit testing still decides where WinUI shows cursors and
-// tooltips and what UI Automation finds at a point, so
+// XAML's own hit testing still decides which stock control a real press
+// reaches and what UI Automation finds at a point, so
 // element_update_hit_testing gives a transparent background to exactly the
-// hosts that should be hit; background colours are drawn by a separate
-// layer.
+// hosts that take presses; background colours are drawn by a separate
+// layer. Cursors and tooltips are shown by the bridge's hover path (V5), so
+// that an element with only those takes no press from a control behind it.
 #include "pch.h"
 #include "Internal.h"
 
@@ -122,6 +123,9 @@ bool counts_for(Element const *element, HitTest kind) noexcept
     case HitTest::Press: return element_takes_pointer_input(element);
     case HitTest::Hover: return element_takes_pointer_input(element) || tracks_hover(element);
     case HitTest::Drop: return element->has_drop;
+    case HitTest::Show:
+        return element_takes_pointer_input(element) || element->cursor != WSUCursorArrow || element->cursor_image ||
+               element->has_tooltip;
     }
     return false;
 }
@@ -141,6 +145,7 @@ bool press_is_broken() noexcept
 }
 
 void update_hover(Window *window, bool leaving = false);
+void update_shows(Window *window, bool leaving);
 void move_focus(Window *window, Element *element);
 void sync_xaml_focus(Window *window);
 
@@ -354,6 +359,175 @@ void update_hover(Window *window, bool leaving)
         }
     }
     for (auto element : previous) element->release();
+    if (!window->closed) update_shows(window, leaving);
+}
+
+// MARK: Cursors and tooltips
+
+} // namespace
+
+/// What the hover path shows over a window (V5). XAML shows a cursor or a
+/// tooltip only over an element it hits, and an element that has only a
+/// cursor or a tooltip must stay transparent to presses, a stock control's
+/// included; so the bridge finds them itself, with the hit test whose
+/// elements are those that take presses or have a cursor or a tooltip
+/// (HitTest::Show): the cursor is that of the target or its nearest
+/// ancestor that has one, given to the window's root, which XAML shows
+/// wherever the pointer is over no stock control with a cursor of its own;
+/// the tooltip, the target's or its nearest ancestor's, opens after the
+/// system's hover time on a ToolTip of the window's own, above the pointer.
+/// A press closes it until the pointer reaches another element's.
+struct PointerShows
+{
+    /// The element whose cursor the root shows (none: XAML's default), and
+    /// that cursor as it was given.
+    Ref<Element> cursor_element;
+    WSUCursor cursor = WSUCursorArrow;
+    HCURSOR cursor_image = nullptr;
+    bool cursor_given = false;
+    /// The element whose tooltip is pending, open or closed by a press.
+    Ref<Element> tooltip_element;
+    std::wstring tooltip_text;
+    bool tooltip_pressed = false;
+    /// A ToolTip owned by a 1 x 1 canvas in the root, which XAML never hits,
+    /// so that XAML's own tooltip service never opens it.
+    muxc::Canvas anchor{nullptr};
+    muxc::ToolTip tooltip{nullptr};
+    mud::DispatcherQueueTimer timer{nullptr};
+
+    ~PointerShows()
+    {
+        try
+        {
+            if (timer) timer.Stop();
+        }
+        catch (...)
+        {
+        }
+    }
+};
+
+namespace {
+
+PointerShows &shows_of(Window *window)
+{
+    if (!window->shows) window->shows = std::make_shared<PointerShows>();
+    return *window->shows;
+}
+
+/// Gives the root the element's cursor, or none.
+void show_cursor(Window *window, Element *element)
+{
+    auto &s = shows_of(window);
+    const WSUCursor cursor = element ? element->cursor : WSUCursorArrow;
+    HCURSOR image = element ? element->cursor_image : nullptr;
+    if (s.cursor_given && s.cursor_element.get() == element && s.cursor == cursor && s.cursor_image == image) return;
+    if (!element) window->root->impl->clear_cursor();
+    else if (image) window->root->impl->set_cursor(image);
+    else window->root->impl->set_cursor(cursor);
+    s.cursor_element = Ref<Element>(element);
+    s.cursor = cursor;
+    s.cursor_image = image;
+    s.cursor_given = true;
+}
+
+void close_tooltip(PointerShows &s)
+{
+    if (s.timer) s.timer.Stop();
+    if (s.tooltip && s.tooltip.IsOpen()) s.tooltip.IsOpen(false);
+}
+
+/// Opens the pending tooltip above the pointer.
+void open_tooltip(Window *window)
+{
+    auto &s = shows_of(window);
+    if (!s.tooltip_element || s.tooltip_pressed || !window->has_pointer || window->closed || window->minimized ||
+        element_window(s.tooltip_element.get()) != window)
+        return;
+    if (!s.anchor)
+    {
+        s.anchor = muxc::Canvas();
+        s.anchor.Width(1);
+        s.anchor.Height(1);
+        s.anchor.IsHitTestVisible(false);
+        // Above every element and layer.
+        muxc::Canvas::SetZIndex(s.anchor, 999900);
+        window->root->host.Children().Append(s.anchor);
+        s.tooltip = muxc::ToolTip();
+        s.tooltip.Placement(muxc::Primitives::PlacementMode::Top);
+        muxc::ToolTipService::SetToolTip(s.anchor, s.tooltip);
+    }
+    muxc::Canvas::SetLeft(s.anchor, window->pointer.x);
+    muxc::Canvas::SetTop(s.anchor, window->pointer.y);
+    s.tooltip.Content(box_value(hstring(s.tooltip_text)));
+    s.tooltip.IsOpen(true);
+}
+
+/// The element whose tooltip is under the pointer: a new one closes the
+/// open tooltip and waits the hover time to open its own.
+void show_tooltip(Window *window, Element *element)
+{
+    auto &s = shows_of(window);
+    const std::wstring text = element ? element->tooltip : std::wstring();
+    if (element == s.tooltip_element.get() && text == s.tooltip_text) return;
+    close_tooltip(s);
+    s.tooltip_element = Ref<Element>(element);
+    s.tooltip_text = text;
+    s.tooltip_pressed = false;
+    if (!element) return;
+    if (!s.timer)
+    {
+        s.timer = app().queue.CreateTimer();
+        s.timer.IsRepeating(false);
+        s.timer.Tick([weak = std::weak_ptr<PointerShows>(window->shows), window](auto &&, auto &&) {
+            // The window's shows outlive neither the window nor its state.
+            if (weak.lock()) guarded_void("opening a tooltip", [&] { open_tooltip(window); });
+        });
+    }
+    UINT hover = 400;
+    SystemParametersInfoW(SPI_GETMOUSEHOVERTIME, 0, &hover, 0);
+    s.timer.Interval(std::chrono::milliseconds(hover));
+    s.timer.Start();
+}
+
+void update_shows(Window *window, bool leaving)
+{
+    if (!window->root) return;
+    Element *found = !leaving && window->has_pointer ? hit_test(window, window->pointer, HitTest::Show) : nullptr;
+    Element *cursor_owner = nullptr, *tooltip_owner = nullptr;
+    for (Element *element = found; element; element = element->parent)
+    {
+        if (!cursor_owner && (element->cursor != WSUCursorArrow || element->cursor_image)) cursor_owner = element;
+        if (!tooltip_owner && element->has_tooltip) tooltip_owner = element;
+    }
+    guarded_void("showing a cursor and a tooltip", [&] {
+        // Outside the window the cursor is not the window's to show.
+        if (!leaving) show_cursor(window, cursor_owner);
+        show_tooltip(window, tooltip_owner);
+    });
+}
+
+/// A press closes the tooltip, which stays closed until the pointer reaches
+/// another element's.
+void shows_pressed(Window *window)
+{
+    if (!window->shows) return;
+    close_tooltip(*window->shows);
+    window->shows->tooltip_pressed = true;
+}
+
+/// The window lost the pointer for good, or an element shown left it.
+void shows_forget(Window *window, bool closed)
+{
+    if (!window->shows) return;
+    auto &s = *window->shows;
+    guarded_void("closing a tooltip", [&] {
+        close_tooltip(s);
+        if (!closed && s.cursor_element) show_cursor(window, nullptr);
+    });
+    s.tooltip_element = Ref<Element>();
+    s.tooltip_text.clear();
+    if (closed) s.cursor_element = Ref<Element>();
 }
 
 // MARK: Pointer phases
@@ -383,14 +557,37 @@ void pointer_arrives(Window *window, WSUPoint point)
     if (moved) update_hover(window);
 }
 
+/// The element whose XAML is topmost at `point` (content coordinates) by
+/// XAML's own hit test, which decides where real input goes; nullptr when
+/// XAML hits nothing of the window's there.
+Element *xaml_hit(Window *window, WSUPoint point)
+{
+    try
+    {
+        auto host = window->root->host;
+        if (!host.XamlRoot()) return nullptr;
+        // What was just put in the tree is laid out before it is hit.
+        host.UpdateLayout();
+        const auto at = host.TransformToVisual(nullptr).TransformPoint(
+            {static_cast<float>(point.x), static_cast<float>(point.y)});
+        for (auto const &hit : muxm::VisualTreeHelper::FindElementsInHostCoordinates(at, host))
+            return element_for_xaml(hit);
+    }
+    catch (...)
+    {
+    }
+    return nullptr;
+}
+
 /// The control that operates a press itself. From WinUI's events it is the
 /// control that marked the press handled (`xaml_handler`, the element whose
-/// XAML did); from the test entry, a control under the pointer, as WinUI's
-/// would. Only the primary button operates a control.
+/// XAML did); from the test entry, the control XAML's own hit test finds
+/// under the pointer, as real input's would (V5). Only the primary button
+/// operates a control.
 Element *pressed_control(Window *window, PointerInput const &input, bool from_xaml, Element *xaml_handler)
 {
     if (input.button != WSUPointerButtonPrimary) return nullptr;
-    Element *control = from_xaml ? xaml_handler : hit_test(window, input.point);
+    Element *control = from_xaml ? xaml_handler : xaml_hit(window, input.point);
     while (control && !control->control) control = control->parent;
     if (!control || !element_effectively_enabled(control)) return nullptr;
     if (!from_xaml && (control->kind == WSUElementScroll || control->kind == WSUElementProgress)) return nullptr;
@@ -400,6 +597,7 @@ Element *pressed_control(Window *window, PointerInput const &input, bool from_xa
 bool pointer_down(Window *window, PointerInput input, bool from_xaml = false, Element *xaml_handler = nullptr)
 {
     pointer_arrives(window, input.point);
+    shows_pressed(window);
     if (g_press.window != window || g_press.buttons == 0 || g_press.swallowed)
     {
         // A new press: nothing of an earlier one is awaited.
@@ -1033,12 +1231,22 @@ void input_tree_changed()
                 ++it;
             }
         }
+        // A cursor or tooltip whose element left the window is not shown;
+        // the next move finds what is under the pointer.
+        if (auto const &shows = window->shows)
+        {
+            const bool cursor_left = shows->cursor_element && element_window(shows->cursor_element.get()) != window;
+            const bool tooltip_left = shows->tooltip_element && element_window(shows->tooltip_element.get()) != window;
+            if (cursor_left || tooltip_left) shows_forget(window, false);
+        }
     }
 }
 
 void input_window_lost(Window *window, bool closed)
 {
     if (g_press.window == window && (g_press.buttons || g_press.handler || g_press.capturer)) cancel_press();
+    // Hidden, minimized or closed, it shows no tooltip.
+    shows_forget(window, closed);
     if (closed)
     {
         if (g_press.window == window)
@@ -1074,6 +1282,29 @@ void input_window_destroyed(Window *window)
     hold(window->focused, nullptr);
     for (auto element : window->hovered) element->release();
     window->hovered.clear();
+    window->shows = nullptr;
+}
+
+void input_shows_changed(Element *element)
+{
+    Window *window = element_window(element);
+    if (!window || window->closed || !window->root) return;
+    const bool frozen = g_press.capturer && g_press.window == window;
+    if (window->has_pointer && !frozen && window->visible && !window->minimized)
+    {
+        update_shows(window, false);
+        return;
+    }
+    // Not under the pointer now: what the window shows of this element is
+    // brought up to date, so that a cursor image it no longer has is never
+    // shown.
+    auto const &shows = window->shows;
+    if (!shows) return;
+    guarded_void("showing a cursor and a tooltip", [&] {
+        if (shows->cursor_element.get() == element)
+            show_cursor(window, element->cursor != WSUCursorArrow || element->cursor_image ? element : nullptr);
+        if (shows->tooltip_element.get() == element) show_tooltip(window, element->has_tooltip ? element : nullptr);
+    });
 }
 
 } // namespace wsu
@@ -1202,7 +1433,8 @@ extern "C" WSU_API WSUElement wsu_window_element_at(WSUWindow handle, WSUPoint p
 {
     WSU_UI_THREAD();
     auto window = from_handle<Window>(handle, __func__);
-    if (!window || window->closed) return nullptr;
+    // An alert over the window takes every press itself (V6).
+    if (!window || window->closed || alert_shown_over(window)) return nullptr;
     // The hit test a real press takes (`pointer_down`), over the bridge's own
     // model and through the window's layers. It reads the tree and calls
     // nothing: capture and the popovers' dismissal are a press's, not the
@@ -1322,5 +1554,25 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_magnify(WSUWindow handle,
         default:
             return E_INVALIDARG;
         }
+    });
+}
+
+/// Not part of the interface. What the hover path shows in the window now
+/// (V5), for a test that moves the pointer through `wsu_testing_pointer`:
+/// the cursor it gave the window's root in `cursor` (a WSUCursor; -1 for an
+/// image cursor, -2 for none), and in `text` the open tooltip's text, empty
+/// when none is open. Returns whether a tooltip is open.
+extern "C" __declspec(dllexport) bool wsu_testing_hover(WSUWindow handle, int32_t *cursor, char *text, int32_t capacity)
+{
+    WSU_UI_THREAD();
+    auto window = from_handle<Window>(handle, __func__);
+    if (!window) return false;
+    return guarded(__func__, false, [&] {
+        auto const &s = window->shows;
+        if (cursor) *cursor = !s || !s->cursor_element ? -2 : s->cursor_image ? -1 : static_cast<int32_t>(s->cursor);
+        const bool open = s && s->tooltip && s->tooltip.IsOpen();
+        if (text && capacity > 0)
+            std::snprintf(text, static_cast<size_t>(capacity), "%s", open ? narrow(s->tooltip_text).c_str() : "");
+        return open;
     });
 }

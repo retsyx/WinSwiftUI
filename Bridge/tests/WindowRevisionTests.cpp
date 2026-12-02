@@ -570,7 +570,8 @@ Task scenario_activation()
 {
     check(message_entry() != nullptr, "the bridge exports its test-only window message entry");
     if (!message_entry()) co_return;
-    check(wsu_bridge_version() == 2, "the bridge implements version %d of the header", wsu_bridge_version());
+    check(wsu_bridge_version() == WSU_BRIDGE_VERSION, "the bridge says it implements version %d, the header's (%d)",
+          wsu_bridge_version(), WSU_BRIDGE_VERSION);
     static WindowLog log_a{"a"}, log_b{"b"};
     WSUWindowCallbacks callbacks_a = logging(&log_a), callbacks_b = logging(&log_b);
     WSUWindow a = make_window(WSUWindowStyleTitled | WSUWindowStyleClosable, "WSU activation A", {200, 120}, &callbacks_a);
@@ -909,6 +910,69 @@ Task scenario_window_theme()
     wsu_window_close(follower);
     wsu_release(w);
     wsu_release(follower);
+}
+
+// MARK: Version 3, V10: a material follows its window's theme
+
+Task scenario_material_theme()
+{
+    WSUWindow w = make_window(WSUWindowStyleTitled | WSUWindowStyleClosable, "WSU material theme test", {200, 120});
+    wsu_window_set_theme(w, WSUThemeDark);
+    wsu_window_show(w, false);
+    co_await Delay{300};
+    // A shape and a canvas filled with a material, made in no window, in
+    // the app's light theme, then put in the dark window.
+    WSUElement swatches = container({10, 10, 50, 20}, white);
+    WSUElement shape = wsu_element_create(WSUElementShape);
+    wsu_element_set_frame(shape, {0, 0, 20, 20});
+    WSUPath square = rect_path({0, 0, 20, 20});
+    WSUPaint thick{};
+    thick.kind = WSUPaintMaterial;
+    thick.material_thickness = 4;
+    wsu_shape_set(shape, square, &thick, false, nullptr, nullptr);
+    WSUElement canvas = wsu_element_create(WSUElementCanvas);
+    wsu_element_set_frame(canvas, {25, 0, 20, 20});
+    wsu_canvas_begin(canvas, {20, 20});
+    wsu_canvas_fill(canvas, square, &thick, false);
+    wsu_canvas_end(canvas);
+    wsu_element_insert_child(swatches, shape, -1);
+    wsu_element_insert_child(swatches, canvas, -1);
+    wsu_element_insert_child(wsu_window_root(w), swatches, -1);
+    co_await Delay{150};
+    Pixels p = co_await Render{swatches, 50};
+    check(p.ok && p.at(10, 10).r < 100 && p.at(35, 10).r < 100,
+          "put in a dark window, a shape's and a canvas's material are dark: %s, %s", describe(p.at(10, 10)).c_str(),
+          describe(p.at(35, 10)).c_str());
+    // The window's theme changes: they follow it, both ways.
+    wsu_window_set_theme(w, WSUThemeLight);
+    co_await Delay{150};
+    p = co_await Render{swatches, 50};
+    check(p.ok && p.at(10, 10).r > 200 && p.at(35, 10).r > 200,
+          "the window's theme turned light, the material is light: %s, %s", describe(p.at(10, 10)).c_str(),
+          describe(p.at(35, 10)).c_str());
+    wsu_window_set_theme(w, WSUThemeDark);
+    co_await Delay{150};
+    p = co_await Render{swatches, 50};
+    check(p.ok && p.at(10, 10).r < 100 && p.at(35, 10).r < 100, "and dark again: %s, %s",
+          describe(p.at(10, 10)).c_str(), describe(p.at(35, 10)).c_str());
+    // A window following the app's theme follows its changes too.
+    wsu_window_set_theme(w, WSUThemeSystem);
+    wsu_application_set_theme(WSUThemeDark);
+    co_await Delay{150};
+    p = co_await Render{swatches, 50};
+    const bool dark_with_app = p.ok && p.at(10, 10).r < 100 && p.at(35, 10).r < 100;
+    wsu_application_set_theme(WSUThemeLight);
+    co_await Delay{150};
+    p = co_await Render{swatches, 50};
+    check(dark_with_app && p.ok && p.at(10, 10).r > 200 && p.at(35, 10).r > 200,
+          "a window that follows the app's theme takes the app's changes: %s, %s", describe(p.at(10, 10)).c_str(),
+          describe(p.at(35, 10)).c_str());
+    wsu_release(square);
+    wsu_release(shape);
+    wsu_release(canvas);
+    wsu_release(swatches);
+    wsu_window_close(w);
+    wsu_release(w);
 }
 
 // MARK: B13, the app's icon and badge

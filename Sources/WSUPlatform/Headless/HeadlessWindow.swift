@@ -250,12 +250,13 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     /// Un-minimizes (and activates) a minimized window; otherwise returns a
-    /// maximized window to its earlier frame. Does nothing in full screen.
+    /// maximized window to its earlier frame. In full screen it only brings
+    /// back a window the system minimized (`simulateSystemMinimize()`),
+    /// still in full screen and without activating it, as the bridge does.
     public func restore() {
-        guard !isFullScreen else { return }
         if isMinimized {
             setMinimized(false)
-            if isVisible { activate() }
+            if isVisible && !isFullScreen { activate() }
         } else if isMaximized {
             unmaximize()
         }
@@ -298,9 +299,11 @@ public final class HeadlessWindow: PlatformWindow {
     /// bar's alone; the move and resize are reported, then
     /// `didChangeFullScreen(true)`. Leaving gives back the frame the window
     /// had, as its style's insets now make it, and its maximized state, then
-    /// reports `didChangeFullScreen(false)`. Asking for the state the window
-    /// is in does nothing, and so does entering while closed, hidden or
-    /// minimized.
+    /// reports `didChangeFullScreen(false)`. `isFullScreen` is the new state
+    /// from the start, during the move and resize. Asking for the state the
+    /// window is in does nothing, and so does entering while closed, hidden
+    /// or minimized; leaving works whatever the state, a window the system
+    /// minimized staying minimized.
     public func setFullScreen(_ fullScreen: Bool) {
         guard fullScreen != isFullScreen, !isClosed else { return }
         if fullScreen {
@@ -537,10 +540,11 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     /// The press hit test's target at `point`, as `hitTest` finds it; nil
-    /// once the window is closed. It changes nothing: no handler is called,
+    /// once the window is closed, and while an alert is shown over it, which
+    /// takes every press itself. It changes nothing: no handler is called,
     /// and capture, hover, focus and popovers stay as they are.
     public func element(at point: CGPoint) -> (any PlatformElement)? {
-        isClosed ? nil : hitTest(point)
+        isClosed || platform.isShowingAlert(over: self) ? nil : hitTest(point)
     }
 
     /// The hover hit test: the element enters, exits and moves with no
@@ -1128,6 +1132,22 @@ public final class HeadlessWindow: PlatformWindow {
     public func userRestores() {
         precondition(!isClosed, "HeadlessWindow.userRestores: the window \"\(title)\" is closed")
         restore()
+    }
+
+    /// The system minimizes the window by a way of its own, as showing the
+    /// desktop does: even in full screen, where `minimize()` and the user's
+    /// minimizing do nothing. It is reported as any minimizing is (the press
+    /// cancelled, popovers dismissed, the window deactivated, then
+    /// `didChangeMinimized(true)`), the window stays in full screen, and
+    /// `restore()` brings it back. Does nothing to a minimized window.
+    public func simulateSystemMinimize() {
+        precondition(!isClosed && isVisible,
+                     "HeadlessWindow.simulateSystemMinimize: the window \"\(title)\" is not open on screen")
+        guard !isMinimized else { return }
+        cancelPress()
+        dismissPopovers()
+        deactivate()
+        setMinimized(true)
     }
 
     public func userTogglesMaximize() {

@@ -403,6 +403,42 @@ PaintSpec paint_for(PaintSpec const &paint, Element const *element)
     return solid;
 }
 
+// MARK: Materials and themes
+
+namespace {
+
+/// The shape and canvas elements that show a material paint, with whether it
+/// was resolved dark. UI thread only.
+std::vector<std::pair<Element *, bool>> g_material_elements;
+
+} // namespace
+
+void element_note_material(Element *element, bool shows, bool dark)
+{
+    auto found = std::find_if(g_material_elements.begin(), g_material_elements.end(),
+                              [&](auto const &entry) { return entry.first == element; });
+    if (!shows)
+    {
+        if (found != g_material_elements.end()) g_material_elements.erase(found);
+        return;
+    }
+    if (found != g_material_elements.end()) found->second = dark;
+    else g_material_elements.emplace_back(element, dark);
+}
+
+void materials_follow_themes()
+{
+    for (auto [element, dark] : std::vector<std::pair<Element *, bool>>(g_material_elements))
+    {
+        if (element_is_dark(element) == dark) continue;
+        Ref<Element> keep(element);
+        guarded_void("following a theme", [&] {
+            if (element->kind == WSUElementShape) shape_element_update(element);
+            else if (element->canvas) canvas_materials_changed(element);
+        });
+    }
+}
+
 muxm::Brush make_brush(PaintSpec const &paint, WSUSize bounds, WSUPoint origin)
 {
     // Unit points of the frame, in the brush's absolute coordinates.
@@ -457,6 +493,7 @@ void shape_element_update(Element *element)
     auto shape = element->content.as<muxs::Path>();
     if (!element->shape_path)
     {
+        element_note_material(element, false, false);
         shape.Data(nullptr);
         shape.Fill(nullptr);
         shape.Stroke(nullptr);
@@ -491,7 +528,9 @@ void shape_element_update(Element *element)
         if (widened.left <= widened.right && widened.top <= widened.bottom)
             box = {widened.left, widened.top, widened.right - widened.left, widened.bottom - widened.top};
     }
-    // A material in its window's theme (note 149).
+    // A material in its window's theme (note 149), followed when it changes (V10).
+    const bool material = element->fill.kind == WSUPaintMaterial || element->stroke.kind == WSUPaintMaterial;
+    element_note_material(element, material, material && element_is_dark(element));
     shape.Fill(make_brush(paint_for(element->fill, element), bounds, {box.x, box.y}));
     auto stroke_brush = make_brush(paint_for(element->stroke, element), bounds, {box.x, box.y});
     for (auto brush : {shape.Fill(), stroke_brush})

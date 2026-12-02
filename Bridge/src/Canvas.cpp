@@ -133,6 +133,9 @@ struct Command
     D2D1_RECT_F rect{};
     D2D1_INTERPOLATION_MODE interpolation = D2D1_INTERPOLATION_MODE_LINEAR;
     std::shared_ptr<TextDrawing> text;
+    /// The thickness of the material `paint` stands for, resolved in the
+    /// canvas's theme; -1 for any other paint (V10).
+    int32_t material = -1;
     // Device resources, made on first use on the current device.
     uint64_t generation = 0;
     com_ptr<ID2D1Brush> brush;
@@ -868,7 +871,48 @@ void add(CommandList *list, Command &&command)
     list->commands.push_back(std::move(command));
 }
 
+/// A command's paint: a material resolved in the theme of the canvas's
+/// window (note 149), remembered so that it follows that theme (V10).
+void set_command_paint(Command &command, const WSUPaint *paint, Element *element)
+{
+    const PaintSpec spec = make_paint_spec(paint);
+    command.material = spec.kind == WSUPaintMaterial ? spec.material_thickness : -1;
+    command.paint = paint_for(spec, element);
+}
+
+/// Whether the list has a command whose paint is a material.
+bool has_material(CommandList const *list)
+{
+    return list && std::any_of(list->commands.begin(), list->commands.end(),
+                               [](Command const &command) { return command.material >= 0; });
+}
+
+/// Notes whether the canvas shows a material, and in which theme.
+void note_material(Element *element)
+{
+    const bool shows = has_material(element->canvas ? element->canvas->shown.get() : nullptr);
+    element_note_material(element, shows, shows && element_is_dark(element));
+}
+
 } // namespace
+
+void wsu::canvas_materials_changed(Element *element)
+{
+    auto state = element->canvas;
+    if (!state) return;
+    for (auto const &list : {state->shown, state->recording})
+    {
+        if (!list) continue;
+        for (auto &command : list->commands)
+        {
+            if (command.material < 0) continue;
+            command.paint.color = material_color_for(command.material, element);
+            command.brush = nullptr;
+        }
+    }
+    note_material(element);
+    if (has_material(state->shown.get())) state->paint();
+}
 
 extern "C" WSU_API void wsu_canvas_begin(WSUElement handle, WSUSize size)
 {
@@ -897,6 +941,7 @@ extern "C" WSU_API void wsu_canvas_end(WSUElement handle)
         state->shown = std::move(state->recording);
         state->recording = nullptr;
         state->depth = 0;
+        note_material(state->element);
         state->paint();
         // A shadow follows what the canvas draws.
         if (state->element->has_shadow) element_update_shadow(state->element);
@@ -985,8 +1030,7 @@ extern "C" WSU_API void wsu_canvas_fill(WSUElement handle, WSUPath path_handle, 
     if (!path) return;
     guarded_void(__func__, [&] {
         Command command{Command::Fill};
-        // A material in its window's theme (note 149).
-        command.paint = paint_for(make_paint_spec(paint), from_handle<Element>(handle, __func__));
+        set_command_paint(command, paint, from_handle<Element>(handle, __func__));
         if (command.paint.kind == WSUPaintNone) return;
         command.geometry = make_d2d_geometry(*path, even_odd);
         add(list, std::move(command));
@@ -1005,7 +1049,7 @@ extern "C" WSU_API void wsu_canvas_stroke(WSUElement handle, WSUPath path_handle
         // A shape element's rules: no style is a solid line 1 point wide.
         const WSUStrokeStyle style = style_in ? *style_in : WSUStrokeStyle{1, WSULineCapButt, WSULineJoinMiter, 10, nullptr, 0, 0};
         Command command{Command::Stroke};
-        command.paint = paint_for(make_paint_spec(paint), from_handle<Element>(handle, __func__));
+        set_command_paint(command, paint, from_handle<Element>(handle, __func__));
         const double width = std::isfinite(style.line_width) ? std::max(0.0, style.line_width) : 0;
         if (command.paint.kind == WSUPaintNone || width <= 0) return;
         command.line_width = static_cast<float>(width);
