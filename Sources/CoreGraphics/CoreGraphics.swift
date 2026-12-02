@@ -13,10 +13,12 @@
 //   PixelLayout.swift   pixel layouts and the conversions between them
 //   Path.swift          CGPath, CGMutablePath
 //   Context.swift       CGContext, drawing with Direct2D
+//   Text.swift          laying out, measuring and drawing text in a context (package API, for AppKit)
 //   Event.swift         CGEvent, CGEventSource and the event enumerations
 //   Windows/COM.swift          the COM wrapper
 //   Windows/ImageCodec.swift   decoding and encoding with Windows Imaging Component
 //   Windows/Direct2D.swift     Direct2D, called through its vtables
+//   Windows/DirectWrite.swift  DirectWrite, called through its vtables
 //
 // Apple's CoreGraphics re-exports CoreFoundation. This module cannot import
 // WSUCoreFoundation (the manifest gives it no such dependency), so where

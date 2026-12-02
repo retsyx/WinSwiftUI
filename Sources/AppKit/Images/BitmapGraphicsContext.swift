@@ -9,8 +9,10 @@ import WSUPlatform
 // fill, NSAffineTransform) call the context's `CGContext`, whose every call
 // has written its pixels to the bitmap's memory before it returns (see
 // WSUCoreGraphics's Context.swift). The context a view draws in records
-// instead (Runtime/GraphicsRecorder.swift). Text drawing into a Core Graphics
-// context traps: Core Graphics here has no text rendering.
+// instead (Runtime/GraphicsRecorder.swift). Strings drawn into a Core
+// Graphics context are laid out and drawn by Core Graphics's text engine
+// (WSUCoreGraphics's Text.swift), which agrees with the platform's text
+// elements; their sizes, while such a context is current, come from it too.
 
 /// How images are resampled when drawn.
 public enum NSImageInterpolation: UInt, Sendable {
@@ -51,12 +53,58 @@ extension NSGraphicsContext {
 // MARK: The drawing classes, through Core Graphics
 
 extension NSAttributedString {
-    /// String drawing into a Core Graphics context needs text rendering,
-    /// which Core Graphics here does not have (no DirectWrite). It traps
-    /// rather than draw nothing.
-    static func _refuseCoreGraphics() {
-        guard NSGraphicsContext._drawingCG != nil else { return }
-        unimplemented("drawing text into a bitmap or Core Graphics context: Core Graphics here has no text rendering")
+    /// The string as Core Graphics draws text (WSUCoreGraphics's Text.swift):
+    /// the runs and options the platform's text takes (`_NSTextLayout`), so
+    /// the same attributes count, with each run in its foreground colour's
+    /// Core Graphics colour, as the context's other drawing takes colours.
+    var _cgText: (runs: [CGTextRun], options: CGTextOptions) {
+        let layout = _NSTextLayout(self)
+        var runs: [CGTextRun] = []
+        var position = 0
+        for run in layout.runs {
+            let color = position < length ? attribute(.foregroundColor, at: position, effectiveRange: nil) as? NSColor : nil
+            runs.append(CGTextRun(run.text, font: run.font._cgTextFont, color: color?.cgColor ?? CGColor(gray: 0, alpha: 1),
+                                  isUnderlined: run.isUnderlined, isStruckThrough: run.isStruckThrough,
+                                  tracking: CGFloat(run.tracking)))
+            position += run.text.utf16.count
+        }
+        return (runs, layout.options._cgTextOptions)
+    }
+}
+
+extension FontDescription {
+    var _cgTextFont: CGTextFont {
+        let design: CGTextFont.Design
+        switch self.design {
+        case .default: design = .default
+        case .monospaced: design = .monospaced
+        case .rounded: design = .rounded
+        case .serif: design = .serif
+        }
+        return CGTextFont(family: family, size: CGFloat(size), weight: weight, isItalic: isItalic, design: design,
+                          hasMonospacedDigits: hasMonospacedDigits)
+    }
+}
+
+extension TextLayoutOptions {
+    /// String drawing never shrinks text, so the scale factor has no
+    /// counterpart.
+    var _cgTextOptions: CGTextOptions {
+        let alignment: CGTextOptions.Alignment
+        switch self.alignment {
+        case .leading: alignment = .leading
+        case .center: alignment = .center
+        case .trailing: alignment = .trailing
+        }
+        let truncation: CGTextOptions.Truncation
+        switch self.truncation {
+        case .tail: truncation = .tail
+        case .head: truncation = .head
+        case .middle: truncation = .middle
+        case .clip: truncation = .clip
+        }
+        return CGTextOptions(alignment: alignment, lineLimit: lineLimit, truncation: truncation,
+                             lineSpacing: CGFloat(lineSpacing))
     }
 }
 

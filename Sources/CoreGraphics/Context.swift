@@ -225,6 +225,9 @@ public final class CGContext {
     public func setBlendMode(_ mode: CGBlendMode) { state.blendMode = mode }
     public func setShouldAntialias(_ shouldAntialias: Bool) { state.shouldAntialias = shouldAntialias }
     public func setAllowsAntialiasing(_ allowsAntialiasing: Bool) { self.allowsAntialiasing = allowsAntialiasing }
+
+    /// Whether drawing now is antialiased: allowed, and asked for.
+    var drawsAntialiased: Bool { state.shouldAntialias && allowsAntialiasing }
     public func setRenderingIntent(_ intent: CGColorRenderingIntent) { state.renderingIntent = intent }
 
     /// The quality of image resampling: `.none` takes the nearest pixel,
@@ -274,7 +277,7 @@ public final class CGContext {
 
     /// A colour as Direct2D takes it: straight components in the context's
     /// colour space, with the context's alpha applied.
-    private func surfaceColor(_ color: CGColor) -> D2D.ColorF {
+    func surfaceColor(_ color: CGColor) -> D2D.ColorF {
         let alpha = Float(min(1, max(0, color.alpha * state.alpha)))
         switch layout.model {
         case .alphaOnly:
@@ -613,7 +616,7 @@ public final class CGContext {
 
     /// The Direct2D transform for geometry in a space that `transform` maps
     /// to Core Graphics's device space.
-    private func surfaceTransform(_ transform: CGAffineTransform) -> D2D.Matrix {
+    func surfaceTransform(_ transform: CGAffineTransform) -> D2D.Matrix {
         let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: CGFloat(pixelsHigh))
         let t = transform.concatenating(flip)
         return D2D.Matrix(m11: Float(t.a), m12: Float(t.b), m21: Float(t.c), m22: Float(t.d), dx: Float(t.tx),
@@ -740,7 +743,7 @@ public final class CGContext {
     /// Draws with Direct2D what `draw` draws, where drawing inside `bounds`
     /// (device space) can change pixels: copies those pixels to the surface,
     /// draws inside the clip, and copies them back to the memory.
-    private func render(bounds: CGRect, _ draw: (COMPointer<D2D.RenderTarget>) throws -> Void) {
+    func render(bounds: CGRect, _ draw: (COMPointer<D2D.RenderTarget>) throws -> Void) {
         guard state.alpha > 0, let region = pixelRegion(bounds) else { return }
         guard state.blendMode == .normal else {
             unimplemented("CGContext drawing with a blend mode other than .normal")
