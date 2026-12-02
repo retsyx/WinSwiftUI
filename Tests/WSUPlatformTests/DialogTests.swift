@@ -54,6 +54,19 @@ final class DialogTests: XCTestCase {
         XCTAssertNil(platform.fileDialogs[1].result)
     }
 
+    /// Version 4 (W1): a dialog's package types are recorded with it, and
+    /// the queued response, a package's path, is returned as any other.
+    func testAFileDialogCarriesItsPackageTypes() {
+        let platform = HeadlessPlatform()
+        var options = FileDialogOptions(isSave: false)
+        options.types = [FileDialogOptions.FileType(name: "Text", extensions: ["txt"]),
+                         FileDialogOptions.FileType(name: "LAD Design", extensions: ["lad"], isPackage: true)]
+        platform.queueFileDialogResponse(FileDialogResult(paths: ["C:\\designs\\Bracket.lad"], optionStates: []))
+        XCTAssertEqual(platform.runFileDialog(options, parent: nil)?.paths, ["C:\\designs\\Bracket.lad"])
+        XCTAssertEqual(platform.fileDialogs[0].options.types.map(\.isPackage), [false, true])
+        XCTAssertFalse(FileDialogOptions.FileType(name: "Text", extensions: ["txt"]).isPackage, "not a package by default")
+    }
+
     func testAPopoverIsRecordedBesideItsAnchor() {
         let f = Fixture()
         let anchor = f.container(rect(100, 100, 50, 20))

@@ -79,8 +79,8 @@ final class WindowTests: XCTestCase {
         XCTAssertTrue(b.isVisible)
         b.show(activating: true)
         a.userActivates()
-        XCTAssertEqual(log.entries, ["a.active(true)", "a.active(false)", "b.active(true)",
-                                     "b.active(false)", "a.active(true)"])
+        XCTAssertEqual(log.entries, ["a.active(true)", "a.occlusion(true)", "b.occlusion(true)", "a.active(false)",
+                                     "b.active(true)", "b.active(false)", "a.active(true)"])
         XCTAssertTrue(platform.activeWindow === a)
         XCTAssertTrue(a.isActive)
         XCTAssertFalse(b.isActive)
@@ -96,7 +96,8 @@ final class WindowTests: XCTestCase {
         a.hide()
         XCTAssertFalse(a.isVisible)
         XCTAssertNil(platform.activeWindow)
-        XCTAssertEqual(log.entries, ["b.active(true)", "b.active(false)", "a.active(true)", "a.active(false)"])
+        XCTAssertEqual(log.entries, ["b.active(true)", "b.occlusion(true)", "b.active(false)", "a.active(true)",
+                                     "a.occlusion(true)", "a.active(false)", "a.occlusion(false)"])
     }
 
     func testMinimizeAndRestore() {
@@ -111,7 +112,9 @@ final class WindowTests: XCTestCase {
         w.minimize()
         w.userRestores()
         XCTAssertFalse(w.isMinimized)
-        XCTAssertEqual(log.entries, ["w.active(false)", "w.minimized(true)", "w.minimized(false)", "w.active(true)"])
+        XCTAssertEqual(log.entries, ["w.active(false)", "w.minimized(true)", "w.occlusion(false)",
+                                     "w.minimized(false)", "w.active(true)", "w.occlusion(true)"],
+                       "the user restoring from the taskbar also activates the window")
     }
 
     func testShowingAMinimizedWindowWithActivationRestoresIt() {
@@ -124,7 +127,8 @@ final class WindowTests: XCTestCase {
         XCTAssertTrue(w.isMinimized)
         w.show(activating: true)
         XCTAssertFalse(w.isMinimized)
-        XCTAssertEqual(log.entries, ["w.minimized(true)", "w.minimized(false)", "w.active(true)"])
+        XCTAssertEqual(log.entries, ["w.occlusion(true)", "w.minimized(true)", "w.occlusion(false)",
+                                     "w.minimized(false)", "w.active(true)", "w.occlusion(true)"])
     }
 
     func testHidingOrMinimizingDismissesTheWindowsPopovers() {
@@ -169,8 +173,8 @@ final class WindowTests: XCTestCase {
         w.style = [.titled]
         XCTAssertFalse(w.userResizes(to: CGSize(width: 900, height: 900)))
         // Seam version 2 (B4): the user's resize is a live resize.
-        XCTAssertEqual(log.entries, ["w.liveResize(true)", "w.resize((300, 500))", "w.liveResize(false)",
-                                     "w.move((5, 6))"])
+        XCTAssertEqual(log.entries, ["w.occlusion(true)", "w.liveResize(true)", "w.resize((300, 500))",
+                                     "w.liveResize(false)", "w.move((5, 6))"])
     }
 
     func testTheTitleBarHeightDependsOnTheStyle() {
@@ -221,16 +225,79 @@ final class WindowTests: XCTestCase {
         XCTAssertEqual(log.entries, ["child.didClose", "parent.active(false)", "parent.didClose"])
     }
 
-    func testScaleAndOcclusionChangesAreReported() {
+    func testScaleChangesAreReported() {
         let platform = HeadlessPlatform()
         let log = EventLog()
         let (w, _) = window(platform, "w", log)
         w.simulateScaleChange(to: 1.5)
         w.simulateScaleChange(to: 1.5)
-        w.simulateOcclusion(isVisible: false)
-        w.simulateOcclusion(isVisible: true)
         XCTAssertEqual(w.scale, 1.5)
-        XCTAssertEqual(log.entries, ["w.scale(1.5)", "w.occlusion(false)", "w.occlusion(true)"])
+        XCTAssertEqual(log.entries, ["w.scale(1.5)"])
+    }
+
+    /// Version 4 (W4): visible means shown and not minimized; a new window is
+    /// not; a call that changes it reports it last.
+    func testOcclusionIsShownAndNotMinimizedReportedLast() {
+        let platform = HeadlessPlatform()
+        let log = EventLog()
+        let (w, _) = window(platform, "w", log)
+        XCTAssertFalse(w.isOcclusionVisible, "a new window is not visible")
+        w.show(activating: false)
+        w.show(activating: false)
+        XCTAssertEqual(log.entries, ["w.occlusion(true)"], "shown once, reported once")
+        log.clear()
+        w.show(activating: true)
+        XCTAssertEqual(log.entries, ["w.active(true)"], "activating a shown window changes no visibility")
+        log.clear()
+        w.minimize()
+        XCTAssertEqual(log.entries, ["w.active(false)", "w.minimized(true)", "w.occlusion(false)"])
+        log.clear()
+        w.hide()
+        w.show(activating: false)
+        XCTAssertEqual(log.entries, [], "hidden and shown while minimized, it was never visible")
+        w.restore()
+        XCTAssertEqual(log.entries, ["w.minimized(false)", "w.occlusion(true)"])
+        log.clear()
+        w.minimize()
+        log.clear()
+        w.toggleMaximize()
+        XCTAssertEqual(log.entries.first, "w.minimized(false)")
+        XCTAssertEqual(log.entries.last, "w.occlusion(true)", "maximizing a minimized window reports it visible, last")
+        log.clear()
+        w.show(activating: true)
+        w.hide()
+        XCTAssertEqual(log.entries, ["w.active(true)", "w.active(false)", "w.occlusion(false)"])
+        log.clear()
+        w.show(activating: true)
+        w.close()
+        XCTAssertEqual(log.entries, ["w.active(true)", "w.occlusion(true)", "w.active(false)", "w.didClose"],
+                       "nothing is reported after the window closed")
+    }
+
+    func testTheSystemsMinimizingReportsOcclusionAfterMinimized() {
+        let platform = HeadlessPlatform()
+        let log = EventLog()
+        let (w, _) = window(platform, "w", log)
+        w.show(activating: false)
+        log.clear()
+        w.simulateSystemMinimize()
+        XCTAssertEqual(log.entries, ["w.minimized(true)", "w.occlusion(false)"])
+    }
+
+    /// Version 4 (W3): only `show(activating: true)` and the user activate a
+    /// window; restoring does not.
+    func testRestoringDoesNotActivate() {
+        let platform = HeadlessPlatform()
+        let log = EventLog()
+        let (w, _) = window(platform, "w", log)
+        w.show(activating: true)
+        w.minimize()
+        log.clear()
+        w.restore()
+        XCTAssertFalse(w.isMinimized)
+        XCTAssertFalse(w.isActive)
+        XCTAssertNil(platform.activeWindow)
+        XCTAssertEqual(log.entries, ["w.minimized(false)", "w.occlusion(true)"])
     }
 
     func testClosingTheLastWindowTerminatesAnAppThatDoesNotKeepRunning() {

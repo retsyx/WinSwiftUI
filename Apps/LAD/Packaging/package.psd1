@@ -8,4 +8,6 @@
     Content = 'add-content.ps1'
     # A LAD design is a folder whose name ends in .lad.
     FolderExtensions = @('lad')
+    # LAD's Info.plist, in its checkout (Scripts\app-info-plist.ps1).
+    InfoPlist = 'Scripts\Info.plist'
 }

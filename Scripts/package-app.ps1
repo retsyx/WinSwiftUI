@@ -21,6 +21,8 @@
 #                   registration and no installed runtime. The bridge sees
 #                   Microsoft.WindowsAppRuntime.dll beside the executable and
 #                   uses it instead of the bootstrapper.
+#   Info.plist      the app's own, when it has one (InfoPlist below), which
+#                   Foundation reads beside the executable for Bundle.main
 #   <Package>_<Target>.resources   the app's SwiftPM resource bundles, beside
 #                   the executable, where Bundle.module looks first
 #   the adapter's own files (its Content script)
@@ -48,6 +50,11 @@
 #                      (a LAD design is a folder named *.lad): install.ps1 then
 #                      adds "Open in <DisplayName>" to such folders' context
 #                      menu. Windows associates files, not folders, with apps.
+#   InfoPlist          the app's Info.plist, unedited, beside the executable:
+#                      a path in the app's source checkout (-Upstream below),
+#                      or in Apps\<App> for an app without one (default:
+#                      Apps\<App>\Info.plist when there is one; see
+#                      Scripts\app-info-plist.ps1)
 #
 # The scripts are in Apps\<App>\Packaging. Each is given -Upstream, the app's
 # source checkout (-Upstream here, else Apps\<App>\Upstream when it is not
@@ -307,6 +314,8 @@ if (-not ($headers -match 'Type: MANIFEST')) { throw "$exeBuilt has no embedded 
 if (Test-Path $Out) { Get-ChildItem -Force $Out | Remove-Item -Recurse -Force }
 New-Item -ItemType Directory -Force $Out | Out-Null
 Copy-Item $exeBuilt $Out
+$plist = & (Join-Path $PSScriptRoot 'app-info-plist.ps1') -App $App -Upstream $Upstream
+if ($plist) { Copy-Item $plist (Join-Path $Out 'Info.plist') }
 $resourceBundles = @(Get-ChildItem $bin -Directory | Where-Object { $_.Name -match '\.(resources|bundle)$' })
 foreach ($bundle in $resourceBundles) { Copy-Item -Recurse $bundle.FullName (Join-Path $Out $bundle.Name) }
 Copy-Item (Join-Path $bridgeOut 'WSUBridge.dll') $Out
@@ -574,6 +583,10 @@ $lines.Add('WHAT IS HERE')
 $lines.Add('')
 $lines.Add("  $product.exe")
 $lines.Add('      The app, built in release configuration on WinSwiftUI, with its manifest and icon embedded.')
+if ($plist) {
+    $lines.Add('  Info.plist')
+    $lines.Add('      The app''s Info.plist, which Foundation reads beside the executable: its identifier and the types it declares.')
+}
 $lines.Add('  WSUBridge.dll')
 $lines.Add("      WinSwiftUI's native bridge to WinUI 3, Direct3D 11 and Windows' services.")
 if ($swiftNames) { $lines.Add("  $($swiftNames -join ', ')"); $lines.Add('      The Swift runtime and Foundation: the DLLs the executable imports, and theirs.') }

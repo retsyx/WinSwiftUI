@@ -266,6 +266,10 @@ final class WindowRuntimeTests: XCTestCase {
             XCTAssertFalse(window.isMiniaturized)
             XCTAssertTrue(window.isVisible)
             XCTAssertTrue(log.events.contains("didDeminiaturize"))
+            // Version 4 (W3): the platform's restore does not activate; the
+            // window asks, and comes back key, as on a Mac.
+            XCTAssertTrue(window.isKeyWindow)
+            XCTAssertTrue(log.events.firstIndex(of: "didDeminiaturize")! < log.events.firstIndex(of: "didBecomeKey")!)
 
             // The user minimizes: "will" comes late, but before "did".
             log.events = []

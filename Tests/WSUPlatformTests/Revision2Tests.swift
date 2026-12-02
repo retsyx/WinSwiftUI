@@ -362,11 +362,11 @@ final class ActivationTests: XCTestCase {
         platform.userSwitchesToAnotherApplication()
         b.userActivates()
         b.hide()
-        XCTAssertEqual(log.entries, ["app.active(true)", "a.active(true)",
-                                     "a.active(false)", "b.active(true)",
+        XCTAssertEqual(log.entries, ["app.active(true)", "a.active(true)", "a.occlusion(true)",
+                                     "a.active(false)", "b.active(true)", "b.occlusion(true)",
                                      "b.active(false)", "app.active(false)",
                                      "app.active(true)", "b.active(true)",
-                                     "b.active(false)", "app.active(false)"])
+                                     "b.active(false)", "app.active(false)", "b.occlusion(false)"])
     }
 
     func testDeactivatingAWindowDismissesItsPopovers() {

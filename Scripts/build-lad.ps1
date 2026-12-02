@@ -63,7 +63,9 @@ $files = $errorLines | ForEach-Object { (($_ -split '\|', 2)[0] -replace ':\d+:\
 # first (Bridge\build.ps1, which is incremental), so that the DLL copied is the
 # one its header describes: the shim refuses a DLL of another version. Without
 # them LAD still runs on the headless platform (WSU_PLATFORM=headless), as its
-# tests do.
+# tests do. And LAD's own Info.plist, unedited (Scripts\app-info-plist.ps1),
+# which Windows Foundation reads beside the executable for Bundle.main: the
+# bundle identifier, and the .lad design type, a package.
 if ($status -eq 0) {
     $bridgeOut = Join-Path $root 'Bridge\build\Release'
     $binArgs = @('build', '--package-path', $adapter, '--show-bin-path', '--build-system', 'native')
@@ -77,6 +79,10 @@ if ($status -eq 0) {
             Copy-Item (Join-Path $bridgeOut $file) $bin -Force
         }
         Copy-Item (Join-Path $root 'Bridge\tests\app.manifest') (Join-Path $bin 'LAD.exe.manifest') -Force
+        # The checkout holds the sources at Sources\LAD.
+        $checkout = Split-Path (Split-Path (Resolve-Path $upstream).Path)
+        $plist = & (Join-Path $PSScriptRoot 'app-info-plist.ps1') -App LAD -Upstream $checkout
+        if ($plist) { Copy-Item $plist (Join-Path $bin 'Info.plist') -Force }
     }
 }
 "LAD build exit code: $status"

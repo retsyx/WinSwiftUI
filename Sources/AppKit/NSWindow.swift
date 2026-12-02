@@ -756,10 +756,14 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         _platformDidChangeMinimized(platformWindow.isMinimized)
     }
 
+    /// The window comes back key, as on a Mac. The platform's restore does
+    /// not activate a window, so it is asked for.
     open func deminiaturize(_ sender: Any?) {
         guard let platformWindow = _platformWindow, platformWindow.isMinimized else { return }
         platformWindow.restore()
         _platformDidChangeMinimized(platformWindow.isMinimized)
+        guard canBecomeKey, platformWindow.isVisible, !platformWindow.isMinimized else { return }
+        _show(activating: true)
     }
 
     /// Does what a click on the minimize button does. A window without one beeps.

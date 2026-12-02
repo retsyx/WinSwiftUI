@@ -633,6 +633,274 @@ std::wstring file_dialog_path(IShellItem *item)
     return result;
 }
 
+/// An item's file system path, or empty for one that has none.
+std::wstring file_system_path(IShellItem *item)
+{
+    PWSTR path = nullptr;
+    if (!item || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) || !path) return {};
+    std::wstring result = path;
+    CoTaskMemFree(path);
+    while (result.size() > 3 && (result.back() == L'\\' || result.back() == L'/')) result.pop_back();
+    return result;
+}
+
+bool same_path(std::wstring_view a, std::wstring_view b)
+{
+    return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
+}
+
+/// Whether `inner` is `outer` or inside it.
+bool path_within(std::wstring const &inner, std::wstring const &outer)
+{
+    if (inner.size() < outer.size() || !same_path(std::wstring_view(inner).substr(0, outer.size()), outer)) return false;
+    return inner.size() == outer.size() || inner[outer.size()] == L'\\' || outer.back() == L'\\';
+}
+
+/// A string of the system's file dialogs (comdlg32), in the user's language,
+/// or `fallback` when it is not there as expected.
+std::wstring common_dialog_string(UINT id, const wchar_t *fallback, const wchar_t *must_contain = nullptr)
+{
+    HMODULE module = GetModuleHandleW(L"comdlg32.dll");
+    if (!module) module = LoadLibraryExW(L"comdlg32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const wchar_t *text = nullptr;
+    const int length = module ? LoadStringW(module, id, reinterpret_cast<LPWSTR>(&text), 0) : 0;
+    if (length <= 0 || !text) return fallback;
+    std::wstring result(text, static_cast<size_t>(length));
+    if (must_contain && result.find(must_contain) == std::wstring::npos) return fallback;
+    return result;
+}
+
+/// File packages in a file dialog (version 4, W1): folders named with a
+/// package type's extension are chosen, never entered. The dialog's own
+/// events see the user going into a folder (IFileDialogEvents::
+/// OnFolderChanging, for a double click, the confirm button with the folder
+/// selected, its name or path typed): going into a package from outside it
+/// is refused, and the dialog ends with the package's path, a save dialog
+/// first asking whether to replace it. Two cases reach no such event, and
+/// are taken before the dialog handles them: several items confirmed in an
+/// open dialog that allows it (the dialog drops folders from its results;
+/// OnFileOk sees the package among what was selected), and a name typed in a
+/// save dialog that, with its extension added, names a package (the dialog
+/// itself would refuse to save there): the dialog's confirm command, IDOK,
+/// is seen first, and the name given its extension, so that the dialog goes
+/// into the package as for its name typed in full.
+struct FileDialogPackages : implements<FileDialogPackages, IFileDialogEvents>
+{
+    /// Without dots, as given.
+    std::vector<std::wstring> extensions;
+    bool save = false;
+    std::wstring default_extension;
+    /// The package chosen; the dialog was closed for it.
+    std::wstring chosen;
+    /// The name the user typed, while the dialog has it with its extension.
+    std::wstring typed_name;
+    IFileDialog *dialog = nullptr;
+    HWND hwnd = nullptr;
+
+    bool is_package(std::wstring const &path) const
+    {
+        const DWORD attributes = GetFileAttributesW(path.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+        const size_t slash = path.find_last_of(L"\\/");
+        const std::wstring_view name = slash == std::wstring::npos ? std::wstring_view(path) : std::wstring_view(path).substr(slash + 1);
+        for (auto const &extension : extensions)
+            if (name.size() > extension.size() + 1 && name[name.size() - extension.size() - 1] == L'.' &&
+                same_path(name.substr(name.size() - extension.size()), extension))
+                return true;
+        return false;
+    }
+
+    /// The package that going from `current` (empty when the dialog starts)
+    /// to `target` enters from outside: the outermost package at or above
+    /// `target` that `current` is not in. Empty when there is none.
+    std::wstring package_entered(std::wstring const &target, std::wstring const &current) const
+    {
+        if (target.empty() || current.empty()) return {};
+        for (size_t at = target.find(L'\\'); ; at = target.find(L'\\', at + 1))
+        {
+            const std::wstring prefix = at == std::wstring::npos ? target : target.substr(0, at);
+            if (prefix.size() > 3 && is_package(prefix) && !path_within(current, prefix)) return prefix;
+            if (at == std::wstring::npos) return {};
+        }
+    }
+
+    /// The save dialog's question, over the dialog, in the words the system
+    /// uses for a file that exists. A dialog box of the bridge's own: it is
+    /// activated only if the app is in front already, and never in the
+    /// background mode (note 156, 160).
+    bool may_replace(std::wstring const &path) const
+    {
+        const std::wstring name = path.substr(path.find_last_of(L'\\') + 1);
+        std::wstring text = common_dialog_string(257, L"%1 already exists.\nDo you want to replace it?", L"%1");
+        text.replace(text.find(L"%1"), 2, name);
+        const std::wstring title = common_dialog_string(435, L"Confirm Save As");
+        DWORD process = 0;
+        HWND foreground = GetForegroundWindow();
+        const bool in_front = foreground && GetWindowThreadProcessId(foreground, &process) && process == GetCurrentProcessId();
+        std::optional<DialogActivationRefusal> refusal;
+        if (background_mode() || !in_front) refusal.emplace();
+        return MessageBoxW(hwnd, text.c_str(), title.c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+    }
+
+    /// The user chose `package`: true when the dialog ends with it.
+    bool choose(std::wstring const &package)
+    {
+        if (save && !may_replace(package)) return false;
+        chosen = package;
+        return true;
+    }
+
+    HRESULT __stdcall OnFolderChanging(IFileDialog *d, IShellItem *folder) noexcept override
+    {
+        if (!chosen.empty()) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        try
+        {
+            com_ptr<IShellItem> current;
+            d->GetFolder(current.put());
+            const std::wstring package = package_entered(file_system_path(folder), file_system_path(current.get()));
+            if (package.empty())
+            {
+                typed_name.clear();
+                return S_OK;
+            }
+            if (choose(package))
+            {
+                d->Close(S_OK);
+            }
+            else if (!typed_name.empty())
+            {
+                // Refused: the name is as the user typed it.
+                d->SetFileName(typed_name.c_str());
+            }
+            typed_name.clear();
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        }
+        catch (...)
+        {
+            report_exception("wsu_file_dialog_run (a folder changing)");
+            return S_OK;
+        }
+    }
+
+    HRESULT __stdcall OnFileOk(IFileDialog *d) noexcept override
+    {
+        if (save) return S_OK;
+        try
+        {
+            // What the dialog confirms (typed names, and selected files; it
+            // keeps typed folders here too) and what is selected in its view
+            // (folders too), which counts when it is what was confirmed.
+            std::vector<std::wstring> confirmed, viewed;
+            com_ptr<IShellItemArray> items;
+            com_ptr<IFileOpenDialog> open;
+            if (SUCCEEDED(d->QueryInterface(IID_PPV_ARGS(open.put()))) && SUCCEEDED(open->GetSelectedItems(items.put())) && items)
+                append(items.get(), confirmed);
+            com_ptr<IServiceProvider> services;
+            com_ptr<IFolderView2> view;
+            items = nullptr;
+            if (SUCCEEDED(d->QueryInterface(IID_PPV_ARGS(services.put()))) &&
+                SUCCEEDED(services->QueryService(SID_SFolderView, IID_PPV_ARGS(view.put()))) &&
+                SUCCEEDED(view->GetSelection(FALSE, items.put())) && items)
+                append(items.get(), viewed);
+            const bool view_confirmed = !confirmed.empty() && std::all_of(confirmed.begin(), confirmed.end(), [&](auto const &path) {
+                return std::any_of(viewed.begin(), viewed.end(), [&](auto const &v) { return same_path(v, path); });
+            });
+            std::vector<std::wstring> candidates = confirmed;
+            if (view_confirmed) candidates.insert(candidates.end(), viewed.begin(), viewed.end());
+            com_ptr<IShellItem> current;
+            d->GetFolder(current.put());
+            const std::wstring folder = file_system_path(current.get());
+            for (auto const &path : candidates)
+                if (auto package = package_entered(path, folder); !package.empty())
+                {
+                    chosen = package;
+                    return S_OK;
+                }
+        }
+        catch (...)
+        {
+            report_exception("wsu_file_dialog_run (confirming)");
+        }
+        return S_OK;
+    }
+
+    static void append(IShellItemArray *items, std::vector<std::wstring> &paths)
+    {
+        DWORD count = 0;
+        items->GetCount(&count);
+        for (DWORD i = 0; i < count; ++i)
+        {
+            com_ptr<IShellItem> item;
+            if (SUCCEEDED(items->GetItemAt(i, item.put())))
+                if (auto path = file_system_path(item.get()); !path.empty()) paths.push_back(path);
+        }
+    }
+
+    HRESULT __stdcall OnFolderChange(IFileDialog *d) noexcept override
+    {
+        // The dialog's window exists by its first folder.
+        if (hwnd) return S_OK;
+        com_ptr<IOleWindow> window;
+        if (FAILED(d->QueryInterface(IID_PPV_ARGS(window.put()))) || FAILED(window->GetWindow(&hwnd)) || !hwnd) return S_OK;
+        if (save && !default_extension.empty()) SetWindowSubclass(hwnd, confirming, 1, reinterpret_cast<DWORD_PTR>(this));
+        return S_OK;
+    }
+
+    /// The save dialog's confirm command, before the dialog handles it: a
+    /// name that is no item, but with the extension the dialog adds is a
+    /// package, is given its extension.
+    static LRESULT CALLBACK confirming(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data)
+    {
+        auto self = reinterpret_cast<FileDialogPackages *>(data);
+        if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, confirming, id);
+        else if (message == WM_COMMAND && LOWORD(w) == IDOK && self->dialog)
+        {
+            try
+            {
+                self->name_package(self->dialog);
+            }
+            catch (...)
+            {
+                report_exception("wsu_file_dialog_run (confirming a name)");
+            }
+        }
+        return DefSubclassProc(hwnd, message, w, l);
+    }
+
+    void name_package(IFileDialog *d)
+    {
+        PWSTR typed = nullptr;
+        if (FAILED(d->GetFileName(&typed)) || !typed) return;
+        std::wstring name = typed;
+        CoTaskMemFree(typed);
+        if (name.empty() || name.find_first_of(L"\"*?<>|") != std::wstring::npos) return;
+        std::wstring path = name;
+        if (PathIsRelativeW(name.c_str()))
+        {
+            com_ptr<IShellItem> current;
+            d->GetFolder(current.put());
+            const std::wstring folder = file_system_path(current.get());
+            if (folder.empty()) return;
+            path = folder + (folder.back() == L'\\' ? L"" : L"\\") + name;
+        }
+        if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+        if (!is_package(path + L"." + default_extension)) return;
+        typed_name = name;
+        check_hresult(d->SetFileName((name + L"." + default_extension).c_str()));
+    }
+
+    HRESULT __stdcall OnSelectionChange(IFileDialog *) noexcept override { return S_OK; }
+    HRESULT __stdcall OnShareViolation(IFileDialog *, IShellItem *, FDE_SHAREVIOLATION_RESPONSE *) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT __stdcall OnTypeChange(IFileDialog *) noexcept override { return S_OK; }
+    HRESULT __stdcall OnOverwrite(IFileDialog *, IShellItem *, FDE_OVERWRITE_RESPONSE *) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+};
+
 /// The owners of the file dialogs shown now, innermost last.
 std::vector<HWND> g_file_dialog_owners;
 
@@ -940,6 +1208,35 @@ extern "C" WSU_API bool wsu_file_dialog_run(WSUWindow parent_handle, WSUFileDial
             }
         }
 
+        // File packages (version 4): only in a dialog that chooses files or
+        // saves; one that chooses folders treats a package as any folder.
+        com_ptr<FileDialogPackages> packages;
+        DWORD packages_cookie = 0;
+        if (!(options & FOS_PICKFOLDERS))
+        {
+            for (int32_t i = 0; i < dialog->type_count; ++i)
+            {
+                auto const &type = dialog->types[i];
+                if (!type.is_package) continue;
+                for (int32_t e = 0; e < type.extension_count && type.extensions; ++e)
+                    if (type.extensions[e] && *type.extensions[e])
+                    {
+                        if (!packages) packages = make_self<FileDialogPackages>();
+                        packages->extensions.push_back(widen(type.extensions[e]));
+                    }
+            }
+            if (packages)
+            {
+                packages->save = save;
+                packages->dialog = files.get();
+                if (save && !patterns.empty())
+                    packages->default_extension = patterns[0].substr(2, patterns[0].find(L';') == std::wstring::npos
+                                                                            ? std::wstring::npos
+                                                                            : patterns[0].find(L';') - 2);
+                check_hresult(files->Advise(packages.get(), &packages_cookie));
+            }
+        }
+
         HWND owner = parent && !parent->closed ? parent->hwnd : nullptr;
         if (!owner)
             for (auto w : app().windows)
@@ -950,6 +1247,11 @@ extern "C" WSU_API bool wsu_file_dialog_run(WSUWindow parent_handle, WSUFileDial
         g_file_dialog_owners.push_back(owner);
         const HRESULT shown = files->Show(owner);
         g_file_dialog_owners.erase(std::find(g_file_dialog_owners.begin(), g_file_dialog_owners.end(), owner));
+        if (packages)
+        {
+            files->Unadvise(packages_cookie);
+            packages->dialog = nullptr;
+        }
         if (customize)
         {
             for (int32_t i = 0; i < dialog->option_count; ++i)
@@ -959,9 +1261,15 @@ extern "C" WSU_API bool wsu_file_dialog_run(WSUWindow parent_handle, WSUFileDial
                 dialog->option_values[i] = checked != FALSE;
             }
         }
+        std::vector<std::wstring> paths;
+        if (packages && !packages->chosen.empty())
+        {
+            // A package, the one path whatever else was selected with it.
+            if (receive) receive(context, narrow(packages->chosen).c_str());
+            return true;
+        }
         if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return false;
         check_hresult(shown);
-        std::vector<std::wstring> paths;
         if (!save && (options & FOS_ALLOWMULTISELECT))
         {
             com_ptr<IShellItemArray> items;

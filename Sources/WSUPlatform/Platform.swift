@@ -249,7 +249,12 @@ public protocol PlatformWindowDelegate: AnyObject {
     func window(_ window: any PlatformWindow, didMoveTo origin: CGPoint)
     func window(_ window: any PlatformWindow, didChangeScaleTo scale: Double)
     func window(_ window: any PlatformWindow, didChangeMinimized isMinimized: Bool)
-    /// The window became fully hidden behind others (false), or visible again.
+    /// The window stopped being visible (false), or became visible again: it
+    /// is visible while it is shown and not minimized, and a new window is
+    /// not. Being covered by other windows is not detected. A call that
+    /// shows, hides, minimizes or restores the window reports this before it
+    /// returns, and last: after the activation it causes and after
+    /// `didChangeMinimized`. Nothing is reported after `windowDidClose`.
     func window(_ window: any PlatformWindow, didChangeOcclusion isVisible: Bool)
     /// The user started (true) or finished (false) resizing the window by
     /// its border, as AppKit's live resize. The resizes of the drag come
@@ -309,6 +314,15 @@ public protocol PlatformWindow: AnyObject {
     /// Pixels per point on the window's screen.
     var scale: Double { get }
 
+    /// Shows the window. With `activating` it is also restored if it is
+    /// minimized and becomes the active window.
+    ///
+    /// Only this, with `activating`, and the user activate a window. Nothing
+    /// else done to a window that is not active activates it: showing it
+    /// without `activating`, `restore()`, minimizing and maximizing, moving
+    /// and sizing, full screen, focus calls, and a popover, sheet, menu or
+    /// alert opening in it (`wsu_window_show`). Code that wants a window
+    /// active after any of those asks for it here.
     func show(activating: Bool)
     func hide()
     /// Closes without asking the delegate's `windowShouldClose`. The
@@ -316,6 +330,8 @@ public protocol PlatformWindow: AnyObject {
     /// be shown again.
     func close()
     func minimize()
+    /// Brings a minimized window back, or a maximized one to its earlier
+    /// frame. It does not activate the window.
     func restore()
     func toggleMaximize()
     var isVisible: Bool { get }
@@ -471,10 +487,18 @@ public struct FileDialogOptions: Sendable {
         public var name: String
         /// Without dots.
         public var extensions: [String]
+        /// Items of the type are file packages: folders the user is shown,
+        /// and chooses, as one file each (`WSUFileType.is_package`). A
+        /// dialog that chooses files or saves then ends with a package's
+        /// path when the user opens the package, and never shows what is in
+        /// it; a save dialog first asks whether to replace it. The rules
+        /// are at `wsu_file_dialog_run`.
+        public var isPackage: Bool
 
-        public init(name: String, extensions: [String]) {
+        public init(name: String, extensions: [String], isPackage: Bool = false) {
             self.name = name
             self.extensions = extensions
+            self.isPackage = isPackage
         }
     }
 

@@ -342,6 +342,18 @@ struct ActivationRefusal
     HWND hwnd = nullptr;
     bool engaged = false;
 };
+/// While this lives, a dialog box (class #32770) the UI thread makes cannot
+/// be activated: it is WS_EX_NOACTIVATE and its activation is refused, until
+/// this ends. For a dialog box of the bridge's own shown while the app is not
+/// in front, or in the background mode (Window.cpp).
+struct DialogActivationRefusal
+{
+    DialogActivationRefusal();
+    ~DialogActivationRefusal();
+    DialogActivationRefusal(DialogActivationRefusal const &) = delete;
+    DialogActivationRefusal &operator=(DialogActivationRefusal const &) = delete;
+    size_t first;
+};
 /// Whether `hwnd` is the active window of the UI thread, or the foreground
 /// window: what the bridge does to it then takes nothing from anyone.
 bool window_is_active_now(HWND hwnd) noexcept;

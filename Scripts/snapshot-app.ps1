@@ -16,6 +16,11 @@
 #   select:<name>         select the list item or segment with that name
 #   expand:<name>         open the menu, combo box or other expandable control with that name
 #   set:<name>=<text>     set the value of the field with that name
+# Each finds the first control with the name that takes the action (a label
+# named as the field beside it, as a file dialog has, does not). A name may
+# end in #<identifier>, the control's automation identifier, when several
+# controls that take the action have the name (a file dialog's confirm button
+# is Open#1, and its combo boxes' drop-down buttons are named Open too).
 #   list                  print the names and kinds of the window's controls
 #   modules               print every module the app has loaded, each marked as
 #                         from the app's folder, from Windows' folder or from
@@ -163,19 +168,137 @@ public static class WSUSnapshot {
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 
-# The control with an accessible name, among the descendants of the windows
-# of the process this script started. Nothing outside those windows is looked at.
-function Find-OwnControl([Diagnostics.Process]$process, [string]$name) {
-    $condition = New-Object Windows.Automation.PropertyCondition(
-        [Windows.Automation.AutomationElement]::NameProperty, $name)
+# The control with an accessible name (and when given, with a pattern
+# available, and the automation identifier), among the descendants of the
+# windows of the process this script started; one of `preferred`'s control
+# type first, when there is one. Nothing outside those windows is looked at.
+function Find-OwnControl([Diagnostics.Process]$process, [string]$name, [Windows.Automation.AutomationProperty]$available,
+                         [string]$identifier, [Windows.Automation.ControlType]$preferred) {
+    $element = [Windows.Automation.AutomationElement]
+    $conditions = @(New-Object Windows.Automation.PropertyCondition($element::NameProperty, $name))
+    if ($available) { $conditions += New-Object Windows.Automation.PropertyCondition($available, $true) }
+    if ($identifier) { $conditions += New-Object Windows.Automation.PropertyCondition($element::AutomationIdProperty, $identifier) }
+    $tries = @()
+    if ($preferred) { $tries += , ($conditions + (New-Object Windows.Automation.PropertyCondition($element::ControlTypeProperty, $preferred))) }
+    $tries += , $conditions
     foreach ($window in [WSUSnapshot]::Windows([uint32]$process.Id)) {
-        $root = [Windows.Automation.AutomationElement]::FromHandle($window)
+        $root = $element::FromHandle($window)
         if ($root.Current.ProcessId -ne $process.Id) { continue }
-        $found = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
-        if ($found -and $found.Current.ProcessId -eq $process.Id) { return $found }
+        foreach ($try in $tries) {
+            $condition = if ($try.Count -gt 1) {
+                New-Object Windows.Automation.AndCondition -ArgumentList (, [Windows.Automation.Condition[]]$try)
+            } else { $try[0] }
+            $found = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+            if ($found -and $found.Current.ProcessId -eq $process.Id) {
+                $script:foundInWindow = $window
+                return $found
+            }
+        }
     }
     return $null
 }
+
+# The system's own dialogs (a file dialog, a message box) are seen whole only
+# by UI Automation's own client: .NET's puts proxies of its own in the process
+# for Win32 controls, which show their controls as panes with no patterns, and
+# refuses to act on them. An action .NET's client cannot do is done through
+# UI Automation's, with those proxies taken out again, on the windows of the
+# process this script started, as above.
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public static class WSUNativeAutomation {
+    [DllImport("UIAutomationCore.dll")] static extern void UiaRegisterProviderCallback(IntPtr callback);
+
+    [ComImport, Guid("352ffba8-0973-437c-a61f-f64cafd81df9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ICondition { }
+
+    // Only the methods called are typed; the others hold their places.
+    [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAutomation {
+        void CompareElements(); void CompareRuntimeIds(); void GetRootElement();
+        [PreserveSig] int ElementFromHandle(IntPtr hwnd, out IElement element);
+        void ElementFromPoint(); void GetFocusedElement(); void GetRootElementBuildCache(); void ElementFromHandleBuildCache();
+        void ElementFromPointBuildCache(); void GetFocusedElementBuildCache(); void CreateTreeWalker(); void ControlViewWalker();
+        void ContentViewWalker(); void RawViewWalker(); void RawViewCondition(); void ControlViewCondition();
+        void ContentViewCondition(); void CreateCacheRequest(); void CreateTrueCondition(); void CreateFalseCondition();
+        [PreserveSig] int CreatePropertyCondition(int property, [MarshalAs(UnmanagedType.Struct)] object value, out ICondition condition);
+        void CreatePropertyConditionEx();
+        [PreserveSig] int CreateAndCondition(ICondition first, ICondition second, out ICondition condition);
+    }
+
+    [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IElement {
+        void SetFocus(); void GetRuntimeId();
+        [PreserveSig] int FindFirst(int scope, ICondition condition, out IElement found);
+        void FindAll(); void FindFirstBuildCache(); void FindAllBuildCache(); void BuildUpdatedCache();
+        void GetCurrentPropertyValue(); void GetCurrentPropertyValueEx(); void GetCachedPropertyValue();
+        void GetCachedPropertyValueEx(); void GetCurrentPatternAs(); void GetCachedPatternAs();
+        [PreserveSig] int GetCurrentPattern(int pattern, [MarshalAs(UnmanagedType.IUnknown)] out object found);
+        void GetCachedPattern(); void GetCachedParent(); void GetCachedChildren();
+        [PreserveSig] int CurrentProcessId(out int id);
+    }
+
+    [ComImport, Guid("fb377fbe-8ea6-46d5-9c73-6499642d3059"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IInvoke { [PreserveSig] int Invoke(); }
+    [ComImport, Guid("a94cd8b1-0844-4cd6-9d2d-640537ab39e9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IValue { [PreserveSig] int SetValue([MarshalAs(UnmanagedType.BStr)] string value); }
+    [ComImport, Guid("619be086-1f4e-4ee4-bafa-210128738730"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IExpandCollapse { [PreserveSig] int Expand(); }
+    [ComImport, Guid("a8efa66a-0fda-421a-9194-38021f3578ea"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ISelectionItem { [PreserveSig] int Select(); }
+    [ComImport, Guid("94cf8058-9b8d-4ab9-8bfd-4cd0a33c8c70"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IToggle { [PreserveSig] int Toggle(); }
+
+    const int NameProperty = 30005, AutomationIdProperty = 30011, ControlTypeProperty = 30003, EditControl = 50004;
+    const int Descendants = 4;
+
+    // Does the action on the first control with the name (and the identifier,
+    // when given) that takes it, in the windows given, when it belongs to
+    // process pid; for set, an edit field first. Null when none does.
+    public static string Act(uint pid, List<IntPtr> windows, string name, string identifier, string verb, string value) {
+        int pattern, available;
+        if (verb == "invoke") { pattern = 10000; available = 30031; }
+        else if (verb == "set") { pattern = 10002; available = 30043; }
+        else if (verb == "expand") { pattern = 10005; available = 30028; }
+        else if (verb == "select") { pattern = 10010; available = 30036; }
+        else if (verb == "toggle") { pattern = 10015; available = 30041; }
+        else return null;
+        UiaRegisterProviderCallback(IntPtr.Zero);
+        var automation = (IAutomation)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e")));
+        ICondition byName, byPattern, both, byIdentifier, byType, edit = null;
+        if (automation.CreatePropertyCondition(NameProperty, name, out byName) != 0 ||
+            automation.CreatePropertyCondition(available, true, out byPattern) != 0 ||
+            automation.CreateAndCondition(byName, byPattern, out both) != 0) return null;
+        if (!string.IsNullOrEmpty(identifier) &&
+            (automation.CreatePropertyCondition(AutomationIdProperty, identifier, out byIdentifier) != 0 ||
+             automation.CreateAndCondition(both, byIdentifier, out both) != 0)) return null;
+        if (verb == "set" && (automation.CreatePropertyCondition(ControlTypeProperty, EditControl, out byType) != 0 ||
+                              automation.CreateAndCondition(both, byType, out edit) != 0)) return null;
+        foreach (IntPtr window in windows) {
+            IElement root, found = null;
+            int process;
+            if (automation.ElementFromHandle(window, out root) != 0 || root == null) continue;
+            if (root.CurrentProcessId(out process) != 0 || (uint)process != pid) continue;
+            if (edit != null) root.FindFirst(Descendants, edit, out found);
+            if (found == null && (root.FindFirst(Descendants, both, out found) != 0 || found == null)) continue;
+            if (found.CurrentProcessId(out process) != 0 || (uint)process != pid) continue;
+            object control;
+            if (found.GetCurrentPattern(pattern, out control) != 0 || control == null) continue;
+            int result;
+            if (verb == "invoke") result = ((IInvoke)control).Invoke();
+            else if (verb == "set") result = ((IValue)control).SetValue(value);
+            else if (verb == "expand") result = ((IExpandCollapse)control).Expand();
+            else if (verb == "select") result = ((ISelectionItem)control).Select();
+            else result = ((IToggle)control).Toggle();
+            return result == 0 ? "done" : "failed: 0x" + result.ToString("x8");
+        }
+        return null;
+    }
+}
+"@
 
 Add-Type -ReferencedAssemblies System.Core -TypeDefinition @'
 using System;
@@ -241,12 +364,15 @@ function Resolve-Point([Diagnostics.Process]$process, [string]$spec) {
     if ($r.IsEmpty -or [double]::IsInfinity($r.Width)) { throw "the control named `"$name`" is nowhere on screen" }
     $px = $r.X + $r.Width * $fx
     $py = $r.Y + $r.Height * $fy
-    # The channel's window that holds the point, by its frame in pixels.
+    # The channel's window that holds the point, by its frame in pixels; of
+    # windows over one another, the one the control was found in, by title.
     $windows = (Invoke-Channel $process @{ cmd = 'windows' }).windows
-    $window = $windows | Where-Object {
+    $holding = @($windows | Where-Object {
         $f = $_.frame; $s = $_.scale
         $px -ge $f[0] * $s -and $py -ge $f[1] * $s -and $px -lt ($f[0] + $f[2]) * $s -and $py -lt ($f[1] + $f[3]) * $s
-    } | Select-Object -First 1
+    })
+    $title = [WSUSnapshot]::Title($script:foundInWindow)
+    $window = @($holding | Where-Object { $_.title -eq $title }) + $holding | Select-Object -First 1
     if (-not $window) { throw "the control named `"$name`" is in none of the app's windows" }
     return @{ Window = $window.window; X = ($px - $window.contentOrigin[0]) / $window.scale
               Y = ($py - $window.contentOrigin[1]) / $window.scale }
@@ -414,31 +540,39 @@ function Invoke-Action([Diagnostics.Process]$process, [string]$action) {
         return
     }
     $name, $value = $rest -split '=', 2
-    $control = Find-OwnControl $process $name
-    if (-not $control) { "action $action`: no control named `"$name`" in the app's windows"; return }
-    switch ($verb) {
-        'invoke' {
-            $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-            "action $action`: done"
-        }
-        'expand' {
-            $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-            "action $action`: done"
-        }
-        'toggle' {
-            $control.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
-            "action $action`: done"
-        }
-        'select' {
-            $control.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-            "action $action`: done"
-        }
-        'set' {
-            $control.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
-            "action $action`: done"
-        }
-        default { "action $action`: unknown" }
+    $identifier = $null
+    if ($name -match '^(.+)#([^#]+)$') { $name, $identifier = $Matches[1], $Matches[2] }
+    $element = [Windows.Automation.AutomationElement]
+    $available = switch ($verb) {
+        'invoke' { $element::IsInvokePatternAvailableProperty }
+        'expand' { $element::IsExpandCollapsePatternAvailableProperty }
+        'toggle' { $element::IsTogglePatternAvailableProperty }
+        'select' { $element::IsSelectionItemPatternAvailableProperty }
+        'set' { $element::IsValuePatternAvailableProperty }
+        default { "action $action`: unknown"; return }
     }
+    # A value is set in an edit field when one has the name: a file dialog's
+    # combo box holds one named as it is.
+    $preferred = if ($verb -eq 'set') { [Windows.Automation.ControlType]::Edit } else { $null }
+    $control = Find-OwnControl $process $name $available $identifier $preferred
+    $failure = $null
+    if ($control) {
+        try {
+            switch ($verb) {
+                'invoke' { $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+                'expand' { $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand() }
+                'toggle' { $control.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle() }
+                'select' { $control.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+                'set' { $control.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value) }
+            }
+            "action $action`: done"
+            return
+        } catch { $failure = $_.Exception.Message }
+    }
+    $done = [WSUNativeAutomation]::Act([uint32]$process.Id, [WSUSnapshot]::Windows([uint32]$process.Id), $name, $identifier, $verb, $value)
+    if ($done) { "action $action`: $done" }
+    elseif ($failure) { "action $action`: failed: $failure" }
+    else { "action $action`: no control named `"$name`" in the app's windows" }
 }
 
 $info = New-Object Diagnostics.ProcessStartInfo $Exe

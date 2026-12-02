@@ -9,6 +9,10 @@
 # edited: objc-lower writes lowered copies to Apps\<App>\Generated\<App>, and
 # the adapter compiles those. See "Build pipeline for a target app" in PLAN.md.
 #
+# The app's own Info.plist, when it has one, is put beside the executable,
+# where Windows Foundation reads it for Bundle.main (Scripts\app-info-plist.ps1
+# says where an app's is).
+#
 # Unless -NoBridge is given, the native bridge is built (Bridge\build.ps1,
 # which is incremental), and WSUBridge.dll, the Windows App Runtime's
 # bootstrap DLL and an application manifest are put beside the executable,
@@ -63,6 +67,8 @@ if ($ScratchPath) { $binArgs += @('--scratch-path', $ScratchPath) }
 $bin = (swift @binArgs 2>$null | Select-Object -Last 1)
 $exe = Join-Path $bin "$App.exe"
 if (-not (Test-Path $exe)) { throw "$exe was not produced" }
+$plist = & (Join-Path $PSScriptRoot 'app-info-plist.ps1') -App $App
+if ($plist) { Copy-Item $plist (Join-Path $bin 'Info.plist') -Force }
 
 if (-not $NoBridge) {
     $bridgeOut = Join-Path $root 'Bridge\build\Release'

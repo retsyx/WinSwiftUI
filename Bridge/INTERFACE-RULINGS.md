@@ -334,6 +334,16 @@ Version 2 and the two amendments above were reviewed after they were built. Vers
 
 Also corrected in the header: the content insets' top includes the menu bar (one sentence said it did not).
 
+# Version 4: file packages; activation and occlusion stated
+
+| Item | Ruling |
+| --- | --- |
+| W1 file packages | A Mac's document package is a folder that is shown and chosen as one file (a `.lad` design). Windows' file dialog knows no such thing: it enters a folder. A dialog type may now be a package type (`WSUFileType.is_package`), and the dialog chooses a package where it would have entered it; a save dialog asks before it lets one be replaced. The rules are at `wsu_file_dialog_run`. What is in a package cannot be reached through the dialog, as on a Mac. The dialog draws a package as a folder: giving it a file's look is the shell's doing, per folder or per registered type, and is not attempted. *Bridge:* the dialog's own events (`IFileDialogEvents::OnFolderChanging`) refuse going into a package from outside it and end the dialog with its path. *Headless:* carries `isPackage`; a queued response is returned as before. |
+| W2 which types are packages | The app's `Info.plist` says (`UTExportedTypeDeclarations` and `UTImportedTypeDeclarations`, `UTTypeConformsTo` reaching `com.apple.package`), as on a Mac. Windows Foundation takes an `Info.plist` lying beside the program for the main bundle's, and still finds the bundle's resources where it did (measured). *Build and packaging:* the app's own `Info.plist`, unedited, is put beside the program. *AppKit:* a panel's type is a package type when it conforms to `UTType.package`, or when the type declared for its filename extension among packages does (`UTType(filenameExtension:conformingTo: .package)`), and `treatsFilePackagesAsDirectories` is false. The second half is what LAD needs: `UTType(filenameExtension: "lad")` is documented to give a type conforming to `.data`, so it is a dynamic type and not the declared package; a Mac's panel still takes a `.lad` folder for a package, because the system knows the folder's own type. An open panel gives its types as one entry, or as two when some are packages and some are not. |
+| W3 activation | Note 156, stated at `wsu_window_show`: only it, with `activate`, and the user activate a window. Restoring does not. *Headless:* `restore()` no longer activates. *AppKit:* where a Mac makes a window key by something else (`deminiaturize(_:)`), AppKit asks for it. |
+| W4 occlusion | Note 157, stated at `occlusion_changed`: what visible means, and that a call reports it last. *Headless:* the same order. |
+| W5 the background mode | Note 160, stated at `wsu_window_show`. It is an environment variable read at start, not a call: tools set it, an app cannot. |
+
 ## Not in this revision
 
 - **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it. *Superseded by the second amendment above (3.19), which adds full screen through WinUI's full-screen presenter.*

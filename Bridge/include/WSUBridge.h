@@ -1,7 +1,7 @@
 // WSUBridge.h: the interface between the Swift shim modules and the native
 // Windows bridge (a C++/WinRT DLL hosting WinUI 3 and Direct3D 11).
 //
-// Status: version 3. Version 0 was written from the findings of spike 3.1
+// Status: version 4. Version 0 was written from the findings of spike 3.1
 // (Docs/winui-bridge-spike.md) and implemented in part by work package 3.3.
 // Version 1 rules on the questions that implementation raised
 // (Bridge/INTERFACE-NOTES.md; the rulings are in Bridge/INTERFACE-RULINGS.md)
@@ -45,6 +45,12 @@
 // below; a window's state during a full-screen change; that a cursor or a
 // tooltip never stops a press; what `wsu_window_element_at` answers under an
 // alert; popovers and the bridge's own dialogs.
+//
+// Version 4 adds file packages to file dialogs (`WSUFileType.is_package`,
+// and the rules at `wsu_file_dialog_run`), and states two things the bridge
+// was measured to do (Bridge/INTERFACE-RULINGS.md, "Version 4"): only
+// `wsu_window_show` with `activate` and the user activate a window (at
+// `wsu_window_show`), and when `occlusion_changed` is reported.
 //
 // Versions. The bridge is not a public interface: the DLL and the shim that
 // loads it are built from this one header and shipped together. So there is
@@ -108,7 +114,7 @@ extern "C" {
 // MARK: Basic types
 
 /// The version of this header. See "Versions" above for when it changes.
-#define WSU_BRIDGE_VERSION 3
+#define WSU_BRIDGE_VERSION 4
 
 typedef int32_t WSUStatus;
 
@@ -159,7 +165,10 @@ typedef struct WSUApplicationCallbacks {
     void (*will_terminate)(void *context);
     /// The app was asked to open files or URLs, at launch or later. At
     /// launch these are the command-line arguments that are existing files
-    /// (given as `file:` URLs) or that contain "://". Later ones come from
+    /// (given as `file:` URLs) or that contain "://". An argument that begins
+    /// with a hyphen and the argument after it are not among them: they are
+    /// a default and its value (`-key value`), as AppKit reads a command
+    /// line, even when the value is a file's path. Later ones come from
     /// further launches of the app, when `single_instance_key` is set.
     void (*open_urls)(void *context, const char *const *urls, int32_t count);
     /// The system theme, accent colour, high-contrast or animation setting
@@ -344,6 +353,15 @@ typedef struct WSUWindowCallbacks {
     /// The window stopped being visible, or became visible again. Reported
     /// for minimizing and hiding. Being covered by other windows is not
     /// detected.
+    ///
+    /// Stated in version 4. A window is visible while it is shown and not
+    /// minimized; a new window is not visible. A call that shows, hides,
+    /// minimizes or restores the window reports the change before it
+    /// returns, and last: after the `activation_changed` it causes, after
+    /// `minimized_changed`, and after the popovers it dismisses. A change
+    /// the system makes (the user minimizing; an owned window hidden with
+    /// its owner) is reported after `minimized_changed` too. Nothing is
+    /// reported after `closed`.
     void (*occlusion_changed)(void *context, bool is_visible);
     /// Since version 2. The user started (true) or finished (false)
     /// resizing the window by its border, as AppKit's live resize: the
@@ -435,11 +453,34 @@ WSU_API WSUInsets wsu_window_content_insets(WSUWindow window);
 /// shim must not take for an answer.
 WSU_API WSUInsets wsu_window_style_content_insets(uint32_t style, bool has_menu_bar);
 WSU_API double wsu_window_scale(WSUWindow window);
+/// Shows the window. With `activate` it is also restored if it is minimized
+/// and becomes the active window, and the app the active app, if Windows
+/// lets the app take the foreground.
+///
+/// Stated in version 4: only this call with `activate`, and the user,
+/// activate a window. Nothing else the bridge does to a window that is not
+/// active activates it or takes the foreground: showing it without
+/// `activate`, `wsu_window_restore`, minimizing and maximizing, a new style,
+/// moving and sizing, full screen, a menu bar, `wsu_element_focus` and
+/// `wsu_window_clear_focus`, and a popover, sheet, menu or alert opening in
+/// it (note 156). Focus set in a window that is not active is the
+/// interface's at once (`focus_changed`, and keys sent to the window reach
+/// the element); the keyboard's follows when the window is activated. Two
+/// exceptions, both the system's: its file dialog activates itself, and an
+/// app-wide alert shown with no window to sit over has a window of its own,
+/// which is activated only if the app is active already.
+///
+/// With the environment variable `WSU_BACKGROUND` set to `1` when the app
+/// starts, for tools that run an app on a desktop somebody is using, the
+/// bridge activates nothing at the system's level at all, and reports the
+/// window asked to activate as active, and the app with it (note 160).
 WSU_API void wsu_window_show(WSUWindow window, bool activate);
 WSU_API void wsu_window_hide(WSUWindow window);
 /// Closes without consulting `should_close`. `closed` is still called.
 WSU_API void wsu_window_close(WSUWindow window);
 WSU_API void wsu_window_minimize(WSUWindow window);
+/// Brings a minimized window back, or a maximized one to its earlier frame.
+/// It does not activate the window (see `wsu_window_show`).
 WSU_API void wsu_window_restore(WSUWindow window);
 WSU_API void wsu_window_toggle_maximize(WSUWindow window);
 WSU_API bool wsu_window_is_visible(WSUWindow window);
@@ -1724,6 +1765,10 @@ typedef struct WSUFileType {
     /// Extensions without dots; NULL-terminated by `extension_count`.
     const char *const *extensions;
     int32_t extension_count;
+    /// Since version 4. Items of the type are file packages: folders the
+    /// user is shown, and chooses, as one file each, as a Mac's document
+    /// packages are (a `.lad` design). See `wsu_file_dialog_run`.
+    bool is_package;
 } WSUFileType;
 
 typedef struct WSUFileDialog {
@@ -1759,6 +1804,30 @@ typedef struct WSUFileDialog {
 /// text in the dialog's area for added controls. `file_name` is used by
 /// open dialogs too. Allowing other types adds "All files (*.*)". Saving a
 /// name typed without an extension adds the first type's first extension.
+///
+/// File packages, since version 4. A folder is a package when its name ends
+/// in a dot and an extension of one of the dialog's types that has
+/// `is_package`, whichever type is selected, compared without regard to
+/// case. Windows lists folders whatever the types, so packages are listed
+/// among them, and look like the folders they are. In a dialog that chooses
+/// files or saves (one that chooses folders treats a package as any folder):
+/// * A package is chosen, never entered. When the user opens one (a double
+///   click, the confirm button with it selected, its name or path typed and
+///   confirmed) an open dialog ends, confirmed, and reports the package's
+///   path, without a trailing separator, as its one path, whatever else was
+///   selected with it and whether or not `allows_multiple`. Going from
+///   outside a package to anything in it (a path typed) chooses the package
+///   too.
+/// * A save dialog does the same once the user agrees to replace the
+///   package: it asks, in a message box with the words the system uses for
+///   a file that exists, and stays open on a no. So does a name the user
+///   confirms that, with its extension added, is that of a package that
+///   exists. The package itself is not touched; replacing it is the
+///   caller's to do.
+/// * The folder the dialog starts in is shown as a folder even when it is a
+///   package or inside one, and so is a package the user reaches by going up
+///   from inside it: only going into a package from outside chooses it. The
+///   navigation pane's tree may still list a package's folders.
 WSU_API bool wsu_file_dialog_run(WSUWindow parent, WSUFileDialog *dialog,
                                  void (*receive)(void *context, const char *path), void *context);
 

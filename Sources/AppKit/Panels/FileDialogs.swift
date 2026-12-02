@@ -14,9 +14,15 @@ import WSUUniformTypeIdentifiers
 // may be chosen are the dialog's. The allowed types are its type list: one
 // entry per type for a save panel, the first chosen to start with; one entry
 // for all of them for an open panel, so that every allowed file shows at
-// once, as in AppKit. A type with no filename extension of its own (an
-// abstract one such as `.image`) stands for the common extensions whose types
-// conform to it; a type with none of those lets any file through.
+// once, as in AppKit, or two when some are package types and some are not. A
+// type with no filename extension of its own (an abstract one such as
+// `.image`) stands for the common extensions whose types conform to it; a
+// type with none of those lets any file through.
+//
+// File packages. A package type's items are folders the dialog shows, and
+// chooses, as one file each, never entering them (`_isPackageType`); a save
+// dialog asks before it lets one be replaced. Unless the panel treats
+// packages as directories.
 //
 // Accessory view. Windows' file dialogs take added check boxes and nothing
 // else, so an accessory view is reduced to the check boxes in it: each
@@ -116,16 +122,22 @@ extension NSSavePanel {
         options.message = (message ?? "").isEmpty ? nil : message
         options.directory = directoryURL?.path
         if open == nil, !nameFieldStringValue.isEmpty { options.fileName = nameFieldStringValue }
-        let types = allowedContentTypes.map { (name: $0.localizedDescription ?? $0.identifier, extensions: _extensions(of: $0)) }
+        let types = allowedContentTypes.map { (name: _typeName($0), extensions: _extensions(of: $0), isPackage: _isPackageType($0)) }
         let typed = types.filter { !$0.extensions.isEmpty }
         if open != nil {
-            if !typed.isEmpty {
+            // Every allowed file at once: the files in one entry, and the
+            // packages, which the dialog chooses rather than enters, in another.
+            for isPackage in [false, true] {
+                let group = typed.filter { $0.isPackage == isPackage }
+                guard !group.isEmpty else { continue }
                 var extensions: [String] = []
-                for type in typed { for ext in type.extensions where !extensions.contains(ext) { extensions.append(ext) } }
-                options.types = [FileDialogOptions.FileType(name: typed.map(\.name).joined(separator: ", "), extensions: extensions)]
+                for type in group { for ext in type.extensions where !extensions.contains(ext) { extensions.append(ext) } }
+                options.types.append(FileDialogOptions.FileType(name: group.map(\.name).filter { !$0.isEmpty }.joined(separator: ", "),
+                                                                extensions: extensions, isPackage: isPackage))
             }
+            if typed.first?.isPackage == true { options.types.reverse() }
         } else {
-            options.types = typed.map { FileDialogOptions.FileType(name: $0.name, extensions: $0.extensions) }
+            options.types = typed.map { FileDialogOptions.FileType(name: $0.name, extensions: $0.extensions, isPackage: $0.isPackage) }
         }
         options.allowsOtherTypes = allowsOtherFileTypes || typed.count < types.count || types.isEmpty
         if let open {
@@ -147,6 +159,32 @@ extension NSSavePanel {
         return NSSavePanel._commonExtensions.filter { ext in
             UTType(filenameExtension: ext).map { $0 != type && $0.conforms(to: type) } ?? false
         }
+    }
+
+    /// What the dialog calls a type: its description; for a type made from a
+    /// filename extension alone, the description of the type declared with
+    /// that extension; otherwise nothing, and the dialog shows the extensions.
+    private func _typeName(_ type: UTType) -> String {
+        if let description = type.localizedDescription { return description }
+        guard type.isDynamic else { return type.identifier }
+        guard let ext = type.preferredFilenameExtension,
+              let declared = UTType.types(tag: ext, tagClass: .filenameExtension, conformingTo: nil).first(where: { !$0.isDynamic })
+        else { return "" }
+        return declared.localizedDescription ?? ""
+    }
+
+    /// Whether items of a type are file packages, which the dialog shows and
+    /// chooses as one file each: a type that conforms to `.package`, or one
+    /// whose filename extension is a declared package type's, as a Mac takes
+    /// a folder with that extension for a package (a type made from the
+    /// extension alone conforms to `.data`). None is while the panel treats
+    /// packages as directories.
+    private func _isPackageType(_ type: UTType) -> Bool {
+        guard !treatsFilePackagesAsDirectories else { return false }
+        if type.conforms(to: .package) { return true }
+        guard let ext = type.preferredFilenameExtension,
+              let declared = UTType(filenameExtension: ext, conformingTo: .package) else { return false }
+        return !declared.isDynamic
     }
 
     /// Extensions tried for a type that has none of its own.

@@ -1877,6 +1877,7 @@ Task scenario_menus();
 Task scenario_presentations();
 Task scenario_alerts();
 Task scenario_file_dialogs();
+Task scenario_file_packages();
 Task scenario_color_panel();
 Task scenario_dialog_popovers();
 Task scenario_file_icons();
@@ -1957,6 +1958,7 @@ const Scenario scenarios[] = {
     {"presentations", scenario_presentations},
     {"alerts", scenario_alerts},
     {"file-dialogs", scenario_file_dialogs},
+    {"file-packages", scenario_file_packages},
     {"color-panel", scenario_color_panel},
     {"dialog-popovers", scenario_dialog_popovers},
     {"file-icons", scenario_file_icons},
@@ -2119,6 +2121,7 @@ LRESULT CALLBACK foreground_guard(int code, WPARAM wparam, LPARAM lparam)
             else
             {
                 ++g_dialog_activations;
+                if (class_named(GetWindow(top, GW_OWNER), L"#32770")) ++g_owned_dialog_activations;
                 log("  note: refused %s the system's own window (%ls)\n", what, name);
             }
             return 1;

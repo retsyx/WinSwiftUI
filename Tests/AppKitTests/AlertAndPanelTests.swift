@@ -438,6 +438,68 @@ final class AlertAndPanelTests: XCTestCase {
         }
     }
 
+    /// Version 4 (W1, W2): a package type's items are chosen as files. An
+    /// open panel gives its types as two entries when some are packages and
+    /// some are not.
+    func testPackageTypesReachTheDialog() {
+        onMainActor {
+            let platform = setUpPlatform()
+            let rtfd = UTType("com.apple.rtfd")!
+            XCTAssertTrue(rtfd.conforms(to: .package))
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.png, rtfd]
+            platform.queueFileDialogResponse(FileDialogResult(paths: ["C:\\Notes.rtfd"]))
+            XCTAssertEqual(panel.runModal(), .OK)
+            XCTAssertEqual(panel.url?.lastPathComponent, "Notes.rtfd")
+            var types = platform.fileDialogs.last!.options.types
+            XCTAssertEqual(types.map(\.extensions), [["png"], ["rtfd"]])
+            XCTAssertEqual(types.map(\.isPackage), [false, true])
+
+            // Packages first when the first allowed type is one.
+            panel.allowedContentTypes = [rtfd, .png]
+            platform.queueFileDialogResponse(nil)
+            panel.runModal()
+            types = platform.fileDialogs.last!.options.types
+            XCTAssertEqual(types.map(\.isPackage), [true, false])
+
+            // A type made from a package's extension alone conforms to
+            // `.data`, as on a Mac; a folder with that extension is still the
+            // declared package.
+            let byExtension = UTType(filenameExtension: "rtfd")!
+            XCTAssertFalse(byExtension.conforms(to: .package))
+            panel.allowedContentTypes = [byExtension]
+            platform.queueFileDialogResponse(nil)
+            panel.runModal()
+            types = platform.fileDialogs.last!.options.types
+            XCTAssertEqual(types.map(\.extensions), [["rtfd"]])
+            XCTAssertEqual(types.map(\.isPackage), [true])
+            XCTAssertFalse(types[0].name.hasPrefix("dyn."), "a dynamic type's identifier is not shown: \(types[0].name)")
+
+            // Nothing declares this extension: no name, and the dialog shows the pattern.
+            panel.allowedContentTypes = [UTType(filenameExtension: "wsupackagetest")!]
+            platform.queueFileDialogResponse(nil)
+            panel.runModal()
+            types = platform.fileDialogs.last!.options.types
+            XCTAssertEqual(types.map(\.name), [""])
+            XCTAssertEqual(types.map(\.isPackage), [false])
+
+            // Treated as directories, there are none.
+            panel.treatsFilePackagesAsDirectories = true
+            platform.queueFileDialogResponse(nil)
+            panel.runModal()
+            XCTAssertEqual(platform.fileDialogs.last!.options.types.map(\.isPackage), [false])
+
+            // A save panel: one entry per type.
+            let save = NSSavePanel()
+            save.allowedContentTypes = [rtfd, .png]
+            platform.queueFileDialogResponse(nil)
+            save.runModal()
+            types = platform.fileDialogs.last!.options.types
+            XCTAssertEqual(types.map(\.extensions), [["rtfd"], ["png"]])
+            XCTAssertEqual(types.map(\.isPackage), [true, false])
+        }
+    }
+
     func testBeginAndSheetsShowTheDialogOnTheNextTurn() {
         onMainActor {
             let platform = setUpPlatform()

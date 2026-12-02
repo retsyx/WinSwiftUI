@@ -299,22 +299,40 @@ bool focus_would_activate(HWND target)
     return !active && class_is(top, L"Microsoft.UI.", true);
 }
 
+/// Dialog boxes made while a DialogActivationRefusal lives, whose activation
+/// is refused until it ends.
+int g_refusing_dialogs = 0;
+std::vector<HWND> g_refused_dialogs;
+
 /// The UI thread's CBT hook (windows_guard_activation): it refuses focus
 /// that would activate a window, and the activation of a window inside an
 /// ActivationRefusal. Everything else goes on to the next hook.
 LRESULT CALLBACK activation_guard(int code, WPARAM wparam, LPARAM lparam)
 {
     HWND hwnd = reinterpret_cast<HWND>(wparam);
-    if (code == HCBT_CREATEWND && hwnd && background_mode())
+    if (code == HCBT_CREATEWND && hwnd && (background_mode() || g_refusing_dialogs > 0))
     {
         // The background mode: a dialog of the system's made on this thread
-        // (a file dialog) cannot take the foreground (note 160).
+        // (a file dialog) cannot take the foreground (note 160). Nor can a
+        // dialog box of the bridge's own inside a DialogActivationRefusal.
         auto create = reinterpret_cast<CBT_CREATEWNDW *>(lparam);
         if (create && create->lpcs && !(create->lpcs->style & WS_CHILD) && class_is(hwnd, L"#32770"))
+        {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+            if (g_refusing_dialogs > 0)
+            {
+                g_refused.push_back(hwnd);
+                g_refused_dialogs.push_back(hwnd);
+            }
+        }
     }
     if (code == HCBT_ACTIVATE && std::find(g_refused.begin(), g_refused.end(), hwnd) != g_refused.end()) return 1;
     if (code == HCBT_SETFOCUS && focus_would_activate(hwnd)) return 1;
+    // Focus set in a dialog box whose activation is refused would activate it.
+    if (code == HCBT_SETFOCUS && hwnd && !g_refused_dialogs.empty())
+        if (HWND top = GetAncestor(hwnd, GA_ROOT); top && top != GetActiveWindow() &&
+            std::find(g_refused_dialogs.begin(), g_refused_dialogs.end(), top) != g_refused_dialogs.end())
+            return 1;
     return CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
@@ -979,6 +997,20 @@ ActivationRefusal::~ActivationRefusal()
     if (!IsWindow(hwnd)) return;
     const LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if (ex_style & WS_EX_NOACTIVATE) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & ~WS_EX_NOACTIVATE);
+}
+
+DialogActivationRefusal::DialogActivationRefusal() : first(g_refused_dialogs.size())
+{
+    ++g_refusing_dialogs;
+}
+
+DialogActivationRefusal::~DialogActivationRefusal()
+{
+    --g_refusing_dialogs;
+    for (size_t i = first; i < g_refused_dialogs.size(); ++i)
+        if (auto found = std::find(g_refused.begin(), g_refused.end(), g_refused_dialogs[i]); found != g_refused.end())
+            g_refused.erase(found);
+    g_refused_dialogs.resize(first);
 }
 
 winrt::Windows::UI::Color chrome_background_color(WSUTheme theme) noexcept

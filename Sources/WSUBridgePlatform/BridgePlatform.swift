@@ -536,7 +536,7 @@ public final class BridgePlatform: PlatformServices {
         c.file_name = arena.string(options.fileName)
         c.types = UnsafePointer(arena.array(options.types.map { type in
             WSUFileType(name: arena.string(type.name), extensions: UnsafePointer(arena.strings(type.extensions)),
-                        extension_count: Int32(type.extensions.count))
+                        extension_count: Int32(type.extensions.count), is_package: type.isPackage)
         }))
         c.type_count = Int32(options.types.count)
         c.allows_other_types = options.allowsOtherTypes

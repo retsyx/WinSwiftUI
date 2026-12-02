@@ -157,6 +157,106 @@ struct Automation
         element->Release();
         return done;
     }
+
+    // A file dialog's parts. Its items are list items named as shown; its
+    // confirm button has the automation id 1, as an item of its list may.
+
+    /// The first element under `hwnd` of the control type whose property is
+    /// `value`, waiting up to `milliseconds`.
+    IUIAutomationElement *find(HWND hwnd, PROPERTYID property, const wchar_t *value, CONTROLTYPEID type, int milliseconds)
+    {
+        if (!uia || !hwnd) return nullptr;
+        for (int waited = 0; waited <= milliseconds; waited += 100)
+        {
+            IUIAutomationElement *root = nullptr, *found = nullptr;
+            IUIAutomationCondition *by_property = nullptr, *by_type = nullptr, *both = nullptr;
+            VARIANT v, t;
+            VariantInit(&v);
+            VariantInit(&t);
+            v.vt = VT_BSTR;
+            v.bstrVal = SysAllocString(value);
+            t.vt = VT_I4;
+            t.lVal = type;
+            if ((root = own_automation_root(uia, hwnd)) != nullptr &&
+                SUCCEEDED(uia->CreatePropertyCondition(property, v, &by_property)) &&
+                SUCCEEDED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, t, &by_type)) &&
+                SUCCEEDED(uia->CreateAndCondition(by_property, by_type, &both)))
+                root->FindFirst(TreeScope_Descendants, both, &found);
+            VariantClear(&v);
+            for (auto c : {by_property, by_type, both})
+                if (c) c->Release();
+            if (root) root->Release();
+            if (found) return found;
+            Sleep(100);
+        }
+        return nullptr;
+    }
+
+    bool invoke(IUIAutomationElement *element)
+    {
+        if (!element) return false;
+        IUIAutomationInvokePattern *pattern = nullptr;
+        AssistiveCall acting;
+        bool done = SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&pattern))) && pattern &&
+                    SUCCEEDED(pattern->Invoke());
+        if (pattern) pattern->Release();
+        element->Release();
+        return done;
+    }
+
+    /// Opens an item, as a double click does.
+    bool open_item(HWND dialog, const wchar_t *name)
+    {
+        return invoke(find(dialog, UIA_NamePropertyId, name, UIA_ListItemControlTypeId, 3000));
+    }
+
+    /// Selects an item, or adds it to the selection.
+    bool select_item(HWND dialog, const wchar_t *name, bool add)
+    {
+        IUIAutomationElement *element = find(dialog, UIA_NamePropertyId, name, UIA_ListItemControlTypeId, 3000);
+        if (!element) return false;
+        IUIAutomationSelectionItemPattern *pattern = nullptr;
+        AssistiveCall acting;
+        bool done = SUCCEEDED(element->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_PPV_ARGS(&pattern))) &&
+                    pattern && SUCCEEDED(add ? pattern->AddToSelection() : pattern->Select());
+        if (pattern) pattern->Release();
+        element->Release();
+        return done;
+    }
+
+    /// Whether the dialog lists an item of the name.
+    bool lists(HWND dialog, const wchar_t *name)
+    {
+        IUIAutomationElement *element = find(dialog, UIA_NamePropertyId, name, UIA_ListItemControlTypeId, 1500);
+        if (element) element->Release();
+        return element != nullptr;
+    }
+
+    /// Types `text` in the name field (an open dialog's is 1148, a save
+    /// dialog's 1001).
+    bool type_name(HWND dialog, const wchar_t *text)
+    {
+        IUIAutomationElement *field = find(dialog, UIA_AutomationIdPropertyId, L"1148", UIA_EditControlTypeId, 500);
+        if (!field) field = find(dialog, UIA_AutomationIdPropertyId, L"1001", UIA_EditControlTypeId, 1000);
+        if (!field) return false;
+        IUIAutomationValuePattern *pattern = nullptr;
+        BSTR value = SysAllocString(text);
+        AssistiveCall acting;
+        bool done = SUCCEEDED(field->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&pattern))) && pattern &&
+                    SUCCEEDED(pattern->SetValue(value));
+        SysFreeString(value);
+        if (pattern) pattern->Release();
+        field->Release();
+        return done;
+    }
+
+    /// Presses the confirm button (an open dialog's is a split button).
+    bool confirm(HWND dialog)
+    {
+        IUIAutomationElement *button = find(dialog, UIA_AutomationIdPropertyId, L"1", UIA_SplitButtonControlTypeId, 300);
+        if (!button) button = find(dialog, UIA_AutomationIdPropertyId, L"1", UIA_ButtonControlTypeId, 2000);
+        return invoke(button);
+    }
 };
 
 /// Runs `body` on a thread of its own after `delay` milliseconds.
@@ -550,6 +650,342 @@ Task scenario_file_dialogs()
     check(confirmed && paths.size() == 1 && paths[0] == folder + "\\out.lad", "the suggested name is confirmed: %s",
           paths.empty() ? "(none)" : paths[0].c_str());
     remove_folder(g_folder);
+    co_return;
+}
+
+// MARK: File packages (version 4, W1)
+
+namespace {
+
+/// What the test's thread saw of a file dialog it answered, read on the UI
+/// thread once the dialog has returned.
+struct PackageDialogSeen
+{
+    /// Each step's own check, in order: "1" passed, "0" failed.
+    std::string steps;
+    /// The replace question, when one was shown over the dialog.
+    std::wstring question_title, question_text;
+    bool question_owned = false;
+    /// The dialog was still open when the steps were done (then closed).
+    bool still_open = false;
+};
+PackageDialogSeen g_package_seen;
+
+using PackageSteps = std::function<void(Automation &, HWND dialog)>;
+
+/// A dialog of this process owned by `owner`, shown.
+HWND own_dialog_owned_by(HWND owner)
+{
+    for (HWND hwnd : own_top_level_windows(true))
+    {
+        wchar_t name[16] = {};
+        GetClassNameW(hwnd, name, 16);
+        if (hwnd != owner && std::wcscmp(name, L"#32770") == 0 && GetWindow(hwnd, GW_OWNER) == owner) return hwnd;
+    }
+    return nullptr;
+}
+
+/// Answers the replace question shown over `dialog`: Yes or No, by its
+/// buttons' ids (IDYES, IDNO). Records its words and owner first.
+bool answer_question(Automation &a, HWND dialog, bool yes)
+{
+    HWND question = nullptr;
+    for (int waited = 0; waited < 4000 && !question; waited += 100)
+    {
+        question = own_dialog_owned_by(dialog);
+        if (!question) Sleep(100);
+    }
+    if (!owned(question)) return false;
+    Sleep(300);
+    wchar_t text[512] = {};
+    GetWindowTextW(question, text, 512);
+    g_package_seen.question_title = text;
+    text[0] = 0;
+    if (HWND message = GetDlgItem(question, 0xFFFF)) GetWindowTextW(message, text, 512);
+    g_package_seen.question_text = text;
+    g_package_seen.question_owned = GetWindow(question, GW_OWNER) == dialog;
+    return a.invoke(question, UIA_AutomationIdPropertyId, yes ? L"6" : L"7");
+}
+
+/// Runs the file dialog, answered by `steps` on a thread of the test's own,
+/// which records each step's result in `g_package_seen.steps`. A dialog still
+/// open after them is closed (Cancel).
+bool run_package_dialog(WSUFileDialog &dialog, std::vector<std::string> &paths, PackageSteps steps)
+{
+    g_package_seen = PackageDialogSeen{};
+    paths.clear();
+    later(0, [steps = std::move(steps)] {
+        HWND found = nullptr;
+        for (int waited = 0; waited < 5000 && !found; waited += 100)
+        {
+            found = own_window(L"#32770", nullptr, true);
+            if (!found) Sleep(100);
+        }
+        if (!found) return;
+        Sleep(700);
+        {
+            Automation a;
+            steps(a, found);
+        }
+        for (int waited = 0; waited < 3000 && IsWindow(found); waited += 100) Sleep(100);
+        if (!IsWindow(found)) return;
+        g_package_seen.still_open = true;
+        if (HWND question = own_dialog_owned_by(found)) post_to_own(question, WM_CLOSE, 0, 0);
+        Sleep(300);
+        post_to_own(found, WM_CLOSE, 0, 0);
+    });
+    return wsu_file_dialog_run(nullptr, &dialog, [](void *c, const char *path) { static_cast<std::vector<std::string> *>(c)->push_back(path); },
+                               &paths);
+}
+
+void step(bool passed)
+{
+    g_package_seen.steps += passed ? "1" : "0";
+}
+
+std::wstring g_packages;
+
+/// The test's own folder: P.lad, a package holding inside.lad and sub\deep.lad;
+/// design.lad, a file; plain, a folder holding deep.lad.
+std::wstring make_package_folder()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    std::wstring root = std::wstring(temp) + L"WSUBridgePackages-" + std::to_wstring(GetCurrentProcessId());
+    for (auto folder : {L"", L"\\P.lad", L"\\P.lad\\sub", L"\\plain"}) CreateDirectoryW((root + folder).c_str(), nullptr);
+    for (auto name : {L"\\P.lad\\inside.lad", L"\\P.lad\\sub\\deep.lad", L"\\design.lad", L"\\plain\\deep.lad"})
+    {
+        HANDLE file = CreateFileW((root + name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    }
+    return root;
+}
+
+void remove_package_folder(std::wstring const &root)
+{
+    for (auto name : {L"\\P.lad\\inside.lad", L"\\P.lad\\sub\\deep.lad", L"\\design.lad", L"\\plain\\deep.lad"})
+        DeleteFileW((root + name).c_str());
+    for (auto folder : {L"\\P.lad\\sub", L"\\P.lad", L"\\plain", L""}) RemoveDirectoryW((root + folder).c_str());
+}
+
+/// The system's words for a file that exists (comdlg32's), as the bridge
+/// takes them.
+std::wstring system_string(UINT id, const wchar_t *fallback)
+{
+    const wchar_t *text = nullptr;
+    HMODULE module = GetModuleHandleW(L"comdlg32.dll");
+    const int length = module ? LoadStringW(module, id, reinterpret_cast<LPWSTR>(&text), 0) : 0;
+    return length > 0 && text ? std::wstring(text, static_cast<size_t>(length)) : std::wstring(fallback);
+}
+
+std::string seen_steps()
+{
+    return g_package_seen.steps;
+}
+
+} // namespace
+
+Task scenario_file_packages()
+{
+    g_packages = make_package_folder();
+    const std::string root = utf8(g_packages);
+    const std::string package = root + "\\P.lad";
+    static std::vector<std::string> paths;
+    const char *extensions[] = {"lad"};
+    WSUFileType types[] = {{"LAD designs", extensions, 1, true}};
+
+    WSUFileDialog open{};
+    open.directory = root.c_str();
+    open.types = types;
+    open.type_count = 1;
+    open.can_choose_files = true;
+
+    // Opened by a double click: chosen, not entered.
+    bool confirmed = run_package_dialog(open, paths, [](Automation &a, HWND d) { step(a.open_item(d, L"P.lad")); });
+    check(confirmed && paths.size() == 1 && paths[0] == package && seen_steps() == "1",
+          "a package opened by a double click is chosen (%s; %s)", paths.empty() ? "nothing" : paths[0].c_str(),
+          seen_steps().c_str());
+    // Selected, and the confirm button.
+    confirmed = run_package_dialog(open, paths, [](Automation &a, HWND d) {
+        step(a.select_item(d, L"P.lad", false));
+        Sleep(300);
+        step(a.confirm(d));
+    });
+    check(confirmed && paths.size() == 1 && paths[0] == package && seen_steps() == "11",
+          "a package selected and confirmed is chosen (%s; %s)", paths.empty() ? "nothing" : paths[0].c_str(),
+          seen_steps().c_str());
+    // Its name typed.
+    confirmed = run_package_dialog(open, paths, [](Automation &a, HWND d) {
+        step(a.type_name(d, L"P.lad"));
+        step(a.confirm(d));
+    });
+    check(confirmed && paths.size() == 1 && paths[0] == package && seen_steps() == "11",
+          "a package's name typed and confirmed chooses it (%s; %s)", paths.empty() ? "nothing" : paths[0].c_str(),
+          seen_steps().c_str());
+    // Its path typed.
+    confirmed = run_package_dialog(open, paths, [](Automation &a, HWND d) {
+        step(a.type_name(d, (g_packages + L"\\P.lad").c_str()));
+        step(a.confirm(d));
+    });
+    check(confirmed && paths.size() == 1 && paths[0] == package && seen_steps() == "11",
+          "a package's path typed and confirmed chooses it (%s; %s)", paths.empty() ? "nothing" : paths[0].c_str(),
+          seen_steps().c_str());
+
+    // A folder that is no package is entered as before.
+    confirmed = run_package_dialog(open, paths, [](Automation &a, HWND d) {
+        step(a.open_item(d, L"plain"));
+        Sleep(800);
+        step(a.lists(d, L"deep.lad"));
+    });
+    check(!confirmed && paths.empty() && seen_steps() == "11" && g_package_seen.still_open,
+          "a plain folder is entered, the dialog staying open (%s)", seen_steps().c_str());
+
+    // Several selected, with allows_multiple: the package alone, selected in
+    // the list or typed.
+    open.allows_multiple = true;
+    confirmed = run_package_dialog(open, paths, [](Automation &a, HWND d) {
+        step(a.select_item(d, L"design.lad", false));
+        step(a.select_item(d, L"P.lad", true));
+        Sleep(300);
+        step(a.confirm(d));
+    });
+    check(confirmed && paths.size() == 1 && paths[0] == package && seen_steps() == "111",
+          "a package selected with a file is the one path (%zu: %s; %s)", paths.size(),
+          paths.empty() ? "nothing" : paths[0].c_str(), seen_steps().c_str());
+    confirmed = run_package_dialog(open, paths, [](Automation &a, HWND d) {
+        step(a.type_name(d, L"\"design.lad\" \"P.lad\""));
+        step(a.confirm(d));
+    });
+    check(confirmed && paths.size() == 1 && paths[0] == package && seen_steps() == "11",
+          "a package typed with a file is the one path (%zu: %s; %s)", paths.size(),
+          paths.empty() ? "nothing" : paths[0].c_str(), seen_steps().c_str());
+    // Files alone still come as files.
+    confirmed = run_package_dialog(open, paths, [](Automation &a, HWND d) {
+        step(a.type_name(d, L"\"design.lad\""));
+        step(a.confirm(d));
+    });
+    check(confirmed && paths.size() == 1 && paths[0] == root + "\\design.lad" && seen_steps() == "11",
+          "a file alone is still chosen (%s)", paths.empty() ? "nothing" : paths[0].c_str());
+    open.allows_multiple = false;
+
+    // Starting in a package, or inside one: shown as a folder; going up to
+    // the package shows it as a folder too; going into it from outside
+    // chooses it.
+    const std::string inside = package + "\\sub";
+    open.directory = package.c_str();
+    confirmed = run_package_dialog(open, paths, [](Automation &a, HWND d) {
+        step(a.lists(d, L"inside.lad"));
+        step(a.type_name(d, L"inside.lad"));
+        step(a.confirm(d));
+    });
+    check(confirmed && paths.size() == 1 && paths[0] == package + "\\inside.lad" && seen_steps() == "111",
+          "a dialog starting in a package shows what is in it (%s; %s)", paths.empty() ? "nothing" : paths[0].c_str(),
+          seen_steps().c_str());
+    open.directory = inside.c_str();
+    confirmed = run_package_dialog(open, paths, [](Automation &a, HWND d) {
+        step(a.lists(d, L"deep.lad"));
+        step(a.type_name(d, L".."));
+        step(a.confirm(d));
+        Sleep(1000);
+        step(IsWindow(d) && a.lists(d, L"inside.lad"));
+        step(a.type_name(d, L".."));
+        step(a.confirm(d));
+        Sleep(1000);
+        step(IsWindow(d) && a.lists(d, L"plain"));
+        step(a.open_item(d, L"P.lad"));
+    });
+    check(confirmed && paths.size() == 1 && paths[0] == package && seen_steps() == "11111111",
+          "from inside a package, going up shows it as a folder; going back into it chooses it (%s; %s)",
+          paths.empty() ? "nothing" : paths[0].c_str(), seen_steps().c_str());
+    open.directory = root.c_str();
+
+    // A dialog that chooses folders treats a package as any folder.
+    WSUFileDialog folders{};
+    folders.directory = root.c_str();
+    folders.types = types;
+    folders.type_count = 1;
+    folders.can_choose_directories = true;
+    confirmed = run_package_dialog(folders, paths, [](Automation &a, HWND d) {
+        step(a.open_item(d, L"P.lad"));
+        Sleep(800);
+        step(a.lists(d, L"sub"));
+        step(a.confirm(d));
+    });
+    check(confirmed && paths.size() == 1 && paths[0] == package && seen_steps() == "111",
+          "a dialog choosing folders enters a package and chooses it as a folder (%s; %s)",
+          paths.empty() ? "nothing" : paths[0].c_str(), seen_steps().c_str());
+
+    // Save: the question over the dialog, in the system's words; yes chooses
+    // the package, no stays.
+    WSUFileDialog save{};
+    save.is_save = true;
+    save.directory = root.c_str();
+    save.file_name = "out.lad";
+    save.types = types;
+    save.type_count = 1;
+    std::wstring words = system_string(257, L"%1 already exists.\nDo you want to replace it?");
+    if (auto at = words.find(L"%1"); at != std::wstring::npos) words.replace(at, 2, L"P.lad");
+    const std::wstring title = system_string(435, L"Confirm Save As");
+    const int activations_before = g_owned_dialog_activations;
+    confirmed = run_package_dialog(save, paths, [](Automation &a, HWND d) {
+        step(a.open_item(d, L"P.lad"));
+        step(answer_question(a, d, true));
+    });
+    check(confirmed && paths.size() == 1 && paths[0] == package && seen_steps() == "11",
+          "saving: a package opened, and replacing it agreed, is chosen (%s; %s)",
+          paths.empty() ? "nothing" : paths[0].c_str(), seen_steps().c_str());
+    check(g_package_seen.question_owned && g_package_seen.question_title == title && g_package_seen.question_text == words,
+          "the question is over the dialog, in the system's words (\"%s\": \"%s\")", utf8(g_package_seen.question_title).c_str(),
+          utf8(g_package_seen.question_text).c_str());
+    check(g_owned_dialog_activations == activations_before, "the question took no activation (%d)",
+          g_owned_dialog_activations - activations_before);
+    confirmed = run_package_dialog(save, paths, [](Automation &a, HWND d) {
+        step(a.open_item(d, L"P.lad"));
+        step(answer_question(a, d, false));
+        Sleep(800);
+        step(IsWindow(d) && a.lists(d, L"plain") && !a.lists(d, L"sub"));
+    });
+    check(!confirmed && paths.empty() && seen_steps() == "111" && g_package_seen.still_open,
+          "replacing refused, the dialog stays open where it was (%s)", seen_steps().c_str());
+    confirmed = run_package_dialog(save, paths, [](Automation &a, HWND d) {
+        step(a.type_name(d, L"P.lad"));
+        step(a.confirm(d));
+        step(answer_question(a, d, true));
+    });
+    check(confirmed && paths.size() == 1 && paths[0] == package && seen_steps() == "111",
+          "saving: a package's name typed asks, and chooses it (%s; %s)", paths.empty() ? "nothing" : paths[0].c_str(),
+          seen_steps().c_str());
+    // A name that is a package's once its extension is added.
+    confirmed = run_package_dialog(save, paths, [](Automation &a, HWND d) {
+        step(a.type_name(d, L"P"));
+        step(a.confirm(d));
+        step(answer_question(a, d, true));
+    });
+    check(confirmed && paths.size() == 1 && paths[0] == package && seen_steps() == "111",
+          "saving: a name that with its extension is a package's asks, and chooses it (%s; %s)",
+          paths.empty() ? "nothing" : paths[0].c_str(), seen_steps().c_str());
+    confirmed = run_package_dialog(save, paths, [](Automation &a, HWND d) {
+        step(a.type_name(d, L"P"));
+        step(a.confirm(d));
+        step(answer_question(a, d, false));
+        Sleep(800);
+        step(IsWindow(d) && a.lists(d, L"plain"));
+    });
+    check(!confirmed && paths.empty() && seen_steps() == "1111" && g_package_seen.still_open,
+          "refused, the dialog stays open (%s)", seen_steps().c_str());
+    // A new name is saved as before.
+    confirmed = run_package_dialog(save, paths, [](Automation &a, HWND d) {
+        step(a.type_name(d, L"New"));
+        step(a.confirm(d));
+    });
+    check(confirmed && paths.size() == 1 && paths[0] == root + "\\New.lad" && seen_steps() == "11",
+          "saving a new name gets the extension as before (%s)", paths.empty() ? "nothing" : paths[0].c_str());
+
+    // Nothing was made or changed in the folder.
+    const DWORD attributes = GetFileAttributesW((g_packages + L"\\P.lad\\inside.lad").c_str());
+    check(attributes != INVALID_FILE_ATTRIBUTES && GetFileAttributesW((g_packages + L"\\New.lad").c_str()) == INVALID_FILE_ATTRIBUTES,
+          "the package itself is not touched");
+    remove_package_folder(g_packages);
     co_return;
 }
 

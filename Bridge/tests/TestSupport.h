@@ -311,6 +311,9 @@ inline std::atomic<int> g_foreign_windows{0};
 /// Automation) are only refused.
 inline std::atomic<int> g_unasked_activations{0};
 inline std::atomic<int> g_dialog_activations{0};
+/// Of those, a dialog box owned by another (the bridge's question over a
+/// file dialog), which the bridge itself must refuse.
+inline std::atomic<int> g_owned_dialog_activations{0};
 
 /// A UI Automation client of the test is invoking, toggling or setting an
 /// element, as assistive technology does for the user: WinUI's automation

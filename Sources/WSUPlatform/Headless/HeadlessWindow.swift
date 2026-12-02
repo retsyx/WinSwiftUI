@@ -21,6 +21,10 @@ import Foundation
 /// between them when there is one. Only one window is active at a time, and
 /// when the active window is hidden, minimized or closed no other window
 /// becomes active. A window that stops being active dismisses its popovers.
+/// Only `show(activating: true)` and the user activate a window. A window is
+/// visible to `didChangeOcclusion` while it is shown and not minimized; a
+/// call that changes that reports it last, after the activation and the
+/// minimizing it reports.
 ///
 /// The minimum and maximum content sizes limit the user's resizing and
 /// maximizing only; sizes set through the protocol are applied as given.
@@ -58,8 +62,12 @@ public final class HeadlessWindow: PlatformWindow {
     public private(set) var isFullScreen = false
     /// The frame to give back when full screen ends.
     private var frameBeforeFullScreen: CGRect?
-    /// The last occlusion state reported to the delegate.
-    public private(set) var isOcclusionVisible = true
+    /// Visible (shown and not minimized) as `didChangeOcclusion` last
+    /// reported it. A new window is not visible.
+    public private(set) var isOcclusionVisible = false
+    /// A call is showing, hiding, minimizing or restoring the window: it
+    /// reports `didChangeOcclusion` when it is done.
+    private var occlusionDeferred = 0
     private var frameBeforeMaximizing: CGRect?
 
     private weak var ownerWindow: HeadlessWindow?
@@ -196,10 +204,12 @@ public final class HeadlessWindow: PlatformWindow {
 
     public func show(activating: Bool) {
         precondition(!isClosed, "HeadlessWindow.show: the window \"\(title)\" is closed")
-        isVisible = true
-        if activating {
-            if isMinimized { setMinimized(false) }
-            activate()
+        reportingOcclusionLast {
+            isVisible = true
+            if activating {
+                if isMinimized { setMinimized(false) }
+                activate()
+            }
         }
     }
 
@@ -207,10 +217,12 @@ public final class HeadlessWindow: PlatformWindow {
     /// and deactivating it.
     public func hide() {
         guard isVisible else { return }
-        isVisible = false
-        cancelPress()
-        dismissPopovers()
-        deactivate()
+        reportingOcclusionLast {
+            isVisible = false
+            cancelPress()
+            dismissPopovers()
+            deactivate()
+        }
     }
 
     /// Cancels the press in the window, closes the windows it owns,
@@ -243,20 +255,21 @@ public final class HeadlessWindow: PlatformWindow {
     /// it and minimizes it. Does nothing in full screen.
     public func minimize() {
         guard !isMinimized, !isFullScreen else { return }
-        cancelPress()
-        dismissPopovers()
-        deactivate()
-        setMinimized(true)
+        reportingOcclusionLast {
+            cancelPress()
+            dismissPopovers()
+            deactivate()
+            setMinimized(true)
+        }
     }
 
-    /// Un-minimizes (and activates) a minimized window; otherwise returns a
-    /// maximized window to its earlier frame. In full screen it only brings
-    /// back a window the system minimized (`simulateSystemMinimize()`),
-    /// still in full screen and without activating it, as the bridge does.
+    /// Un-minimizes a minimized window; otherwise returns a maximized window
+    /// to its earlier frame. It does not activate the window. In full screen
+    /// it only brings back a window the system minimized
+    /// (`simulateSystemMinimize()`), still in full screen.
     public func restore() {
         if isMinimized {
-            setMinimized(false)
-            if isVisible && !isFullScreen { activate() }
+            reportingOcclusionLast { setMinimized(false) }
         } else if isMaximized {
             unmaximize()
         }
@@ -267,6 +280,10 @@ public final class HeadlessWindow: PlatformWindow {
     /// toggling again restores the earlier frame. Does nothing in full screen.
     public func toggleMaximize() {
         guard !isFullScreen else { return }
+        reportingOcclusionLast { toggleMaximizeNow() }
+    }
+
+    private func toggleMaximizeNow() {
         if isMinimized { setMinimized(false) }
         if isMaximized {
             unmaximize()
@@ -345,6 +362,27 @@ public final class HeadlessWindow: PlatformWindow {
         guard isMinimized != minimized else { return }
         isMinimized = minimized
         delegate?.window(self, didChangeMinimized: minimized)
+    }
+
+    /// Runs a change of the window's visibility, then reports
+    /// `didChangeOcclusion` if the window became visible or stopped being
+    /// visible: last, after what the change itself reported.
+    private func reportingOcclusionLast(_ change: () -> Void) {
+        occlusionDeferred += 1
+        change()
+        occlusionDeferred -= 1
+        updateOcclusion()
+    }
+
+    /// Reports `didChangeOcclusion` when the window's visibility (shown and
+    /// not minimized) is not what was last reported. Nothing is reported
+    /// for a closed window.
+    private func updateOcclusion() {
+        guard !isClosed, occlusionDeferred == 0 else { return }
+        let visible = isVisible && !isMinimized
+        guard visible != isOcclusionVisible else { return }
+        isOcclusionVisible = visible
+        delegate?.window(self, didChangeOcclusion: visible)
     }
 
     func activate() {
@@ -1128,10 +1166,14 @@ public final class HeadlessWindow: PlatformWindow {
         minimize()
     }
 
-    /// The user restores a minimized window from the taskbar.
+    /// The user restores a minimized window from the taskbar, which also
+    /// activates it.
     public func userRestores() {
         precondition(!isClosed, "HeadlessWindow.userRestores: the window \"\(title)\" is closed")
-        restore()
+        reportingOcclusionLast {
+            restore()
+            if isVisible && !isMinimized { activate() }
+        }
     }
 
     /// The system minimizes the window by a way of its own, as showing the
@@ -1144,10 +1186,12 @@ public final class HeadlessWindow: PlatformWindow {
         precondition(!isClosed && isVisible,
                      "HeadlessWindow.simulateSystemMinimize: the window \"\(title)\" is not open on screen")
         guard !isMinimized else { return }
-        cancelPress()
-        dismissPopovers()
-        deactivate()
-        setMinimized(true)
+        reportingOcclusionLast {
+            cancelPress()
+            dismissPopovers()
+            deactivate()
+            setMinimized(true)
+        }
     }
 
     public func userTogglesMaximize() {
@@ -1160,13 +1204,6 @@ public final class HeadlessWindow: PlatformWindow {
         guard newScale != scale else { return }
         scale = newScale
         delegate?.window(self, didChangeScaleTo: newScale)
-    }
-
-    /// Other windows cover the window entirely (false) or uncover it.
-    public func simulateOcclusion(isVisible visible: Bool) {
-        guard visible != isOcclusionVisible else { return }
-        isOcclusionVisible = visible
-        delegate?.window(self, didChangeOcclusion: visible)
     }
 
     // MARK: Finding elements
