@@ -60,6 +60,7 @@ Updated as work lands. Newest state wins over anything written further down.
 | Packaging | merged 2026-12-02 | DESIGN.md 5.4. `Scripts\package-app.ps1`: a release build as a folder that runs with nothing installed (it carries the Swift runtime, the Visual C++ runtime and the Windows App Runtime), with licence texts, and install and uninstall scripts for the current user. `Scripts\check-package.ps1` proves a copy loads nothing from outside itself and Windows: LAD's opened and built the bundled example. Not done: a run on a second machine, code signing, a licence file for WinSwiftUI itself |
 | File packages (seam version 4) | merged 2026-12-02 | `Bridge/INTERFACE-RULINGS.md`, "Version 4"; notes 161 to 164. A file dialog chooses a file package (a `.lad` design, a folder) where it would have entered it, and asks before one is replaced; an app's own `Info.plist` lies beside its program (`Scripts\app-info-plist.ps1`), so `Bundle.main` has LAD's identifier and its declared types. On the real window File > Open opens a design and Save New replaces one. 1171 bridge checks |
 | LAD with an agent, on the real window | **works with the real Claude Code** (2026-12-02) | `Apps/LAD/Rehearsal` (README): a stand-in for the CLI runs the whole path without an agent or an account, 41 checks (`rehearse.ps1 -Scenario wrapped`). It found what stopped a task on Windows: LAD's instructions overflow a command line (now by file, `Apps/LAD/Overlay/AgentCommandLine.swift`), a folder listing failing while the folder changes, a default's value opened as a document, a text view's dynamic colour, a stopped task's children left running (an unsandboxed child is born in a job; `terminate()` ends it), bracket keys not typing. Then decision 3's one prompt, through the installed CLI on Opus 5.5 at Medium: a 40 x 30 x 10 mm plate with a 6 mm hole, built on the second try after the agent corrected its own program, validated, rendered and shown, in about a minute |
+| Recipes: LAD leaves the repository | merged 2026-12-02 | `README.md`. `Scripts\build-app.ps1`, `test-app.ps1` and `package-app.ps1` take one argument, an app's git URL, its package folder or a recipe (`Scripts\app.ps1`), read the app's own manifest and write the adapter manifest. Everything of LAD's (overlay, runtime, rehearsal, test setup and exclusions, packaging) is in its recipe, a repository of its own beside this one (`WinSwiftUI-LAD`); the submodule is gone, and the build clones LAD at the recipe's commit into `Apps\LAD\Upstream`. `build-app.ps1 ..\WinSwiftUI-LAD` builds `LAD.exe` with its runtime beside it; `Examples\Hello` builds with no recipe |
 | LAD's own tests, baseline on `main` | 1269 of 1313 run pass (2026-12-02) | 15 failed, 27 skipped, 1 timed out, 1 crashed, none trapped; 19 that make a symbolic link are not run (decision 2). Earlier: 615, 784, 966, 1068, 1212, 1258. What is left, by cause, in "What comes next" |
 
 ## What comes next
@@ -85,15 +86,15 @@ Owed: Codex on the real window (only Claude's path is rehearsed); LAD's saved-ve
 The user's, 2026-12-01:
 
 1. **An app quits when its last window closes**, as Windows apps do, whatever its delegate answers about last windows; it quits through `terminate(_:)`, so it can still ask about unsaved work. Built (`PlatformServices.quitsWithLastWindow`).
-2. **Symbolic links are not a customary Windows construction**: LAD's tests that make one are not run (`Apps/LAD/test-exclusions.txt`).
+2. **Symbolic links are not a customary Windows construction**: LAD's tests that make one are not run (the LAD recipe's `test-exclusions.txt`).
 3. **One real prompt may be sent, to Claude, on Opus 5.5 at Medium.** Spent 2026-12-02, after the rehearsal passed (`rehearse.ps1 -Scenario real`, which does not run a second time). No further prompt may be sent without the user's word.
 
 Settled without the user: long paths need no machine setting (measured; `wp/file-semantics-2`). What Opus designed while Fable was unavailable has had its Fable reviews, and their findings are fixed (seam version 3; the launcher and sandbox).
 
 ## Ground rules
 
-1. **Target apps are read-only.** Nothing under `Apps/*/Upstream` is ever edited. It is a pinned git submodule.
-2. **General layer versus adapter.** Code under `Sources/` implements Apple's documented behaviour and contains nothing app-specific. Anything specific to one app lives under `Apps/<App>/`.
+1. **Target apps are read-only.** Nothing under `Apps/*/Upstream` is ever edited. It is a clone at the commit the app's recipe names.
+2. **General layer versus recipe.** Code under `Sources/` implements Apple's documented behaviour and contains nothing app-specific. Anything specific to one app lives in its recipe, outside this repository.
 3. **Interfaces first.** A module's public declarations and the seams between modules are written before implementations, and only by Claude Fable or a Fable peer.
 4. **Who implements.** Well-specified implementation behind a settled interface may go to Opus 5.5 at Extra High effort. Anything sensitive stays with Fable: the lowering tool, the sandbox, path translation, the concurrency model, and the platform seam.
 5. **Proof, not reports.** A work package is done when a command shows it: a build, a test run, or a diagnostic count. The command and its result go in the status table.
@@ -121,22 +122,25 @@ Overlay/Standard/             name pins compiled into every app module
 Docs/                         probe results, briefs
 Bridge/                       C++ DLL: WinUI 3, Direct3D 11, system services
 Tests/
-Apps/LAD/
-  Package.swift               adapter manifest
-  Upstream/                   git submodule, retsyx/LAD pinned at 8c6a808
-  Overlay/                    in-module overlay sources
-  Generated/                  lowered sources (ignored by git)
+Examples/Hello/               a macOS SwiftUI app that builds with no recipe
+Apps/<Name>/                  what the build makes for an app (ignored by git)
+  Upstream/                   the app's clone, at its recipe's commit
+  Generated/                  lowered sources
+  Package.swift               adapter manifest, written by the build
 Scripts/
   env.ps1                     puts the Swift toolchain on PATH
-  build-lad.ps1               lower, then build the LAD adapter
+  app.ps1                     what an app or recipe is; lowering, adapter manifest
+  build-app.ps1               lower, then build an app
+  test-app.ps1                build and run an app's own tests
+  package-app.ps1             a folder that runs with nothing installed
   checkpoint-loop.sh
 ```
 
 ## Build pipeline for a target app
 
-1. `objc-lower` reads the app's sources and the overlay, and writes lowered copies to `Apps/<App>/Generated/<Module>/`. Every output starts with `#sourceLocation`, so diagnostics point at the original file and line.
-2. The adapter manifest compiles `Generated/<Module>/` against the general layer.
-3. Excluded files (for LAD, `Platform.swift`) are named in the adapter, never deleted or edited.
+1. `objc-lower` reads the app's sources and the overlays, and writes lowered copies to `Apps/<Name>/Generated/<Module>/`. Every output starts with `#sourceLocation`, so diagnostics point at the original file and line.
+2. The adapter manifest, written from the app's own, compiles `Generated/<Module>/` against the shims it imports.
+3. Excluded files (for LAD, `Platform.swift`) are named in the recipe, never deleted or edited.
 
 A SwiftPM build-tool plugin can wrap step 1 later. A script does it first because it has fewer unknowns.
 

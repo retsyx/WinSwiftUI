@@ -8,8 +8,8 @@ A general shim layer that lets unmodified macOS Swift apps compile and run on Wi
 
 ## Rules
 
-- Never edit anything under `Apps/*/Upstream`. Those are pinned submodules of the target apps.
-- `Sources/` is the general layer: Apple's documented behaviour, nothing app-specific. App-specific code goes under `Apps/<App>/`.
+- Never edit anything under `Apps/*/Upstream`. Those are the target apps' clones, at their recipes' commits.
+- `Sources/` is the general layer: Apple's documented behaviour, nothing app-specific. App-specific code goes in the app's recipe, outside this repository (LAD's: `..\WinSwiftUI-LAD`).
 - A shim module's real name is Apple's with a `WSU` prefix (`WSUAppKit`). App targets see Apple's names through `-module-alias`. Inside `Sources/`, import shims by real name; inside `Overlay/`, by Apple's name. Never add a module that is really named after an Apple framework: it breaks third-party packages' `canImport` checks.
 - An unimplemented member calls `unimplemented()` so it traps with its name. No silent no-ops.
 - Write declarations from Apple's public documentation. Do not copy SDK interface files.
@@ -24,7 +24,7 @@ The Swift toolchain is not on the default PATH of tool shells. Dot-source the en
 . .\Scripts\env.ps1
 swift build                      # the general layer
 swift test                       # its tests
-.\Scripts\build-lad.ps1          # lower LAD's sources, build the adapter, print the error census
+.\Scripts\build-app.ps1 ..\WinSwiftUI-LAD   # lower LAD's sources, build it, print the error census
 ```
 
 Parallel builds must each pass their own `--scratch-path`.
@@ -34,7 +34,10 @@ In PowerShell, .NET file calls (`[IO.File]::WriteAllText`, `[IO.Directory]`, `Ne
 `swift test --filter` turns the filter into a list of every matching test on the command line, and Windows refuses a command line that long (the run ends with "The file name is invalid", error 206, and no test output). Filter by one test class (`--filter SwiftUITests.HostingTests`), not by a whole large suite, or run `swift test` unfiltered.
 
 ```powershell
-.\Scripts\build-app.ps1 -App Hello     # lower and build an app under Apps\, with the native bridge beside it
+.\Scripts\build-app.ps1 Examples\Hello   # an app given by its package folder, git URL or recipe (Scripts\app.ps1)
+.\Scripts\test-app.ps1 ..\WinSwiftUI-LAD  # build the app's own tests and run each in a sandbox
 .\Scripts\snapshot-app.ps1 -Exe <exe> -Out <folder>   # run it briefly and save a picture of its own window
-.\Scripts\package-app.ps1 -App LAD -Out <folder outside the repository>   # a release build as a folder that runs with nothing installed (DESIGN.md 5.4)
+.\Scripts\package-app.ps1 ..\WinSwiftUI-LAD   # a release build as a folder that runs with nothing installed (DESIGN.md 5.4)
 ```
+
+From a git worktree, LAD's recipe is not `..\WinSwiftUI-LAD`: give its full path, `C:\Users\user\Documents\WinSwiftUI-LAD`. A worktree's first build clones the app from the main checkout's `Apps\<Name>\Upstream`, with no network.

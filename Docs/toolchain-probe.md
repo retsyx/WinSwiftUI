@@ -56,5 +56,5 @@ A probe modelled the code the lowering tool will generate and ran correctly:
 
 - Tool shells do not see the toolchain on PATH. Dot-source `Scripts/env.ps1`.
 - `swift build` reports an I/O error for the `.build\debug` link and still succeeds. Find binaries with `swift build --show-bin-path`.
-- The default build backend stops at the first failed batch of files, so a module with errors in many files shows only a few of them. `--build-system native -Xswiftc -continue-building-after-errors` reports them all; `Scripts/build-lad.ps1` uses it. The native backend is deprecated, so this will need replacing eventually.
+- The default build backend stops at the first failed batch of files, so a module with errors in many files shows only a few of them. `--build-system native -Xswiftc -continue-building-after-errors` reports them all; `Scripts/app.ps1` uses it. The native backend is deprecated, so this will need replacing eventually.
 - PowerShell's `Set-Content -Encoding utf8` writes a byte-order mark, which makes SwiftPM reject a manifest.

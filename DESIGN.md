@@ -139,7 +139,7 @@ The options are to leave that file out of the list of files the shim's build com
 
 ### 4.3 LAD's `Package.swift`
 
-LAD's manifest cannot drive the Windows build. It has no dependency on the shim modules, and it passes macOS-only linker flags for the thumbnail extension. The shim repository carries its own manifest that points at LAD's source directory.
+LAD's manifest cannot drive the Windows build. It has no dependency on the shim modules, and it passes macOS-only linker flags for the thumbnail extension. The build reads it (`swift package dump-package`) for the executable target's sources, resources and tests, and writes a manifest of its own that compiles those against the shim (section 5.3).
 
 ### 4.4 Bridging casts (verified)
 
@@ -161,8 +161,8 @@ These compile but misbehave unless intercepted:
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
-│ LAD sources (git submodule, read-only)                               │
-│   + in-module overlay files owned by the shim                        │
+│ App sources (a clone at the recipe's commit, read-only)              │
+│   + in-module overlay files: the shim's, and the recipe's            │
 ├──────────────────────────────────────────────────────────────────────┤
 │ Shim modules, which the app sees under Apple's module names          │
 │  SwiftUI · AppKit · SceneKit · Metal · QuartzCore · CoreGraphics     │
@@ -181,8 +181,8 @@ These compile but misbehave unless intercepted:
 
 ### 5.1 Build
 
-- Each target app has an adapter package that owns the manifest (section 5.3). The app is a submodule at `Apps/LAD/Upstream`.
-- The `LAD` target compiles lowered copies of LAD's sources, minus `Platform.swift`, plus the overlay files.
+- `Scripts\build-app.ps1 <app>` builds an app from its git URL, its package folder or a recipe (section 5.3). A git source is cloned to `Apps/<Name>/Upstream`; everything the build makes is under `Apps/<Name>`, which git ignores.
+- The app's executable target compiles lowered copies of its sources, minus the recipe's excluded files (for LAD, `Platform.swift`), plus the overlay files, through an adapter manifest the build writes, `Apps/<Name>/Package.swift`.
 - **Shim modules do not really carry Apple's names.** A shim is built as `WSUAppKit`, `WSUDarwin` and so on, and the app target is compiled with `-module-alias AppKit=WSUAppKit`, so its `import AppKit` finds the shim.
 
   The reason: a module actually named `Darwin` makes `#if canImport(Darwin)` true for every package in the build. swift-syntax, swift-crypto and most cross-platform packages use that check to choose their macOS code, and they stop compiling. With aliases, only the app sees Apple's names. This was found and verified during phase 0.
@@ -206,21 +206,22 @@ The limit: this affects unqualified references only. LAD's qualified calls (`Dar
 The shim is general in architecture. Its coverage grows one target app at a time.
 
 - **General layer.** The shim modules, the Objective-C compatibility layer and the build plugins. They implement Apple's documented behaviour, not "what LAD happens to need", and contain nothing app-specific.
-- **App adapter.** One small package per target app: the manifest, the list of excluded files, the app-specific overlay and the packaging. For LAD it holds the `Platform.swift` exclusion, the `sandbox-exec` and Python runtime mapping, and Windows runtime provisioning.
-- **Overlay.** It has a standard part compiled into every app (`Overlay/Standard`, the name pins) and an app-specific part that lives in the adapter.
+- **Adapter manifest.** Written by the build from the app's own manifest: the executable target that depends on nothing else, its resources, the test target that depends on it, and the shims its lowered sources import.
+- **Recipe.** What an app needs beyond that, kept outside this repository: a folder with `recipe.psd1` (the source and commit, excluded files, the `Info.plist`, scripts run after a build, before the tests and while packaging), an `Overlay` folder and `test-exclusions.txt`. An app that builds as it is has none. LAD's holds the `Platform.swift` exclusion, its overlay, its Python runtime and the provisioning of it, its test setup and exclusions, and its packaging.
+- **Overlay.** It has a standard part compiled into every app (`Overlay/Standard`, the name pins) and an app-specific part that lives in the recipe.
 - **Coverage.** An API is added when a target app needs it. API that is declared but not yet implemented traps with a message naming it, so gaps are obvious.
 - **Subsets.** The shader translator and the SceneKit renderer stay subsets. Input they do not support fails with a clear error.
 - **Sources.** Declarations are written from Apple's public documentation. SDK interface files are not copied.
 
 ### 5.4 Packaging
 
-`Scripts\package-app.ps1 -App <name> -Out <folder>` (in a worktree add `-Upstream <main checkout>\Apps\<name>\Upstream`) builds an app in release configuration and makes a folder that runs on a Windows x64 machine with nothing installed: no Swift toolchain, no Windows App Runtime, no Visual C++ redistributable.
+`Scripts\package-app.ps1 <app> [-Out <folder>]` builds an app in release configuration and makes a folder that runs on a Windows x64 machine with nothing installed: no Swift toolchain, no Windows App Runtime, no Visual C++ redistributable.
 
-- **Executable.** Linked as a windowed program, with its application manifest and the adapter's icon as resources.
+- **Executable.** Linked as a windowed program, with its application manifest and the recipe's icon as resources.
 - **DLLs.** `WSUBridge.dll`, and exactly the Swift runtime, Foundation and Visual C++ DLLs that the executable, the bridge and the Windows App Runtime import, found by following import tables. Every PE file in the folder is then checked: each import is in the folder or is Windows'.
 - **Windows App Runtime.** Carried, as the Windows App SDK's self-contained deployment lays it out: the runtime package's files beside the executable, and each class they provide declared in the executable's manifest for registration-free activation. The bridge loads `Microsoft.WindowsAppRuntime.dll` from beside the executable when it is there; otherwise it loads the bootstrapper and uses an installed runtime, as development builds do, and a missing runtime is reported by name with where to get it (in a dialog too when the program has no console). The runtime package's merged resource index is kept as the app's `resources.pri`: the SDK's build would merge the same component indexes into the app's own, and without one WinUI finds no themes.
-- **Resources.** SwiftPM resource bundles go beside the executable, where `Bundle.module` looks first, and so does the app's own `Info.plist`, unedited, which Foundation reads there as `Bundle.main`'s: the bundle identifier, and the types the app declares, its document packages among them (the development builds put it there too). Anything else is the adapter's.
-- **Adapter.** `Apps/<App>/Packaging/package.psd1` names the product, the display name, the scripts that lower the sources, draw the icon and add the app's own files, the extensions of folders that are the app's documents, and where its `Info.plist` is (`Scripts\app-info-plist.ps1`). LAD's adds its engine, CAD runtime payload and examples under `Contents\Resources`, where `ResourcePaths.root` finds them, and draws its icon at packaging time from LAD's own recipe (`Scripts/make-icon.swift`) with the glyph the shim shows for its symbol.
+- **Resources.** SwiftPM resource bundles go beside the executable, where `Bundle.module` looks first, and so does the app's own `Info.plist`, unedited, which Foundation reads there as `Bundle.main`'s: the bundle identifier, and the types the app declares, its document packages among them (the development builds put it there too). Anything else is the recipe's.
+- **Recipe.** Its `recipe.psd1` names the display name, the scripts that draw the icon and add the app's own files, and the extensions of folders that are the app's documents. LAD's adds its engine, CAD runtime payload and examples under `Contents\Resources`, where `ResourcePaths.root` finds them, and draws its icon at packaging time from LAD's own `Scripts/make-icon.swift` with the glyph the shim shows for its symbol.
 - **Notices.** `CONTENTS.txt` lists the folder and the licences that come with it; the texts are in `Licenses\`.
 - **Installing.** `install.ps1` copies the folder to `%LOCALAPPDATA%\Programs\<App>`, adds a Start menu shortcut and, for declared folder extensions, an "Open in <App>" command on such folders (Windows associates apps with files, not folders); `uninstall.ps1` removes them. Neither needs administrator rights, and both take another root, Start menu folder and classes key for testing.
 

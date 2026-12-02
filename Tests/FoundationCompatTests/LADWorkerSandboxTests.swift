@@ -7,7 +7,7 @@ import XCTest
 /// LAD's `EngineService` starts it: Docs/process-and-sandbox.md, "Tests".
 ///
 /// It needs what this package does not have: the runtime as LAD's installer
-/// leaves it (work package 2.7; `Apps/LAD/Runtime/README.md`), and LAD's
+/// leaves it (work package 2.7; the LAD recipe's `Runtime/README.md`), and LAD's
 /// engine. Set `WSU_LAD_RUNTIME` to the installed runtime, the folder that
 /// holds `venv` and `python`, and `WSU_LAD_UPSTREAM` to LAD's sources,
 /// `Sources/LAD` in its checkout, as the LAD scripts and the other tests read

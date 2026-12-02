@@ -1,16 +1,15 @@
-# Writes summary.md from the results of Scripts\run-lad-tests.ps1.
+# Writes summary.md from the results of Scripts\run-app-tests.ps1.
 #
-#   .\Scripts\summarize-lad-tests.ps1 [-ResultsPath <dir>]
+#   .\Scripts\summarize-app-tests.ps1 Apps\<Name>\test-results
 #
 # The runner calls this when it finishes. It can be run again on its own, for
 # instance after the shim's sources have moved and the members need naming anew.
 param(
-    # The folder holding results.jsonl, run.json and output\. Defaults to Apps\LAD\test-results.
-    [string]$ResultsPath
+    # The folder holding results.jsonl, run.json and output\.
+    [Parameter(Mandatory = $true, Position = 0)][string]$ResultsPath
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-if (-not $ResultsPath) { $ResultsPath = Join-Path $root 'Apps\LAD\test-results' }
 
 $results = @(Get-Content -LiteralPath (Join-Path $ResultsPath 'results.jsonl') -Encoding UTF8 |
     Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
@@ -103,7 +102,7 @@ function Get-MessageKey([string]$message) {
 
 $outcomes = 'passed', 'failed', 'skipped', 'trapped', 'crashed', 'timedOut'
 $summary = New-Object System.Collections.Generic.List[string]
-$summary.Add('# LAD test run')
+$summary.Add("# $($run.app) test run")
 $summary.Add('')
 $filterNote = if ($run.filter) { ", filter ``$($run.filter)``" } else { '' }
 $summary.Add("Finished $($run.finished): $($results.Count) tests run of $($run.testsInProduct) in the product$filterNote, $($run.jobs) at a time, $($run.timeoutSeconds) s limit each, $($run.minutes) minutes.")
@@ -149,7 +148,7 @@ foreach ($section in @(@('failed', 'Failed'), @('crashed', 'Crashed'), @('timedO
     $byMessage = $group | Group-Object { Get-MessageKey $_.message } | Sort-Object Count -Descending
     foreach ($entry in $byMessage) {
         $summary.Add("- $($entry.Count) x ``$($entry.Name)``")
-        foreach ($record in ($entry.Group | Select-Object -First 8)) { $summary.Add("  - $($record.test -replace '^LADTests\.', '')") }
+        foreach ($record in ($entry.Group | Select-Object -First 8)) { $summary.Add("  - $($record.test -replace '^\w+\.', '')") }
         if ($entry.Count -gt 8) { $summary.Add("  - and $($entry.Count - 8) more") }
     }
 }

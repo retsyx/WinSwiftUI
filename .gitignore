@@ -4,6 +4,10 @@
 .swiftpm/
 Package.resolved.orig
 
+# What the build scripts make for each app: its clone, lowered sources,
+# adapter manifest, builds, logs and test results (Scripts/app.ps1)
+/Apps/
+
 # Generated sources (lowered copies of target apps)
 Generated/
 
@@ -22,12 +26,6 @@ Thumbs.db
 .checkpoint.lock
 build.log
 build-tests.log
-
-# Raw results of running a target app's tests (Scripts/run-lad-tests.ps1)
-/Apps/*/test-results/
-
-# A target app's Python runtime: downloads, the unpacked tree and the built payload
-/Apps/*/Runtime/build/
 
 # Agent worktrees
 .worktrees/

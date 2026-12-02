@@ -82,8 +82,8 @@ final class SandboxProfileTests: XCTestCase {
 
     func testTheProfileInLADsCheckout() throws {
         // The package's root is three folders above this file.
-        // A worktree without the submodule names LAD's sources as the LAD
-        // scripts do, with WSU_LAD_UPSTREAM.
+        // LAD is there once its recipe has been built in this checkout;
+        // WSU_LAD_UPSTREAM names LAD's sources elsewhere.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         var profile = root.appendingPathComponent("Apps/LAD/Upstream/Engine/script.sb")
         if let sources = ProcessInfo.processInfo.environment["WSU_LAD_UPSTREAM"] {

@@ -2,10 +2,12 @@
 # needs, which runs on a Windows machine that has neither the Swift toolchain,
 # nor this repository, nor the Windows App Runtime installed.
 #
-#   .\Scripts\package-app.ps1 -App <name> -Out <folder> [-Upstream <dir>] [-ScratchPath <dir>]
+#   .\Scripts\package-app.ps1 <app> [-Out <folder>] [-ScratchPath <dir>]
 #
-# It lowers the app's sources, builds the native bridge and the app's adapter
-# (Apps\<App>) in release configuration, and assembles <Out>:
+# <app> is what Scripts\build-app.ps1 takes: a recipe, a Swift package or a git
+# URL. It lowers the app's sources, builds the native bridge and the app's
+# adapter (Apps\<Name>) in release configuration, and assembles <Out>, by
+# default Apps\<Name>\Package:
 #
 #   <Product>.exe   the app, a windowed program (no console), with its
 #                   application manifest and its icon embedded
@@ -21,11 +23,11 @@
 #                   registration and no installed runtime. The bridge sees
 #                   Microsoft.WindowsAppRuntime.dll beside the executable and
 #                   uses it instead of the bootstrapper.
-#   Info.plist      the app's own, when it has one (InfoPlist below), which
+#   Info.plist      the app's own, when its recipe names one, which
 #                   Foundation reads beside the executable for Bundle.main
 #   <Package>_<Target>.resources   the app's SwiftPM resource bundles, beside
 #                   the executable, where Bundle.module looks first
-#   the adapter's own files (its Content script)
+#   the app's own files (its recipe's Content script)
 #   install.ps1, uninstall.ps1, Package.psd1   installing for the current user
 #                   (see the scripts' headers)
 #   CONTENTS.txt, Licenses\   what is in the folder, and the licences that
@@ -34,14 +36,10 @@
 # Every PE file in the folder is then checked: each DLL it imports is in the
 # folder or is part of Windows. The script prints the folder's size.
 #
-# What an adapter declares, in Apps\<App>\Packaging\package.psd1 (each key is
-# optional; an adapter without the file is packaged with the defaults):
+# What a recipe may declare for packaging (each key is optional):
 #
-#   Product            the executable product of the adapter's Package.swift (<App>)
 #   DisplayName        the name of the Start menu shortcut and of the folder
-#                      command (<App>)
-#   Lower              a script that lowers the app's sources into Generated\
-#                      (default: Scripts\build-app.ps1 -LowerOnly)
+#                      command (default: the app's name)
 #   Icon               an .ico file, or a script that writes one, for the
 #                      executable (default: none, Windows' generic icon)
 #   Content            a script that adds the app's own files to the folder and
@@ -50,70 +48,49 @@
 #                      (a LAD design is a folder named *.lad): install.ps1 then
 #                      adds "Open in <DisplayName>" to such folders' context
 #                      menu. Windows associates files, not folders, with apps.
-#   InfoPlist          the app's Info.plist, unedited, beside the executable:
-#                      a path in the app's source checkout (-Upstream below),
-#                      or in Apps\<App> for an app without one (default:
-#                      Apps\<App>\Info.plist when there is one; see
-#                      Scripts\app-info-plist.ps1)
 #
-# The scripts are in Apps\<App>\Packaging. Each is given -Upstream, the app's
-# source checkout (-Upstream here, else Apps\<App>\Upstream when it is not
-# empty; a git worktree, which has no submodule, passes the main checkout's).
+# Its scripts are given what Scripts\app.ps1 says recipe scripts are given.
 # Icon is also given -Out <path of the .ico to write>; Content is given
 # -Package <the folder> and returns hashtables that CONTENTS.txt lists:
 # @{ Path = <path in the folder>; Description = ... } for what it added, and
 # @{ Component = ...; Files = ...; Licence = ...; Texts = @(<paths in the folder>) }
 # for each licence that comes with it.
 #
-# The build goes to -ScratchPath (default Apps\<App>\.build-package), apart
-# from the debug builds of build-lad.ps1 and build-app.ps1. The packaged
-# output must not be committed: the folder may not be inside the repository.
+# The build goes to -ScratchPath (default Apps\<Name>\.build-package), apart
+# from the debug builds of build-app.ps1. The packaged output must not be
+# committed: the folder may be under Apps\, which git ignores, or outside the
+# repository.
 param(
-    [Parameter(Mandatory = $true)][string]$App,
-    [Parameter(Mandatory = $true)][string]$Out,
-    [string]$Upstream,
+    [Parameter(Mandatory = $true, Position = 0)][string]$App,
+    [string]$Out,
     [string]$ScratchPath
 )
 $ErrorActionPreference = 'Stop'
 $started = Get-Date
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'env.ps1')
+. (Join-Path $PSScriptRoot 'app.ps1')
 
-# MARK: The adapter's declarations
+# MARK: The recipe's declarations
 
-$adapter = Join-Path $root "Apps\$App"
-if (-not (Test-Path (Join-Path $adapter 'Package.swift'))) { throw "no adapter at $adapter" }
-$packaging = Join-Path $adapter 'Packaging'
-$declarationFile = Join-Path $packaging 'package.psd1'
-$declared = @{}
-if (Test-Path $declarationFile) { $declared = Import-PowerShellDataFile $declarationFile }
-function Get-Declared([string]$key, $default) {
-    if ($declared.ContainsKey($key)) { return $declared[$key] }
-    return $default
-}
-$product = Get-Declared 'Product' $App
-$displayName = Get-Declared 'DisplayName' $App
-$folderExtensions = @(Get-Declared 'FolderExtensions' @() | ForEach-Object { $_.TrimStart('.') })
+$application = Resolve-App $App
+$adapter = $application.Work
+$declared = $application.Recipe
+$product = $application.Product
+$displayName = if ($declared.DisplayName) { $declared.DisplayName } else { $application.Name }
+$folderExtensions = @(@($declared.FolderExtensions) | Where-Object { $_ } | ForEach-Object { $_.TrimStart('.') })
 
-if (-not $Upstream) {
-    $candidate = Join-Path $adapter 'Upstream'
-    if ((Test-Path $candidate) -and (Get-ChildItem -Force $candidate | Select-Object -First 1)) { $Upstream = $candidate }
-}
-if ($Upstream) { $Upstream = (Resolve-Path $Upstream).Path }
-
-function Invoke-Hook([string]$key, [hashtable]$arguments) {
-    $script = Join-Path $packaging $declared[$key]
-    if (-not (Test-Path $script)) { throw "$declarationFile names $key = $($declared[$key]), which is not in $packaging" }
-    $arguments['Upstream'] = $Upstream
-    & $script @arguments
-}
+function Invoke-Hook([string]$key, [hashtable]$arguments) { Invoke-RecipeHook $application $key $arguments }
 
 # MARK: The output folder
 
+if (-not $Out) { $Out = Join-Path $adapter 'Package' }
 $Out = [IO.Path]::GetFullPath($Out).TrimEnd('\')
 $rootPrefix = $root.TrimEnd('\') + '\'
-if (($Out + '\').StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-    throw "$Out is inside the repository; packages are not committed, so put it elsewhere"
+$appsPrefix = (Join-Path $root 'Apps').TrimEnd('\') + '\'
+if (($Out + '\').StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase) -and
+    -not $Out.StartsWith($appsPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "$Out is inside the repository; packages are not committed, so put it under Apps\ or elsewhere"
 }
 $marker = Join-Path $Out 'Package.psd1'
 if ((Test-Path $Out) -and (Get-ChildItem -Force $Out | Select-Object -First 1) -and -not (Test-Path $marker)) {
@@ -127,13 +104,8 @@ New-Item -ItemType Directory -Force $work | Out-Null
 # MARK: Lowering and the bridge
 
 'lowering'
-if ($declared.ContainsKey('Lower')) {
-    Invoke-Hook 'Lower' @{} | Select-Object -Last 1
-} else {
-    $lowerArguments = @{ App = $App; LowerOnly = $true }
-    if ($Upstream) { $lowerArguments['Sources'] = $Upstream }
-    & (Join-Path $PSScriptRoot 'build-app.ps1') @lowerArguments | Select-Object -Last 1
-}
+Invoke-Lowering $application | Select-Object -Last 1
+Write-AdapterManifest $application
 
 'building the bridge'
 & (Join-Path $root 'Bridge\build.ps1') -NoTests | Select-Object -Last 1
@@ -251,7 +223,7 @@ $utf8 = New-Object Text.UTF8Encoding($false)
 $icon = $null
 if ($declared.ContainsKey('Icon')) {
     'making the icon'
-    $declaredIcon = Join-Path $packaging $declared['Icon']
+    $declaredIcon = Join-Path $application.RecipeFolder $declared['Icon']
     if ($declaredIcon -match '\.ps1$') {
         $icon = Join-Path $work 'app.ico'
         Invoke-Hook 'Icon' @{ Out = $icon } | Select-Object -Last 1
@@ -289,7 +261,7 @@ $exeBuilt = Join-Path $bin "$product.exe"
 # The resources are not an input SwiftPM knows of: link every time.
 if (Test-Path $exeBuilt) { Remove-Item -Force $exeBuilt }
 # The native backend caches its build plan and misses new lowered files
-# (see build-lad.ps1).
+# (see Invoke-AdapterBuild in app.ps1).
 Get-ChildItem $scratch -Recurse -Filter description.json -ErrorAction SilentlyContinue | Remove-Item -Force
 $buildArgs = @('build') + $common + @('--product', $product,
     # A windowed program: Windows gives it no console. Swift's entry point is
@@ -314,7 +286,7 @@ if (-not ($headers -match 'Type: MANIFEST')) { throw "$exeBuilt has no embedded 
 if (Test-Path $Out) { Get-ChildItem -Force $Out | Remove-Item -Recurse -Force }
 New-Item -ItemType Directory -Force $Out | Out-Null
 Copy-Item $exeBuilt $Out
-$plist = & (Join-Path $PSScriptRoot 'app-info-plist.ps1') -App $App -Upstream $Upstream
+$plist = $application.InfoPlist
 if ($plist) { Copy-Item $plist (Join-Path $Out 'Info.plist') }
 $resourceBundles = @(Get-ChildItem $bin -Directory | Where-Object { $_.Name -match '\.(resources|bundle)$' })
 foreach ($bundle in $resourceBundles) { Copy-Item -Recurse $bundle.FullName (Join-Path $Out $bundle.Name) }
@@ -466,7 +438,7 @@ $extensionList = ($folderExtensions | ForEach-Object { Quote $_ }) -join ', '
 $data = @"
 # Written by Scripts\package-app.ps1; read by install.ps1 and uninstall.ps1.
 @{
-    App = $(Quote $App)
+    App = $(Quote $application.Name)
     DisplayName = $(Quote $displayName)
     Executable = $(Quote "$product.exe")
     FolderExtensions = @($extensionList)
@@ -576,7 +548,7 @@ if ($folderExtensions) {
     $folderCommand = " and an `"Open in $displayName`" command for folders named *." + ($folderExtensions -join ', *.')
 }
 $lines.Add("Run $product.exe from this folder; it needs nothing installed. install.ps1 copies the folder to")
-$lines.Add("%LOCALAPPDATA%\Programs\$App and adds a Start menu shortcut$folderCommand.")
+$lines.Add("%LOCALAPPDATA%\Programs\$($application.Name) and adds a Start menu shortcut$folderCommand.")
 $lines.Add('uninstall.ps1 removes them. Neither needs administrator rights.')
 $lines.Add('')
 $lines.Add('WHAT IS HERE')

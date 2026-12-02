@@ -1,20 +1,15 @@
-# Runs LAD's XCTest suite against the shim, every test in its own process, and
-# sorts the results: passed, failed, skipped, trapped on an unimplemented shim
-# member, crashed, or timed out.
+# Runs an app's XCTest suite against the shim, every test in its own process,
+# and sorts the results: passed, failed, skipped, trapped on an unimplemented
+# shim member, crashed, or timed out.
 #
-#   .\Scripts\run-lad-tests.ps1 [-Jobs <n>] [-TimeoutSeconds <n>] [-Filter <regex>]
-#                               [-ScratchPath <dir>] [-OutputPath <dir>] [-UpstreamRoot <dir>]
-#                               [-RuntimePayload <dir> [-InstalledRuntime <dir>]]
+#   .\Scripts\run-app-tests.ps1 <app> [-Jobs <n>] [-TimeoutSeconds <n>] [-Filter <regex>]
+#                               [-ScratchPath <dir>] [-OutputPath <dir>] [-Setup <hashtable>]
 #
-# With -RuntimePayload (and an installed copy, -InstalledRuntime), the tests
-# that build with LAD's real CAD worker find its runtime; see
-# Apps\LAD\Runtime\README.md. Those tests also need LAD_RUN_ENGINE_TESTS=1 in
-# the environment.
-#
-# Build the tests first with Scripts\test-lad.ps1. Results go to
-# Apps\LAD\test-results (ignored by git): results.jsonl with one record per
-# test, output\ with each test's raw output, run.json with the facts of the
-# run, and summary.md, which Scripts\summarize-lad-tests.ps1 writes from them.
+# <app> is what Scripts\build-app.ps1 takes. Scripts\test-app.ps1 builds the
+# tests and then runs this. Results go to Apps\<Name>\test-results (ignored by
+# git): results.jsonl with one record per test, output\ with each test's raw
+# output, run.json with the facts of the run, and summary.md, which
+# Scripts\summarize-app-tests.ps1 writes from them.
 # A trap's raw output ends with the Swift runtime's backtrace, which shows the
 # path from the test to the unimplemented member. Producing it takes several
 # seconds, and is most of the time a run takes.
@@ -41,50 +36,45 @@
 # - Before and after the run the script lists the places a stray file would
 #   land (the drive root, the profile folder, Documents, Desktop, AppData) and
 #   reports anything new.
-# - Tests listed in Apps\LAD\test-exclusions.txt are not run.
+# - Tests listed in the recipe's test-exclusions.txt are not run. One per
+#   line, "<Module>.<Class>/<testName>   # why". A test belongs there when
+#   running it on a developer's desktop would do something outside its own
+#   sandbox folder; a test that merely fails or traps does not.
+#
+# What the app's tests need besides, its recipe's TestSetup script provides.
+# It runs once before the tests, given -Folder (a folder of the run's own,
+# deleted after it) and what Scripts\app.ps1 says recipe scripts are given, and
+# the entries of -Setup as further parameters. It returns a hashtable:
+#   Environment   variables set for every test
+#   Links         @{ <path in a test's profile folder> = <folder> }: a junction
+#                 made in every test's folder, removed (the junction alone)
+#                 before the test's folder is
 param(
+    [Parameter(Mandatory = $true, Position = 0)][string]$App,
     [string]$ScratchPath,
     # Tests run at once.
     [int]$Jobs = 4,
     # A test still running after this long is ended and recorded as timed out.
     [int]$TimeoutSeconds = 120,
-    # Run only the tests whose name ("LADTests.Class/testName") matches.
+    # Run only the tests whose name ("<Module>.<Class>/<testName>") matches.
     [string]$Filter,
     [string]$ExclusionsPath,
     [string]$OutputPath,
-    # LAD's checkout: the folder holding Engine, Sources and Tests. Defaults to
-    # the one the lowered tests were made from.
-    [string]$UpstreamRoot,
-    # LAD's CAD runtime, for the tests that build with the real worker. The
-    # folder holding a built payload's manifest.json and payload.tar.gz
-    # (Apps\LAD\Runtime\build\payload): LAD finds it as its bundled runtime in
-    # <LAD_ROOT>\CADRuntime.
-    [string]$RuntimePayload,
-    # That payload already installed, the folder LAD's installer named by the
-    # payload's identifier. Each test's own Application Support gets a
-    # junction to it, so that LAD finds it installed instead of unpacking a
-    # gigabyte and warming its bytecode in every test. The junction is removed
-    # before the test's folder is, and what it names is left as it was.
-    [string]$InstalledRuntime
+    # Further parameters for the recipe's TestSetup.
+    [hashtable]$Setup = @{}
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'env.ps1')
+. (Join-Path $PSScriptRoot 'app.ps1')
 
-$adapter = Join-Path $root 'Apps\LAD'
-$scratch = if ($ScratchPath) { $ScratchPath } else { Join-Path $adapter '.build' }
-$binDir = Join-Path $scratch 'x86_64-unknown-windows-msvc\debug'
-$product = Join-Path $binDir 'LADPackageTests.xctest'
-if (-not (Test-Path $product)) { throw "Test product not found at $product; run Scripts\test-lad.ps1 first" }
-if (-not $ExclusionsPath) { $ExclusionsPath = Join-Path $adapter 'test-exclusions.txt' }
+$application = Resolve-App $App
+$adapter = $application.Work
+$binDir = Get-AdapterBin $application $ScratchPath
+$product = Join-Path $binDir "$($application.Name)PackageTests.xctest"
+if (-not (Test-Path $product)) { throw "Test product not found at $product; build it with Scripts\test-app.ps1" }
+if (-not $ExclusionsPath) { $ExclusionsPath = $application.TestExclusions }
 if (-not $OutputPath) { $OutputPath = Join-Path $adapter 'test-results' }
-if (-not $UpstreamRoot) {
-    # Every lowered file starts by naming its original: <root>/Tests/LADTests/<file>.
-    $lowered = Get-ChildItem (Join-Path $adapter 'Generated\LADTests') -Filter '*Tests.lowered.swift' | Select-Object -First 1
-    $origin = [regex]::Match((Get-Content -LiteralPath $lowered.FullName -TotalCount 4 | Out-String), '#sourceLocation\(file: "([^"]+)"')
-    $UpstreamRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $origin.Groups[1].Value))
-}
-if (-not (Test-Path (Join-Path $UpstreamRoot 'Engine\agent-tools.json'))) { throw "LAD's checkout not found at $UpstreamRoot" }
 
 # XCTest and Testing are not beside the Swift runtime; `swift test` adds them
 # to the path, and so must anything else that starts the test product. The
@@ -142,7 +132,7 @@ function Get-TestNames {
 
 $allTests = Get-TestNames
 $excluded = @{}
-if (Test-Path $ExclusionsPath) {
+if ($ExclusionsPath -and (Test-Path $ExclusionsPath)) {
     foreach ($line in Get-Content $ExclusionsPath) {
         $entry = ($line -split '#', 2)
         $name = $entry[0].Trim()
@@ -154,17 +144,17 @@ $toRun = @($selected | Where-Object { -not $excluded.ContainsKey($_) })
 "tests in the product: $($allTests.Count); selected: $($selected.Count); excluded: $($selected.Count - $toRun.Count); to run: $($toRun.Count)"
 
 # ---------------------------------------------------------------------------
-# LAD's tests write diagnostic files to /tmp and /private/tmp by literal path.
-# Until the shim translates those paths, Foundation reads them as folders at
-# the root of the working directory's drive. They do not exist on a normal
-# Windows drive, so the writes fail and leave nothing; if one does exist, the
-# tests would fill it, so the run does not start.
+# A Mac app's tests may write diagnostic files to /tmp and /private/tmp by
+# literal path (LAD's do). Until the shim translates those paths, Foundation
+# reads them as folders at the root of the working directory's drive. They do
+# not exist on a normal Windows drive, so the writes fail and leave nothing;
+# if one does exist, the tests would fill it, so the run does not start.
 
 $sandboxDrive = (Split-Path -Qualifier ([IO.Path]::GetTempPath())) + '\'
 foreach ($unixFolder in 'tmp', 'private', 'var') {
     $rooted = Join-Path $sandboxDrive $unixFolder
     if (Test-Path -LiteralPath $rooted) {
-        throw "$rooted exists. LAD's tests write to /$unixFolder by literal path and would leave files there; the run was not started."
+        throw "$rooted exists. Tests that write to /$unixFolder by literal path would leave files there; the run was not started."
     }
 }
 
@@ -177,7 +167,7 @@ $realRoaming = [Environment]::GetFolderPath('ApplicationData')
 $watched = @(
     (Split-Path -Qualifier $realProfile) + '\', $realProfile, (Join-Path $realProfile 'Documents'),
     (Join-Path $realProfile 'Desktop'), (Join-Path $realProfile 'Downloads'), (Join-Path $realProfile 'Library'),
-    $realLocal, $realRoaming, (Join-Path $realProfile 'Documents\LAD'), 'C:\tmp', 'C:\private', 'C:\var'
+    $realLocal, $realRoaming, (Join-Path $realProfile "Documents\$($application.Name)"), 'C:\tmp', 'C:\private', 'C:\var'
 ) | Select-Object -Unique
 function Get-WatchedEntries {
     $entries = New-Object System.Collections.Generic.HashSet[string]
@@ -192,8 +182,9 @@ $before = Get-WatchedEntries
 # ---------------------------------------------------------------------------
 # Running.
 
-# Short names: LAD's design packages hold files named by a 64-digit hash two
-# folders down, and Foundation's atomic write fails past 260 characters.
+# Short names: an app's files can lie deep (LAD's design packages hold files
+# named by a 64-digit hash two folders down), and Foundation's atomic write
+# fails past 260 characters.
 $runRoot = Join-Path ([IO.Path]::GetTempPath()) ("wl-" + [Guid]::NewGuid().ToString('N').Substring(0, 4))
 New-Item -ItemType Directory -Force $runRoot | Out-Null
 
@@ -218,43 +209,19 @@ if ($mappedPython) {
     [IO.File]::WriteAllText((Join-Path $runBin 'python3'), $script, (New-Object Text.UTF8Encoding($false)))
 }
 
-# LAD reads its engine scripts and tool catalogue from <root>\Engine, where the
-# root is the working directory unless LAD_ROOT names another. Under
-# `swift test` the working directory is LAD's checkout. Here it is the test's
-# sandbox, so the tests get a copy of Engine and LAD_ROOT pointing at it;
-# nothing a test writes beside it can then land in the checkout.
-$ladRoot = Join-Path $runRoot 'root'
-New-Item -ItemType Directory -Force $ladRoot | Out-Null
-Copy-Item -LiteralPath (Join-Path $UpstreamRoot 'Engine') -Destination (Join-Path $ladRoot 'Engine') -Recurse
-# Some engine tests read LAD's sample designs from <root>\Examples, as they
-# would from the checkout.
-Copy-Item -LiteralPath (Join-Path $UpstreamRoot 'Examples') -Destination (Join-Path $ladRoot 'Examples') -Recurse
-
-# The CAD runtime, when asked for: the payload where LAD looks for its bundled
-# one, and the installed copy that each test's junction will name.
-$runtimeIdentifier = $null
-if ($InstalledRuntime -and -not $RuntimePayload) { throw '-InstalledRuntime needs -RuntimePayload, the payload it was installed from' }
-if ($RuntimePayload) {
-    $manifestPath = Join-Path $RuntimePayload 'manifest.json'
-    $archive = Join-Path $RuntimePayload 'payload.tar.gz'
-    if (-not (Test-Path $manifestPath) -or -not (Test-Path $archive)) { throw "No built payload at $RuntimePayload" }
-    $runtimeIdentifier = (Get-Content -Raw $manifestPath | ConvertFrom-Json).identifier
-    $bundled = Join-Path $ladRoot 'CADRuntime'
-    New-Item -ItemType Directory -Force $bundled | Out-Null
-    Copy-Item -LiteralPath $manifestPath -Destination $bundled
-    # A hard link where the volumes allow, so that the archive is not copied.
-    try { New-Item -ItemType HardLink -Path (Join-Path $bundled 'payload.tar.gz') -Target $archive | Out-Null }
-    catch { Copy-Item -LiteralPath $archive -Destination $bundled }
-}
-if ($InstalledRuntime) {
-    $InstalledRuntime = (Resolve-Path -LiteralPath $InstalledRuntime).Path
-    if ((Split-Path -Leaf $InstalledRuntime) -ne $runtimeIdentifier) {
-        throw "$InstalledRuntime is not named by the payload's identifier, $runtimeIdentifier"
-    }
-    $ready = Join-Path $InstalledRuntime '.ready'
-    $manifestHash = (Get-Content -Raw (Join-Path $RuntimePayload 'manifest.json') | ConvertFrom-Json).sha256
-    if (-not (Test-Path $ready) -or (Get-Content -Raw $ready).Trim() -ne $manifestHash) {
-        throw "$InstalledRuntime is not a complete installation of the payload at $RuntimePayload"
+# What the recipe's TestSetup provides (see the header).
+$testEnvironment = @{}
+$testLinks = @{}
+if ($application.Recipe.TestSetup) {
+    $shared = Join-Path $runRoot 'root'
+    New-Item -ItemType Directory -Force $shared | Out-Null
+    $prepared = @(Invoke-RecipeHook $application 'TestSetup' (@{ Folder = $shared } + $Setup)) |
+        Where-Object { $_ -is [hashtable] } | Select-Object -Last 1
+    if ($prepared.Environment) { $testEnvironment = $prepared.Environment }
+    if ($prepared.Links) { $testLinks = $prepared.Links }
+    foreach ($path in $testLinks.Keys) {
+        if ([IO.Path]::IsPathRooted($path) -or $path -match '(^|[\\/])\.\.([\\/]|$)') { throw "TestSetup's link $path is not a path inside a test's folder" }
+        if (-not (Test-Path -LiteralPath $testLinks[$path] -PathType Container)) { throw "TestSetup's link $path names $($testLinks[$path]), which is not a folder" }
     }
 }
 if (Test-Path $OutputPath) { Remove-Item -Recurse -Force $OutputPath }
@@ -264,14 +231,14 @@ New-Item -ItemType Directory -Force $rawDir | Out-Null
 # One hard link to the product per worker. See the note on UserDefaults above.
 $workers = @()
 for ($index = 0; $index -lt $Jobs; $index++) {
-    $link = Join-Path $binDir "LADPackageTests-worker$index.exe"
+    $link = Join-Path $binDir "$($application.Name)PackageTests-worker$index.exe"
     if (Test-Path $link) { Remove-Item -Force $link }
     New-Item -ItemType HardLink -Path $link -Target $product | Out-Null
     $workers += [pscustomobject]@{ Link = $link; Preferences = (Join-Path $realLocal ((Split-Path -Leaf $link) + '.plist')); Running = $null }
 }
 
 # Windows PowerShell's Remove-Item cannot delete a path longer than 260
-# characters, and LAD's design packages make such paths. .NET can, given the
+# characters, and an app's files can make such paths. .NET can, given the
 # long-path prefix. Only this run's own folder, or one inside it, is removed.
 function Remove-Tree([string]$path) {
     if (-not $path -or -not $path.StartsWith($runRoot, [StringComparison]::OrdinalIgnoreCase)) { return }
@@ -284,11 +251,10 @@ function Start-Test($worker, [string]$name, [int]$number) {
     foreach ($sub in '', 't', 'AppData\Local', 'AppData\Roaming', 'Documents', 'Desktop', 'Downloads') {
         New-Item -ItemType Directory -Force (Join-Path $box $sub) | Out-Null
     }
-    if ($InstalledRuntime) {
-        # Where LAD installs its runtime: Application Support\LAD\Runtimes\<identifier>.
-        $runtimes = Join-Path $box 'AppData\Local\LAD\Runtimes'
-        New-Item -ItemType Directory -Force $runtimes | Out-Null
-        New-Item -ItemType Junction -Path (Join-Path $runtimes $runtimeIdentifier) -Target $InstalledRuntime | Out-Null
+    foreach ($path in $testLinks.Keys) {
+        $link = Join-Path $box $path
+        New-Item -ItemType Directory -Force (Split-Path $link) | Out-Null
+        New-Item -ItemType Junction -Path $link -Target $testLinks[$path] | Out-Null
     }
     # Named after the test, and cut short where the whole path would pass
     # what cmd can redirect to; the record says which file is the test's.
@@ -305,12 +271,13 @@ function Start-Test($worker, [string]$name, [int]$number) {
     $environment = @{
         Path = if ($runBin) { "$runBin;$childPath" } else { $childPath }
         TEMP = (Join-Path $box 't'); TMP = (Join-Path $box 't'); TMPDIR = (Join-Path $box 't')
-        USERPROFILE = $box; HOME = $box; CFFIXED_USER_HOME = $box; LAD_ROOT = $ladRoot
+        USERPROFILE = $box; HOME = $box; CFFIXED_USER_HOME = $box
         APPDATA = (Join-Path $box 'AppData\Roaming'); LOCALAPPDATA = (Join-Path $box 'AppData\Local')
         # The tests show windows and ask for screens; they get the platform
         # that shows nothing (see Platform.current in Sources/WSUPlatform).
         WSU_PLATFORM = 'headless'
     }
+    foreach ($key in $testEnvironment.Keys) { $psi.EnvironmentVariables[$key] = [string]$testEnvironment[$key] }
     foreach ($key in $environment.Keys) { $psi.EnvironmentVariables[$key] = $environment[$key] }
     $job = [WSU.Native]::CreateJobObjectW([IntPtr]::Zero, $null)
     $process = [System.Diagnostics.Process]::Start($psi)
@@ -352,18 +319,19 @@ function Complete-Test($worker, [bool]$timedOut) {
         $wrotePreferences = $true
         Remove-Item -LiteralPath $worker.Preferences -Force
     }
-    if ($InstalledRuntime) {
+    foreach ($path in $testLinks.Keys) {
         # The link alone (removing a directory that is a junction removes the
-        # junction): the runtime it names is every test's.
-        $link = Join-Path $run.Box "AppData\Local\LAD\Runtimes\$runtimeIdentifier"
+        # junction): what it names is every test's.
+        $link = Join-Path $run.Box $path
         $item = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
         if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             try { [IO.Directory]::Delete($link, $false) } catch { }
         }
         if (Test-Path -LiteralPath $link) {
             # Never let the recursive removal below reach through it.
-            Write-Warning "could not remove the runtime junction $link; leaving $($run.Box)"
+            Write-Warning "could not remove the junction $link; leaving $($run.Box)"
             $run.Box = $null
+            break
         }
     }
     for ($attempt = 0; $attempt -lt 5 -and $run.Box -and (Test-Path -LiteralPath $run.Box); $attempt++) {
@@ -417,9 +385,9 @@ foreach ($name in $toRun) { $queue.Enqueue($name) }
 $resultsFile = Join-Path $OutputPath 'results.jsonl'
 $number = 0
 $startedAt = Get-Date
-# LAD's Info.plist, which build-lad.ps1 puts beside LAD.exe in this folder, is
-# set aside for the run: Foundation reads the Info.plist beside an executable
-# as Bundle.main's, so the workers would have LAD's bundle identifier, and
+# The app's Info.plist, which build-app.ps1 puts beside its executable in this
+# folder, is set aside for the run: Foundation reads the Info.plist beside an
+# executable as Bundle.main's, so the workers would have the app's bundle identifier, and
 # with it one UserDefaults file for all of them (%LOCALAPPDATA%\<identifier>.plist,
 # which no worker's cleanup removes). `swift test` on a Mac runs the tests
 # without the app's Info.plist too.
@@ -467,6 +435,7 @@ $strays = @($after | Where-Object { -not $before.Contains($_) } | Sort-Object)
 
 # What the summary needs besides the per-test records.
 $run = [ordered]@{
+    app = $application.Name
     finished = (Get-Date -Format 'yyyy-MM-dd HH:mm'); jobs = $Jobs; timeoutSeconds = $TimeoutSeconds
     minutes = [Math]::Round($elapsed.TotalMinutes, 1); testsInProduct = $allTests.Count; selected = $selected.Count
     filter = "$Filter"; strays = $strays
@@ -474,7 +443,7 @@ $run = [ordered]@{
         ForEach-Object { [ordered]@{ test = $_; reason = $excluded[$_] } })
 }
 [IO.File]::WriteAllText((Join-Path $OutputPath 'run.json'), ($run | ConvertTo-Json -Depth 4))
-& (Join-Path $PSScriptRoot 'summarize-lad-tests.ps1') -ResultsPath $OutputPath
+& (Join-Path $PSScriptRoot 'summarize-app-tests.ps1') -ResultsPath $OutputPath
 
 ''
 "ran $($results.Count) tests in $([Math]::Round($elapsed.TotalMinutes, 1)) minutes"

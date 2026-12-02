@@ -1,0 +1,377 @@
+# Says what app a build, test or packaging script is given. Dot-source it and
+# call Resolve-App:
+#
+#   . (Join-Path $PSScriptRoot 'app.ps1')
+#   $app = Resolve-App <app>
+#
+# <app> is one of:
+#
+#   a recipe        a folder holding recipe.psd1 (below), kept outside this
+#                   repository
+#   a Swift package a folder holding the app's own Package.swift, built as it
+#                   is, with no recipe
+#   a git URL       the app's repository, cloned and built with no recipe
+#
+# The app's own manifest is read with `swift package dump-package`: the
+# executable target is the one named like the app, else the only one; its
+# sources, resources and excluded files are the manifest's, and its tests are
+# the test target that depends on it. Only an executable target that depends
+# on no other target or package is supported.
+#
+# Everything made for the app goes to Apps\<Name> in this checkout (ignored by
+# git): Upstream\ (the clone of a git source), Generated\ (the lowered
+# sources), Package.swift (the adapter manifest, written by build-app.ps1),
+# .build\, build.log and test-results\. <Name> is the last part of the source's
+# URL or path.
+#
+# A recipe is only needed when an app does not build as it is. recipe.psd1
+# holds a PowerShell hashtable; every key but Source is optional:
+#
+#   Source       the app's git URL, or a path to its package (relative to
+#                the recipe)
+#   Commit       the commit (or tag) a git source is built from; without it,
+#                whatever was first cloned
+#   Product      the executable target, when the rule above does not find it
+#   Exclude      files of the app that are not compiled on Windows (names,
+#                or paths relative to the target's folder)
+#   InfoPlist    the app's Info.plist, a path in its checkout, put beside the
+#                executable for Bundle.main
+#   AfterBuild   a script run after every successful build-app.ps1
+#   TestSetup    a script run before the app's tests (run-app-tests.ps1)
+#   DisplayName, Icon, Content, FolderExtensions
+#                for package-app.ps1 (see its header)
+#
+# and two things are found by name in the recipe's folder:
+#
+#   Overlay\              Swift files compiled into the app's module
+#   test-exclusions.txt   tests run-app-tests.ps1 does not run
+#
+# A recipe's scripts are paths relative to the recipe. Each is given, of the
+# parameters it declares: -Upstream (the app's checkout), -WinSwiftUI (this
+# checkout), -Work (Apps\<Name>), and those its key's description names.
+
+$script:WinSwiftUIRoot = Split-Path -Parent $PSScriptRoot
+
+function Invoke-Git {
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $output = & git @args 2>&1
+    $status = $LASTEXITCODE
+    $ErrorActionPreference = $saved
+    if ($status -ne 0) { throw "git $($args -join ' ') failed: $($output -join "`n")" }
+    $output | Where-Object { $_ -is [string] }
+}
+
+# Clones a git source into $Destination, or brings an existing clone to $Commit.
+function Sync-Checkout([string]$Url, [string]$Commit, [string]$Destination, [string]$Name) {
+    if (-not (Test-Path (Join-Path $Destination '.git'))) {
+        if ((Test-Path $Destination) -and (Get-ChildItem -Force $Destination | Select-Object -First 1)) {
+            throw "$Destination is not empty and is not a git checkout"
+        }
+        # A git worktree of this repository clones from the main checkout's
+        # copy when it has one, and needs no network.
+        $from = $Url
+        $common = $null
+        try { $common = Invoke-Git -C $script:WinSwiftUIRoot rev-parse --path-format=absolute --git-common-dir } catch { }
+        if ($common) {
+            $main = Join-Path (Split-Path $common -Parent) "Apps\$Name\Upstream"
+            if ((Test-Path (Join-Path $main '.git')) -and ((Resolve-Path $main).Path -ne [IO.Path]::GetFullPath($Destination))) { $from = $main }
+        }
+        Write-Host "cloning $from"
+        Invoke-Git clone --quiet $from $Destination | Out-Null
+        if ($from -ne $Url) { Invoke-Git -C $Destination remote set-url origin $Url | Out-Null }
+    }
+    if (-not $Commit) { return }
+    $have = $null
+    try { $have = Invoke-Git -C $Destination rev-parse --verify --quiet "$Commit^{commit}" } catch { }
+    if (-not $have) {
+        Write-Host "fetching $Commit"
+        Invoke-Git -C $Destination fetch --quiet --tags origin | Out-Null
+        $have = Invoke-Git -C $Destination rev-parse --verify "$Commit^{commit}"
+    }
+    if ((Invoke-Git -C $Destination rev-parse HEAD) -ne $have) {
+        Write-Host "checking out $Commit"
+        Invoke-Git -C $Destination checkout --quiet --detach $have | Out-Null
+    }
+}
+
+function Test-GitUrl([string]$text) { $text -match '^(https?|ssh|git|file)://' -or $text -match '^[\w.-]+@[\w.-]+:' }
+
+# The folder of a target: its declared path, else SwiftPM's default ones.
+function Get-TargetFolder($package, $target, [string]$checkout, [string[]]$defaults) {
+    if ($target.path) { return Join-Path $checkout $target.path }
+    foreach ($folder in $defaults) {
+        $candidate = Join-Path $checkout "$folder\$($target.name)"
+        if (Test-Path $candidate) { return $candidate }
+    }
+    throw "the folder of target $($target.name) was not found in $checkout"
+}
+
+function Resolve-App([Parameter(Mandatory = $true)][string]$Spec) {
+    $recipe = @{}
+    $recipeFolder = $null
+    $source = $Spec
+    if (-not (Test-GitUrl $Spec) -and (Test-Path (Join-Path $Spec 'recipe.psd1'))) {
+        $recipeFolder = (Resolve-Path $Spec).Path
+        $recipe = Import-PowerShellDataFile (Join-Path $recipeFolder 'recipe.psd1')
+        if (-not $recipe.Source) { throw "$recipeFolder\recipe.psd1 has no Source" }
+        $source = $recipe.Source
+        if (-not (Test-GitUrl $source)) { $source = Join-Path $recipeFolder $source }
+    }
+
+    if (Test-GitUrl $source) {
+        $name = ($source.TrimEnd('/') -split '[/:]')[-1] -replace '\.git$', ''
+        $work = Join-Path $script:WinSwiftUIRoot "Apps\$name"
+        $checkout = Join-Path $work 'Upstream'
+        Sync-Checkout -Url $source -Commit $recipe.Commit -Destination $checkout -Name $name
+    } elseif (Test-Path (Join-Path $source 'Package.swift')) {
+        $checkout = (Resolve-Path $source).Path
+        $name = Split-Path -Leaf $checkout
+        $work = Join-Path $script:WinSwiftUIRoot "Apps\$name"
+    } elseif ($recipeFolder) {
+        throw "the recipe's Source, $($recipe.Source), is neither a git URL nor a folder with Package.swift"
+    } else {
+        throw "'$Spec' is not a recipe (a folder with recipe.psd1), a Swift package (a folder with Package.swift) or a git URL"
+    }
+    New-Item -ItemType Directory -Force $work | Out-Null
+
+    # The app's manifest, as SwiftPM reads it. Its scratch folder is in the
+    # work folder: nothing is written in the app's checkout.
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $json = & swift package --package-path $checkout --scratch-path (Join-Path $work '.build-manifest') dump-package 2>&1
+    $status = $LASTEXITCODE
+    $ErrorActionPreference = $saved
+    if ($status -ne 0) { throw "SwiftPM could not read $checkout\Package.swift:`n$($json -join "`n")" }
+    $package = ($json | Where-Object { $_ -is [string] }) -join "`n" | ConvertFrom-Json
+
+    $executables = @($package.targets | Where-Object { $_.type -eq 'executable' })
+    $product = if ($recipe.Product) { $executables | Where-Object { $_.name -eq $recipe.Product } | Select-Object -First 1 }
+               elseif ($executables.Count -eq 1) { $executables[0] }
+               else { $executables | Where-Object { $_.name -eq $name -or $_.name -eq $package.name } | Select-Object -First 1 }
+    if (-not $product) {
+        throw "which executable target of $($package.name) to build is not clear ($(($executables | ForEach-Object name) -join ', ')); name it with Product in a recipe"
+    }
+    if (@($product.dependencies).Count -gt 0) {
+        throw "$($product.name) depends on other targets or packages; only an executable target that depends on nothing else is supported"
+    }
+    $productFolder = Get-TargetFolder $package $product $checkout @('Sources', 'Source', 'src', 'srcs')
+
+    $resources = @(foreach ($resource in @($product.resources)) {
+        if (-not $resource) { continue }
+        $rule = if ($resource.rule.PSObject.Properties.Name -contains 'copy') { 'copy' } else { 'process' }
+        [pscustomobject]@{ Path = $resource.path -replace '\\', '/'; Rule = $rule; Source = Join-Path $productFolder $resource.path }
+    })
+
+    $tests = $package.targets | Where-Object {
+        $_.type -eq 'test' -and (@($_.dependencies) | ConvertTo-Json -Depth 5 -Compress) -match "`"$([regex]::Escape($product.name))`""
+    } | Select-Object -First 1
+    $testsFolder = if ($tests) { Get-TargetFolder $package $tests $checkout @('Tests', 'Sources', 'Source', 'src', 'srcs') }
+
+    $infoPlist = $null
+    if ($recipe.InfoPlist) {
+        $infoPlist = Join-Path $checkout $recipe.InfoPlist
+        if (-not (Test-Path $infoPlist)) { throw "the recipe's InfoPlist, $($recipe.InfoPlist), is not in $checkout" }
+    }
+    $overlay = if ($recipeFolder -and (Test-Path (Join-Path $recipeFolder 'Overlay'))) { Join-Path $recipeFolder 'Overlay' }
+    $exclusions = if ($recipeFolder -and (Test-Path (Join-Path $recipeFolder 'test-exclusions.txt'))) { Join-Path $recipeFolder 'test-exclusions.txt' }
+
+    [pscustomobject]@{
+        Name = $name
+        Work = $work
+        Checkout = $checkout
+        Recipe = $recipe
+        RecipeFolder = $recipeFolder
+        Product = $product.name
+        ProductFolder = $productFolder
+        Resources = $resources
+        Exclude = @(@($recipe.Exclude) + @($product.exclude) | Where-Object { $_ })
+        Tests = $(if ($tests) { $tests.name })
+        TestsFolder = $testsFolder
+        TestsExclude = @(@($recipe.Exclude) + @($(if ($tests) { $tests.exclude })) | Where-Object { $_ })
+        Overlay = $overlay
+        TestExclusions = $exclusions
+        InfoPlist = $infoPlist
+    }
+}
+
+# Runs one of a recipe's scripts, named by $Key, with the parameters it
+# declares among the standard ones and $Arguments. Returns its output.
+function Invoke-RecipeHook($App, [string]$Key, [hashtable]$Arguments = @{}) {
+    $script = Join-Path $App.RecipeFolder $App.Recipe[$Key]
+    if (-not (Test-Path $script)) { throw "the recipe names $Key = $($App.Recipe[$Key]), which is not in $($App.RecipeFolder)" }
+    $offered = @{ Upstream = $App.Checkout; WinSwiftUI = $script:WinSwiftUIRoot; Work = $App.Work } + $Arguments
+    $declared = (Get-Command $script).Parameters.Keys
+    $given = @{}
+    foreach ($key in $offered.Keys) { if ($declared -contains $key) { $given[$key] = $offered[$key] } }
+    & $script @given
+}
+
+# The lowering tool, built from this checkout. Returns its path.
+function Get-Lowerer {
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    swift build --package-path $script:WinSwiftUIRoot --product objc-lower 2>&1 | Out-Null
+    $status = $LASTEXITCODE
+    $bin = (swift build --package-path $script:WinSwiftUIRoot --show-bin-path 2>$null | Select-Object -Last 1)
+    $ErrorActionPreference = $saved
+    if ($status -ne 0) { throw "objc-lower failed to build; run 'swift build --product objc-lower' to see why" }
+    Join-Path $bin 'objc-lower.exe'
+}
+
+# Lowers the app's sources (and its overlays) into Generated\<Product>.
+function Invoke-Lowering($App) {
+    $output = Join-Path $App.Work "Generated\$($App.Product)"
+    $arguments = @('--output', $output, '--input', $App.ProductFolder,
+                   '--input', (Join-Path $script:WinSwiftUIRoot 'Overlay\Standard'))
+    if ($App.Overlay) { $arguments += @('--input', $App.Overlay) }
+    foreach ($file in $App.Exclude) { $arguments += @('--exclude', $file) }
+    foreach ($resource in $App.Resources) {
+        if (Test-Path $resource.Source -PathType Container) { $arguments += @('--copy', "$($resource.Source)=$($resource.Path)") }
+    }
+    $arguments += @('--runtime', 'ObjectiveC', '--prelude', 'FoundationCompat')
+    & (Get-Lowerer) @arguments
+    if ($LASTEXITCODE -ne 0) { throw 'lowering failed' }
+    # A resource that is a single file: the tool copies only folders.
+    foreach ($resource in $App.Resources) {
+        if (Test-Path $resource.Source -PathType Leaf) {
+            $target = Join-Path $output $resource.Path
+            New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
+            Copy-Item -LiteralPath $resource.Source $target -Force
+        }
+    }
+}
+
+# Writes the adapter manifest, Apps\<Name>\Package.swift: the lowered sources
+# (and tests, once lowered) compiled against the shims they import, each seen
+# under Apple's module name.
+function Write-AdapterManifest($App) {
+    $shims = @(Select-String -Path (Join-Path $script:WinSwiftUIRoot 'Package.swift') -Pattern 'Shim\(apple: "(\w+)"' |
+        ForEach-Object { $_.Matches[0].Groups[1].Value })
+    $generated = Join-Path $App.Work 'Generated'
+    $testsLowered = $App.Tests -and (Test-Path (Join-Path $generated $App.Tests))
+    $folders = @(Join-Path $generated $App.Product)
+    if ($testsLowered) { $folders += Join-Path $generated $App.Tests }
+    $imported = @{ ObjectiveC = $true }
+    foreach ($file in Get-ChildItem $folders -Recurse -Filter *.swift) {
+        foreach ($match in Select-String -LiteralPath $file.FullName -Pattern '^\s*(?:@[\w()]+\s+)*import\s+(?:(?:class|struct|enum|protocol|func|var|let|typealias)\s+)?(\w+)') {
+            $imported[$match.Matches[0].Groups[1].Value] = $true
+        }
+    }
+    $used = (@($shims | Where-Object { $imported.ContainsKey($_) }) | ForEach-Object { "`"$_`"" }) -join ', '
+    $all = ($shims | ForEach-Object { "`"$_`"" }) -join ', '
+    $resources = ($App.Resources | ForEach-Object { ".$($_.Rule)(`"$($_.Path)`")" }) -join ', '
+    $resourceLine = if ($resources) { "`n            resources: [$resources]," } else { '' }
+    $testTarget = ''
+    if ($testsLowered) {
+        $testTarget = @"
+
+        .testTarget(
+            name: "$($App.Tests)",
+            dependencies: ["$($App.Product)"] + shims,
+            path: "Generated/$($App.Tests)",
+            swiftSettings: aliases
+        ),
+"@
+    }
+    $text = @"
+// swift-tools-version: 6.0
+// Written by WinSwiftUI's Scripts\build-app.ps1 for $($App.Name); it is
+// rewritten on every build. The app's lowered sources compiled against the
+// shims of the Apple modules they import.
+import PackageDescription
+
+/// The Apple modules the lowered sources import.
+let imported = [$used]
+/// Every Apple module the general layer has a shim for: the app's sources see
+/// the shim WSU<name> under Apple's name.
+let appleModules = [$all]
+
+let shims: [Target.Dependency] = imported.map { .product(name: "WSU" + `$0, package: "WinSwiftUI") } + [
+    .product(name: "FoundationCompat", package: "WinSwiftUI"),
+    // The platform over the native bridge, which makes WinUI the default;
+    // with WSU_PLATFORM=headless it is not used and WSUBridge.dll not loaded.
+    .product(name: "WSUBridgePlatform", package: "WinSwiftUI"),
+]
+let aliases: [SwiftSetting] = [.unsafeFlags(appleModules.flatMap { ["-module-alias", "`\(`$0)=WSU`\(`$0)"] })]
+
+let package = Package(
+    name: "$($App.Name)",
+    dependencies: [.package(name: "WinSwiftUI", path: "../..")],
+    targets: [
+        .executableTarget(
+            name: "$($App.Product)",
+            dependencies: shims,
+            path: "Generated/$($App.Product)",$resourceLine
+            swiftSettings: aliases
+        ),$testTarget
+    ],
+    swiftLanguageModes: [.v5]
+)
+
+"@
+    $path = Join-Path $App.Work 'Package.swift'
+    $text = $text.Replace("`r`n", "`n")
+    if (-not (Test-Path $path) -or [IO.File]::ReadAllText($path) -ne $text) {
+        [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding($false)))
+    }
+    # The adapter's dependencies are this checkout's: the same versions.
+    Copy-Item (Join-Path $script:WinSwiftUIRoot 'Package.resolved') (Join-Path $App.Work 'Package.resolved') -Force
+}
+
+# The build's census: the number of compiler errors in a log, and the names
+# most often missing. Each error is reported once per file and line.
+function Write-Census([string]$Log) {
+    $errorLines = Select-String -Path $Log -Pattern '^(.*?\.swift:\d+:\d+): error: (.*)$' |
+        ForEach-Object { $_.Matches[0].Groups[1].Value + '|' + $_.Matches[0].Groups[2].Value } | Sort-Object -Unique
+    $errors = $errorLines | ForEach-Object { ($_ -split '\|', 2)[1] }
+    $files = $errorLines | ForEach-Object { (($_ -split '\|', 2)[0] -replace ':\d+:\d+$', '') } | Sort-Object -Unique
+    "compiler errors: $(@($errors).Count) in $(@($files).Count) files"
+    $missing = $errors | ForEach-Object {
+        if ($_ -match "cannot find (?:type )?'([^']+)' in scope") { "scope   $($Matches[1])" }
+        elseif ($_ -match "has no member '([^']+)'") { "member  $($Matches[1])" }
+        elseif ($_ -match "no such module '([^']+)'") { "module  $($Matches[1])" }
+    }
+    if ($missing) {
+        'most common missing names:'
+        $missing | Group-Object | Sort-Object Count -Descending | Select-Object -First 40 |
+            ForEach-Object { '  {0,5}  {1}' -f $_.Count, $_.Name }
+    }
+}
+
+# Runs `swift build` on the adapter with the native build system, which keeps
+# compiling after errors so that the log lists every file's (the default one
+# stops at the first failed batch of files). Its cached build plan misses new
+# lowered files and new dependency edges, so it is dropped first: a stale plan
+# shows up as "0 errors" with a failing exit code. Output goes to $Log through
+# cmd, so that long lines are not wrapped. Returns the exit code.
+function Invoke-AdapterBuild($App, [string]$ScratchPath, [string]$Log, [string[]]$Extra) {
+    $scratch = if ($ScratchPath) { $ScratchPath } else { Join-Path $App.Work '.build' }
+    Get-ChildItem $scratch -Recurse -Filter description.json -ErrorAction SilentlyContinue | Remove-Item -Force
+    $arguments = @('build', '--package-path', $App.Work, '--build-system', 'native',
+                   '--scratch-path', $scratch, '-Xswiftc', '-continue-building-after-errors') + @($Extra | Where-Object { $_ })
+    $quoted = $arguments | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }
+    cmd /c "swift $($quoted -join ' ') > `"$Log`" 2>&1"
+    $LASTEXITCODE
+}
+
+# Where the adapter's debug products are.
+function Get-AdapterBin($App, [string]$ScratchPath) {
+    $scratch = if ($ScratchPath) { $ScratchPath } else { Join-Path $App.Work '.build' }
+    Join-Path $scratch 'x86_64-unknown-windows-msvc\debug'
+}
+
+# Builds the native bridge (incremental) into Bridge\build\Release, fetching
+# its dependencies the first time. The bridge's build takes over PATH with the
+# compiler's environment; env.ps1 is read again after it.
+function Invoke-BridgeBuild {
+    $bridge = Join-Path $script:WinSwiftUIRoot 'Bridge'
+    try { & (Join-Path $bridge 'build.ps1') -NoTests | Select-Object -Last 1 }
+    catch {
+        if ("$_" -notmatch 'fetch-dependencies') { throw }
+        'fetching the bridge''s dependencies (once)'
+        & (Join-Path $bridge 'fetch-dependencies.ps1') | Select-Object -Last 1
+        & (Join-Path $bridge 'build.ps1') -NoTests | Select-Object -Last 1
+    }
+    . (Join-Path $script:WinSwiftUIRoot 'Scripts\env.ps1')
+}
