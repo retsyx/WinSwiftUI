@@ -28,8 +28,8 @@
 // same file. Core Foundation takes a store named by an absolute path as that
 // file, so the standard overlay pins `UserDefaults.standard` to
 // `_wsuStandardDefaults`, a store named by its path, and
-// `init?(suiteName:)` to name a suite by its path; the shim's own code uses
-// `_wsuStandardDefaults` too. `UserDefaults()` is not pinned: it is
+// `init?(suiteName:)` and the persistent-domain members to name a suite by
+// its path; the shim's own code uses `_wsuStandardDefaults` too. `UserDefaults()` is not pinned: it is
 // Foundation's standard store, kept where Windows Foundation keeps it.
 
 import Foundation
@@ -103,6 +103,22 @@ extension UserDefaults {
     /// names. The standard overlay pins `init?(suiteName:)` to it.
     public convenience init?(_wsuSuiteName suitename: String?) {
         self.init(suiteName: _wsuDefaultsPath(forSuite: suitename))
+    }
+
+    // A persistent domain is the suite of its name, as on a Mac: Foundation
+    // makes that suite itself, so the name is mapped as the suite's is. The
+    // standard overlay pins the three members to these.
+
+    public func _wsuPersistentDomain(forName domainName: String) -> [String: Any]? {
+        persistentDomain(forName: _wsuDefaultsPath(forSuite: domainName))
+    }
+
+    public func _wsuSetPersistentDomain(_ domain: [String: Any], forName domainName: String) {
+        setPersistentDomain(domain, forName: _wsuDefaultsPath(forSuite: domainName))
+    }
+
+    public func _wsuRemovePersistentDomain(forName domainName: String) {
+        removePersistentDomain(forName: _wsuDefaultsPath(forSuite: domainName))
     }
 }
 

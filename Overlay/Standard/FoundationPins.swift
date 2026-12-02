@@ -466,6 +466,18 @@ extension UserDefaults {
         self.init(_wsuSuiteName: suitename)
     }
 
+    func persistentDomain(forName domainName: String) -> [String: Any]? {
+        _wsuPersistentDomain(forName: domainName)
+    }
+
+    func setPersistentDomain(_ domain: [String: Any], forName domainName: String) {
+        _wsuSetPersistentDomain(domain, forName: domainName)
+    }
+
+    func removePersistentDomain(forName domainName: String) {
+        _wsuRemovePersistentDomain(forName: domainName)
+    }
+
     func set(_ value: Any?, forKey defaultName: String) {
         _wsuSet(value, forKey: defaultName)
     }

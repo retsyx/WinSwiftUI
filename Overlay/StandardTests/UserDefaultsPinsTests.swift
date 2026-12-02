@@ -58,6 +58,22 @@ final class UserDefaultsPinsTests: XCTestCase {
         XCTAssertTrue(suite.synchronize())
     }
 
+    /// LAD's tests make a suite and clear it by the same name.
+    func testAPersistentDomainIsTheSuiteOfItsName() throws {
+        let name = "WSUDomain-\(UUID().uuidString.prefix(8))"
+        let suite = try XCTUnwrap(UserDefaults(suiteName: name))
+        suite.set(3, forKey: "count")
+        XCTAssertEqual(UserDefaults.standard.persistentDomain(forName: name)?["count"] as? Int, 3)
+        UserDefaults.standard.removePersistentDomain(forName: name)
+        XCTAssertNil(suite.object(forKey: "count"), "clearing the domain clears the suite")
+        UserDefaults.standard.setPersistentDomain(["mode": "edges"], forName: name)
+        XCTAssertEqual(suite.string(forKey: "mode"), "edges")
+        let file = folder.appendingPathComponent(name + ".plist")
+        let saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as? [String: Any]
+        XCTAssertEqual(saved?["mode"] as? String, "edges", "kept in the folder the environment names")
+        UserDefaults.standard.removePersistentDomain(forName: name)
+    }
+
     func testEachSetterAsMacCodeCallsItSavesTheStore() throws {
         let persistence = _WSUDefaultsPersistence.shared
         let record = Record()
