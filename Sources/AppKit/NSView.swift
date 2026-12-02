@@ -953,8 +953,18 @@ import WSUPlatform
     }
 
     open var appearance: NSAppearance? {
-        didSet { _subtree { $0.viewDidChangeEffectiveAppearance() } }
+        didSet {
+            _subtree {
+                $0._effectiveAppearanceDidChange()
+                $0.viewDidChangeEffectiveAppearance()
+            }
+        }
     }
+
+    /// The view's effective appearance changed: what the view has shown the
+    /// platform in colours that depend on it is shown again. Apart from
+    /// `viewDidChangeEffectiveAppearance()`, which is the app's to override.
+    func _effectiveAppearanceDidChange() {}
 
     open var effectiveAppearance: NSAppearance {
         if let appearance { return appearance }

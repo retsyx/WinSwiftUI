@@ -37,10 +37,18 @@
 //
 // In such a message every path in the Mac form in any string, the whole
 // string or embedded in it, loses its first slash (`_wsuWindowsFormStrings`,
-// by the launcher's rule for arguments). LAD's stored files, the files it
-// writes into an agent's workspace, its tool responses to its own MCP adapter
-// (which converts them itself; Apps/LAD/Runtime/shims) and its JSON to its
-// CAD worker have none of those shapes, and are written as they were.
+// by the launcher's rule for arguments). LAD's stored files, its tool
+// responses to its own MCP adapter (which converts them itself;
+// Apps/LAD/Runtime/shims) and its JSON to its CAD worker have none of those
+// shapes, and are written as they were.
+//
+// One file LAD writes into an agent's workspace is encoded here too, and
+// recognised by its shape: the summary of a built artifact
+// (`artifacts/<id>/metadata.json`), whose `programPath` and `metadataPath`
+// an agent that opens the file follows. (Measured with the rehearsal,
+// Apps/LAD/Rehearsal: they were the only paths in the Mac form among all a
+// stand-in agent was given. The two indexes LAD stages with `FileManager`
+// are AgentWorkspaceFiles.swift's.)
 //
 // The other direction: what Codex's app server and an external MCP client
 // send back is read by `JSONSerialization.jsonObject(with:options:)`, pinned
@@ -65,7 +73,8 @@ import FoundationCompat
 extension JSONSerialization {
     @_disfavoredOverload
     static func _wsuData(withJSONObject obj: Any, options opt: JSONSerialization.WritingOptions = []) throws -> Data {
-        let message = WSUAgentMessageShape.isAgentMessage(obj) ? _wsuWindowsFormStrings(in: obj) : obj
+        let forAnAgent = WSUAgentMessageShape.isAgentMessage(obj) || WSUAgentMessageShape.isArtifactSummary(obj)
+        let message = forAnAgent ? _wsuWindowsFormStrings(in: obj) : obj
         return try JSONSerialization.FoundationCompat::_wsuData(withJSONObject: message, options: opt)
     }
 
@@ -84,6 +93,17 @@ enum WSUAgentMessageShape {
         if isJSONRPC(message) { return true }
         if let type = message["type"] as? String { return ["user", "control_request", "control_response"].contains(type) }
         return false
+    }
+
+    /// The summary of a built artifact: a dictionary that names the artifact,
+    /// its program and its metadata file. LAD encodes it twice, as the text
+    /// of its build tools' results and as `artifacts/<id>/metadata.json` in
+    /// the agent's workspace, which an agent opens with its own tools and
+    /// which says where the program and the file itself are. LAD never reads
+    /// either back: it keeps the summary it encoded.
+    static func isArtifactSummary(_ object: Any) -> Bool {
+        guard let summary = object as? [String: Any] else { return false }
+        return summary["artifactID"] is String && summary["programPath"] is String && summary["metadataPath"] is String
     }
 
     /// A message an agent sends LAD, whose paths LAD compares with its own.

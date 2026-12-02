@@ -11,6 +11,11 @@ import WinSDK
 // folder itself cannot be read; LAD's agent bridge lists its requests folder
 // while the agent server renames a request into it, and stopped on the error.
 // Its `contentsOfDirectory(atPath:)`, which lists names alone, never failed so.
+//
+// Its `enumerator(at:includingPropertiesForKeys:options:errorHandler:)` has
+// the same fault: it looks at each item again after it has listed it, and
+// tells the error handler, or without one ends early, where a Mac's goes on.
+// `_wsuSteadyEnumerator` goes on past an item that went.
 
 extension FileManager {
     /// `contentsOfDirectory(at:includingPropertiesForKeys:options:)`: the
@@ -45,5 +50,26 @@ extension FileManager {
             result.append(url.appendingPathComponent(name, isDirectory: isDirectory))
         }
         return result
+    }
+
+    /// Foundation's `enumerator(at:includingPropertiesForKeys:options:errorHandler:)`,
+    /// which goes on past an item that went after it was listed, without
+    /// telling the handler: on a Mac there is no error to tell. Without a
+    /// handler it goes on past every error, as Apple documents for nil.
+    internal func _wsuSteadyEnumerator(
+        at folder: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: DirectoryEnumerationOptions,
+        errorHandler handler: ((URL, any Error) -> Bool)?
+    ) -> DirectoryEnumerator? {
+        func spelled(_ url: URL) -> String {
+            var path = url.standardizedFileURL.path
+            while path.count > 3, path.hasSuffix("/") { path.removeLast() }
+            return path.lowercased()
+        }
+        let root = spelled(folder)
+        return enumerator(at: folder, includingPropertiesForKeys: keys, options: mask) { item, error in
+            // The folder asked for is not an item that went: its failure is the caller's to hear.
+            if spelled(item) != root, !FileManager.default.fileExists(atPath: item.path) { return true }
+            return handler?(item, error) ?? true
+        }
     }
 }

@@ -252,6 +252,8 @@ A Mac lists a folder's names as they are at the moment (`readdir`), and `content
 
 **Built**: the pinned `contentsOfDirectory(at:includingPropertiesForKeys:options:)` lists the names (`contentsOfDirectory(atPath:)`) and makes each a URL of the folder, a directory's with a directory's path; an entry gone by then is listed as a file, and is no failure. Keys are not fetched ahead (a URL's values are read when asked for). `.skipsHiddenFiles` skips a name beginning with a dot, as a Mac does, and what Windows marks hidden; Windows Foundation skipped only the latter. Options that change the URLs' form (`.producesRelativePathURLs`) and a folder that cannot be listed go to Foundation's own. `Sources/FoundationCompat/DirectoryListing.swift`; tests `FoundationCompatTests.DirectoryListingTests`. `enumerator(at:...)` is not changed.
 
+`enumerator(at:includingPropertiesForKeys:options:errorHandler:)` has the same fault (it tells the handler "the file doesn't exist" for an entry that went, and without a handler ends early). The pinned one goes on past such an entry without telling the handler, and without a handler goes on past every error, as Apple documents for nil (`_wsuSteadyEnumerator`).
+
 ## The test environment
 
 `Scripts/run-lad-tests.ps1`:

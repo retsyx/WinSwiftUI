@@ -26,7 +26,13 @@
 #                         from the app's folder, from Windows' folder or from
 #                         elsewhere, and save the list as modules.txt
 #   wait:<milliseconds>
+#   until:<name>[,<milliseconds>]   wait until a control with that name is in the app's windows (30000 at most)
+#   gone:<name>[,<milliseconds>]    wait until none is
 #   shot:<label>          save window-<n>-<label>.png for each window
+# An action may also be a script block, for a caller's own steps and checks
+# between two actions: it is called with the app's process, and what it
+# returns is printed. Invoke-Action $process '<action>' performs an action
+# from inside one. The rules below bind it as they bind this script.
 # A menu or other popup comes out black in a picture: WinUI composes it outside
 # what PrintWindow captures. List it instead.
 # Controls are found through UI Automation **inside the windows of the process
@@ -72,6 +78,13 @@
 # The app runs in the bridge's background mode (WSU_BACKGROUND=1): it takes
 # the foreground from no one, while it behaves as an app in front would
 # (Bridge\INTERFACE-NOTES.md, 160). -Foreground runs it as a user would.
+#
+# The app inherits the other variables of the shell that ran this script,
+# and passes them on to what it starts. -CleanEnvironment gives it only
+# those every program of a signed-in user has, the ones above and
+# -Environment's: for an app that starts another program which must not be
+# told about that shell (an agent session's variables reaching an agent the
+# app starts).
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [Parameter(Mandatory = $true)][string]$Out,
@@ -79,8 +92,9 @@ param(
     [string]$Profile,
     [hashtable]$Environment = @{},
     [string[]]$Arguments = @(),
-    [string[]]$Actions = @(),
-    [switch]$Foreground
+    [object[]]$Actions = @(),
+    [switch]$Foreground,
+    [switch]$CleanEnvironment
 )
 $ErrorActionPreference = 'Stop'
 # The app needs the Swift runtime's DLLs, which are found through PATH.
@@ -491,11 +505,26 @@ function Save-Windows([Diagnostics.Process]$process, [string]$label) {
     if ($index -eq 0) { 'the app is running and shows no window' }
 }
 
-function Invoke-Action([Diagnostics.Process]$process, [string]$action) {
+function Invoke-Action([Diagnostics.Process]$process, $action) {
+    if ($action -is [scriptblock]) { & $action $process; return }
     $verb, $rest = $action -split ':', 2
     switch ($verb) {
         'wait' { Start-Sleep -Milliseconds ([int]$rest); return }
         'shot' { Save-Windows $process $rest; return }
+        { $_ -in 'until', 'gone' } {
+            $name = $rest; $limit = 30000
+            if ($rest -match '^(.*),(\d+)$') { $name = $Matches[1]; $limit = [int]$Matches[2] }
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            while ($true) {
+                if ([bool](Find-OwnControl $process $name) -eq ($verb -eq 'until')) {
+                    "action $action`: after $($watch.ElapsedMilliseconds) ms"; return
+                }
+                if ($watch.ElapsedMilliseconds -ge $limit -or $process.HasExited) {
+                    "action $action`: failed: not within $limit ms"; return
+                }
+                Start-Sleep -Milliseconds 200
+            }
+        }
         'modules' {
             $process.Refresh()
             $folder = (Split-Path -Parent (Resolve-Path $Exe).Path).TrimEnd('\') + '\'
@@ -595,6 +624,22 @@ $variables = @{
     APPDATA = (Join-Path $box 'AppData\Roaming'); LOCALAPPDATA = (Join-Path $box 'AppData\Local')
     Path = $minimalPath
 }
+if ($CleanEnvironment) {
+    # What every program of a signed-in user has, and nothing of the shell's
+    # that ran this script.
+    $kept = @{}
+    foreach ($name in 'SystemRoot', 'windir', 'SystemDrive', 'ComSpec', 'PATHEXT', 'OS', 'USERNAME', 'USERDOMAIN',
+                      'USERDOMAIN_ROAMINGPROFILE', 'COMPUTERNAME', 'LOGONSERVER', 'SESSIONNAME', 'HOMEDRIVE', 'HOMEPATH',
+                      'ALLUSERSPROFILE', 'ProgramData', 'PUBLIC', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432',
+                      'CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432', 'DriverData', 'PSModulePath',
+                      'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER', 'PROCESSOR_LEVEL',
+                      'PROCESSOR_REVISION') {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($null -ne $value) { $kept[$name] = $value }
+    }
+    $info.EnvironmentVariables.Clear()
+    foreach ($name in $kept.Keys) { $info.EnvironmentVariables[$name] = $kept[$name] }
+}
 foreach ($name in $variables.Keys) { $info.EnvironmentVariables[$name] = $variables[$name] }
 foreach ($name in $Environment.Keys) {
     if ($null -eq $Environment[$name]) { $info.EnvironmentVariables.Remove($name) }
@@ -625,8 +670,17 @@ try {
             try { Invoke-Action $process $action } catch { "action $action`: failed: $($_.Exception.Message)" }
         }
         if ($script:channel) { $script:channel.Pipe.Dispose() }
-        & taskkill /PID $process.Id /T /F | Out-Null
-        $process.WaitForExit(5000) | Out-Null
+        # Through cmd, with its complaints dropped: a child that had ended
+        # already is none, and where the caller redirects this script's
+        # output PowerShell would make an error of the complaint.
+        cmd /c "taskkill /PID $($process.Id) /T /F >nul 2>&1"
+        # taskkill gives up on the whole tree when one process of it cannot
+        # be ended (a sandboxed child that is ending already): the app itself
+        # is ended then, and takes its sandboxed children's jobs with it.
+        if (-not $process.WaitForExit(5000)) {
+            try { $process.Kill() } catch { }
+            $process.WaitForExit(5000) | Out-Null
+        }
     }
     $appOut = $stdout.Result
     $appErr = $stderr.Result

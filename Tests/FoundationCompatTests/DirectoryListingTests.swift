@@ -2,8 +2,9 @@ import FoundationCompat
 import WinSDK
 import XCTest
 
-/// `contentsOfDirectory(at:includingPropertiesForKeys:options:)` as the
-/// standard overlay pins it: Sources/FoundationCompat/DirectoryListing.swift.
+/// `contentsOfDirectory(at:includingPropertiesForKeys:options:)` and
+/// `enumerator(at:includingPropertiesForKeys:options:errorHandler:)` as the
+/// standard overlay pins them: Sources/FoundationCompat/DirectoryListing.swift.
 final class DirectoryListingTests: XCTestCase {
     private let manager = FileManager.default
     private var folder: URL!
@@ -88,5 +89,72 @@ final class DirectoryListingTests: XCTestCase {
             }
         }
         XCTAssertEqual(failures, 0)
+    }
+
+    /// A file where a folder was asked for is answered as Foundation answers it.
+    func testAFileWhereAFolderWasAskedForIsFoundationsAnswer() throws {
+        let file = folder.appendingPathComponent("file.txt")
+        try Data("a".utf8).write(to: file)
+        let ours = Result { try manager._wsuContentsOfDirectory(at: file, includingPropertiesForKeys: nil, options: []) }
+        let foundations = Result { try manager.contentsOfDirectory(at: file, includingPropertiesForKeys: nil, options: []) }
+        switch (ours, foundations) {
+        case (.success(let a), .success(let b)): XCTAssertEqual(a, b)
+        case (.failure(let a), .failure(let b)):
+            XCTAssertEqual((a as NSError).domain, (b as NSError).domain)
+            XCTAssertEqual((a as NSError).code, (b as NSError).code)
+        default: XCTFail("\(ours) is not what Foundation answers, \(foundations)")
+        }
+    }
+
+    /// An enumeration goes on past an entry that goes meanwhile, with a
+    /// handler and without one, and tells the handler of no error: what
+    /// stays in the folder is always reached. (Foundation's own ends early
+    /// without a handler, and reports the entry to one.)
+    func testAnEnumerationGoesOnPastAnEntryThatGoesMeanwhile() throws {
+        final class Writer: @unchecked Sendable {
+            private let lock = NSLock()
+            private var stopping = false
+            private var finished = false
+            private var count = 0
+            func stop() { lock.lock(); stopping = true; lock.unlock() }
+            var isStopping: Bool { lock.lock(); defer { lock.unlock() }; return stopping }
+            func finish() { lock.lock(); finished = true; lock.unlock() }
+            var isFinished: Bool { lock.lock(); defer { lock.unlock() }; return finished }
+            func round() { lock.lock(); count += 1; lock.unlock() }
+            var rounds: Int { lock.lock(); defer { lock.unlock() }; return count }
+        }
+        let folder = self.folder!
+        let inner = folder.appendingPathComponent("zz-inner", isDirectory: true)
+        try manager.createDirectory(at: inner, withIntermediateDirectories: false)
+        try Data().write(to: inner.appendingPathComponent("last.txt"))
+        let writer = Writer()
+        Thread.detachNewThread {
+            var index = 0
+            while !writer.isStopping {
+                let temporary = folder.appendingPathComponent("\(index).tmp"), final = folder.appendingPathComponent("\(index).json")
+                _ = FileManager.default.createFile(atPath: temporary.path, contents: Data("x".utf8))
+                try? FileManager.default.moveItem(at: temporary, to: final)
+                try? FileManager.default.removeItem(at: final)
+                index += 1
+                writer.round()
+            }
+            writer.finish()
+        }
+        defer {
+            writer.stop()
+            while !writer.isFinished { Thread.sleep(forTimeInterval: 0.01) }
+        }
+        var reported = 0
+        let end = Date().addingTimeInterval(2)
+        while Date() < end {
+            for handler in [nil, { (_: URL, _: any Error) -> Bool in reported += 1; return false }] as [((URL, any Error) -> Bool)?] {
+                let entries = try XCTUnwrap(manager._wsuEnumerator(at: folder, includingPropertiesForKeys: nil, options: [], errorHandler: handler))
+                var names: Set<String> = []
+                for case let item as URL in entries { names.insert(item.lastPathComponent) }
+                XCTAssertTrue(names.isSuperset(of: ["zz-inner", "last.txt"]), "\(names)")
+            }
+        }
+        XCTAssertEqual(reported, 0, "an entry that went was reported as an error")
+        XCTAssertGreaterThan(writer.rounds, 50, "nothing changed the folder meanwhile")
     }
 }

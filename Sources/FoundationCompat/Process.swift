@@ -37,6 +37,10 @@ open class Process: NSObject, @unchecked Sendable {
     private var exitCode: DWORD = 0
     /// The sandbox of a launch through `sandbox-exec`, while it runs.
     internal private(set) var session: Sandbox.Session?
+    /// The job an unsandboxed child was born in, with everything it starts:
+    /// what `terminate()` ends (see there). It limits nothing, and nothing
+    /// ends when this handle closes.
+    private var group: HANDLE?
 
     public override init() {
         super.init()
@@ -44,6 +48,7 @@ open class Process: NSObject, @unchecked Sendable {
 
     deinit {
         if let process { CloseHandle(process) }
+        if let group { CloseHandle(group) }
     }
 
     // MARK: What to run
@@ -207,6 +212,16 @@ open class Process: NSObject, @unchecked Sendable {
         let commandLine = ProcessLaunch.commandLine(
             program: program, arguments: ProcessLaunch.windowsArguments(resolution.leadingArguments + replaced.arguments))
         let directory = currentDirectoryURL.map { _wsuWindowsPath(ProcessLaunch.cString($0.path)).backslashed }
+        // A Mac takes about a megabyte of arguments; Windows takes a command
+        // line of 32,767 UTF-16 units with its ending zero, and no more, and
+        // refuses a longer one with "the file name is too long". Said here
+        // in words that name the cause, as a Mac's "argument list too long".
+        guard commandLine.utf16.count < ProcessLaunch.commandLineLimit else {
+            throw LaunchFailure(
+                code: WSUDarwin.E2BIG,
+                message: "\(written) could not be started: with its arguments its command line is \(commandLine.utf16.count) characters, and Windows takes fewer than \(ProcessLaunch.commandLineLimit). Nothing was started.",
+                path: written)
+        }
 
         // Step 5.
         let session = try policy.map { try Sandbox.Session(policy: $0) }
@@ -234,15 +249,20 @@ open class Process: NSObject, @unchecked Sendable {
             }
         }
 
+        // An unsandboxed child gets a job of its own to be born in (a
+        // sandboxed one has its session's). Without one, which only a
+        // failure to make it leaves, the child is started as before.
+        let group = session == nil ? Process.makeGroup() : nil
         let created: PROCESS_INFORMATION
         do {
             created = try _wsuWithLockHandles(heldThrough: descriptors) { markers in
                 try Process.create(
                     program: program, commandLine: commandLine, environment: environment, directory: directory,
-                    sources: sources, markers: markers, session: session, written: written)
+                    sources: sources, markers: markers, session: session, group: group, written: written)
             }
         } catch {
             session?.end()
+            if let group { CloseHandle(group) }
             throw error
         }
 
@@ -256,6 +276,7 @@ open class Process: NSObject, @unchecked Sendable {
         process = created.hProcess
         identifier = created.dwProcessId
         self.session = session
+        self.group = group
         state.unlock()
 
         let address = UInt(bitPattern: created.hProcess)
@@ -283,11 +304,30 @@ open class Process: NSObject, @unchecked Sendable {
         watcher.start()
     }
 
+    /// A job for an unsandboxed child and what it starts: it only holds them
+    /// together, for `terminate()`. It limits nothing, nothing ends when its
+    /// handle closes, and a program that starts something to outlive it, by
+    /// asking Windows to leave the job, may (JOB_OBJECT_LIMIT_BREAKAWAY_OK):
+    /// without that such a program could not start it at all. Nil if it
+    /// cannot be made, and the child is then started outside any job of ours.
+    private static func makeGroup() -> HANDLE? {
+        guard let job = CreateJobObjectW(nil, nil) else { return nil }
+        var limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        limits.BasicLimitInformation.LimitFlags = 0x0800  // JOB_OBJECT_LIMIT_BREAKAWAY_OK
+        guard SetInformationJobObject(
+            job, JobObjectExtendedLimitInformation, &limits, DWORD(MemoryLayout<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>.size))
+        else {
+            CloseHandle(job)
+            return nil
+        }
+        return job
+    }
+
     /// Creates the process: the one call in which the handles it inherits,
     /// its identity and its job are decided.
     private static func create(
         program: String, commandLine: String, environment: [String: String]?, directory: String?, sources: [HANDLE?],
-        markers: [UnsafeMutableRawPointer], session: Sandbox.Session?, written: String
+        markers: [UnsafeMutableRawPointer], session: Sandbox.Session?, group: HANDLE?, written: String
     ) throws -> PROCESS_INFORMATION {
         // The child's standard streams: copies it can inherit, made for this
         // launch and closed after it. A stream there is nothing for is the
@@ -348,10 +388,10 @@ open class Process: NSObject, @unchecked Sendable {
         // the two calls, a suspended process outside any job for ever.
         let jobList = UnsafeMutablePointer<HANDLE?>.allocate(capacity: 1)
         defer { jobList.deallocate() }
-        jobList.initialize(to: session?.job)
+        jobList.initialize(to: session?.job ?? group)
 
         let lessPrivileged = session?.lessPrivileged ?? false
-        let attributeCount: DWORD = session == nil ? 1 : (lessPrivileged ? 5 : 4)
+        let attributeCount: DWORD = session == nil ? (group == nil ? 1 : 2) : (lessPrivileged ? 5 : 4)
         var size: SIZE_T = 0
         InitializeProcThreadAttributeList(nil, attributeCount, 0, &size)
         let storage = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 16)
@@ -366,6 +406,13 @@ open class Process: NSObject, @unchecked Sendable {
             attributes, 0, 0x0002_0002, handleList, SIZE_T(inherited.count * MemoryLayout<HANDLE?>.size), nil, nil)
         else {
             throw LaunchFailure(code: WSUDarwin.EIO, message: "The list of inherited handles was refused (Windows error \(GetLastError()))")
+        }
+        if session == nil, group != nil {
+            // PROC_THREAD_ATTRIBUTE_JOB_LIST: born in its job, so that
+            // nothing it starts is ever outside it.
+            guard UpdateProcThreadAttribute(attributes, 0, 0x0002_000D, jobList, SIZE_T(MemoryLayout<HANDLE?>.size), nil, nil) else {
+                throw LaunchFailure(code: WSUDarwin.EIO, message: "The process could not be set up in a job of its own (Windows error \(GetLastError()))")
+            }
         }
         if session != nil {
             guard UpdateProcThreadAttribute(
@@ -522,7 +569,12 @@ open class Process: NSObject, @unchecked Sendable {
     // MARK: Ending
 
     /// Ends the process, as `SIGTERM` does on a Mac, except that the process
-    /// cannot catch it. A sandboxed process's whole job is ended.
+    /// cannot catch it, and so cannot end what it started in its turn, as a
+    /// program on a Mac does when it is told to stop (a shell its command, an
+    /// agent's command-line tool the commands it runs). So what it started
+    /// ends with it: the whole job the process was born in, a sandboxed
+    /// process's or an unsandboxed one's. A process that ends by itself, or
+    /// that Darwin's `kill` ends, leaves what it started running, as on a Mac.
     open func terminate() {
         end(signal: 15)
     }
@@ -539,7 +591,7 @@ open class Process: NSObject, @unchecked Sendable {
     private func end(signal: DWORD) {
         state.lock()
         let process = finished ? nil : self.process
-        let job = session?.job
+        let job = session?.job ?? group
         state.unlock()
         guard let process else { return }
         if let job {

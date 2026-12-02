@@ -433,6 +433,7 @@ extension NSView {
     /// an appearance of its own keeps it, and so does everything inside it.
     func _effectiveAppearanceDidChangeInSubtree() {
         guard appearance == nil else { return }
+        _effectiveAppearanceDidChange()
         viewDidChangeEffectiveAppearance()
         needsDisplay = true
         for view in _subviews { view._effectiveAppearanceDidChangeInSubtree() }

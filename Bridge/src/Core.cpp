@@ -297,21 +297,37 @@ void watch_appearance()
 }
 
 /// Files and URLs named on the command line, as URLs.
+///
+/// As AppKit reads a command line: an argument that begins with a hyphen
+/// names a default of the argument domain (`-key value`), and the argument
+/// after it is that default's value. Neither is something to open, even when
+/// the value is the path of a file that exists or is a URL.
 std::vector<std::string> launch_urls()
 {
     std::vector<std::string> urls;
     int count = 0;
     LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!arguments) return urls;
+    bool is_value = false;
     for (int i = 1; i < count; ++i)
     {
         std::wstring argument = arguments[i];
+        if (is_value)
+        {
+            is_value = false;
+            continue;
+        }
+        if (!argument.empty() && argument[0] == L'-')
+        {
+            is_value = true;
+            continue;
+        }
         if (argument.find(L"://") != std::wstring::npos)
         {
             urls.push_back(narrow(argument));
             continue;
         }
-        if (argument.empty() || argument[0] == L'-') continue;
+        if (argument.empty()) continue;
         wchar_t full[MAX_PATH * 4];
         if (!GetFullPathNameW(argument.c_str(), static_cast<DWORD>(std::size(full)), full, nullptr)) continue;
         if (GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES) continue;

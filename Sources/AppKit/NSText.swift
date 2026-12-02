@@ -786,7 +786,12 @@ extension NSTextDelegate {
         let alignment = _NSControlMapping.alignment(self.alignment)
         if editor.alignment != alignment { editor.alignment = alignment }
         if font != nil || textColor !== NSColor.textColor {
-            editor.setFont(_shownFont._platformFont, color: (textColor ?? .textColor)._platformColor)
+            // A dynamic colour is the one the view's own appearance gives
+            // it, which is not the system's in a dark window on a light
+            // desktop.
+            var color: PlatformColor?
+            effectiveAppearance.performAsCurrentDrawingAppearance { color = (textColor ?? .textColor)._platformColor }
+            if let color { editor.setFont(_shownFont._platformFont, color: color) }
         }
         let insets = _platformTextInsets
         if editor.textInsets != insets { editor.textInsets = insets }
@@ -849,6 +854,11 @@ extension NSTextDelegate {
             _restyleStorage()
             _pushEditorState()
         }
+    }
+
+    /// The editor's colour is the one the view's appearance gives it.
+    override func _effectiveAppearanceDidChange() {
+        _pushEditorState()
     }
 
     /// The text storage holds the text in the view's one font and colour.

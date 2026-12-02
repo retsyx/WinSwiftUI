@@ -891,10 +891,31 @@ bool show_context_menu_for_key(Window *window, Element *target, WSUKeyEvent cons
     return false;
 }
 
+/// The key event, on its way up from an editable field, that types into the
+/// field: the field's, not an element's `key_down` (Fields.cpp). Known by
+/// the event's own object, which every handler on its route is given, and
+/// forgotten when the next key event starts its route (on_preview_key).
+const void *g_fields_key = nullptr;
+
+} // namespace
+
+void input_key_is_fields(muxi::KeyRoutedEventArgs const &args)
+{
+    g_fields_key = winrt::get_abi(args);
+}
+
+namespace
+{
+
 /// After the key preview (the root's tunnelling PreviewKeyDown): the
 /// focused element's `key_down`, then its ancestors'.
 void on_key(Window *window, muxi::KeyRoutedEventArgs const &args, bool down)
 {
+    if (down && g_fields_key && g_fields_key == winrt::get_abi(args))
+    {
+        g_fields_key = nullptr;
+        return;
+    }
     const auto key = static_cast<uint32_t>(args.Key());
     Ref<Element> target(key_target(window));
     if (is_modifier_key(key))
@@ -929,6 +950,8 @@ void on_key(Window *window, muxi::KeyRoutedEventArgs const &args, bool down)
 
 void on_preview_key(Window *window, muxi::KeyRoutedEventArgs const &args, bool down)
 {
+    // A new key event starts its route here.
+    g_fields_key = nullptr;
     if (!window->key_preview && !(down && window_has_menu_shortcuts(window))) return;
     auto status = args.KeyStatus();
     WSUKeyEvent event{};

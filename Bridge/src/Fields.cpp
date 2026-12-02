@@ -361,7 +361,11 @@ template <typename Box> void wire_common(Box const &box, std::shared_ptr<Control
         bool printable = !characters.empty();
         for (unsigned char c : characters)
             if (c < 0x20 || c == 0x7F) printable = false;
-        if (printable) args.Handled(true);
+        // Not by marking the key handled: for the keys of `[`, `\` and `]`
+        // (VK_OEM_4 to VK_OEM_6) WinUI's text box then drops the character
+        // that follows, and nothing is typed (measured; the other keys'
+        // characters come through either way).
+        if (printable) input_key_is_fields(args);
     }));
 }
 

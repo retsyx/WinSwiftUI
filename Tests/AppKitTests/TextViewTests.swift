@@ -189,6 +189,34 @@ final class TextViewTests: XCTestCase {
         }
     }
 
+    func testADynamicTextColourIsTheOneTheViewsAppearanceGives() {
+        onMainActor {
+            installHeadlessPlatform()
+            let (window, text, editor, _, _) = makeTextView()
+            let dark = NSAppearance(named: .darkAqua)!, light = NSAppearance(named: .aqua)!
+            func label(in appearance: NSAppearance) -> PlatformColor {
+                var color = PlatformColor.black
+                appearance.performAsCurrentDrawingAppearance { color = NSColor.labelColor._platformColor }
+                return color
+            }
+            XCTAssertNotEqual(label(in: dark), label(in: light))
+
+            // A dark window, whatever the system's appearance is: the text is
+            // the dark appearance's label colour, not the system's.
+            window.appearance = dark
+            text.textColor = .labelColor
+            XCTAssertEqual(editor.textColor, label(in: dark))
+            // It follows the window's appearance.
+            window.appearance = light
+            XCTAssertEqual(editor.textColor, label(in: light))
+            // And an appearance of a view above it.
+            text.superview?.appearance = dark
+            XCTAssertEqual(editor.textColor, label(in: dark))
+            text.superview?.appearance = nil
+            XCTAssertEqual(editor.textColor, label(in: light))
+        }
+    }
+
     func testTheEditorShowsTheTextView() {
         onMainActor {
             installHeadlessPlatform()

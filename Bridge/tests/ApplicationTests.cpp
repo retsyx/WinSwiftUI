@@ -32,8 +32,11 @@ Task scenario_application()
     GetTempPathW(MAX_PATH, temp);
     std::wstring file = std::wstring(temp) + L"wsu-single-instance-test.txt";
     if (FILE *f = nullptr; _wfopen_s(&f, file.c_str(), L"wb") == 0) std::fclose(f);
+    // A default of the argument domain and its value are not things to open,
+    // though the value is a file that exists, or a URL.
     std::wstring command = L"\"" + std::wstring(exe) + L"\" --second-instance " +
-                           std::wstring(g_instance_key.begin(), g_instance_key.end()) + L" \"" + file +
+                           std::wstring(g_instance_key.begin(), g_instance_key.end()) + L" -wsuTestDefault \"" + file +
+                           L"\" -wsuOtherDefault https://example.com/not-opened \"" + file +
                            L"\" https://example.com/path?q=1";
     g_opened_urls.clear();
     static DWORD exit_code = 1234;

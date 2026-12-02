@@ -167,6 +167,41 @@ final class ProcessTests: XCTestCase {
         }
     }
 
+    func testTerminateEndsWhatTheChildStartedToo() throws {
+        // The child starts a child of its own, which says it runs, waits to
+        // be told to go on, and then leaves a file.
+        func run(_ label: String, end: (FoundationCompat.Process) -> Void) throws -> (go: URL, after: URL) {
+            let ready = folder.appendingPathComponent("\(label)-ready.txt"), go = folder.appendingPathComponent("\(label)-go.txt")
+            let after = folder.appendingPathComponent("\(label)-after.txt")
+            let inner = "\"\(Probe.windows(probe))\" --write=\(Probe.windows(ready)) --wait-file=\(Probe.windows(go)) --write=\(Probe.windows(after))"
+            let process = FoundationCompat.Process()
+            process.executableURL = probe
+            process.arguments = ["--spawn=\(inner)"]
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            for _ in 0..<500 where !FileManager.default.fileExists(atPath: ready.path) { Thread.sleep(forTimeInterval: 0.02) }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: ready.path), "\(label): the child's own child did not start")
+            end(process)
+            process.waitUntilExit()
+            return (go, after)
+        }
+        func leavesItsFile(_ files: (go: URL, after: URL)) throws -> Bool {
+            try Data().write(to: files.go)
+            for _ in 0..<75 where !FileManager.default.fileExists(atPath: files.after.path) { Thread.sleep(forTimeInterval: 0.02) }
+            return FileManager.default.fileExists(atPath: files.after.path)
+        }
+
+        // terminate(): the child cannot be told to stop what it started, as a
+        // program on a Mac is, so that ends with it.
+        XCTAssertFalse(try leavesItsFile(try run("terminated") { $0.terminate() }), "what the child started outlived terminate()")
+        // Darwin's kill ends the one process, as on a Mac, and what it
+        // started goes on (and ends by itself here, once told to).
+        let killed = try run("killed") { XCTAssertEqual(WSUDarwin.kill($0.processIdentifier, WSUDarwin.SIGKILL), 0) }
+        XCTAssertTrue(try leavesItsFile(killed), "what the child started did not outlive a kill of the child alone")
+    }
+
     func testOnlyTheListedHandlesReachTheChild() throws {
         // A file this process holds open through a handle a child could
         // inherit, as any library in an app might.
@@ -198,6 +233,25 @@ final class ProcessTests: XCTestCase {
         let leaked = ProbeReport(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
         control.waitUntilExit()
         XCTAssertTrue(leaked.openFiles.contains { $0.hasSuffix("held-open.txt") }, "the control no longer shows the leak the list prevents")
+    }
+
+    func testACommandLineWindowsCannotTakeIsRefusedInWordsThatSayWhy() throws {
+        // As long as Windows takes: the child gets it whole.
+        let long = String(repeating: "x", count: 30_000)
+        let (report, _) = try Probe.run(probe, [long, "--exit=0"]) { _ in }
+        XCTAssertTrue(report.finished, report.text)
+        XCTAssertEqual(report.arguments.dropFirst().first?.count, long.count)
+
+        // Longer, which a Mac would take: "argument list too long", and nothing started.
+        let process = FoundationCompat.Process()
+        process.executableURL = probe
+        process.arguments = [String(repeating: "x", count: 40_000)]
+        XCTAssertThrowsError(try process.run()) { error in
+            XCTAssertEqual((error as NSError).domain, NSPOSIXErrorDomain)
+            XCTAssertEqual((error as NSError).code, Int(WSUDarwin.E2BIG))
+            XCTAssertTrue(error.localizedDescription.contains("command line"), error.localizedDescription)
+        }
+        XCTAssertFalse(process.isRunning)
     }
 
     func testAMissingExecutableIsNoSuchFile() {

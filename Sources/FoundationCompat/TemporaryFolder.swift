@@ -122,7 +122,7 @@ extension FileManager {
         at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: DirectoryEnumerationOptions = [],
         errorHandler handler: ((URL, any Error) -> Bool)? = nil
     ) -> DirectoryEnumerator? {
-        enumerator(at: _wsuFileSystemURL(url), includingPropertiesForKeys: keys, options: mask, errorHandler: handler)
+        _wsuSteadyEnumerator(at: _wsuFileSystemURL(url), includingPropertiesForKeys: keys, options: mask, errorHandler: handler)
     }
 
     // Removing and moving are tried again while Windows refuses for a moment,

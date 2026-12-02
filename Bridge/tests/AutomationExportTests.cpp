@@ -150,6 +150,35 @@ Task scenario_automation_exports()
     co_await Delay{300};
     check(field_text(field) == "x\xC3\xA9" && g_heard.text == "x\xC3\xA9", "typed into the field as the user's edit: \"%s\"",
           field_text(field).c_str());
+    // The keys beside P type too (`[` and `]` on most layouts). WinUI's text
+    // box drops the character of one of these when its key going down was
+    // marked handled, which the bridge once did for every key that types.
+    // The field's own element hears none of the keys that type into it.
+    wsu_element_set_input_callbacks(field, &callbacks);
+    const size_t heard_before = g_heard.keys.size();
+    hold(0);
+    key(window, VK_OEM_4, 2);
+    key(window, VK_OEM_6, 2);
+    key(window, 'Y', 2);
+    hold(-1);
+    co_await Delay{300};
+    {
+        BYTE none[256] = {};
+        wchar_t open[8] = {}, close[8] = {};
+        const int opened = ToUnicodeEx(VK_OEM_4, MapVirtualKeyW(VK_OEM_4, MAPVK_VK_TO_VSC), none, open, 8, 4, GetKeyboardLayout(0));
+        const int closed = ToUnicodeEx(VK_OEM_6, MapVirtualKeyW(VK_OEM_6, MAPVK_VK_TO_VSC), none, close, 8, 4, GetKeyboardLayout(0));
+        std::wstring expected = L"x";
+        expected.push_back(static_cast<wchar_t>(0xE9));
+        if (opened > 0) expected.append(open, static_cast<size_t>(opened));
+        if (closed > 0) expected.append(close, static_cast<size_t>(closed));
+        expected.push_back(L'y');
+        char narrow_expected[64] = {};
+        WideCharToMultiByte(CP_UTF8, 0, expected.c_str(), -1, narrow_expected, sizeof narrow_expected, nullptr, nullptr);
+        check(field_text(field) == narrow_expected, "the keys beside P type what the layout gives them: \"%s\" (expected \"%s\")",
+              field_text(field).c_str(), narrow_expected);
+        check(g_heard.keys.size() == heard_before, "and no element's key_down hears a key that types into a field (%zu more)",
+              g_heard.keys.size() - heard_before);
+    }
 
     // A slider's press by point: the value under it, one edit.
     control(slider, 5, 159);

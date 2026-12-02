@@ -649,6 +649,10 @@ internal enum ProcessLaunch {
         return String(result)
     }
 
+    /// What `CreateProcessW` takes for a command line, in UTF-16 units, the
+    /// ending zero included.
+    static let commandLineLimit = 32_767
+
     static func commandLine(program: String, arguments: [String]) -> String {
         ([program] + arguments).map { quoted(cString($0)) }.joined(separator: " ")
     }
