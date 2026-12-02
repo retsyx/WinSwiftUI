@@ -425,11 +425,13 @@ final class SCNMaterialTests: XCTestCase {
         XCTAssertTrue(copy.isDoubleSided)
         XCTAssertFalse(copy.writesToDepthBuffer)
         XCTAssertEqual(copy.shaderModifiers, [.geometry: "recess"])
-        // Shader arguments are not carried over.
-        XCTAssertNil(copy.value(forKey: "cadOpacity"))
+        // Shader arguments are carried over with the modifiers that read them.
+        XCTAssertEqual((copy.value(forKey: "cadOpacity") as? NSNumber)?.floatValue, 0.28)
         // The copy is independent.
         copy.diffuse.contents = nil
         XCTAssertNotNil(material.diffuse.contents)
+        copy.setValue(NSNumber(value: Float(0.5)), forKey: "cadOpacity")
+        XCTAssertEqual((material.value(forKey: "cadOpacity") as? NSNumber)?.floatValue, 0.28)
     }
 
     func testCameraAndLight() {

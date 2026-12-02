@@ -46,10 +46,12 @@
 // 8. Choice: `automaticallyAdjustsZRange` fits the clipping planes to the
 //    world-space boxes of the nodes the camera can see (not hidden, sharing
 //    a category bit with the camera, with geometry), with 1% of the depth
-//    span to spare at each end. A perspective camera's near plane is kept at
-//    least a hundred-thousandth of the far plane's distance, and an
-//    orthographic camera's near plane at least 0: a camera sees nothing
-//    behind itself. The camera's own `zNear` and `zFar` are not changed.
+//    span to spare at each end; a span under 1% of the farthest distance
+//    (a flat scene seen face-on) counts as that much. A perspective
+//    camera's near plane is kept at least a hundred-thousandth of the far
+//    plane's distance, and an orthographic camera's near plane at least 0:
+//    a camera sees nothing behind itself. The camera's own `zNear` and
+//    `zFar` are not changed.
 //    The fitted range is used for rendering, projectPoint, unprojectPoint
 //    and hitTest; the frustum queries use the camera's own planes, which is
 //    what LAD's tests record of SceneKit ("Auto-fitted planes are internal
@@ -248,8 +250,13 @@ struct SceneViewpoint {
             }
         }
         guard nearest.isFinite, farthest.isFinite else { return nil }
-        let span = farthest - nearest
-        let margin = 0.01 * max(span, 1e-6 * max(abs(nearest), abs(farthest), 1))
+        // A scene with little or no depth of its own, such as a flat surface
+        // seen face-on, is fitted as if it were 1% of its distance deep: the
+        // planes stay far enough apart for a 32-bit depth buffer to resolve
+        // it, and for what a shader draws just in front of or behind its
+        // surfaces (an outline lifted toward the eye) not to be clipped.
+        let span = max(farthest - nearest, 0.01 * max(abs(nearest), abs(farthest), 1))
+        let margin = 0.01 * span
         var near = nearest - margin
         let far = farthest + margin
         if camera.usesOrthographicProjection {

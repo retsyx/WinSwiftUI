@@ -259,9 +259,13 @@ open class SCNMaterial: NSObject, NSCopying, SCNShadable {
 
     // MARK: Copying
 
-    /// A material with the same settings. Values set with
-    /// `setValue(_:forKey:)` are not carried over. A subclass must override
-    /// this to create its own type.
+    /// A material with the same settings, drawn the same way: the values set
+    /// with `setValue(_:forKey:)` for its shader modifiers' arguments are
+    /// carried over with the modifiers that read them, and the copy's are
+    /// its own from then on. (A copy without them would draw its modifiers
+    /// with every argument zero; LAD's captures, which draw copied materials
+    /// and pass on macOS, rely on the values coming with the copy.) A
+    /// subclass must override this to create its own type.
     open func copy(with zone: NSZone? = nil) -> Any {
         guard type(of: self) == SCNMaterial.self else {
             unimplemented("SCNMaterial.copy(with:) of a subclass; override it to create the subclass")
@@ -296,6 +300,7 @@ open class SCNMaterial: NSObject, NSCopying, SCNShadable {
         copy.fresnelExponent = fresnelExponent
         copy.blendMode = blendMode
         copy.shaderModifiers = shaderModifiers
+        copy.customValues = customValues
         return copy
     }
 }

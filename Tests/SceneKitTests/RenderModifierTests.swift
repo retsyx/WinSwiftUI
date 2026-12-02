@@ -119,4 +119,27 @@ final class RenderModifierTests: RenderTestCase {
         add(quad(size: 0.5), material, to: scene)
         XCTAssertEqual(centre(renderer), [0, 0, 0, 255])
     }
+
+    /// A copy of a material draws as the material does: its modifiers read
+    /// the arguments' values set on the original (LAD's captures copy every
+    /// material of the scene and draw the copies).
+    func testACopiedMaterialDrawsWithTheArgumentsOfTheOriginal() throws {
+        let (scene, _, renderer) = scene()
+        let material = constant(1, 0, 0)
+        material.shaderModifiers = [.fragment: """
+        #pragma arguments
+        float level;
+        #pragma body
+        _output.color = float4(0.0, level, 0.0, 1.0);
+        """]
+        material.setValue(NSNumber(value: 1), forKey: "level")
+        let copy = try XCTUnwrap(material.copy() as? SCNMaterial)
+        add(quad(size: 0.5), copy, to: scene)
+        XCTAssertEqual(centre(renderer), [0, 255, 0, 255])
+        // From then on the copy's values are its own.
+        material.setValue(NSNumber(value: 0), forKey: "level")
+        XCTAssertEqual(centre(renderer), [0, 255, 0, 255])
+        copy.setValue(NSNumber(value: 0), forKey: "level")
+        XCTAssertEqual(centre(renderer), [0, 0, 0, 255])
+    }
 }
