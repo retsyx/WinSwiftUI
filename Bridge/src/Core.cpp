@@ -482,8 +482,12 @@ double monotonic_seconds() noexcept
     return static_cast<double>(now.QuadPart) / frequency;
 }
 
+/// The modifiers `wsu_testing_modifiers` holds, or -1 for the keyboard's own.
+static int64_t g_testing_modifiers = -1;
+
 uint32_t modifiers_now() noexcept
 {
+    if (g_testing_modifiers >= 0) return static_cast<uint32_t>(g_testing_modifiers);
     uint32_t result = 0;
     if (GetKeyState(VK_SHIFT) < 0) result |= WSUModifierShift;
     if (GetKeyState(VK_CONTROL) < 0) result |= WSUModifierControl;
@@ -491,6 +495,22 @@ uint32_t modifiers_now() noexcept
     if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) result |= WSUModifierWindows;
     if (GetKeyState(VK_CAPITAL) & 1) result |= WSUModifierCapsLock;
     return result;
+}
+
+void keyboard_state_now(BYTE state[256]) noexcept
+{
+    GetKeyboardState(state);
+    if (g_testing_modifiers < 0) return;
+    const auto modifiers = static_cast<uint32_t>(g_testing_modifiers);
+    auto put = [&](std::initializer_list<int> keys, bool down) {
+        for (int key : keys) state[key] = down ? 0x80 : 0;
+    };
+    put({VK_SHIFT, VK_LSHIFT}, (modifiers & WSUModifierShift) != 0);
+    put({VK_CONTROL, VK_LCONTROL}, (modifiers & WSUModifierControl) != 0);
+    put({VK_MENU, VK_LMENU}, (modifiers & WSUModifierAlt) != 0);
+    put({VK_LWIN}, (modifiers & WSUModifierWindows) != 0);
+    put({VK_RSHIFT, VK_RCONTROL, VK_RMENU, VK_RWIN}, false);
+    state[VK_CAPITAL] = (modifiers & WSUModifierCapsLock) ? 1 : 0;
 }
 
 mux::ElementTheme element_theme(WSUTheme theme) noexcept
@@ -1121,6 +1141,19 @@ extern "C" WSU_API WSUStatus wsu_open_url(const char *url)
 }
 
 // MARK: Testing
+
+/// Not part of the interface. Holds the modifier keys a test names down, for
+/// the bridge's own reading of them and nowhere else: `modifiers_now` (the
+/// modifiers of the events the bridge makes, `wsu_current_modifiers`) and
+/// the keyboard state the characters of a key are worked out with
+/// (`keyboard_state_now`). The keyboard, the system's key state and other
+/// processes are not touched. `modifiers` is a set of WSUModifiers; -1 goes
+/// back to reading the keyboard.
+extern "C" __declspec(dllexport) void wsu_testing_modifiers(int32_t modifiers)
+{
+    WSU_UI_THREAD();
+    g_testing_modifiers = modifiers < 0 ? -1 : static_cast<int64_t>(static_cast<uint32_t>(modifiers));
+}
 
 /// Not part of the interface. Draws the taskbar badge for `label` at `size`
 /// pixels, as `wsu_application_set_badge` gives it to the taskbar (which

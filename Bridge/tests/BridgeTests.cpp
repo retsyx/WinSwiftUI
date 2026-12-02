@@ -1903,6 +1903,8 @@ Task scenario_render_image();
 Task scenario_element_at();
 // FullScreenTests.cpp (3.19, the second amendment to version 2)
 Task scenario_full_screen();
+// AutomationExportTests.cpp (the automation channel's exports)
+Task scenario_automation_exports();
 } // namespace bridge_tests
 
 namespace {
@@ -1971,6 +1973,7 @@ const Scenario scenarios[] = {
     {"render-image", scenario_render_image},
     {"element-at", scenario_element_at},
     {"full-screen", scenario_full_screen},
+    {"automation-exports", scenario_automation_exports},
     {"errors", scenario_errors},
 };
 

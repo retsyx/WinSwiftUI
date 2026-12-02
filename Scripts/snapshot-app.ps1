@@ -23,6 +23,29 @@
 # window in front. No pointer or key input is synthesized, so nothing the user
 # is doing is disturbed, and the app need not be in front.
 #
+# Through the app's automation channel (Docs/automation.md), which the script
+# opens by giving the app WSU_AUTOMATION, a random pipe name of this run's:
+#   press:<point>[+button][+modifier...][+<count>]   a click (a count of 2 is a double click)
+#   drag:<point>><point>[,<steps>][+button][+modifier...]   press, <steps> moves (10), release
+#   wheel:<point>,<dy>[+modifier...]   a wheel turned over the point: <dy> in points,
+#                         48 a notch away from you (3 lines of 16), negative towards you
+#   key:<name>[+modifier...]   a key pressed: a letter, digit or character, or
+#                         return, escape, tab, space, backspace, delete, left, up, right,
+#                         down, home, end, pageup, pagedown, f1 to f24
+#   type:<text>           text typed into the focused field
+#   at:<point>            print the element there: kind, accessibility label, frame
+#   idle[:<milliseconds>] wait until the app's loop has drained and stays quiet (10000 at most)
+#   windows               print the app's windows as the channel sees them
+# A <point> is x,y in the window's content, in points (top left 0,0), or
+# @<name>, the centre of the control with that accessible name, or
+# @<name>|fx,fy, a point of its rectangle in fractions (0,0 its top left,
+# 1,1 its bottom right). Buttons: primary (the default), secondary, middle.
+# Modifiers: shift, control, alt, windows. These act inside the app, through
+# the bridge's own handling of its windows: the real pointer and keyboard are
+# not used, and a custom-drawn view or a gesture gets them as it would the
+# user's. The script checks that the pipe it talks to is served by the
+# process it started.
+#
 # The picture is taken with PrintWindow, which asks the window to draw itself
 # into a bitmap: it shows the app's own window and nothing else that is on the
 # screen, and works when the window is covered. The app runs with an empty
@@ -140,6 +163,182 @@ function Find-OwnControl([Diagnostics.Process]$process, [string]$name) {
     return $null
 }
 
+Add-Type -ReferencedAssemblies System.Core -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class WSUChannelSupport {
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint id);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+    public static uint ServerProcessId(SafePipeHandle pipe) {
+        uint id;
+        return GetNamedPipeServerProcessId(pipe, out id) ? id : 0;
+    }
+
+    // Per-monitor aware, so that UI Automation's rectangles are in real pixels.
+    public static void PerMonitorAware() { SetThreadDpiAwarenessContext(new IntPtr(-4)); }
+}
+'@
+
+# The app's automation channel: a pipe named by this run's WSU_AUTOMATION,
+# opened by the first action that needs it, after checking that the process
+# serving it is the one this script started.
+$script:channel = $null
+function Invoke-Channel([Diagnostics.Process]$process, [hashtable]$request) {
+    if (-not $script:channel) {
+        $pipe = New-Object IO.Pipes.NamedPipeClientStream('.', $automationName, [IO.Pipes.PipeDirection]::InOut)
+        $pipe.Connect(5000)
+        $server = [WSUChannelSupport]::ServerProcessId($pipe.SafePipeHandle)
+        if ($server -ne $process.Id) {
+            $pipe.Dispose()
+            throw "the automation pipe is served by process $server, not by the app ($($process.Id))"
+        }
+        $encoding = New-Object Text.UTF8Encoding($false)
+        $writer = New-Object IO.StreamWriter($pipe, $encoding)
+        $writer.AutoFlush = $true
+        $writer.NewLine = "`n"
+        $script:channel = @{ Pipe = $pipe; Writer = $writer; Reader = (New-Object IO.StreamReader($pipe, $encoding)) }
+    }
+    $script:channel.Writer.WriteLine(($request | ConvertTo-Json -Compress -Depth 6))
+    $line = $script:channel.Reader.ReadLine()
+    if ($null -eq $line) { throw 'the app closed its automation channel' }
+    $reply = $line | ConvertFrom-Json
+    if (-not $reply.ok) { throw $reply.error }
+    return $reply
+}
+
+# A point of an action: x,y in content points, @<name> (the centre of the
+# control with that accessible name) or @<name>|fx,fy. Returns the window's
+# identifier (or $null for the app's main window) and the point.
+function Resolve-Point([Diagnostics.Process]$process, [string]$spec) {
+    if ($spec -notmatch '^@') {
+        $x, $y = $spec -split ',', 2
+        return @{ Window = $null; X = [double]$x; Y = [double]$y }
+    }
+    $name, $fractions = $spec.Substring(1) -split '\|', 2
+    $fx = 0.5; $fy = 0.5
+    if ($fractions) { $fx, $fy = $fractions -split ',', 2 | ForEach-Object { [double]$_ } }
+    [WSUChannelSupport]::PerMonitorAware()
+    $control = Find-OwnControl $process $name
+    if (-not $control) { throw "no control named `"$name`" in the app's windows" }
+    $r = $control.Current.BoundingRectangle
+    if ($r.IsEmpty -or [double]::IsInfinity($r.Width)) { throw "the control named `"$name`" is nowhere on screen" }
+    $px = $r.X + $r.Width * $fx
+    $py = $r.Y + $r.Height * $fy
+    # The channel's window that holds the point, by its frame in pixels.
+    $windows = (Invoke-Channel $process @{ cmd = 'windows' }).windows
+    $window = $windows | Where-Object {
+        $f = $_.frame; $s = $_.scale
+        $px -ge $f[0] * $s -and $py -ge $f[1] * $s -and $px -lt ($f[0] + $f[2]) * $s -and $py -lt ($f[1] + $f[3]) * $s
+    } | Select-Object -First 1
+    if (-not $window) { throw "the control named `"$name`" is in none of the app's windows" }
+    return @{ Window = $window.window; X = ($px - $window.contentOrigin[0]) / $window.scale
+              Y = ($py - $window.contentOrigin[1]) / $window.scale }
+}
+
+# The request fields of the +button, +modifier and +count words after an action.
+function Read-Options([string[]]$words) {
+    $options = @{ modifiers = @() }
+    foreach ($word in $words) {
+        switch -regex ($word) {
+            '^(primary|left|secondary|right|middle)$' { $options.button = $word }
+            '^(shift|control|ctrl|alt|option|windows|win)$' { $options.modifiers += $word }
+            '^\d+$' { $options.count = [int]$word }
+            default { throw "`"$word`" is no button, modifier or count" }
+        }
+    }
+    return $options
+}
+
+function Format-Element($element) {
+    if (-not $element) { return 'nothing that takes presses' }
+    $kind = if ($element.control) { "$($element.kind) $($element.control)" } else { $element.kind }
+    $text = $kind
+    if ($element.label) { $text += " `"$($element.label)`"" }
+    if ($element.title) { $text += " titled `"$($element.title)`"" }
+    if ($element.identifier) { $text += " ($($element.identifier))" }
+    $f = $element.frame
+    return "$text at ($($f[0]), $($f[1])) $($f[2]) x $($f[3]) pt"
+}
+
+# The actions that go through the channel; $null when `verb` is not one.
+function Invoke-ChannelAction([Diagnostics.Process]$process, [string]$verb, [string]$rest) {
+    switch ($verb) {
+        'windows' {
+            $list = foreach ($w in (Invoke-Channel $process @{ cmd = 'windows' }).windows) {
+                $f = $w.frame
+                "  window $($w.window) `"$($w.title)`": frame ($($f[0]), $($f[1])) $($f[2]) x $($f[3]) pt, content " +
+                    "$($w.content[0]) x $($w.content[1]) pt, scale $($w.scale)" + $(if ($w.visible) { '' } else { ', hidden' })
+            }
+            return @('done') + @($list)
+        }
+        'idle' {
+            $timeout = if ($rest) { [int]$rest } else { 10000 }
+            $reply = Invoke-Channel $process @{ cmd = 'idle'; timeout = $timeout }
+            if ($reply.idle) { return "idle after $($reply.waited) ms" }
+            return "not idle after $($reply.waited) ms"
+        }
+        'type' {
+            $reply = Invoke-Channel $process @{ cmd = 'type'; text = $rest }
+            return "typed into $(Format-Element $reply.focused)"
+        }
+        'key' {
+            $name, $words = $rest -split '\+'
+            $options = Read-Options $words
+            $reply = Invoke-Channel $process @{ cmd = 'key'; key = $name; modifiers = $options.modifiers }
+            return "to $(Format-Element $reply.focused)"
+        }
+        'at' {
+            $point = Resolve-Point $process $rest
+            $request = @{ cmd = 'at'; x = $point.X; y = $point.Y }
+            if ($point.Window) { $request.window = $point.Window }
+            return "($($point.X), $($point.Y)): $(Format-Element (Invoke-Channel $process $request).element)"
+        }
+        'press' {
+            $spec, $words = $rest -split '\+'
+            $options = Read-Options $words
+            $point = Resolve-Point $process $spec
+            $request = @{ cmd = 'click'; x = $point.X; y = $point.Y; modifiers = $options.modifiers }
+            if ($point.Window) { $request.window = $point.Window }
+            if ($options.button) { $request.button = $options.button }
+            if ($options.count) { $request.count = $options.count }
+            return "at ($($point.X), $($point.Y)) on $(Format-Element (Invoke-Channel $process $request).target)"
+        }
+        'drag' {
+            $spec, $words = $rest -split '\+'
+            $options = Read-Options $words
+            $from, $to = $spec -split '>', 2
+            $steps = 10
+            # The end point, then the number of steps if one is given.
+            if ($to -match '^(@[^|]*\|[^,]+,[^,]+),(\d+)$' -or $to -match '^(@[^|]*),(\d+)$' -or
+                $to -match '^([^@,][^,]*,[^,]+),(\d+)$') {
+                $to = $Matches[1]; $steps = [int]$Matches[2]
+            }
+            $start = Resolve-Point $process $from
+            $end = Resolve-Point $process $to
+            $request = @{ cmd = 'drag'; from = @($start.X, $start.Y); to = @($end.X, $end.Y); steps = $steps
+                          modifiers = $options.modifiers }
+            if ($start.Window) { $request.window = $start.Window }
+            if ($options.button) { $request.button = $options.button }
+            $reply = Invoke-Channel $process $request
+            return "from ($($start.X), $($start.Y)) on $(Format-Element $reply.target) to ($($end.X), $($end.Y)) in $steps steps"
+        }
+        'wheel' {
+            $spec, $words = $rest -split '\+'
+            $options = Read-Options $words
+            if ($spec -notmatch '^(.*),(-?[\d.]+)$') { throw 'wheel:<point>,<dy>' }
+            $point = Resolve-Point $process $Matches[1]
+            $dy = [double]$Matches[2]
+            $request = @{ cmd = 'scroll'; x = $point.X; y = $point.Y; dy = $dy; modifiers = $options.modifiers }
+            if ($point.Window) { $request.window = $point.Window }
+            return "$dy over $(Format-Element (Invoke-Channel $process $request).target)"
+        }
+    }
+    return $null
+}
+
 function Save-Windows([Diagnostics.Process]$process, [string]$label) {
     $index = 0
     foreach ($window in [WSUSnapshot]::Windows([uint32]$process.Id)) {
@@ -174,6 +373,13 @@ function Invoke-Action([Diagnostics.Process]$process, [string]$action) {
             }
             return
         }
+    }
+    $lines = Invoke-ChannelAction $process $verb $rest
+    if ($null -ne $lines) {
+        $lines = @($lines)
+        "action $action`: $($lines[0])"
+        if ($lines.Count -gt 1) { $lines[1..($lines.Count - 1)] }
+        return
     }
     $name, $value = $rest -split '=', 2
     $control = Find-OwnControl $process $name
@@ -219,6 +425,9 @@ $variables = @{
 }
 foreach ($name in $variables.Keys) { $info.EnvironmentVariables[$name] = $variables[$name] }
 foreach ($name in $Environment.Keys) { $info.EnvironmentVariables[$name] = $Environment[$name] }
+# The app's automation channel, on a pipe name of this run's own.
+$automationName = 'wsu-snapshot-' + [Guid]::NewGuid().ToString('N').Substring(0, 16)
+$info.EnvironmentVariables['WSU_AUTOMATION'] = $automationName
 
 $lock = New-Object Threading.Mutex($false, 'Global\WSUBridgeTests')
 $held = $false
@@ -238,6 +447,7 @@ try {
             if ($process.HasExited) { "the app exited with code $($process.ExitCode) before action $action"; break }
             try { Invoke-Action $process $action } catch { "action $action`: failed: $($_.Exception.Message)" }
         }
+        if ($script:channel) { $script:channel.Pipe.Dispose() }
         & taskkill /PID $process.Id /T /F | Out-Null
         $process.WaitForExit(5000) | Out-Null
     }

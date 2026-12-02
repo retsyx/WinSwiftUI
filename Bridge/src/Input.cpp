@@ -846,7 +846,7 @@ void fill_key_event(WSUKeyEvent &event, uint32_t virtual_key, uint32_t scan_code
     event.is_repeat = is_repeat;
     event.timestamp = monotonic_seconds();
     BYTE state[256] = {};
-    GetKeyboardState(state);
+    keyboard_state_now(state);
     HKL layout = GetKeyboardLayout(0);
     wchar_t buffer[8] = {};
     // Flag 4: leave the keyboard's dead-key state alone.
@@ -1518,6 +1518,145 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_wheel(WSUWindow handle, W
         event.phase = WSUGesturePhaseNone;
         event.momentum_phase = WSUGesturePhaseNone;
         scrolled(window, point, event);
+        return 0;
+    });
+}
+
+/// Not part of the interface. As `wsu_testing_wheel`, with `precise` saying
+/// whether the scroll is in points from a precision touchpad, as WinUI
+/// reports a touchpad's (`is_precise`), or a wheel's notches.
+extern "C" __declspec(dllexport) WSUStatus wsu_testing_scroll(WSUWindow handle, WSUPoint point, double delta_x,
+                                                              double delta_y, bool precise)
+{
+    WSU_UI_THREAD();
+    auto window = from_handle<Window>(handle, __func__);
+    if (!window || window->closed) return E_INVALIDARG;
+    return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        WSUScrollEvent event{};
+        event.window_location = point;
+        event.delta_x = delta_x;
+        event.delta_y = delta_y;
+        event.is_precise = precise;
+        event.modifiers = modifiers_now();
+        event.timestamp = monotonic_seconds();
+        // As from WinUI: a wheel message has no gesture phase, a touchpad's included.
+        event.phase = WSUGesturePhaseNone;
+        event.momentum_phase = WSUGesturePhaseNone;
+        scrolled(window, point, event);
+        return 0;
+    });
+}
+
+/// The window's own input site: the child window WinUI takes its keys in.
+static HWND own_input_site(Window const *window)
+{
+    struct Search
+    {
+        HWND found = nullptr;
+    } search;
+    EnumChildWindows(
+        window->hwnd,
+        [](HWND child, LPARAM data) -> BOOL {
+            wchar_t name[64] = {};
+            GetClassNameW(child, name, 64);
+            if (std::wcscmp(name, L"InputSiteWindowClass") != 0) return TRUE;
+            reinterpret_cast<Search *>(data)->found = child;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&search));
+    DWORD process = 0;
+    if (search.found) GetWindowThreadProcessId(search.found, &process);
+    return process == GetCurrentProcessId() ? search.found : nullptr;
+}
+
+static bool is_extended_key(uint32_t key)
+{
+    switch (key)
+    {
+    case VK_INSERT: case VK_DELETE: case VK_HOME: case VK_END: case VK_PRIOR: case VK_NEXT:
+    case VK_LEFT: case VK_UP: case VK_RIGHT: case VK_DOWN: case VK_DIVIDE: case VK_NUMLOCK:
+    case VK_RCONTROL: case VK_RMENU: case VK_LWIN: case VK_RWIN: case VK_APPS: case VK_SNAPSHOT:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// Not part of the interface. A key going down (`action` 0), up (1), or
+/// pressed (2: down, the characters it types, up), as the window's own input
+/// site receives a key from the keyboard: the messages are sent to that
+/// child window of this process, and WinUI's own key routing takes them
+/// from there, through the window's key preview, the menu bar's shortcuts,
+/// the focused element and its ancestors, and a field's own editing. The
+/// keyboard, the system's key state and the foreground window are not
+/// touched. The modifiers are those `modifiers_now` reports
+/// (`wsu_testing_modifiers`): with Alt and not Control, the key comes as a
+/// system key, as Windows sends it. The characters are those the key types
+/// on the thread's keyboard layout with those modifiers. Fails with
+/// E_NOT_VALID_STATE when the window has no input site yet.
+extern "C" __declspec(dllexport) WSUStatus wsu_testing_key(WSUWindow handle, uint32_t virtual_key, int32_t action)
+{
+    WSU_UI_THREAD();
+    auto window = from_handle<Window>(handle, __func__);
+    if (!window || window->closed || virtual_key == 0 || virtual_key > 0xFE || action < 0 || action > 2)
+        return E_INVALIDARG;
+    return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        HWND site = own_input_site(window);
+        if (!site)
+        {
+            set_error(E_NOT_VALID_STATE, "wsu_testing_key: the window has no input site yet");
+            return E_NOT_VALID_STATE;
+        }
+        const uint32_t modifiers = modifiers_now();
+        const bool alt = (modifiers & WSUModifierAlt) != 0, control = (modifiers & WSUModifierControl) != 0;
+        const bool system = (alt && !control) || virtual_key == VK_F10 || virtual_key == VK_MENU;
+        const UINT scan = MapVirtualKeyW(virtual_key, MAPVK_VK_TO_VSC);
+        LPARAM down = 1 | (static_cast<LPARAM>(scan & 0xFF) << 16);
+        if (is_extended_key(virtual_key)) down |= 1LL << 24;
+        if (alt) down |= 1LL << 29;
+        const LPARAM up = down | (1LL << 30) | (1LL << 31);
+        Ref<Window> keep(window);
+        if (action == 0 || action == 2) SendMessageW(site, system ? WM_SYSKEYDOWN : WM_KEYDOWN, virtual_key, down);
+        if (action == 2 && !window->closed)
+        {
+            BYTE state[256] = {};
+            keyboard_state_now(state);
+            state[virtual_key] = 0x80;
+            wchar_t typed[8] = {};
+            // Flag 4: leave the keyboard's dead-key state alone.
+            const int count = ToUnicodeEx(virtual_key, scan, state, typed, 8, 4, GetKeyboardLayout(0));
+            for (int i = 0; i < count && !window->closed; ++i)
+                SendMessageW(site, system ? WM_SYSCHAR : WM_CHAR, typed[i], down);
+        }
+        if ((action == 1 || action == 2) && !window->closed)
+            SendMessageW(site, system ? WM_SYSKEYUP : WM_KEYUP, virtual_key, up);
+        return 0;
+    });
+}
+
+/// Not part of the interface. Text typed into the window as an input method
+/// gives it, one character message per UTF-16 unit, sent to the window's own
+/// input site: WinUI's focused text control takes it as typing, which the
+/// bridge reports as the user's edit. No key goes down, so nothing reaches a
+/// `key_down`. Fails with E_NOT_VALID_STATE when the window has no input site.
+extern "C" __declspec(dllexport) WSUStatus wsu_testing_type(WSUWindow handle, const char *text)
+{
+    WSU_UI_THREAD();
+    auto window = from_handle<Window>(handle, __func__);
+    if (!window || window->closed || !text) return E_INVALIDARG;
+    return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        HWND site = own_input_site(window);
+        if (!site)
+        {
+            set_error(E_NOT_VALID_STATE, "wsu_testing_type: the window has no input site yet");
+            return E_NOT_VALID_STATE;
+        }
+        Ref<Window> keep(window);
+        for (wchar_t unit : widen(text))
+        {
+            if (window->closed) break;
+            SendMessageW(site, WM_CHAR, unit == L'\n' ? L'\r' : unit, 1);
+        }
         return 0;
     });
 }

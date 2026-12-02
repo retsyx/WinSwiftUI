@@ -9,7 +9,10 @@
 // --headless the same scenarios run on the headless platform, which skips
 // what needs pixels or bridge handles. Scenarios marked pending run only
 // when named. Scripts/test-bridge-platform.ps1 builds the bridge, puts the
-// DLL beside this program and runs it both ways.
+// DLL beside this program and runs it both ways. On the bridge, the program
+// names an automation pipe of its own in WSU_AUTOMATION unless one is named,
+// so that the channel opens at launch as an app's does (the automation
+// scenario).
 import Foundation
 import WinSDK
 import WSUBridgePlatform
@@ -127,6 +130,15 @@ MainActor.assumeIsolated {
         Platform.install(headless)
         platform = headless
     } else {
+        // The automation scenario's channel, opened at launch as an app's is,
+        // on a pipe of this process's own unless the caller named one.
+        if ProcessInfo.processInfo.environment[AutomationChannel.environmentVariable] == nil {
+            _ = AutomationChannel.environmentVariable.withCString(encodedAs: UTF16.self) { variable in
+                "wsu-platform-check-\(GetCurrentProcessId())".withCString(encodedAs: UTF16.self) {
+                    SetEnvironmentVariableW(variable, $0)
+                }
+            }
+        }
         // Linking WSUBridgePlatform installed it as the default; making it
         // loads the DLL, or stops with a message saying where it looked.
         platform = Platform.current

@@ -166,6 +166,9 @@ void loop_activity();
 /// Seconds on a monotonic clock.
 double monotonic_seconds() noexcept;
 uint32_t modifiers_now() noexcept;
+/// GetKeyboardState, with the modifier keys `modifiers_now` reports: the
+/// state a key's characters are worked out with.
+void keyboard_state_now(BYTE state[256]) noexcept;
 mux::ElementTheme element_theme(WSUTheme theme) noexcept;
 /// The background Windows 11 gives a title bar of the theme, which the menu
 /// bar under it shares so that the two read as one strip of chrome.

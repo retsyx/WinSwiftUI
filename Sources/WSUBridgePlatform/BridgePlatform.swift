@@ -123,6 +123,14 @@ public final class BridgePlatform: PlatformServices {
         callbacks.will_wait = { context in
             BridgePlatform.notify(context) { $0.applicationWillWait() }
         }
+        // The automation channel, only when WSU_AUTOMATION names its pipe
+        // (Docs/automation.md); its `idle` watches the loop reach its wait.
+        if AutomationChannel.openIfAsked(platform: self) != nil {
+            callbacks.will_wait = { context in
+                AutomationChannel.loop.loopWillWait()
+                BridgePlatform.notify(context) { $0.applicationWillWait() }
+            }
+        }
         callbacks.reopen = { context in
             BridgePlatform.notify(context) { $0.applicationDidReopen() }
         }

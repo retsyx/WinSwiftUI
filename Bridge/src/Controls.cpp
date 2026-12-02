@@ -1092,7 +1092,10 @@ extern "C" WSU_API void wsu_color_well_set(WSUElement handle, WSUColor color, bo
 /// control's selected index); 2 drags a slider to `value` (press, move,
 /// release); 3 chooses a colour in a colour well's picker, `value` being
 /// 0xAARRGGBB; 4 chooses the picker's or segmented control's item at index
-/// `value` through the item's own SelectionItem pattern.
+/// `value` through the item's own SelectionItem pattern; 5 is a slider's
+/// press at x = `value` in the element's coordinates, or a move there with
+/// the button held, which sets the value under that point (the press's
+/// `editing_changed(true)` comes with the first); 6 ends that press.
 extern "C" __declspec(dllexport) WSUStatus wsu_testing_control(WSUElement handle, int32_t action, double value)
 {
     WSU_UI_THREAD();
@@ -1180,6 +1183,29 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_control(WSUElement handle
             provider.as<muxapr::ISelectionItemProvider>().Select();
             return 0;
         }
+        case 5: {
+            // A slider under the pointer, the primary button held: the value
+            // under `value`, an x in the element's coordinates, along the
+            // track as the slider's template lays it out (the thumb's centre
+            // travels the track less the thumb's width).
+            if (s->kind != WSUElementSlider) break;
+            auto slider = s->view.as<muxc::Slider>();
+            auto track = find_named_descendant(slider, L"HorizontalTemplate").try_as<mux::FrameworkElement>();
+            mux::FrameworkElement along = track ? track : slider.as<mux::FrameworkElement>();
+            auto thumb = find_named_descendant(slider, L"HorizontalThumb").try_as<mux::FrameworkElement>();
+            const double thumb_width = thumb ? thumb.ActualWidth() : 0;
+            const auto at = s->element->host.TransformToVisual(along).TransformPoint({static_cast<float>(value), 0});
+            const double travel = along.ActualWidth() - thumb_width;
+            const double fraction = travel > 0 ? std::clamp((at.X - thumb_width / 2) / travel, 0.0, 1.0) : 0.0;
+            slider_press_began(*s);
+            slider.Value(slider.Minimum() + fraction * (slider.Maximum() - slider.Minimum()));
+            return 0;
+        }
+        case 6:
+            // The slider's press, from action 5, ends.
+            if (s->kind != WSUElementSlider) break;
+            slider_press_ended(*s);
+            return 0;
         default:
             break;
         }

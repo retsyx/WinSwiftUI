@@ -138,7 +138,7 @@ void fill_key_event(WSUKeyEvent &event, muxi::KeyRoutedEventArgs const &args, st
     event.is_repeat = status.WasKeyDown;
     event.timestamp = monotonic_seconds();
     BYTE state[256] = {};
-    GetKeyboardState(state);
+    keyboard_state_now(state);
     HKL layout = GetKeyboardLayout(0);
     wchar_t buffer[8] = {};
     int count = ToUnicodeEx(key, status.ScanCode, state, buffer, 8, 4, layout);

@@ -13,7 +13,10 @@
 #   3. the same scenarios against the headless platform (--headless);
 #   4. each pending scenario alone against the bridge, which on a bridge that
 #      lacks those functions must stop naming one "not implemented", and
-#      against the headless platform, where it must pass.
+#      against the headless platform, where it must pass;
+#   5. the program with WSU_AUTOMATION naming a pipe this script made first:
+#      it must say on standard error that the automation channel is not open,
+#      and run on.
 #
 # The runs take the machine-wide lock the bridge's own tests take
 # (Global\WSUBridgeTests): the scenarios use the clipboard, which they save
@@ -146,6 +149,27 @@ try {
         } else {
             Show $result
             $failed += "$scenario (headless)"
+        }
+    }
+
+    # 5. A pipe of the channel's name made first by someone else.
+    if (-not $Scenarios) {
+        Write-Host '== automation, its pipe name taken'
+        $taken = "wsu-platform-check-taken-$PID"
+        $squatter = New-Object IO.Pipes.NamedPipeServerStream($taken, [IO.Pipes.PipeDirection]::InOut, 4)
+        try {
+            $result = Invoke-Check $exe @('launch') @{ WSU_AUTOMATION = $taken } 120
+            $message = ($result.Err -split "`n" | Where-Object { $_ -match 'automation channel is not open' } | Select-Object -First 1)
+            if ($result.Code -eq 0 -and $message) {
+                Write-Host '  ok   the launch says why it has no channel, and runs on:'
+                Write-Host "       $($message.Trim())"
+            } else {
+                Show $result
+                Write-Host "  FAIL exited $($result.Code); the message was not on standard error"
+                $failed += 'automation, its pipe name taken'
+            }
+        } finally {
+            $squatter.Dispose()
         }
     }
 } finally {
