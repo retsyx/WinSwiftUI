@@ -1,3 +1,4 @@
+import Observation
 import WSUPlatform
 import XCTest
 
@@ -51,6 +52,30 @@ private struct Probe: NSViewRepresentable {
 
 private final class Capture<Value> {
     var binding: Binding<Value>?
+}
+
+@Observable
+private final class SplitModel {
+    var fraction = 0.75
+    var unread = 0
+}
+
+/// A representable whose update reads a model its parent does not.
+private struct ObservingProbe: NSViewRepresentable {
+    let model: SplitModel
+    let log: ProbeLog
+
+    func makeNSView(context: Context) -> ProbeView {
+        log.made += 1
+        let view = ProbeView(frame: .zero)
+        log.view = view
+        return view
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        nsView.updates += 1
+        nsView.label = "\(model.fraction)"
+    }
 }
 
 @MainActor
@@ -447,6 +472,28 @@ final class HostingTests: XCTestCase {
         XCTAssertEqual(view.label, "dismantled")
         XCTAssertNil(view.superview)
         XCTAssertEqual(shown.content.children.map(describe), ["text(fixed)"])
+    }
+
+    /// LAD's sidebar split view: `updateNSView` reads an `@Observable`
+    /// model that no `body` reads, and a change to it updates the view.
+    func testARepresentableIsUpdatedWhenAModelItsUpdateReadChanges() throws {
+        _ = install()
+        let model = SplitModel()
+        let log = ProbeLog()
+        let shown = host(ObservingProbe(model: model, log: log))
+        let view = try XCTUnwrap(log.view)
+        XCTAssertEqual(view.label, "0.75")
+        let updates = view.updates
+
+        model.fraction = 0.4
+        shown.hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.label, "0.4")
+        XCTAssertEqual(view.updates, updates + 1)
+        XCTAssertEqual(log.made, 1)
+
+        model.unread = 1
+        shown.hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.updates, updates + 1, "a change to what it did not read leaves it alone")
     }
 
     func testARepresentableFollowsItsHostingViewIntoAWindow() throws {

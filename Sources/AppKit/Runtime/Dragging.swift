@@ -24,7 +24,10 @@ final class _NSPlatformDraggingInfo: NSObject, NSDraggingInfo {
 
     init(window: NSWindow, session: any PlatformDragSession, sequenceNumber: Int) {
         self.window = window
-        pasteboard = NSPasteboard(_name: .drag, store: _NSDragSessionStore(session: session))
+        // A drag this application started is the only drag there is while
+        // it lasts, so a drag over its windows then is that one.
+        pasteboard = NSPasteboard(_name: .drag, store: _NSDragSessionStore(session: session,
+                                                                          ownItems: _NSDraggingSessions.active?._items))
         self.sequenceNumber = sequenceNumber
         super.init()
     }

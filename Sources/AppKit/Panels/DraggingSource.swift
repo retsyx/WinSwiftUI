@@ -56,6 +56,10 @@ public enum NSDraggingContext: Int, Sendable {
     /// The source, held while the drag lasts.
     let _source: any NSDraggingSource
 
+    /// The items the source wrote, which a destination in this application
+    /// reads (Runtime/PasteboardStores.swift).
+    var _items: [_NSPasteboardItemContents] = []
+
     open var draggingFormation: NSDraggingFormation = .default
     open var animatesToStartingPositionsOnCancelOrFail: Bool = true
     open var draggingLeaderIndex: Int = 0
@@ -105,12 +109,11 @@ extension NSView {
         let pasteboard = NSPasteboard(name: .drag)
         pasteboard.clearContents()
         pasteboard.writeObjects(items.compactMap { $0.item as? NSPasteboardWriting })
-        let dataItems = (pasteboard.types ?? []).compactMap { type in
-            pasteboard.data(forType: type).map { DataItem(type: type.rawValue, data: $0) }
-        }
+        let dataItems = pasteboard._platformItems
         let application = NSApplication.shared
         application._dragSequenceNumber += 1
         let session = NSDraggingSession(_pasteboard: pasteboard, source: source, sequenceNumber: application._dragSequenceNumber)
+        session._items = pasteboard._store.items
         let mask = source.draggingSession(session, sourceOperationMaskFor: .outsideApplication)
             .union(source.draggingSession(session, sourceOperationMaskFor: .withinApplication))
         let allowed = _NSDraggingSessions.platformOperations(mask)

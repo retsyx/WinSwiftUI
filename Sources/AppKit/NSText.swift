@@ -580,6 +580,115 @@ extension NSTextDelegate {
     /// Whether the editor works on a secure field's text.
     var _isSecure: Bool { false }
 
+    // MARK: Dropped text
+    //
+    // An editable text view takes a drop of a type it accepts as AppKit's
+    // does: the dropped text goes in where it was dropped, and is selected.
+    // These are the calls AppKit makes on a dragging destination, and that
+    // app code forwarding a drag to the view makes. AppKit registers an
+    // editable text view for its drag types itself; here the platform's
+    // editor already takes what is dragged onto it, so a text view
+    // registers only when `updateDragTypeRegistration()` is called, lest a
+    // drop reach both.
+
+    /// The types the view takes dropped: file URLs, whose paths it inserts,
+    /// then the types it can read.
+    open var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        [.fileURL] + readablePasteboardTypes.filter { $0 != .fileURL }
+    }
+
+    /// Registers the view for `acceptableDragTypes` while it is editable,
+    /// and for none otherwise.
+    open func updateDragTypeRegistration() {
+        unregisterDraggedTypes()
+        if isEditable { registerForDraggedTypes(acceptableDragTypes) }
+    }
+
+    /// What a drop of `type` would do: copy, where the source allows it,
+    /// else what the source leaves to the destination. A drag out of the
+    /// view itself, which AppKit moves, is the platform editor's.
+    open func dragOperation(for dragInfo: any NSDraggingInfo, type: NSPasteboard.PasteboardType) -> NSDragOperation {
+        let allowed = dragInfo.draggingSourceOperationMask
+        if allowed.contains(.copy) { return .copy }
+        if allowed.contains(.generic) { return .generic }
+        return []
+    }
+
+    /// The type a drop would insert, or nil when the view takes none.
+    private func _dropType(_ sender: any NSDraggingInfo) -> NSPasteboard.PasteboardType? {
+        guard isEditable else { return nil }
+        return sender.draggingPasteboard.availableType(from: acceptableDragTypes)
+    }
+
+    private func _dropOperation(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard let type = _dropType(sender) else { return [] }
+        return dragOperation(for: sender, type: type)
+    }
+
+    open override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { _dropOperation(sender) }
+    open override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { _dropOperation(sender) }
+    open override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { !_dropOperation(sender).isEmpty }
+
+    /// Inserts the dropped text where it was dropped, as typing would, and
+    /// selects it.
+    open override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard let type = _dropType(sender) else { return false }
+        let location = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
+        let before = _storage.length
+        setSelectedRange(NSRange(location: location, length: 0))
+        guard readSelection(from: sender.draggingPasteboard, type: type) else { return false }
+        setSelectedRange(NSRange(location: location, length: max(0, _storage.length - before)))
+        return true
+    }
+
+    /// The place for an insertion point nearest `point`, in the view's
+    /// coordinates: on the line at the point's height (the first line above
+    /// the text, the end below it), between the characters nearest along
+    /// the line, before a line's closing line break.
+    ///
+    /// Lines are the layout manager's (the editor's own, for a text view in
+    /// a window); along a line, the characters' widths are measured in the
+    /// typing attributes.
+    open func characterIndexForInsertion(at point: NSPoint) -> Int {
+        let length = _storage.length
+        guard length > 0, let layoutManager else { return 0 }
+        let y = point.y - textContainerOrigin.y
+        func line(_ index: Int) -> NSRect { layoutManager.lineFragmentUsedRect(forGlyphAt: index, effectiveRange: nil) }
+        /// The least index in `range` for which `test` holds, which holds
+        /// for every index after it; `range.upperBound` when it holds for none.
+        func first(in range: Range<Int>, where test: (Int) -> Bool) -> Int {
+            var low = range.lowerBound, high = range.upperBound
+            while low < high {
+                let middle = (low + high) / 2
+                if test(middle) { high = middle } else { low = middle + 1 }
+            }
+            return low
+        }
+        let hit = first(in: 0..<length) { line($0).maxY > y }
+        guard hit < length else { return length }
+        let rect = line(hit)
+        let start = first(in: 0..<hit) { line($0).minY >= rect.minY }
+        var end = first(in: hit..<length) { line($0).minY > rect.minY }
+        let text = _storage.string as NSString
+        if end > start, let scalar = Unicode.Scalar(text.character(at: end - 1)),
+           CharacterSet.newlines.contains(scalar) {
+            end -= 1
+        }
+        let attributes = typingAttributes
+        func offset(_ index: Int) -> CGFloat {
+            let prefix = text.substring(with: NSRange(location: start, length: index - start))
+            return rect.minX + NSAttributedString(string: prefix, attributes: attributes).size().width
+        }
+        let x = point.x - textContainerOrigin.x
+        let after = first(in: start..<end) { offset($0 + 1) > x }
+        guard after < end else { return end }
+        // Between the character's two edges, the nearer one, and never
+        // inside a character made of several UTF-16 units.
+        let character = text.rangeOfComposedCharacterSequence(at: after)
+        let leading = character.location, trailing = min(end, character.location + character.length)
+        return x - offset(leading) <= offset(trailing) - x ? leading : trailing
+    }
+
     // MARK: Validation
 
     /// Whether a menu item for one of the view's actions should be enabled:

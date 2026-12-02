@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import WSUAppKit
 import WSUPlatform
 
@@ -352,7 +353,24 @@ internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _Hos
             nsView = representable.makeNSView(context: context)
             attachHostedView()
         }
-        if let nsView { representable.updateNSView(nsView, context: context) }
+        updateView()
+    }
+
+    /// An `@Observable` value that `updateNSView` read has changed.
+    override func refresh() {
+        updateView()
+    }
+
+    /// Calls `updateNSView`. As in SwiftUI since macOS 14, reading an
+    /// `@Observable` model there subscribes the node, so a change to what
+    /// it read calls it again.
+    private func updateView() {
+        guard let representable, let nsView, let context else { return }
+        withObservationTracking {
+            representable.updateNSView(nsView, context: context)
+        } onChange: { [weak self] in
+            self?.invalidate()
+        }
     }
 
     override func didMount() {

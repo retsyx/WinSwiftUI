@@ -1,10 +1,13 @@
 import ShimSupport
+import WSUPlatform
 import WSUUniformTypeIdentifiers
 
 /// A place where data is put for copy and paste and for drag and drop.
 ///
-/// Reading and writing go to the system clipboard, to the drag in progress,
-/// or to memory, depending on which pasteboard this is.
+/// A pasteboard holds items, each with its own types. They are kept in the
+/// process; the general pasteboard also gives the system clipboard their
+/// flat form, and a drag's pasteboard the platform's drag
+/// (Runtime/PasteboardStores.swift).
 open class NSPasteboard: NSObject {
     /// The kind of data an item on the pasteboard holds, named by a uniform
     /// type identifier.
@@ -104,7 +107,7 @@ open class NSPasteboard: NSObject {
 
     // MARK: Reading
 
-    /// Every type on the pasteboard, from the first item's types onward.
+    /// Every type on the pasteboard, of every item, the first item's first.
     open var types: [PasteboardType]? { _store.types.map { PasteboardType($0) } }
 
     /// The first of `types` that the pasteboard has.
@@ -113,33 +116,17 @@ open class NSPasteboard: NSObject {
         return types.first { present.contains($0.rawValue) }
     }
 
-    /// The pasteboard's items. The platform's clipboard and drags hold one
-    /// representation per type, with several files as one list of file URLs.
-    /// So there is one item per file URL, or one item when there are none,
-    /// and the first item carries every other type.
+    /// The pasteboard's items, as they were written: by this process, kept
+    /// here while nobody else has written since; by another application, as
+    /// the platform's flat list stands for them, one item per file URL (or
+    /// one when there are none) with every other type on the first. See
+    /// Runtime/PasteboardStores.swift.
     open var pasteboardItems: [NSPasteboardItem]? {
-        let types = _store.types
-        guard !types.isEmpty else { return [] }
-        let urls = _fileURLStrings()
-        var items: [NSPasteboardItem] = []
-        for index in 0..<max(1, urls.count) {
-            let item = NSPasteboardItem()
-            if index < urls.count { item.setString(urls[index], forType: .fileURL) }
-            if index == 0 {
-                for type in types where type != PasteboardType.fileURL.rawValue {
-                    if let data = _store.data(forType: type) { item.setData(data, forType: PasteboardType(type)) }
-                }
-            }
-            items.append(item)
-        }
-        return items
+        _store.items.map { NSPasteboardItem(_contents: $0) }
     }
 
-    /// The file URLs on the pasteboard, as the strings they were written as.
-    private func _fileURLStrings() -> [String] {
-        guard let text = string(forType: .fileURL) else { return [] }
-        return text.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty }
-    }
+    /// What the platform is given for the pasteboard's items.
+    var _platformItems: [DataItem] { _NSFlatPasteboard.flatten(_store.items) }
 
     /// Reads the pasteboard's items as instances of the given classes, such as
     /// `NSURL`, `NSString` or `NSImage`. Nil on error; empty when nothing matches.
@@ -207,6 +194,7 @@ open class NSPasteboard: NSObject {
         }
     }
 
+    /// The data of a type from the first item that has the type.
     open func data(forType dataType: PasteboardType) -> Data? { _store.data(forType: dataType.rawValue) }
 
     open func string(forType dataType: PasteboardType) -> String? {
@@ -230,21 +218,23 @@ open class NSPasteboard: NSObject {
         return addTypes(newTypes, owner: newOwner)
     }
 
-    /// Adds types to those declared. A declared type shows in `types` and has
-    /// no data until it is set: owners are not asked to provide data later.
+    /// Adds types to the first item's. A declared type shows in `types` and
+    /// has no data until it is set: owners are not asked to provide data
+    /// later.
     @discardableResult
     open func addTypes(_ newTypes: [PasteboardType], owner newOwner: Any?) -> Int {
-        for type in newTypes { _store.declare(type.rawValue) }
+        _store.declare(newTypes.map(\.rawValue))
         return _store.changeCount
     }
 
-    /// Writes objects after whatever is on the pasteboard. Each object gives
-    /// its types and their data. Several URLs become one list of URLs, as the
-    /// platform holds them; of any other type the first object's is kept.
+    /// Writes objects after the items on the pasteboard, one item per
+    /// object, each with the types the object gives and their data. An
+    /// object that gives no data adds no item. True when an item was added.
     @discardableResult
     open func writeObjects(_ objects: [any NSPasteboardWriting]) -> Bool {
-        var wrote = false
+        var items: [_NSPasteboardItemContents] = []
         for object in objects {
+            var item = _NSPasteboardItemContents()
             for type in object.writableTypes(for: self) {
                 let data: Data
                 switch object.pasteboardPropertyList(forType: type) {
@@ -255,18 +245,17 @@ open class NSPasteboard: NSObject {
                     data = serialized
                 case nil: continue
                 }
-                if let existing = _store.data(forType: type.rawValue) {
-                    guard type == .fileURL || type == .URL else { continue }
-                    _store.set(existing + Data("\n".utf8) + data, forType: type.rawValue)
-                } else {
-                    _store.set(data, forType: type.rawValue)
-                }
-                wrote = true
+                item.set(data, forType: type.rawValue)
             }
+            if !item.entries.isEmpty { items.append(item) }
         }
-        return wrote
+        guard !items.isEmpty else { return false }
+        _store.append(items)
+        return true
     }
 
+    /// Sets the data of a type on the first item, which is made if the
+    /// pasteboard has none.
     @discardableResult
     open func setData(_ data: Data?, forType dataType: PasteboardType) -> Bool {
         guard let data else { return false }
@@ -302,6 +291,17 @@ public protocol NSPasteboardWriting: NSObjectProtocol {
 open class NSPasteboardItem: NSObject, NSPasteboardWriting {
     public override init() { super.init() }
 
+    /// An item as read from a pasteboard: its types, and the data of those
+    /// that have some.
+    init(_contents contents: _NSPasteboardItemContents) {
+        super.init()
+        for (type, data) in contents.entries {
+            let type = NSPasteboard.PasteboardType(type)
+            _order.append(type)
+            if let data { _values[type] = data }
+        }
+    }
+
     private var _order: [NSPasteboard.PasteboardType] = []
     private var _values: [NSPasteboard.PasteboardType: Data] = [:]
 
@@ -309,7 +309,7 @@ open class NSPasteboardItem: NSObject, NSPasteboardWriting {
     open var types: [NSPasteboard.PasteboardType] { _order }
 
     open func availableType(from types: [NSPasteboard.PasteboardType]) -> NSPasteboard.PasteboardType? {
-        types.first { _values[$0] != nil }
+        types.first { _order.contains($0) }
     }
 
     open func data(forType type: NSPasteboard.PasteboardType) -> Data? { _values[type] }

@@ -184,6 +184,149 @@ final class AlertAndPanelTests: XCTestCase {
         }
     }
 
+    // MARK: The alert's window holds its buttons
+
+    /// LAD's permission prompt: Deny and Allow, a suppression check box and
+    /// an accessory view, which its tests find in the sheet's window.
+    @MainActor
+    private func permissionAlert() -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Allow this agent request?"
+        alert.addButton(withTitle: "Deny")
+        alert.addButton(withTitle: "Allow")
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Remember for all future requests"
+        alert.suppressionButton?.state = .off
+        alert.accessoryView = NSView(frame: rect(0, 0, 500, 170))
+        alert.window.title = "Agent Permission"
+        return alert
+    }
+
+    @MainActor
+    private func buttons(in window: NSWindow) -> [NSButton] {
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        return window.contentView.map(descendants)?.compactMap { $0 as? NSButton } ?? []
+    }
+
+    @MainActor
+    private func click(_ view: NSView) {
+        let center = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        for (type, pressure) in [(NSEvent.EventType.leftMouseDown, Float(1)), (.leftMouseUp, 0)] {
+            let event = NSEvent.mouseEvent(with: type, location: center, modifierFlags: [], timestamp: 0,
+                                           windowNumber: view.window?.windowNumber ?? 0, context: nil, eventNumber: 0,
+                                           clickCount: 1, pressure: pressure)!
+            NSApplication.shared.sendEvent(event)
+        }
+    }
+
+    func testAnAlertSheetsWindowHoldsItsButtonsAndAClickEndsTheSheet() {
+        onMainActor {
+            let platform = setUpPlatform()
+            let window = makeShownWindow()
+            let alert = permissionAlert()
+            var responses: [NSApplication.ModalResponse] = []
+            alert.beginSheetModal(for: window) { responses.append($0) }
+            let sheet = try! XCTUnwrap(window.attachedSheet)
+            let content = try! XCTUnwrap(sheet.contentView)
+
+            // The buttons in order, the check box, the accessory view: the
+            // alert's own objects, owning no platform element.
+            XCTAssertEqual(buttons(in: sheet).map(\.title), ["Deny", "Allow", "Remember for all future requests"])
+            XCTAssertTrue(content.subviews[0] === alert.buttons[0])
+            XCTAssertTrue(content.subviews[1] === alert.buttons[1])
+            XCTAssertTrue(content.subviews[2] === alert.suppressionButton)
+            XCTAssertTrue(content.subviews[3] === alert.accessoryView)
+            for button in buttons(in: sheet) {
+                XCTAssertFalse(button._ownsPlatformElement)
+                XCTAssertNil(button._platformElement)
+                XCTAssertTrue(content.bounds.contains(button.frame), "\(button.title) lies in the window")
+            }
+            XCTAssertGreaterThan(alert.buttons[0].frame.minX, alert.buttons[1].frame.maxX, "the first button is on the right")
+            XCTAssertNotNil(alert.accessoryView?._platformElement, "the dialog shows the accessory through its element")
+
+            // The check box's state is the alert's; a click on Allow ends
+            // the sheet with its return code through the platform's dialog.
+            let shown = platform.pendingAlerts.last!
+            alert.suppressionButton?.state = .on
+            buttons(in: sheet).first { $0.title == "Allow" }!.performClick(nil)
+            XCTAssertEqual(responses, [.alertSecondButtonReturn])
+            XCTAssertEqual(shown.result?.button, 1, "the dialog is closed with that button")
+            XCTAssertEqual(alert.suppressionButton?.state, .on, "the state the application set is the alert's")
+            XCTAssertNil(window.attachedSheet)
+            XCTAssertFalse(sheet.isVisible)
+
+            // A mouse click sent through AppKit does the same.
+            alert.suppressionButton?.state = .off
+            alert.beginSheetModal(for: window) { responses.append($0) }
+            click(alert.buttons[0])
+            XCTAssertEqual(responses, [.alertSecondButtonReturn, .alertFirstButtonReturn])
+            XCTAssertNil(window.attachedSheet)
+
+            // The user's change to the dialog's own check box still wins.
+            alert.beginSheetModal(for: window) { responses.append($0) }
+            platform.pendingAlerts.last!.respond(button: 0, suppressed: true)
+            XCTAssertEqual(alert.suppressionButton?.state, .on)
+
+            // A disabled button cannot be clicked.
+            alert.buttons[1].isEnabled = false
+            alert.beginSheetModal(for: window) { responses.append($0) }
+            alert.buttons[1].performClick(nil)
+            XCTAssertNotNil(window.attachedSheet)
+            window.endSheet(alert.window, returnCode: .abort)
+        }
+    }
+
+    func testAnAlertShownAloneEndsWithTheClickedButtonsAction() {
+        onMainActor {
+            let platform = setUpPlatform()
+            let actions = ActionLog()
+            let alert = permissionAlert()
+            for button in alert.buttons {
+                button.target = actions
+                button.action = Selector("clicked:")
+            }
+            // LAD's fallback panel: the window shown by itself.
+            alert.window.makeKeyAndOrderFront(nil)
+            let panel = NSApplication.shared.windows.first { $0.title == "Agent Permission" && $0.isVisible }
+            XCTAssertTrue(panel === alert.window)
+            XCTAssertEqual(buttons(in: alert.window).map(\.title), ["Deny", "Allow", "Remember for all future requests"])
+            let shown = platform.pendingAlerts.last!
+
+            buttons(in: alert.window).first { $0.title == "Remember for all future requests" }!.state = .on
+            alert.buttons[1].performClick(nil)
+            XCTAssertEqual(actions.log, ["clicked(Allow)"], "the action is sent once, as the dialog's button sends it")
+            XCTAssertEqual(shown.result?.button, 1)
+            XCTAssertEqual(alert.suppressionButton?.state, .on)
+            XCTAssertFalse(alert.window.isVisible)
+
+            // A button of an alert that is not shown does what any button does.
+            alert.buttons[0].performClick(nil)
+            XCTAssertEqual(actions.log, ["clicked(Allow)", "clicked(Deny)"])
+        }
+    }
+
+    func testAModalAlertsWindowHoldsItsButtons() {
+        onMainActor {
+            let platform = setUpPlatform()
+            let alert = NSAlert()
+            alert.addButton(withTitle: "Save…")
+            alert.addButton(withTitle: "Cancel")
+            platform.queueAlertResponse(button: 1)
+            XCTAssertEqual(alert.runModal(), .alertSecondButtonReturn)
+            XCTAssertEqual(buttons(in: alert.window).map(\.title), ["Save…", "Cancel"])
+            XCTAssertFalse(alert.window.isVisible)
+
+            // Laying out puts what changed in the window: the suppression
+            // check box when shown, and no longer when hidden.
+            alert.showsSuppressionButton = true
+            alert.layout()
+            XCTAssertEqual(buttons(in: alert.window).count, 3)
+            alert.showsSuppressionButton = false
+            alert.layout()
+            XCTAssertEqual(buttons(in: alert.window).map(\.title), ["Save…", "Cancel"])
+        }
+    }
+
     // MARK: Save and open panels
 
     func testSavePanelRunsTheDialog() {

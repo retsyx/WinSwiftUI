@@ -189,4 +189,142 @@ final class DraggingAndPasteboardTests: XCTestCase {
         XCTAssertTrue(pasteboard.canReadItem(withDataConformingToTypes: ["public.text"]))
         pasteboard.releaseGlobally()
     }
+
+    // MARK: Items
+
+    private static func item(_ data: Data, _ type: NSPasteboard.PasteboardType = .png) -> NSPasteboardItem {
+        let item = NSPasteboardItem()
+        item.setData(data, forType: type)
+        return item
+    }
+
+    private let red = Data([1, 1, 1])
+    private let blue = Data([2, 2])
+
+    /// LAD writes two images as two items and reads both back.
+    func testAPasteboardKeepsItsItems() {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        XCTAssertTrue(pasteboard.writeObjects([Self.item(red), Self.item(blue)]))
+        XCTAssertEqual(pasteboard.pasteboardItems?.map { $0.data(forType: .png) }, [red, blue])
+        XCTAssertEqual(pasteboard.types, [.png])
+        XCTAssertEqual(pasteboard.data(forType: .png), red, "a type is read from the first item that has it")
+
+        // Each item keeps its own types; `types` lists every item's.
+        let text = NSPasteboardItem()
+        text.setString("label", forType: .string)
+        XCTAssertTrue(pasteboard.writeObjects([text]))
+        XCTAssertEqual(pasteboard.pasteboardItems?.map(\.types), [[.png], [.png], [.string]])
+        XCTAssertEqual(pasteboard.types, [.png, .string])
+        XCTAssertEqual(pasteboard.string(forType: .string), "label")
+        XCTAssertFalse(pasteboard.writeObjects([]), "no object, no item")
+
+        // `setData` and `declareTypes` work on the first item.
+        pasteboard.declareTypes([.string], owner: nil)
+        pasteboard.setString("first", forType: .string)
+        pasteboard.setData(red, forType: .png)
+        XCTAssertEqual(pasteboard.pasteboardItems?.count, 1)
+        XCTAssertEqual(pasteboard.pasteboardItems?.first?.types, [.string, .png])
+
+        // Several URLs are several items.
+        pasteboard.clearContents()
+        let urls = [URL(fileURLWithPath: "C:/a.txt"), URL(fileURLWithPath: "C:/b.txt")]
+        XCTAssertTrue(pasteboard.writeObjects(urls.map { $0 as NSURL }))
+        XCTAssertEqual(pasteboard.pasteboardItems?.count, 2)
+        XCTAssertEqual(pasteboard.string(forType: .fileURL), urls[0].absoluteString)
+        XCTAssertEqual(pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL], urls)
+    }
+
+    func testTheGeneralPasteboardReadsBackItsItemsUntilAnotherApplicationWrites() {
+        onMainActor {
+            let platform = installHeadlessPlatform()
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            XCTAssertTrue(pasteboard.writeObjects([Self.item(red), Self.item(blue)]))
+            // The clipboard has the flat form: each type once, the first item's.
+            XCTAssertEqual(platform.headlessClipboard.types, ["public.png"])
+            XCTAssertEqual(platform.headlessClipboard.data(forType: "public.png"), red)
+            // The application reads back what it wrote, through any instance.
+            XCTAssertEqual(pasteboard.pasteboardItems?.map { $0.data(forType: .png) }, [red, blue])
+            XCTAssertEqual(NSPasteboard(name: .general).pasteboardItems?.count, 2)
+
+            // Several files: the clipboard holds them as one list.
+            pasteboard.clearContents()
+            let urls = [URL(fileURLWithPath: "C:/a.txt"), URL(fileURLWithPath: "C:/b.txt")]
+            XCTAssertTrue(pasteboard.writeObjects(urls.map { $0 as NSURL }))
+            XCTAssertEqual(platform.headlessClipboard.data(forType: "public.file-url"),
+                           Data(urls.map(\.absoluteString).joined(separator: "\n").utf8))
+            XCTAssertEqual(pasteboard.string(forType: .fileURL), urls[0].absoluteString)
+            XCTAssertEqual(pasteboard.pasteboardItems?.count, 2)
+
+            // Another application writes: the clipboard is read again.
+            platform.headlessClipboard.set([DataItem(type: "public.png", data: blue)])
+            XCTAssertEqual(pasteboard.pasteboardItems?.map { $0.data(forType: .png) }, [blue])
+            XCTAssertEqual(pasteboard.types, [.png])
+            // And writing to it then starts afresh.
+            pasteboard.setData(red, forType: .tiff)
+            XCTAssertEqual(pasteboard.types, [.tiff])
+            XCTAssertEqual(platform.headlessClipboard.types, ["public.tiff"])
+        }
+    }
+
+    func testADragFromTheApplicationKeepsItsItems() {
+        onMainActor {
+            let platform = installHeadlessPlatform()
+            let window = makeShownWindow()
+            let source = ItemDragSourceView(frame: rect(10, 20, 100, 50))
+            source.items = [Self.item(red), Self.item(blue)]
+            let target = ItemDropView(frame: rect(200, 20, 100, 50))
+            target.registerForDraggedTypes([.png])
+            window.contentView?.addSubview(source)
+            window.contentView?.addSubview(target)
+
+            window.headless.userPointerDown(at: CGPoint(x: 30, y: 240))
+            window.headless.userPointerMove(to: CGPoint(x: 35, y: 240))
+            guard let drag = platform.activeDrag else { return XCTFail("no drag began") }
+            XCTAssertEqual(drag.items, [DataItem(type: "public.png", data: red)], "the platform has the flat form")
+            drag.drop(at: CGPoint(x: 250, y: 240))
+            XCTAssertEqual(target.received, [[red, blue]], "a destination in the application reads both items")
+            window.headless.userPointerUp(at: CGPoint(x: 250, y: 240))
+
+            // A drag from elsewhere is read from the platform.
+            let outside = window.headless.userBeginsDrag(items: [DataItem(type: "public.png", data: blue)],
+                                                        allowed: [.copy], at: CGPoint(x: 250, y: 240))
+            outside.drop()
+            XCTAssertEqual(target.received.last, [blue])
+        }
+    }
+}
+
+/// A view that drags out the pasteboard items it is given.
+private final class ItemDragSourceView: NSView, NSDraggingSource {
+    var items: [NSPasteboardItem] = []
+    private var started = false
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        .copy
+    }
+
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !started else { return }
+        started = true
+        let dragged = items.map { item -> NSDraggingItem in
+            let dragged = NSDraggingItem(pasteboardWriter: item)
+            dragged.setDraggingFrame(bounds, contents: nil)
+            return dragged
+        }
+        beginDraggingSession(with: dragged, event: event, source: self)
+    }
+}
+
+/// A destination that records the image data of each drop's items.
+private final class ItemDropView: NSView {
+    var received: [[Data]] = []
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { .copy }
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        received.append(sender.draggingPasteboard.pasteboardItems?.compactMap { $0.data(forType: .png) } ?? [])
+        return true
+    }
 }

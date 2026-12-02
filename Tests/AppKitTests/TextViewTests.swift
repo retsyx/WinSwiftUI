@@ -59,6 +59,33 @@ private final class Item: NSObject, NSValidatedUserInterfaceItem {
     init(_ action: Selector) { self.action = action }
 }
 
+/// A drag as app code forwards one to a view.
+private final class TestDraggingInfo: NSObject, NSDraggingInfo {
+    weak var draggingDestinationWindow: NSWindow?
+    var draggingSourceOperationMask: NSDragOperation = .copy
+    var draggingLocation: NSPoint = .zero
+    var draggedImageLocation: NSPoint { draggingLocation }
+    var draggedImage: NSImage? { nil }
+    let draggingPasteboard: NSPasteboard
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber = 1
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+    init(pasteboard: NSPasteboard, window: NSWindow) {
+        draggingPasteboard = pasteboard
+        draggingDestinationWindow = window
+    }
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions, for view: NSView?, classes classArray: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+}
+
 final class TextViewTests: XCTestCase {
     /// A shown window with a text view holding "ab", in a view that
     /// catches cancelOperation:, and the view's editor.
@@ -88,6 +115,77 @@ final class TextViewTests: XCTestCase {
             XCTAssertTrue(text.readSelection(from: pasteboard, type: .fileURL))
             // A Mac inserts `/...`; app code here sees a path as `/C:/...` (Docs/path-form.md).
             XCTAssertEqual(text.string, "/C:/designs/bracket.lad")
+        }
+    }
+
+    func testDroppedTextGoesInWhereItWasDropped() {
+        onMainActor {
+            installHeadlessPlatform()
+            let (window, text, editor, _, _) = makeTextView()
+            text.isRichText = false
+            text.font = .systemFont(ofSize: 10)
+            text.string = "one two three"
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            pasteboard.writeObjects(["X" as NSString])
+            let drag = TestDraggingInfo(pasteboard: pasteboard, window: window)
+
+            // Six points a character after five of padding: just past "one ".
+            drag.draggingLocation = text.convert(NSPoint(x: 5 + 4 * 6 + 2, y: 6), to: nil)
+            XCTAssertEqual(text.characterIndexForInsertion(at: NSPoint(x: 5 + 4 * 6 + 2, y: 6)), 4)
+            XCTAssertEqual(text.draggingEntered(drag), .copy)
+            XCTAssertEqual(text.draggingUpdated(drag), .copy)
+            XCTAssertTrue(text.prepareForDragOperation(drag))
+            XCTAssertTrue(text.performDragOperation(drag))
+            XCTAssertEqual(text.string, "one Xtwo three")
+            XCTAssertEqual(editor.text, "one Xtwo three", "the editor shows it")
+            XCTAssertEqual(text.selectedRange(), NSRange(location: 4, length: 1), "the dropped text is selected")
+
+            // Past the end of the line, and below the text: the end.
+            XCTAssertEqual(text.characterIndexForInsertion(at: NSPoint(x: 290, y: 6)), 14)
+            XCTAssertEqual(text.characterIndexForInsertion(at: NSPoint(x: 10, y: 150)), 14)
+
+            // A view that cannot be edited takes no drop; a source that
+            // allows no copy gets none.
+            text.isEditable = false
+            XCTAssertEqual(text.draggingEntered(drag), [])
+            XCTAssertFalse(text.performDragOperation(drag))
+            text.isEditable = true
+            drag.draggingSourceOperationMask = [.move]
+            XCTAssertEqual(text.draggingEntered(drag), [])
+
+            // Registered, it takes a drag from the platform.
+            XCTAssertEqual(text.registeredDraggedTypes, [], "the platform's editor takes drags itself")
+            text.updateDragTypeRegistration()
+            XCTAssertEqual(text.registeredDraggedTypes, [.fileURL, .string])
+            text.string = ""
+            let session = window.headless.userBeginsDrag(items: [DataItem(type: "public.utf8-plain-text", data: Data("dropped".utf8))],
+                                                        allowed: [.copy], at: CGPoint(x: 50, y: 100))
+            XCTAssertEqual(session.drop(), [.copy])
+            XCTAssertEqual(text.string, "dropped")
+        }
+    }
+
+    func testAFieldEditorTakesDroppedText() {
+        onMainActor {
+            installHeadlessPlatform()
+            let window = makeShownWindow()
+            let field = NSTextField(string: "Design name")
+            field.frame = rect(20, 230, 250, 24)
+            window.contentView?.addSubview(field)
+            XCTAssertTrue(window.makeFirstResponder(field))
+            let editor = try! XCTUnwrap(field.currentEditor() as? NSTextView)
+            XCTAssertTrue(window.contentView?.hitTest(field.convert(NSPoint(x: 10, y: 10), to: nil)) === editor,
+                          "the field editor covers the field")
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            pasteboard.writeObjects([" dropped text " as NSString])
+            let drag = TestDraggingInfo(pasteboard: pasteboard, window: window)
+            drag.draggingLocation = editor.convert(NSPoint(x: 10, y: 10), to: nil)
+            XCTAssertEqual(editor.draggingEntered(drag), .copy)
+            XCTAssertTrue(editor.performDragOperation(drag))
+            XCTAssertTrue(editor.string.contains("dropped text"))
+            XCTAssertEqual(field.stringValue, editor.string, "the field's value follows")
         }
     }
 

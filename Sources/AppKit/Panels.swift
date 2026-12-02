@@ -34,10 +34,12 @@ import WSUUniformTypeIdentifiers
 
     /// Adds a button. The first is the default button and returns
     /// `.alertFirstButtonReturn`, the second `.alertSecondButtonReturn`, and
-    /// so on; the tag holds that value.
+    /// so on; the tag holds that value. The button is a view of the alert's
+    /// window, and a click on it chooses it (Panels/Alerts.swift).
     @discardableResult
     open func addButton(withTitle title: String) -> NSButton {
-        let button = NSButton(title: title, target: nil, action: nil)
+        let button = _NSAlertButton(title: title, target: nil, action: nil)
+        button._alert = self
         button.tag = NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + buttons.count
         if buttons.isEmpty {
             button.keyEquivalent = "\r"
@@ -51,8 +53,8 @@ import WSUUniformTypeIdentifiers
     open var showsSuppressionButton: Bool = false
 
     /// The "Do not show this message again" checkbox. It exists whether or not
-    /// it is shown.
-    public private(set) lazy var suppressionButton: NSButton? = NSButton(
+    /// it is shown, and is a view of the alert's window while it is.
+    public private(set) lazy var suppressionButton: NSButton? = _NSAlertButton(
         checkboxWithTitle: "Do not show this message again", target: nil, action: nil)
 
     /// The panel that shows the alert. The platform's dialog shows it in
@@ -69,9 +71,15 @@ import WSUUniformTypeIdentifiers
     /// The panel, once something asked for it.
     var _panel: _NSAlertPanel?
 
-    /// Lays out the alert's panel. The platform lays out its dialog itself,
-    /// so there is no layout here to do.
-    open func layout() {}
+    /// Whether the platform's suppression check box started checked when
+    /// the alert was last shown.
+    var _shownSuppressionChecked = false
+
+    /// Lays out the alert's panel now rather than just before it is shown:
+    /// its content view holds the buttons, the suppression check box when it
+    /// is shown, and the accessory view (Panels/Alerts.swift). The platform's
+    /// dialog lays out what it shows itself.
+    open func layout() { _layoutPanel() }
 
     /// Runs the alert as an application-modal dialog and returns the button
     /// the user chose.
