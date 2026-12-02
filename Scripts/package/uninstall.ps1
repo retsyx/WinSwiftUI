@@ -64,7 +64,9 @@ if (Test-Path $marker) {
     if ($installed.App -ne $package.App) { throw "$destination holds $($installed.App), not $($package.App)" }
     # This script may be running from inside the folder it removes.
     Set-Location ([IO.Path]::GetTempPath())
-    Remove-Item -Recurse -Force $destination
+    # By rd, which takes a path past 260 characters; Remove-Item does not.
+    & cmd.exe /c "rd /s /q `"\\?\$destination`""
+    if (Test-Path -LiteralPath $destination) { throw "$destination could not be removed" }
     "removed $destination"
 } elseif (Test-Path $destination) {
     "left $destination alone: it is not an installed copy of $($package.App)"

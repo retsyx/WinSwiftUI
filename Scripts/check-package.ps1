@@ -36,9 +36,15 @@ $Copy = [IO.Path]::GetFullPath($Copy)
 if ((Test-Path $Copy) -and -not (Test-Path (Join-Path $Copy 'Package.psd1'))) {
     throw "$Copy exists and is not a copy of a package; give another -Copy"
 }
-if (Test-Path $Copy) { Remove-Item -Recurse -Force $Copy }
+# By rd and robocopy, which take a path past 260 characters; PowerShell's own
+# Remove-Item and Copy-Item do not, and a package can hold one.
+if (Test-Path $Copy) {
+    & cmd.exe /c "rd /s /q `"\\?\$Copy`""
+    if (Test-Path -LiteralPath $Copy) { throw "$Copy could not be removed" }
+}
 "copying $Package to $Copy"
-Copy-Item -Recurse $Package $Copy
+& robocopy.exe $Package $Copy /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "copying $Package to $Copy failed (robocopy's exit code $LASTEXITCODE)" }
 $exe = Join-Path $Copy $description.Executable
 
 # Folders that must not be reachable by name: the Swift toolchain (its

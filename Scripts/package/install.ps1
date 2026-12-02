@@ -51,12 +51,19 @@ if ($here.TrimEnd('\') -ne $destination.TrimEnd('\')) {
     }
     # Copied beside the old copy first, which is replaced only once the new
     # one is complete.
+    # By robocopy and rd, which take a path past 260 characters; PowerShell's
+    # own Copy-Item and Remove-Item do not, and an app's folder can hold one.
+    function Remove-Tree([string]$path) {
+        & cmd.exe /c "rd /s /q `"\\?\$path`""
+        if (Test-Path -LiteralPath $path) { throw "$path could not be removed" }
+    }
     $staging = "$destination.installing"
-    if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }
+    if (Test-Path $staging) { Remove-Tree $staging }
     New-Item -ItemType Directory -Force $staging | Out-Null
     "copying $here to $destination"
-    Copy-Item -Path (Join-Path $here '*') -Destination $staging -Recurse -Force
-    if (Test-Path $destination) { Remove-Item -Recurse -Force $destination }
+    & robocopy.exe $here $staging /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "copying $here to $staging failed (robocopy's exit code $LASTEXITCODE)" }
+    if (Test-Path $destination) { Remove-Tree $destination }
     Rename-Item $staging (Split-Path -Leaf $destination)
 }
 
