@@ -19,7 +19,13 @@ git submodule update --init Apps/LAD/Upstream     # 1. LAD's sources (read only)
 
 Then run `Apps\LAD\.build\x86_64-unknown-windows-msvc\debug\LAD.exe`. The first design it builds makes LAD install the runtime under `%LOCALAPPDATA%\LAD\Runtimes\<identifier>`, which takes a few minutes (unpacking 1.1 GB and warming its bytecode); later starts reuse it. In a git worktree, which has no submodule, steps 3b, 4 and 5 take the main checkout's copy: `-Upstream <main>\Apps\LAD\Upstream\Sources\LAD` for `build-lad.ps1`, `-Upstream <main>\Apps\LAD\Upstream` for the other two.
 
-Until the launcher gives a Python child UTF-8 mode and starts the real interpreter inside the sandbox (work package 2.5B, "What the launcher must do" below), every build LAD starts fails at launch ("The process creation has been blocked": the venv's `python.exe` is a redirector that starts a second process, which the sandbox forbids). The long-lived native worker, which LAD runs outside the sandbox, starts and answers.
+A design's path on the command line opens it, as a file opened from Explorer does, and LAD then installs its runtime and builds it with no further input (measured 2026-12-01: the installation takes about 45 seconds, and the design's measurements show within a minute of launch once the runtime is installed). The viewport shows the model only when the design opens in the translucent display mode, and then in every mode it is switched to; opened in the shaded or edge mode (LAD's example's own, `.edges`), the viewport keeps its first frames, the grid without the model, and switching modes afterwards changes no pixel of it (PLAN.md, 4.4). LAD looks for Codex and Claude Code in the real profile, whatever `USERPROFILE` says, because Windows Foundation's home directory comes from the account, and its model menu starts the agent it finds to list its models. To run it without any agent, as a test or a picture of the window must, name agents that do not exist in its argument domain, which Foundation reads and which is not saved:
+
+```powershell
+LAD.exe "<copy of Examples>\Mounting Bracket.lad" -codexPath C:/none/codex -claudePath C:/none/claude -agentVendor codex
+```
+
+`Scripts\snapshot-app.ps1 -Arguments …` passes them. Its empty profile holds what LAD derives from `LOCALAPPDATA` and `TEMP`, its runtime and build folders included.
 
 ## Building
 
@@ -114,7 +120,7 @@ $python = (Get-ChildItem Apps\LAD\Runtime\build\driver-*\python\python.exe).Full
 `prove_runtime.py` performs LAD's installer steps and its worker launches by hand, with the commands and environment LAD would use, and prints what came back. It installs under `%LOCALAPPDATA%\Temp\lad-rt`, a root as short as LAD's own, because Windows loads no DLL from a path longer than 259 characters and a build directory is deep; remove that folder afterwards. With the runtime it leaves there:
 
 ```powershell
-$runtime = (Get-ChildItem $env:LOCALAPPDATA\Temp\lad-rt\cpython-*\python\bin\python3.exe).FullName
+$runtime = (Get-ChildItem $env:LOCALAPPDATA\Temp\lad-rt\py*\python\bin\python3.exe).FullName
 & $runtime -I -B -m unittest discover -s Apps\LAD\Runtime\tests -v          # the shims
 # LAD's own engine tests, from a copy of LAD's Engine, Scripts and Examples folders:
 $env:PYTHONUTF8 = '1'; & $runtime -m unittest discover -s Engine/tests -v
@@ -128,10 +134,10 @@ $env:LAD_RUN_ENGINE_TESTS = '1'
 $env:WSU_VIRTUAL_EXECUTABLES = '/bin/sh=C:\Program Files\Git\bin\sh.exe;/usr/bin/python3=C:\Program Files\Python312\python.exe'
 .\Scripts\run-lad-tests.ps1 -Filter '^LADTests\.(EngineServiceTests|CADRuntimeManagerTests)/' `
     -RuntimePayload Apps\LAD\Runtime\build\payload `
-    -InstalledRuntime (Get-ChildItem $env:LOCALAPPDATA\Temp\lad-rt\cpython-* -Directory).FullName
+    -InstalledRuntime (Get-ChildItem $env:LOCALAPPDATA\Temp\lad-rt\py* -Directory).FullName
 ```
 
-`CADRuntimeManagerTests/testOfflineInstallationCoalescesAndSurvivesPayloadRemoval` runs LAD's own installer on the payload, in a folder of its own about 100 characters deep in the test's temporary directory. Everything up to the bytecode warm-up works there; the warm-up then fails with "DLL load failed while importing OCP: The filename or extension is too long", because the deepest native images pass the 259 characters Windows loads a DLL from. Under `%LOCALAPPDATA%\LAD\Runtimes` they fit.
+`CADRuntimeManagerTests/testOfflineInstallationCoalescesAndSurvivesPayloadRemoval` runs LAD's own installer on the payload, in a folder of its own about 130 characters deep in the test's temporary directory. With the 20-character identifier (`build_runtime.py`, requirement 1) the installation, its warm-up and the offline reinstallation complete there. The test still fails three checks: it looks for bytecode under `python/lib/python3.14/site-packages`, macOS's layout; it expects `pyvenv.cfg` to hold `home` in the Mac form, which LAD's adapter writes in Windows' form; and a few modules whose bytecode path, with the suffix of the temporary file Python writes it through first, passes 259 characters there are compiled again. Under `%LOCALAPPDATA%\LAD\Runtimes` nothing comes near the limit: the loader fails only when the installation's folder is longer than about 152 characters.
 
 ### A Python process that hangs
 

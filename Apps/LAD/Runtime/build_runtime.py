@@ -14,8 +14,16 @@ its code fixes the payload's shape. Each requirement, and how it is met:
     most 160 characters. `architecture` must equal LAD's constant
     hostArchitecture, which is the literal "arm64" on every machine.
     THE MANIFEST THEREFORE SAYS "arm64" FOR AN x64 PAYLOAD. The identifier says
-    "windows-x86_64", and the manifest's own keys `platform` and
-    `nativeArchitecture`, which LAD ignores, say what the payload really is.
+    "x64", and the manifest's own keys `platform` and `nativeArchitecture`,
+    which LAD ignores, say what the payload really is. The identifier is short,
+    `py<major><minor>-x64-<10 digits of the archive's SHA-256>` (20 characters),
+    because it is a folder's name in every path of the installation, and
+    Windows' loader fails a DLL import outright when any path it tries is
+    longer than 259 characters: it tries each dependency's name in each folder
+    a package adds, and the longest such path (scipy's OpenBLAS name in
+    cadquery_ocp.libs) is 105 characters below that folder. Measured: `import
+    OCP` works with the installation 152 characters deep and fails at 156.
+    LAD's own installer test installs about 130 characters deep.
  2. The archive's SHA-256 must equal the manifest's. It is unpacked by
     `tar -xzf <archive> -C <dir> --no-same-owner`, which the launch mapping
     gives to Windows' tar.exe. The archive is a plain gzip-compressed tar with
@@ -37,8 +45,10 @@ its code fixes the payload's shape. Each requirement, and how it is met:
     On Windows that file is CPython's own venv redirector (venv copies it from
     Lib/venv/scripts/nt). It reads `home` from ..\\pyvenv.cfg and starts
     `<home>\\python.exe`, so the archive has python/bin/python.exe as well as
-    python3.exe (the same bytes). `home` is written by Foundation's URL.path,
-    which gives `C:/Users/...`: the redirector and Python accept that form.
+    python3.exe (the same bytes). `home` is LAD's URL.path, which inside LAD
+    is a Mac app's form, `/C:/Users/...`; LAD's adapter writes the file's
+    paths in Windows' form, `C:/Users/...` (Apps/LAD/Overlay/VirtualEnvironment.swift),
+    which the redirector and Python accept.
  6. It deletes files in venv/bin named `activate*` and `Activate.ps1`. Those are
     what venv puts there besides python.exe, pythonw.exe and deactivate.bat.
  7. warmBytecode runs `<final>/venv/bin/python -I -c "import cadquery as cq, OCP,
@@ -314,10 +324,10 @@ def prepare(lad, build, archive, keep_expanded=False):
     print("writing payload.tar.gz", file=sys.stderr, flush=True)
     write_archive(expanded, payload, calendar.timegm(time.strptime(source["release"], "%Y%m%d")))
     payload_hash = digest(payload)
-    cadquery = next(wheel["version"] for wheel in lock if wheel["distribution"] == "cadquery")
     # Different built bytes never share an installation path (as in LAD's own
     # script). The true platform is here because `architecture` cannot say it.
-    identifier = f"cpython-{source['pythonVersion']}-cadquery-{cadquery}-windows-x86_64-{payload_hash[:20]}"
+    # Short, for Windows' limit on a DLL's path (requirement 1).
+    identifier = "py" + "".join(source["pythonVersion"].split(".")[:2]) + "-x64-" + payload_hash[:10]
     manifest = {
         "formatVersion": 1, "identifier": identifier,
         "architecture": "arm64",

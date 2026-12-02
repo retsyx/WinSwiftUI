@@ -2,11 +2,15 @@
 # and stops it. Between two pictures it can operate the app as a user would.
 #
 #   .\Scripts\snapshot-app.ps1 -Exe <path to exe> -Out <folder> [-Seconds 8] [-Profile <folder>]
-#                              [-Actions 'invoke:Greet', 'wait:500', 'shot:after']
+#                              [-Arguments <argument>, ...] [-Actions 'invoke:Greet', 'wait:500', 'shot:after']
+#
+# -Arguments are given to the app on its command line, each as one argument:
+# a document's path opens it, as a file opened from Explorer does.
 #
 # Actions, in order, after the first picture:
 #   invoke:<name>         press the control with that accessible name
 #   toggle:<name>         flip the check box or switch with that name
+#   select:<name>         select the list item or segment with that name
 #   expand:<name>         open the menu, combo box or other expandable control with that name
 #   set:<name>=<text>     set the value of the field with that name
 #   list                  print the names and kinds of the window's controls
@@ -33,6 +37,7 @@ param(
     [int]$Seconds = 8,
     [string]$Profile,
     [hashtable]$Environment = @{},
+    [string[]]$Arguments = @(),
     [string[]]$Actions = @()
 )
 $ErrorActionPreference = 'Stop'
@@ -186,6 +191,10 @@ function Invoke-Action([Diagnostics.Process]$process, [string]$action) {
             $control.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
             "action $action`: done"
         }
+        'select' {
+            $control.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            "action $action`: done"
+        }
         'set' {
             $control.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
             "action $action`: done"
@@ -195,6 +204,10 @@ function Invoke-Action([Diagnostics.Process]$process, [string]$action) {
 }
 
 $info = New-Object Diagnostics.ProcessStartInfo $Exe
+# Each argument quoted so that the app's CommandLineToArgvW reads it back whole.
+$info.Arguments = ($Arguments | ForEach-Object {
+    if ($_ -and $_ -notmatch '[\s"]') { $_ } else { '"' + (($_ -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"' }
+}) -join ' '
 $info.UseShellExecute = $false
 $info.RedirectStandardOutput = $true
 $info.RedirectStandardError = $true

@@ -6,6 +6,8 @@ Swift files here are compiled into the LAD module only. Nothing under
 | File | What it pins, and why |
 | --- | --- |
 | `AgentSearch.swift` | `URL.appendingPathComponent` for the one component LAD's Codex search appends inside the editor extension, which Windows lays out differently. Docs/process-and-sandbox.md, "Finding the agents". |
+| `VirtualEnvironment.swift` | `String._wsuWrite(to:atomically:encoding:)`, which the standard overlay's `write(to:atomically:encoding:)` forwards to, for a file named `pyvenv.cfg`: the virtual environment LAD's runtime installer configures is read by Python, so its `home` and `executable` go out in Windows' form. Docs/path-form.md, "LAD's runtime installer". |
+| `AgentWorkspaceFiles.swift` | `FileManager._wsuCreateFile(atPath:contents:attributes:)`, which the standard overlay's `createFile` forwards to, for `context/images.json` and `context/geometry-inputs.json` in an agent's workspace: Codex and Claude Code open the `readPath`s in them with their own tools, so those go out in Windows' form. Docs/path-form.md, "What it does not change, and what it costs". |
 | `AgentMessages.swift` | `JSONSerialization.data(withJSONObject:options:)` and `jsonObject(with:options:)` for the messages of LAD's agent protocols (Codex's app server, Claude Code's stream-json input, MCP over HTTP): paths go to the agents in Windows' form, and a Windows drive path they send back is read in the Mac form. Docs/path-form.md, "LAD's agents". |
 
 Each pin is `@_disfavoredOverload`: inside the LAD module it is the only
