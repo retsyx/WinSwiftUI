@@ -14,6 +14,8 @@ struct ProbeReport {
     var handles: [(type: String, path: String)] = []
     var inAppContainer: Bool?
     var capabilities: [String] = []
+    /// The privileges the child's token holds, enabled or not, by number.
+    var privileges: [Int] = []
     var results: [(operation: String, argument: String, outcome: String, data: String)] = []
     var standardInput: String?
     var finished = false
@@ -36,6 +38,7 @@ struct ProbeReport {
             case "handle": handles.append((fields.count > 2 ? fields[2] : "", fields.count > 3 ? fields[3] : ""))
             case "appcontainer": inAppContainer = fields.count > 1 && fields[1] == "1"
             case "capability": capabilities.append(fields.count > 1 ? fields[1] : "")
+            case "privilege": if fields.count > 1, let number = Int(fields[1]) { privileges.append(number) }
             case "result":
                 results.append((
                     fields.count > 1 ? fields[1] : "", fields.count > 2 ? fields[2] : "", fields.count > 3 ? fields[3] : "",
@@ -115,11 +118,20 @@ enum Probe {
     static func makeJunction(_ link: URL, to target: URL) throws {
         let linkPath = windows(link), targetPath = windows(target)
         try FileManager.default.createDirectory(atPath: linkPath, withIntermediateDirectories: false)
+        let made = setJunction(linkPath, to: targetPath)
+        guard made.opened else { throw XCTSkip("could not open \(linkPath): \(made.error)") }
+        guard made.error == 0 else { throw XCTSkip("this volume refused a junction: error \(made.error)") }
+    }
+
+    /// Turns an empty folder into a junction to `target`, with nothing but
+    /// the two calls to Windows: whether the folder could be opened, and
+    /// Windows' error, 0 for a junction made.
+    static func setJunction(_ linkPath: String, to targetPath: String) -> (opened: Bool, error: DWORD) {
         let handle = linkPath.withCString(encodedAs: UTF16.self) {
             CreateFileW(
                 $0, DWORD(GENERIC_WRITE), 0, nil, DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
         }
-        guard let handle, handle != INVALID_HANDLE_VALUE else { throw XCTSkip("could not open \(linkPath): \(GetLastError())") }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { return (false, GetLastError()) }
         defer { CloseHandle(handle) }
         // A mount-point reparse buffer: the tag, the length of what follows,
         // four offsets and lengths, then the target twice, each terminated.
@@ -136,9 +148,8 @@ enum Probe {
             names.withUnsafeMutableBytes { bytes.baseAddress!.advanced(by: 16).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
         }
         var returned: DWORD = 0
-        guard DeviceIoControl(handle, 0x0009_00A4, &buffer, DWORD(buffer.count), nil, 0, &returned, nil) else {  // FSCTL_SET_REPARSE_POINT
-            throw XCTSkip("this volume refused a junction: error \(GetLastError())")
-        }
+        let made = DeviceIoControl(handle, 0x0009_00A4, &buffer, DWORD(buffer.count), nil, 0, &returned, nil)  // FSCTL_SET_REPARSE_POINT
+        return (true, made ? 0 : GetLastError())
     }
 
     /// The access control list of an item, as text, with its protection.

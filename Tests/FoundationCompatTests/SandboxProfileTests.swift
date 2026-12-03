@@ -9,7 +9,15 @@ final class SandboxProfileTests: XCTestCase {
         (version 1)
         (deny default)
         ; The worker reads its runtime and writes one folder.
-        (allow file-read-metadata)
+        (allow file-read-metadata
+            (path-ancestors (param "RUNTIME"))
+            (path-ancestors (param "PYTHON_BASE"))
+            (path-ancestors (param "WORKER"))
+            (path-ancestors (param "OUTPUT"))
+            (path-ancestors "/usr/lib")
+            (path-ancestors "/usr/share")
+            (path-ancestors "/Library/Fonts")
+            (path-ancestors "/Library/Apple/System/Library"))
         (allow file-map-executable
             (subpath (param "RUNTIME"))
             (subpath (param "PYTHON_BASE"))
@@ -32,6 +40,8 @@ final class SandboxProfileTests: XCTestCase {
             (literal "/dev/random")
             (literal "/dev/urandom"))
         (allow file-write* (subpath (param "OUTPUT")) (literal "/dev/null"))
+        ; No path in OUTPUT may lead outside it.
+        (deny file-write-create (vnode-type SYMLINK))
         (allow process-exec (literal (param "PYTHON")) (literal (param "ENTRY_PYTHON")))
         (allow signal (target self))
         (allow sysctl-read)
@@ -73,6 +83,7 @@ final class SandboxProfileTests: XCTestCase {
             "C:\\Users\\me\\Library\\LAD\\Runtimes\\1\\python\\bin\\python3", "C:\\Users\\me\\Library\\LAD\\Runtimes\\1\\venv\\bin\\python",
         ])
         XCTAssertFalse(policy.allowsNetwork)
+        XCTAssertTrue(policy.deniesSymbolicLinks)
         // The Mac's own locations grant nothing here, and are recorded.
         XCTAssertEqual(Set(policy.dropped), [
             "/", "/System", "/usr/lib", "/usr/share", "/Library/Fonts", "/Library/Apple/System/Library", "/dev/null", "/dev/random",
@@ -162,6 +173,26 @@ final class SandboxProfileTests: XCTestCase {
         // Rules that would allow everything.
         XCTAssertTrue(refusal("(version 1)(deny default)(allow file-read*)").contains("every file"))
         XCTAssertTrue(refusal("(version 1)(deny default)(allow process-exec)").contains("every program"))
+    }
+
+    func testTheDenialOfSymbolicLinksIsTheOneNarrowingRuleUnderstood() throws {
+        let start = "(version 1)(deny default)", rule = "(deny file-write-create (vnode-type SYMLINK))"
+        XCTAssertTrue(try SandboxProfile.policy(profile: start + rule, parameters: [:]).deniesSymbolicLinks)
+        XCTAssertTrue(try SandboxProfile.policy(profile: start + "( deny  file-write-create\n ; none\n (vnode-type SYMLINK) )", parameters: [:]).deniesSymbolicLinks)
+        XCTAssertFalse(try SandboxProfile.policy(profile: start, parameters: [:]).deniesSymbolicLinks)
+        // It does not stand in for (deny default).
+        XCTAssertTrue(refusal("(version 1)" + rule).contains("(deny default) is missing"))
+        // Anything else that narrows is refused by its own words: another
+        // kind of file, another operation, more operations or filters.
+        for other in [
+            "(deny file-write-create)", "(deny file-write-create (vnode-type DIRECTORY))", "(deny file-write-create (vnode-type symlink))",
+            "(deny file-write-create (vnode-type SYMLINK REGULAR-FILE))", "(deny file-write-create (vnode-type SYMLINK) (subpath \"C:/x\"))",
+            "(deny file-write* (vnode-type SYMLINK))", "(deny file-write-create file-write-unlink (vnode-type SYMLINK))",
+            "(deny file-read-metadata)", "(deny network*)",
+        ] {
+            let message = refusal(start + other)
+            XCTAssertTrue(message.contains(other) && message.contains("the deny rules understood are (deny default) and \(rule)"), "\(other): \(message)")
+        }
     }
 
     func testAMalformedProfileIsRefusedWithWhatIsWrong() {

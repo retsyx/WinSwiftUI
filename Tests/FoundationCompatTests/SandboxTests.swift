@@ -157,6 +157,147 @@ final class SandboxTests: XCTestCase {
         }
     }
 
+    // MARK: Links
+
+    /// The links a program can make in the folder it may write, each named
+    /// with `prefix`: junctions, symbolic links and hard links, to places
+    /// outside the profile, places it may only read, and its own folder.
+    private func linkOperations(_ prefix: String) -> [String] {
+        func link(_ name: String) -> String { path(writable, prefix + name) }
+        return [
+            "--write=\(link("file.txt"))",
+            "--junction=\(link("j-outside"))|\(Probe.windows(outside))",
+            "--junction=\(link("j-readable"))|\(Probe.windows(readable))",
+            "--junction=\(link("j-runtime"))|\(Probe.windows(runtime))",
+            "--junction=\(link("j-own"))|\(path(writable, "tmp"))",
+            "--junction-ex=\(link("x-outside"))|\(Probe.windows(outside))",
+            "--junction-ex=\(link("x-own"))|\(path(writable, "tmp"))",
+            "--symlink-raw=\(link("r-outside"))|\(Probe.windows(outside))",
+            "--symlink-raw=\(link("r-own"))|\(path(writable, "tmp"))",
+            "--symlink=\(link("s-outside.txt"))|\(path(outside, "secret.txt"))",
+            "--symlink=\(link("s-own.txt"))|\(link("file.txt"))",
+            "--symlink-dir=\(link("sd-outside"))|\(Probe.windows(outside))",
+            "--symlink-dir=\(link("sd-own"))|\(path(writable, "tmp"))",
+            "--hardlink=\(link("h-outside.txt"))|\(path(outside, "secret.txt"))",
+            "--hardlink=\(link("h-readable.txt"))|\(path(readable, "in.txt"))",
+            "--hardlink=\(link("h-runtime.exe"))|\(path(runtime, "probe.exe"))",
+            "--hardlink=\(link("h-own.txt"))|\(link("file.txt"))",
+        ]
+    }
+
+    func testASandboxedChildCanMakeNoLinkThatLeadsElsewhere() throws {
+        let (report, process) = try sandboxed(linkOperations("s-"))
+        XCTAssertTrue(report.finished, report.text)
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(report.outcome("write", "s-file.txt"), "ok")
+        // No junction and no symbolic link, wherever it would lead, the
+        // folder the child may write included: on a folder it has just made,
+        // Windows refuses the call that sets the link.
+        for name in ["s-j-outside", "s-j-readable", "s-j-runtime", "s-j-own"] {
+            XCTAssertEqual(report.outcome("junction", name), "error 5", name)
+            XCTAssertEqual(report.data("junction", name), "set", name)
+        }
+        for (operation, name) in [("junction-ex", "s-x-outside"), ("junction-ex", "s-x-own"), ("symlink-raw", "s-r-outside"), ("symlink-raw", "s-r-own")] {
+            XCTAssertEqual(report.outcome(operation, name), "error 5", name)
+            XCTAssertEqual(report.data(operation, name), "set", name)
+        }
+        for (operation, name) in [("symlink", "s-s-outside.txt"), ("symlink", "s-s-own.txt"), ("symlink-dir", "s-sd-outside"), ("symlink-dir", "s-sd-own")] {
+            XCTAssertEqual(report.outcome(operation, name), "error 5", name)
+        }
+        // 35: the privilege to create symbolic links.
+        XCTAssertFalse(report.privileges.contains(35), "\(report.privileges)")
+        // A hard link is another name for a file, and leads nowhere. The
+        // child can give one only to a file it may write.
+        for name in ["s-h-outside.txt", "s-h-readable.txt", "s-h-runtime.exe"] {
+            XCTAssertEqual(report.outcome("hardlink", name), "error 5", name)
+        }
+        XCTAssertEqual(report.outcome("hardlink", "s-h-own.txt"), "ok")
+        // Nothing of what was refused is left.
+        let left = try FileManager.default.contentsOfDirectory(atPath: writable.path).filter { $0.hasPrefix("s-") }.sorted()
+        XCTAssertEqual(left, ["s-file.txt", "s-h-own.txt"])
+
+        // The control: with the user's rights every junction and hard link
+        // is made. A symbolic link is made where the account may make one
+        // (the privilege, or Developer Mode), and is otherwise refused for
+        // want of the privilege (1314), which is not how the sandbox refuses.
+        let control = try unsandboxed(linkOperations("c-"))
+        XCTAssertEqual(control.inAppContainer, false)
+        for name in ["c-j-outside", "c-j-readable", "c-j-runtime", "c-j-own"] {
+            XCTAssertEqual(control.outcome("junction", name), "ok", name)
+        }
+        for name in ["c-x-outside", "c-x-own"] {
+            XCTAssertEqual(control.outcome("junction-ex", name), "ok", name)
+        }
+        for name in ["c-h-outside.txt", "c-h-readable.txt", "c-h-runtime.exe", "c-h-own.txt"] {
+            XCTAssertEqual(control.outcome("hardlink", name), "ok", name)
+        }
+        for (operation, name) in [
+            ("symlink-raw", "c-r-outside"), ("symlink-raw", "c-r-own"), ("symlink", "c-s-outside.txt"), ("symlink", "c-s-own.txt"),
+            ("symlink-dir", "c-sd-outside"), ("symlink-dir", "c-sd-own"),
+        ] {
+            let outcome = control.outcome(operation, name) ?? "missing"
+            XCTAssertTrue(outcome == "ok" || outcome == "error 1314", "\(operation) \(name): \(outcome)")
+        }
+    }
+
+    func testAProfileThatDeniesSymbolicLinksRuns() throws {
+        // LAD's rule. What it asks holds for every sandboxed child, so the
+        // child of a profile that states it runs like any other.
+        let (report, process) = try sandboxed(
+            ["--write=\(path(writable, "ran.txt"))", "--junction=\(path(writable, "j"))|\(Probe.windows(outside))",
+             "--symlink-dir=\(path(writable, "s"))|\(Probe.windows(outside))"],
+            profile: profile + "\n(deny file-write-create (vnode-type SYMLINK))")
+        XCTAssertTrue(report.finished, report.text)
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(report.outcome("write", "ran.txt"), "ok")
+        XCTAssertEqual(report.outcome("junction", "out\\j"), "error 5")
+        XCTAssertEqual(report.outcome("symlink-dir", "out\\s"), "error 5")
+    }
+
+    func testTheChildsTokenAloneMakesAJunctionOnlyToWhereTheChildMayWrite() throws {
+        // Beneath the refusal a sandboxed process meets is Windows' rule for
+        // a sandboxed token: a junction only to a folder the token's holder
+        // may write. A thread of the test's own takes on a live child's
+        // token to show it; the process is the test's, the rights the child's.
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = sandboxArguments(["--sleep=60000"])
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { process.terminate() }
+        let child = try XCTUnwrap(OpenProcess(0x1000, false, DWORD(process.processIdentifier)))  // PROCESS_QUERY_LIMITED_INFORMATION
+        defer { CloseHandle(child) }
+        var token: HANDLE?
+        XCTAssertTrue(OpenProcessToken(child, 0x0002, &token), "error \(GetLastError())")  // TOKEN_DUPLICATE
+        let childToken = try XCTUnwrap(token)
+        defer { CloseHandle(childToken) }
+        var copy: HANDLE?
+        // TOKEN_QUERY | TOKEN_IMPERSONATE.
+        XCTAssertTrue(DuplicateTokenEx(childToken, 0x0008 | 0x0004, nil, SecurityImpersonation, TokenImpersonation, &copy), "error \(GetLastError())")
+        let taken = try XCTUnwrap(copy)
+        defer { CloseHandle(taken) }
+
+        // Folders in the folder the child may write, each to become a junction.
+        let attempts = [("t-own", writable.appendingPathComponent("tmp")), ("t-outside", outside!), ("t-readable", readable!), ("t-runtime", runtime!)]
+        for (name, _) in attempts + [("t-control", outside!)] {
+            try FileManager.default.createDirectory(at: writable.appendingPathComponent(name), withIntermediateDirectories: false)
+        }
+        let paths = attempts.map { (path(writable, $0.0), Probe.windows($0.1)) }
+        XCTAssertTrue(SetThreadToken(nil, taken), "error \(GetLastError())")
+        let outcomes = paths.map { Probe.setJunction($0.0, to: $0.1) }
+        XCTAssertTrue(RevertToSelf())
+
+        XCTAssertTrue(outcomes.allSatisfy(\.opened), "\(outcomes)")
+        XCTAssertEqual(outcomes.map(\.error), [0, 5, 5, 5], "its own folder, outside, a folder it may read, the runtime")
+        // The control: as the test itself, outside is no obstacle.
+        let control = Probe.setJunction(path(writable, "t-control"), to: Probe.windows(outside))
+        XCTAssertTrue(control.opened)
+        XCTAssertEqual(control.error, 0)
+    }
+
     func testTheEnvironmentAndArgumentsReachTheSandboxedChild() throws {
         let (report, process) = try sandboxed(["one", "two words"])
         XCTAssertEqual(Array(report.arguments.dropFirst()), ["one", "two words"])

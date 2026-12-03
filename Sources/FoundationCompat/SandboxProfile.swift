@@ -25,6 +25,11 @@ internal struct SandboxPolicy: Equatable {
     var executables: [String] = []
     /// Whether any `network` operation is allowed.
     var allowsNetwork = false
+    /// Whether the profile denies creating symbolic links,
+    /// `(deny file-write-create (vnode-type SYMLINK))`: nothing the child
+    /// makes may be a path that leads somewhere else. Here that is a
+    /// symbolic link or a junction.
+    var deniesSymbolicLinks = false
     /// Mac locations named by file rules, which grant nothing here.
     var dropped: [String] = []
 }
@@ -100,6 +105,13 @@ internal enum SandboxProfile {
         "mach-lookup", "sysctl-read", "signal", "file-map-executable", "file-read-metadata",
     ]
 
+    /// The one rule that narrows which is understood: no symbolic link may
+    /// be created. It is in force wherever it stands in the profile; on a
+    /// Mac a later rule that allowed the same would undo it.
+    private static let symbolicLinkDenial = Form.list([
+        .symbol("deny"), .symbol("file-write-create"), .list([.symbol("vnode-type"), .symbol("SYMLINK")]),
+    ])
+
     /// The policy a profile states, or the reason it is refused.
     static func policy(profile: String, parameters: [String: String]) throws -> SandboxPolicy {
         var reader = Reader(profile)
@@ -119,11 +131,14 @@ internal enum SandboxProfile {
                 }
                 hasVersion = true
             case "deny":
-                guard items.count == 2, items[1] == .symbol("default") else {
+                if items.count == 2, items[1] == .symbol("default") {
+                    deniesByDefault = true
+                } else if form == symbolicLinkDenial {
+                    policy.deniesSymbolicLinks = true
+                } else {
                     // A rule that narrows what is allowed cannot be skipped.
-                    throw SandboxProfileError(message: "sandbox profile: \(form) is not supported; the only deny rule understood is (deny default)")
+                    throw SandboxProfileError(message: "sandbox profile: \(form) is not supported; the deny rules understood are (deny default) and \(symbolicLinkDenial)")
                 }
-                deniesByDefault = true
             case "allow":
                 try allow(Array(items.dropFirst()), form: form, parameters: parameters, into: &policy)
             default:

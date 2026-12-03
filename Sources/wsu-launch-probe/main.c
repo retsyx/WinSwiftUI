@@ -17,7 +17,10 @@
 //   handle <value> <type> <path>   each open handle; the path for disk files
 //   appcontainer <0|1>             whether the token is an AppContainer's
 //   capability <SID>               each capability of the token
+//   privilege <number>             each privilege the token holds, enabled or not,
+//                                  by its number (35: create symbolic links)
 //   result <operation> <argument> <ok|error N> [<data>]
+//                                  for a link that failed, the data is the step
 //
 // Operations, done in the order given:
 //
@@ -29,6 +32,15 @@
 //   --load=<path>      load a library, as the loader does for a program
 //   --write=<path>     create a file and write to it
 //   --list=<path>      list a directory
+//   --symlink=<link>|<target>      make a symbolic link to a file, asking for the
+//                      unprivileged kind that Developer Mode allows
+//   --symlink-dir=<link>|<target>  the same, to a directory
+//   --junction=<link>|<target>     make a directory and turn it into a junction
+//   --junction-ex=<link>|<target>  the same, by the newer of the two calls
+//                      that set a reparse point (FSCTL_SET_REPARSE_POINT_EX)
+//   --symlink-raw=<link>|<target>  the same, into a symbolic link, by the file
+//                      system's own call and not CreateSymbolicLinkW
+//   --hardlink=<link>|<target>     make a hard link to a file
 //   --connect=<port>   open a TCP connection to 127.0.0.1:<port>
 //   --spawn=<command>  start a process and wait for it
 //   --open-process=<id> open another process, for the least there is to ask
@@ -176,6 +188,18 @@ static void report_token(void) {
         }
         free(groups);
     }
+    GetTokenInformation(token, TokenPrivileges, NULL, 0, &size);
+    if (size > 0) {
+        TOKEN_PRIVILEGES *privileges = (TOKEN_PRIVILEGES *)malloc(size);
+        if (GetTokenInformation(token, TokenPrivileges, privileges, size, &size)) {
+            for (DWORD index = 0; index < privileges->PrivilegeCount; index++) {
+                // By number: asking for a name is a call to the security
+                // authority, which a less-privileged AppContainer cannot make.
+                put_number("privilege\t%llu\n", privileges->Privileges[index].Luid.LowPart);
+            }
+        }
+        free(privileges);
+    }
     CloseHandle(token);
 }
 
@@ -212,6 +236,97 @@ static void do_write(const wchar_t *path) {
         CloseHandle(file);
     }
     result("write", path, error);
+    put_text("\n");
+}
+
+// The two halves of "<link>|<target>". The link's half is copied out.
+static const wchar_t *split_link(const wchar_t *argument, wchar_t *link, size_t capacity) {
+    const wchar_t *bar = wcschr(argument, L'|');
+    if (!bar || (size_t)(bar - argument) >= capacity) return NULL;
+    memcpy(link, argument, (size_t)(bar - argument) * sizeof(wchar_t));
+    link[bar - argument] = 0;
+    return bar + 1;
+}
+
+// A symbolic link, of the kind that needs no privilege where Developer Mode
+// allows one (SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE).
+static void do_symlink(const wchar_t *argument, BOOL directory) {
+    wchar_t link[2048];
+    const wchar_t *target = split_link(argument, link, 2048);
+    DWORD error = ERROR_INVALID_PARAMETER;
+    if (target) error = CreateSymbolicLinkW(link, target, (directory ? 0x1 : 0x0) | 0x2) ? 0 : GetLastError();
+    result(directory ? "symlink-dir" : "symlink", target ? link : argument, error);
+    put_text("\n");
+}
+
+// Makes a directory and gives it a reparse point that leads to the target:
+// a junction's (a mount point) or a symbolic link's. On failure the directory
+// is taken away again, and the report says which step failed: making the
+// directory ("create"), opening it ("open") or setting the point ("set").
+static void do_reparse(const char *operation, const wchar_t *argument, BOOL symbolic, BOOL extended) {
+    wchar_t link[2048];
+    const wchar_t *target = split_link(argument, link, 2048);
+    DWORD error = ERROR_INVALID_PARAMETER;
+    const char *step = NULL;
+    if (target) {
+        error = 0;
+        if (!CreateDirectoryW(link, NULL)) {
+            error = GetLastError();
+            step = "create";
+        } else {
+            HANDLE directory = CreateFileW(link, GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+            if (directory == INVALID_HANDLE_VALUE) {
+                error = GetLastError();
+                step = "open";
+            } else {
+                // The tag, the length of what follows, four offsets and
+                // lengths, for a symbolic link its flags (0: the target is a
+                // full path), then the target twice, each terminated. The
+                // newer call takes the same after 32 bytes that say which
+                // reparse point to replace: zero, for whatever is there.
+                static unsigned char buffer[32 + 20 + 2 * 2 * 2100];
+                wchar_t substitute[2100];
+                _snwprintf_s(substitute, 2100, _TRUNCATE, L"\\??\\%ls", target);
+                USHORT substitute_bytes = (USHORT)(wcslen(substitute) * 2), printed_bytes = (USHORT)(wcslen(target) * 2);
+                USHORT names = (USHORT)(substitute_bytes + 2 + printed_bytes + 2);
+                USHORT fixed = symbolic ? 12 : 8;
+                unsigned char *point = buffer + (extended ? 32 : 0);
+                memset(buffer, 0, sizeof buffer);
+                *(ULONG *)(point + 0) = symbolic ? 0xA000000C : 0xA0000003;  // IO_REPARSE_TAG_SYMLINK, _MOUNT_POINT
+                *(USHORT *)(point + 4) = (USHORT)(fixed + names);
+                *(USHORT *)(point + 8) = 0;
+                *(USHORT *)(point + 10) = substitute_bytes;
+                *(USHORT *)(point + 12) = (USHORT)(substitute_bytes + 2);
+                *(USHORT *)(point + 14) = printed_bytes;
+                memcpy(point + 8 + fixed, substitute, substitute_bytes);
+                memcpy(point + 8 + fixed + substitute_bytes + 2, target, printed_bytes);
+                DWORD returned = 0;
+                // FSCTL_SET_REPARSE_POINT, or FSCTL_SET_REPARSE_POINT_EX.
+                if (!DeviceIoControl(directory, extended ? 0x0009040C : 0x000900A4, buffer,
+                                     (DWORD)((extended ? 32 : 0) + 8 + fixed + names), NULL, 0, &returned, NULL)) {
+                    error = GetLastError();
+                    step = "set";
+                }
+                CloseHandle(directory);
+            }
+            if (error != 0) RemoveDirectoryW(link);
+        }
+    }
+    result(operation, target ? link : argument, error);
+    if (step) {
+        put_text("\t");
+        put_text(step);
+    }
+    put_text("\n");
+}
+
+static void do_hardlink(const wchar_t *argument) {
+    wchar_t link[2048];
+    const wchar_t *target = split_link(argument, link, 2048);
+    DWORD error = ERROR_INVALID_PARAMETER;
+    if (target) error = CreateHardLinkW(link, target, NULL) ? 0 : GetLastError();
+    result("hardlink", target ? link : argument, error);
     put_text("\n");
 }
 
@@ -408,6 +523,12 @@ int wmain(int runtime_count, wchar_t **runtime_arguments) {
         else if (wcscmp(argument, L"--read-next") == 0 && index + 1 < count) do_read(arguments[++index]);
         else if (wcsncmp(argument, L"--write=", 8) == 0) do_write(argument + 8);
         else if (wcsncmp(argument, L"--list=", 7) == 0) do_list(argument + 7);
+        else if (wcsncmp(argument, L"--symlink=", 10) == 0) do_symlink(argument + 10, FALSE);
+        else if (wcsncmp(argument, L"--symlink-dir=", 14) == 0) do_symlink(argument + 14, TRUE);
+        else if (wcsncmp(argument, L"--junction=", 11) == 0) do_reparse("junction", argument + 11, FALSE, FALSE);
+        else if (wcsncmp(argument, L"--junction-ex=", 14) == 0) do_reparse("junction-ex", argument + 14, FALSE, TRUE);
+        else if (wcsncmp(argument, L"--symlink-raw=", 14) == 0) do_reparse("symlink-raw", argument + 14, TRUE, FALSE);
+        else if (wcsncmp(argument, L"--hardlink=", 11) == 0) do_hardlink(argument + 11);
         else if (wcsncmp(argument, L"--connect=", 10) == 0) do_connect(argument + 10);
         else if (wcsncmp(argument, L"--spawn=", 8) == 0) do_spawn(argument + 8);
         else if (wcsncmp(argument, L"--open-process=", 15) == 0) do_open_process(argument + 15);
