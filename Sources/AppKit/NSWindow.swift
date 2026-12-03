@@ -1436,7 +1436,13 @@ extension NSWindowDelegate {
     public let nibBundle: Bundle?
     open var representedObject: Any?
     open var title: String?
-    open var preferredContentSize: NSSize = .zero
+    /// The size the controller's view would like. A popover showing the
+    /// controller follows it (NSPopover.swift).
+    open var preferredContentSize: NSSize = .zero {
+        didSet { if preferredContentSize != oldValue { _presentingPopover?._contentPreferredSizeDidChange() } }
+    }
+    /// The popover whose content view controller this is.
+    weak var _presentingPopover: NSPopover?
 
     private var _view: NSView?
 
