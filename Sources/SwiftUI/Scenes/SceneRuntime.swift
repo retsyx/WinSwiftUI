@@ -429,8 +429,8 @@ internal final class _SceneWindow {
     private weak var runtime: _AppRuntime?
     private let scene: _WindowSceneDescription
     private var closeObserver: (any NSObjectProtocol)?
-    /// The window's menu bar and the commands it is built from; nil once
-    /// the window has closed. See CommandsRuntime.swift.
+    /// The window's menu bar and the commands it is built from; nil for a
+    /// settings window, and once the window has closed. See CommandsRuntime.swift.
     private(set) var commands: _WindowCommands?
     /// Whether the content's colour scheme has been passed to the platform
     /// window's theme, after which every change is.
@@ -477,12 +477,17 @@ internal final class _SceneWindow {
         window.center()
 
         // The window's own menu bar, from its scene's commands, with the
-        // window's environment.
-        let context = _MenuBarContext(window: window, runtime: runtime, sceneIndex: sceneIndex, sceneKind: scene.kind,
-                                      hasSettings: runtime.scenes.contains { $0.kind == .settings })
-        commands = _WindowCommands(commands: scene.commands, environment: environment, content: hosting._core.host,
-                                   context: context)
-        window._menuBar = commands?.bar
+        // window's environment. A settings window has none: on a Mac no
+        // window has menus of its own, and a settings window on Windows has
+        // no menu bar.
+        if scene.kind != .settings {
+            let context = _MenuBarContext(window: window, runtime: runtime, sceneIndex: sceneIndex,
+                                          sceneKind: scene.kind,
+                                          hasSettings: runtime.scenes.contains { $0.kind == .settings })
+            commands = _WindowCommands(commands: scene.commands, environment: environment,
+                                       content: hosting._core.host, context: context)
+            window._menuBar = commands?.bar
+        }
 
         closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: nil

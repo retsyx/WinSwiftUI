@@ -354,13 +354,14 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(runtime.windows.count, 1)
         XCTAssertTrue(runtime.windows.first === first)
 
-        // Settings… opens the settings window, whose bar has the defaults.
+        // Settings… opens the settings window, which has no menu bar.
         file.userChooses(tag: try tag("Settings\u{2026}", in: file))
         XCTAssertEqual(runtime.windows.count, 2)
-        XCTAssertEqual(runtime.windows[1].window.title, "Settings")
-        let settingsFile = try menu("File", of: runtime.windows[1])
-        XCTAssertEqual(outline(settingsFile), ["Close", "---", "Settings\u{2026}", "---", "Exit"],
-                       "a settings window opens no new windows")
+        let settings = runtime.windows[1]
+        XCTAssertEqual(settings.window.title, "Settings")
+        XCTAssertNil(settings.commands, "a settings window has no commands of its own")
+        XCTAssertNil(settings.window._menuBar)
+        XCTAssertNil(try headlessWindow(settings).menuBar, "nor does its platform window show a bar")
 
         // Exit asks the application to terminate.
         XCTAssertFalse(platform.isTerminated)

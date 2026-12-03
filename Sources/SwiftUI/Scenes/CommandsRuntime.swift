@@ -8,7 +8,7 @@ import WSUPlatform
 // macOS has one menu bar, which SwiftUI fills from the commands of the scene
 // in front. Windows has a menu bar per window, so each window of a scene gets
 // a bar built from that scene's commands, kept current with the window's own
-// focused values.
+// focused values. A settings window has none (SceneRuntime.swift).
 //
 // Commands are evaluated as views are. Each window has a host of its own for
 // its commands (`_WindowCommands.host`): a `_ViewHost` with no root element,
