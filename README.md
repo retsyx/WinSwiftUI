@@ -19,7 +19,7 @@ cd WinSwiftUI
 .\Scripts\build-app.ps1 <app>
 ```
 
-`<app>` is the app's git URL, or a folder holding its `Package.swift`. The last line printed is the path of the app's `.exe`; run it. Everything the build makes goes to `Apps\<Name>`.
+`<app>` is the app's git URL, or a folder holding its `Package.swift`. The last line printed is the path of the app's `.exe`; run it. What the build makes for the app goes to `Apps\<Name>`; what every app shares, the lowering tool and the native bridge with the packages it downloads, goes to `.build` and `Bridge`.
 
 The build reads the app's own manifest and compiles its executable target. The app's sources are never edited.
 
