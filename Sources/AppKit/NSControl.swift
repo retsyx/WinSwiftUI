@@ -1127,7 +1127,25 @@ extension NSControlTextEditingDelegate {
     }
 }
 
-/// A control that shows a colour and opens the colour panel to change it.
+/// A control that displays a color value and lets the user change that
+/// color value.
+///
+/// The well draws itself, as a view does: no platform control shows it, so
+/// that its clicks reach the view and a subclass's overrides of
+/// `activate(_:)` and `deactivate()` run, as they do on a Mac. A bordered
+/// well is a bezel with the colour inside it, the bezel's border in the
+/// accent colour while the well is active (Apple: "the color well
+/// highlights that border while it's active"); a borderless well is the
+/// colour alone. The bezel's look is this layer's own. Every style is drawn
+/// the same way.
+///
+/// A click, a press released inside the well, on a bordered well of the
+/// default style activates it, which shows the colour panel. Apple does not
+/// say what a click on an active well does; here it deactivates it, and the
+/// panel stays. A borderless well does nothing when clicked, as Apple
+/// documents. A minimal or expanded well sends its pull-down action when it
+/// has a pull-down target and action; the colour picker popover it shows
+/// otherwise is not built, and the click is refused by name.
 @preconcurrency @MainActor open class NSColorWell: NSControl {
     public enum Style: Int, Sendable {
         case `default` = 0
@@ -1144,14 +1162,27 @@ extension NSControlTextEditingDelegate {
         didSet { needsDisplay = true }
     }
 
-    open var colorWellStyle: Style = .default
+    open var colorWellStyle: Style = .default {
+        didSet { if colorWellStyle != oldValue { needsDisplay = true } }
+    }
+
     open var supportsAlpha: Bool = true
-    open var isBordered: Bool = true
+
+    open var isBordered: Bool = true {
+        didSet { if isBordered != oldValue { needsDisplay = true } }
+    }
+
     open var image: NSImage?
     open weak var pulldownTarget: AnyObject?
     open var pulldownAction: Selector?
 
-    public internal(set) var _isActive = false
+    public internal(set) var _isActive = false {
+        didSet { if _isActive != oldValue { needsDisplay = true } }
+    }
+
+    /// Whether a press in the well is under way, to be a click if it is
+    /// released inside.
+    private var _isPressed = false
 
     /// Whether the well is the one the colour panel edits.
     open var isActive: Bool { _isActive }
@@ -1171,5 +1202,65 @@ extension NSControlTextEditingDelegate {
         }
     }
 
-    open func drawWell(inside insideRect: NSRect) { unimplemented() }
+    // MARK: Drawing
+
+    open override func draw(_ dirtyRect: NSRect) {
+        guard isBordered else { return drawWell(inside: bounds) }
+        let bezel = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
+        NSColor.controlColor.setFill()
+        bezel.fill()
+        if isActive {
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 4.5, yRadius: 4.5)
+            ring.lineWidth = 2
+            NSColor.controlAccentColor.setStroke()
+            ring.stroke()
+        } else {
+            NSColor.separatorColor.setStroke()
+            bezel.stroke()
+        }
+        let inside = bounds.insetBy(dx: 4, dy: 4)
+        guard inside.width > 0, inside.height > 0 else { return }
+        drawWell(inside: inside)
+        // A hairline where the colour ends, so that one like the bezel's shows.
+        NSColor.separatorColor.setStroke()
+        NSBezierPath(roundedRect: inside.insetBy(dx: 0.5, dy: 0.5), xRadius: 2, yRadius: 2).stroke()
+    }
+
+    /// Draws the area inside the color well at the specified location
+    /// without drawing borders: the rectangle filled with the well's colour.
+    open func drawWell(inside insideRect: NSRect) {
+        guard insideRect.width > 0, insideRect.height > 0 else { return }
+        color.setFill()
+        NSBezierPath(roundedRect: insideRect, xRadius: 2, yRadius: 2).fill()
+    }
+
+    // MARK: Clicks
+
+    open override func mouseDown(with event: NSEvent) {
+        _isPressed = isEnabled
+    }
+
+    open override func mouseUp(with event: NSEvent) {
+        guard _isPressed else { return }
+        _isPressed = false
+        guard isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        _wellClicked()
+    }
+
+    /// What a click does, by the well's style.
+    func _wellClicked() {
+        switch colorWellStyle {
+        case .default:
+            // "A borderless color well doesn't display the Colors window when
+            // someone clicks it."
+            guard isBordered else { return }
+            if isActive { deactivate() } else { activate(true) }
+        case .minimal, .expanded:
+            if let pulldownAction, let pulldownTarget {
+                sendAction(pulldownAction, to: pulldownTarget)
+            } else {
+                unimplemented("the colour picker popover of a minimal or expanded colour well")
+            }
+        }
+    }
 }

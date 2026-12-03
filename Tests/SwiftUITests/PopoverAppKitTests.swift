@@ -41,6 +41,22 @@ private struct Probe: NSViewRepresentable {
     static func dismantleNSView(_ nsView: ProbeView, coordinator: ()) { nsView.label = "dismantled" }
 }
 
+/// A colour well, as LAD's part colour popover hosts one.
+private final class WellLog {
+    var well: NSColorWell?
+}
+
+private struct WellProbe: NSViewRepresentable {
+    let log: WellLog
+    func makeNSView(context: Context) -> NSColorWell {
+        let well = NSColorWell(frame: .zero)
+        well.color = NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
+        log.well = well
+        return well
+    }
+    func updateNSView(_ nsView: NSColorWell, context: Context) {}
+}
+
 /// An anchor whose popover shows `content`, while the test's binding says so.
 private struct Presenter<Content: View>: View {
     @State private var isShown = false
@@ -363,6 +379,38 @@ final class PopoverAppKitTests: XCTestCase {
         XCTAssertEqual(view.received.map(\.type), [.keyDown])
         XCTAssertEqual(view.received.first?.characters, "a")
         XCTAssertTrue(view.received.first?.window === popoverWindow)
+    }
+
+    func testAColorWellInAPopoverIsDrawnAndAClickShowsTheColorPanel() throws {
+        NSApplication.shared._resetMenusAndPanels()
+        let log = WellLog()
+        let shown = show { WellProbe(log: log).frame(width: 44, height: 24) }
+        shown.present()
+        let popoverWindow = try shown.popoverWindow()
+        let well = try XCTUnwrap(log.well)
+        XCTAssertTrue(well.window === popoverWindow)
+        XCTAssertEqual(well.frame.size, NSSize(width: 44, height: 24))
+
+        // It draws its colour.
+        popoverWindow.displayIfNeeded()
+        let canvas = (well._platformElement as? HeadlessElement)?.children.compactMap { $0 as? HeadlessCanvasElement }.first
+        let fills = (canvas?.commands ?? []).compactMap { command -> PlatformColor? in
+            guard case .fill(_, .color(let color), _) = command else { return nil }
+            return color
+        }
+        XCTAssertTrue(fills.contains(PlatformColor(red: 0, green: 0, blue: 1)), "\(fills)")
+
+        // The user's click, through the platform: the popover is centred
+        // under the anchor, (178, 170), so the well's centre is (200, 182).
+        shown.platformWindow.userClick(at: CGPoint(x: 200, y: 182))
+        XCTAssertTrue(well.isActive)
+        XCTAssertTrue(platform.colorPanel.isVisible)
+        XCTAssertEqual(platform.colorPanel.color, PlatformColor(red: 0, green: 0, blue: 1))
+        platform.colorPanel.userChooses(PlatformColor(red: 1, green: 0, blue: 0))
+        XCTAssertEqual(well.color.usingColorSpace(.sRGB)?.redComponent, 1)
+        shown.settle()
+        XCTAssertEqual(shown.isShown.binding?.wrappedValue, true, "the popover stays")
+        XCTAssertTrue(try shown.platformPopover().isShown)
     }
 
     // MARK: Text fields

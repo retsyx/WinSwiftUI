@@ -23,6 +23,19 @@ private final class ColorLog: NSObject {
     }()
 }
 
+/// A colour well that records its activations, as LAD's does to place the panel.
+private final class RecordingWell: NSColorWell {
+    var log: [String] = []
+    override func activate(_ exclusive: Bool) {
+        log.append("activate(\(exclusive))")
+        super.activate(exclusive)
+    }
+    override func deactivate() {
+        log.append("deactivate")
+        super.deactivate()
+    }
+}
+
 /// A view that drags a string out when the mouse is dragged in it.
 private final class DragSourceView: NSView, NSDraggingSource {
     var mask: NSDragOperation = [.copy]
@@ -247,6 +260,117 @@ final class ColorsCursorsDragsTests: XCTestCase {
             other.deactivate()
             panel.orderOut(nil)
             XCTAssertFalse(platform.colorPanel.isVisible)
+        }
+    }
+
+    /// The colours a view filled and stroked when it last drew.
+    @MainActor
+    private func paints(of view: NSView) -> (fills: [PlatformColor], strokes: [PlatformColor]) {
+        var fills: [PlatformColor] = [], strokes: [PlatformColor] = []
+        for command in view.headlessCanvas?.commands ?? [] {
+            switch command {
+            case .fill(_, .color(let color), _): fills.append(color)
+            case .stroke(_, .color(let color), _): strokes.append(color)
+            default: break
+            }
+        }
+        return (fills, strokes)
+    }
+
+    func testAColorWellDrawsItsColorInABezelWhoseBorderShowsWhenItIsActive() {
+        onMainActor {
+            _ = setUpPlatform()
+            let window = makeShownWindow()
+            let well = NSColorWell(frame: rect(10, 20, 44, 24))
+            well.color = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
+            window.contentView?.addSubview(well)
+            window.displayIfNeeded()
+            let red = PlatformColor(red: 1, green: 0, blue: 0)
+            let separator = NSColor.separatorColor._platformColor, accent = NSColor.controlAccentColor._platformColor
+            XCTAssertNotEqual(separator, accent)
+            var drawn = paints(of: well)
+            XCTAssertEqual(drawn.fills, [NSColor.controlColor._platformColor, red], "the bezel, then the colour")
+            XCTAssertEqual(drawn.strokes, [separator, separator], "the bezel's border, then the colour's")
+
+            well.activate(true)
+            window.displayIfNeeded()
+            drawn = paints(of: well)
+            XCTAssertEqual(drawn.fills.last, red)
+            XCTAssertEqual(drawn.strokes, [accent, separator], "an active well's border is highlighted")
+
+            well.deactivate()
+            well.color = NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
+            window.displayIfNeeded()
+            drawn = paints(of: well)
+            XCTAssertEqual(drawn.fills.last, PlatformColor(red: 0, green: 0, blue: 1), "a new colour is drawn")
+            XCTAssertEqual(drawn.strokes.first, separator)
+
+            // Borderless, the colour alone.
+            well.isBordered = false
+            window.displayIfNeeded()
+            drawn = paints(of: well)
+            XCTAssertEqual(drawn.fills, [PlatformColor(red: 0, green: 0, blue: 1)])
+            XCTAssertEqual(drawn.strokes, [])
+        }
+    }
+
+    func testAClickOnAColorWellActivatesItAndShowsTheColorPanel() {
+        onMainActor {
+            let platform = setUpPlatform()
+            let actions = ColorLog()
+            let window = makeShownWindow()
+            let well = RecordingWell(frame: rect(10, 20, 44, 24))
+            well.color = NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
+            well.target = actions
+            well.action = Selector("wellChanged:")
+            window.contentView?.addSubview(well)
+            // Content (32, 268) is the well's centre: its top-left is at (10, 256).
+            let centre = CGPoint(x: 32, y: 268)
+
+            XCTAssertTrue(window.headless.userClick(at: centre))
+            XCTAssertEqual(well.log, ["activate(true)"], "the subclass's override runs")
+            XCTAssertTrue(well.isActive)
+            XCTAssertTrue(platform.colorPanel.isVisible)
+            XCTAssertEqual(platform.colorPanel.color, PlatformColor(red: 0, green: 0, blue: 1))
+            XCTAssertEqual(actions.log, [], "a click sends no action")
+
+            // The user picks a colour: the well takes it and sends its action.
+            platform.colorPanel.userChooses(PlatformColor(red: 1, green: 1, blue: 0))
+            XCTAssertEqual(well.color.usingColorSpace(.sRGB)?.redComponent, 1)
+            XCTAssertEqual(actions.log, ["well"])
+
+            // A second click deactivates it; the panel stays.
+            XCTAssertTrue(window.headless.userClick(at: centre))
+            XCTAssertEqual(well.log, ["activate(true)", "deactivate"])
+            XCTAssertFalse(well.isActive)
+            XCTAssertTrue(platform.colorPanel.isVisible)
+            platform.colorPanel.userChooses(PlatformColor(red: 0, green: 1, blue: 0))
+            XCTAssertEqual(actions.log, ["well"], "an inactive well does not follow the panel")
+
+            // A press released outside the well is no click.
+            well.log = []
+            window.headless.userPointerDown(at: centre)
+            window.headless.userPointerUp(at: CGPoint(x: 200, y: 100))
+            XCTAssertEqual(well.log, [])
+
+            // Disabled, or borderless, a click does nothing.
+            well.isEnabled = false
+            window.headless.userClick(at: centre)
+            well.isEnabled = true
+            well.isBordered = false
+            window.headless.userClick(at: centre)
+            XCTAssertEqual(well.log, [])
+            XCTAssertFalse(well.isActive)
+
+            // A minimal well with a pull-down target and action sends it.
+            well.isBordered = true
+            well.colorWellStyle = .minimal
+            well.pulldownTarget = actions
+            well.pulldownAction = Selector("panelChanged:")
+            actions.log = []
+            window.headless.userClick(at: centre)
+            XCTAssertEqual(actions.log, ["panel"])
+            XCTAssertEqual(well.log, [])
         }
     }
 
