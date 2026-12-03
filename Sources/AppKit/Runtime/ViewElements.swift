@@ -75,6 +75,8 @@ extension NSView {
                 view._syncElementFrame()
             }
         }
+        // Its own drawing, the window's background, goes into the new root.
+        _needsDisplay = true
         _window?.viewsNeedDisplay = true
     }
 
@@ -82,6 +84,8 @@ extension NSView {
     /// their elements, out of any tree, for the next platform window.
     func _releaseRootElement() {
         for view in _subviews { view._element?.removeFromParent() }
+        _canvas?.removeFromParent()
+        _canvas = nil
         _element = nil
     }
 
@@ -368,12 +372,13 @@ extension NSView {
     /// removes the canvas when there is neither.
     func _commitCanvas() {
         guard let element = _element else { return }
+        // The element's space: for the frame view, the content area.
+        let space = _elementSpace
         var commands = _layerDecoration
         if !_recordedDrawing.isEmpty {
             // The drawing is in the view's coordinates; the canvas is the
             // element's, top-left origin.
-            let own = _NSGeometry.ViewSpace(bounds: _bounds, elementSize: _frame.size, isFlipped: isFlipped)
-            let transform = _NSGeometry.drawingTransform(for: own)
+            let transform = _NSGeometry.drawingTransform(for: space)
             if transform.isIdentity {
                 commands += _recordedDrawing
             } else {
@@ -386,15 +391,17 @@ extension NSView {
             return
         }
         let canvas: any PlatformCanvasElement
+        let fill = CGRect(origin: .zero, size: space.elementSize)
         if let existing = _canvas {
             canvas = existing
+            if canvas.frame != fill { canvas.frame = fill }
         } else {
             canvas = Platform.current.makeCanvas()
-            canvas.frame = CGRect(origin: .zero, size: _frame.size)
+            canvas.frame = fill
             element.insertChild(canvas, at: _swapChain != nil ? 1 : 0)
             _canvas = canvas
         }
-        canvas.draw(commands, size: _frame.size)
+        canvas.draw(commands, size: space.elementSize)
     }
 
     // MARK: Tracking areas and cursor rectangles

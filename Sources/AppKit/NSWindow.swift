@@ -392,7 +392,11 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         didSet { _platformWindow?.opacity = Double(alphaValue) }
     }
 
-    open var backgroundColor: NSColor! = .windowBackgroundColor
+    /// Drawn behind the content view by the frame view, in the window's
+    /// appearance.
+    open var backgroundColor: NSColor! = .windowBackgroundColor {
+        didSet { _frameView.needsDisplay = true }
+    }
 
     /// The limits bind the user's resizing only: a size the application
     /// sets is applied as given, as AppKit's `setFrame` applies it.
@@ -1162,6 +1166,16 @@ final class _NSWindowFrameView: NSView {
     override var _elementSpace: _NSGeometry.ViewSpace {
         let content = window?._contentArea ?? bounds
         return _NSGeometry.ViewSpace(bounds: content, elementSize: content.size, isFlipped: false)
+    }
+
+    /// The window's background colour behind its content, as AppKit's frame
+    /// view draws it; content that draws no background of its own, such as
+    /// a grouped form, stands on it. A window shown in another's element, a
+    /// popover, has the platform's background instead.
+    override func draw(_ dirtyRect: NSRect) {
+        guard let window, window._hasPlatformWindowOfItsOwn, let color = window.backgroundColor else { return }
+        color.setFill()
+        window._contentArea.fill()
     }
 }
 
