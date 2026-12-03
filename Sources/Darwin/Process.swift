@@ -1,8 +1,71 @@
 import CRT
+import ShimSupport
 import Synchronization
 import WinSDK
 
 // Processes, signals and the calling user.
+
+// MARK: Resource usage
+
+/// What `proc_pid_rusage` reports in its fourth form, for the fields Windows
+/// keeps of a process:
+/// - `ri_phys_footprint`: the memory charged to the process, its private
+///   committed memory (`PrivateUsage`), whether in RAM or the page file.
+/// - `ri_lifetime_max_phys_footprint`: the most it has had (`PeakPagefileUsage`).
+/// - `ri_resident_size`: its working set.
+/// - `ri_diskio_bytesread`, `ri_diskio_byteswritten`: the bytes its reads and
+///   writes have moved, files and devices together (`IO_COUNTERS`).
+public struct rusage_info_v4 {
+    public var ri_resident_size: UInt64 = 0
+    public var ri_phys_footprint: UInt64 = 0
+    public var ri_diskio_bytesread: UInt64 = 0
+    public var ri_diskio_byteswritten: UInt64 = 0
+    public var ri_lifetime_max_phys_footprint: UInt64 = 0
+
+    public init() {}
+}
+
+/// The buffer `proc_pid_rusage` fills, whichever form it is.
+public typealias rusage_info_t = UnsafeMutableRawPointer
+
+public let RUSAGE_INFO_V4: Int32 = 4
+
+/// Fills `buffer`, a `rusage_info_v4`, with the resource usage of the running
+/// process `pid`, a Windows process ID. Returns 0, or -1 with `errno` set:
+/// `ESRCH` when no such process is running, `EPERM` when it may not be read.
+public func proc_pid_rusage(_ pid: Int32, _ flavor: Int32, _ buffer: UnsafeMutablePointer<rusage_info_t?>!) -> Int32 {
+    guard flavor == RUSAGE_INFO_V4 else { unimplemented("proc_pid_rusage of a form other than RUSAGE_INFO_V4") }
+    guard let buffer, pid > 0 else { return fail(EINVAL) }
+    let access = DWORD(PROCESS_QUERY_LIMITED_INFORMATION) | DWORD(SYNCHRONIZE)
+    guard let process = OpenProcess(access, false, DWORD(pid)) else {
+        return fail(GetLastError() == DWORD(ERROR_ACCESS_DENIED) ? EPERM : ESRCH)
+    }
+    defer { CloseHandle(process) }
+    // An exited process can still be opened while somebody holds a handle to it.
+    guard WaitForSingleObject(process, 0) == DWORD(WAIT_TIMEOUT) else { return fail(ESRCH) }
+    var memory = PROCESS_MEMORY_COUNTERS_EX()
+    memory.cb = DWORD(MemoryLayout<PROCESS_MEMORY_COUNTERS_EX>.size)
+    let measured = withUnsafeMutablePointer(to: &memory) {
+        $0.withMemoryRebound(to: PROCESS_MEMORY_COUNTERS.self, capacity: 1) {
+            K32GetProcessMemoryInfo(process, $0, DWORD(MemoryLayout<PROCESS_MEMORY_COUNTERS_EX>.size))
+        }
+    }
+    var io = IO_COUNTERS()
+    guard measured, GetProcessIoCounters(process, &io) else {
+        return fail(GetLastError() == DWORD(ERROR_ACCESS_DENIED) ? EPERM : ESRCH)
+    }
+    var info = rusage_info_v4()
+    info.ri_resident_size = UInt64(memory.WorkingSetSize)
+    info.ri_phys_footprint = UInt64(memory.PrivateUsage)
+    info.ri_lifetime_max_phys_footprint = UInt64(memory.PeakPagefileUsage)
+    info.ri_diskio_bytesread = io.ReadTransferCount
+    info.ri_diskio_byteswritten = io.WriteTransferCount
+    // The caller's storage is a `rusage_info_v4` seen as a pointer: its bytes are copied in.
+    withUnsafeBytes(of: &info) { bytes in
+        UnsafeMutableRawPointer(buffer).copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
+    }
+    return 0
+}
 
 /// Sends a signal to a process.
 ///
