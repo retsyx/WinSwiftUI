@@ -58,41 +58,55 @@ extension Label {
 
 /// A section is its header, its content and its footer, which join the
 /// enclosing container as a group's members do. In a plain stack that is
-/// what SwiftUI shows; inside a form the header is not given a style of its
-/// own yet. In a menu the header is the section's header item
-/// (`Runtime/MenuBuilder.swift`).
+/// what SwiftUI shows; inside a plain form the header is not given a style
+/// of its own yet. In a menu the header is the section's header item
+/// (`Runtime/MenuBuilder.swift`). In a grouped form a section is a box of
+/// rows (`Runtime/GroupedForm.swift`); one inside a row is a plain section.
 extension Section where Parent: View, Content: View, Footer: View {
     @MainActor func _makeNode() -> _ViewNode {
-        _ComposedNode(name: "Section") { view, environment in
+        let boundaries = _FormRowBoundaries()
+        return _ComposedNode(name: "Section") { view, environment in
             guard let section = view as? Section<Parent, Content, Footer> else { return nil }
             if environment._isMenuContent {
                 return Group { _MenuSectionHeader(header: section._header); section._content; section._footer }
+            }
+            if environment._isInGroupedForm, !environment._isGroupedFormRow {
+                return _groupedFormSection(header: section._header, content: section._content,
+                                           footer: section._footer, boundaries: boundaries)
             }
             return Group { section._header; section._content; section._footer }
         }
     }
 }
 
-/// A form stacks its rows, leading-aligned, with the default spacing. That
-/// is a simplification of macOS's default form style, which puts labels in a
-/// trailing-aligned column beside the controls; `Grid` can build that once
-/// the form style is carried in the environment.
+/// A grouped form is a scrolling column of boxed sections
+/// (`Runtime/GroupedForm.swift`). Any other form stacks its rows,
+/// leading-aligned, with the default spacing: a simplification of macOS's
+/// default form style, the columns style, which puts labels in a
+/// trailing-aligned column beside the controls.
 extension Form {
     @MainActor func _makeNode() -> _ViewNode {
-        _ComposedNode(name: "Form") { view, _ in
+        _ComposedNode(name: "Form") { view, environment in
             guard let form = view as? Form<Content> else { return nil }
+            if environment._formStyle is GroupedFormStyle { return _groupedForm(form._content) }
             return VStack(alignment: .leading) { form._content }
         }
     }
 }
 
 /// Labelled content is its label and then its content, side by side, with
-/// their first text baselines aligned.
+/// their first text baselines aligned; in a grouped form's row, the label at
+/// the leading edge and the content at the trailing edge.
 extension LabeledContent where Label: View, Content: View {
     @MainActor func _makeNode() -> _ViewNode {
-        _ComposedNode(name: "LabeledContent") { view, _ in
+        _ComposedNode(name: "LabeledContent") { view, environment in
             guard let labeled = view as? LabeledContent<Label, Content> else { return nil }
-            return HStack(alignment: .firstTextBaseline) { labeled._label; labeled._content }
+            let isRow = environment._isGroupedFormRow
+            return HStack(alignment: .firstTextBaseline) {
+                labeled._label
+                if isRow { Spacer(minLength: 0) }
+                labeled._content
+            }
         }
     }
 }

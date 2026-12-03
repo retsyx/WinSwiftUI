@@ -538,7 +538,8 @@ extension _ToggleNode: _ControlStandInNode {
 /// is the platform's toggle button, which stays pressed while the toggle is
 /// on, with the label on top: white while on, since the platform fills a
 /// pressed toggle button with the accent colour, as it does a prominent
-/// button.
+/// button. In a grouped form's row the label is at the leading edge and the
+/// check box or switch at the trailing edge.
 @MainActor
 internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration,
                              environment: EnvironmentValues) -> any View {
@@ -546,6 +547,7 @@ internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration
     let flip: @MainActor () -> Void = { isOn.wrappedValue.toggle() }
     let label = configuration.label
     let showsLabel = !environment._labelsHidden
+    let isRow = environment._isGroupedFormRow
     switch style {
     case is ButtonToggleStyle:
         return _SystemButton(prominence: .standard, labelStyle: isOn.wrappedValue ? .prominent : .standard,
@@ -555,14 +557,24 @@ internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration
     case is SwitchToggleStyle:
         return HStack(spacing: _controlLabelSpacing) {
             if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart() }
+            if isRow { Spacer(minLength: 0) }
             _ControlLeaf(kind: .toggle, value: { isOn.wrappedValue ? 1 : 0 },
                          valueChanged: { isOn.wrappedValue = $0 != 0 })
         }
         ._controlLabelScope()
     default:
+        let checkBox = _ControlLeaf(kind: .checkBox, value: { isOn.wrappedValue ? 1 : 0 },
+                                    valueChanged: { isOn.wrappedValue = $0 != 0 })
+        if isRow {
+            return HStack(spacing: _controlLabelSpacing) {
+                if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart() }
+                Spacer(minLength: 0)
+                checkBox
+            }
+            ._controlLabelScope()
+        }
         return HStack(spacing: _controlLabelSpacing) {
-            _ControlLeaf(kind: .checkBox, value: { isOn.wrappedValue ? 1 : 0 },
-                         valueChanged: { isOn.wrappedValue = $0 != 0 })
+            checkBox
             if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart() }
         }
         ._controlLabelScope()
@@ -1159,6 +1171,8 @@ internal final class _PickerNode<Label: View, SelectionValue: Hashable, Content:
             return
         }
         let showsLabel = !environment._labelsHidden
+        // In a grouped form's row: the label at the leading edge, the control at the trailing edge.
+        let isRow = environment._isGroupedFormRow
         let options = options
         let index: @MainActor () -> Double = { [weak self] in Double(self?.selectedIndex(among: options) ?? -1) }
         let choose: @MainActor (Double) -> Void = { [weak self] value in
@@ -1173,6 +1187,7 @@ internal final class _PickerNode<Label: View, SelectionValue: Hashable, Content:
             let disabled = IndexSet(options.indices.filter { !options[$0].isEnabled })
             built = HStack(spacing: _controlLabelSpacing) {
                 if showsLabel { picker._label._controlLabelPart() }
+                if isRow { Spacer(minLength: 0) }
                 _ControlLeaf(kind: kind == .menu ? .picker : .segmented, value: index, items: options.map(\.title),
                              disabledItems: disabled, valueChanged: choose)
             }
@@ -1181,6 +1196,7 @@ internal final class _PickerNode<Label: View, SelectionValue: Hashable, Content:
             let selection = picker._selection
             built = HStack(alignment: .top, spacing: _controlLabelSpacing) {
                 if showsLabel { picker._label }
+                if isRow { Spacer(minLength: 0) }
                 VStack(alignment: .leading, spacing: _controlLabelSpacing) {
                     ForEach(options, id: \.tag) { option in
                         _PickerRow(option: option, isSelected: {
