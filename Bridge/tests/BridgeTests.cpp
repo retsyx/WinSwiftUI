@@ -1136,6 +1136,15 @@ Task scenario_windows()
     check(bar > 20 && std::abs(bar - (content_origin.y - visible.top) / mini_scale) < 0.01 &&
               std::abs(seen.height - bar - wsu_window_content_size(mini).height) < 1.5,
           "the title bar is the visible frame above the content: %.2f points", bar);
+    // The window cannot be resized, so the user cannot maximize it: the
+    // system menu's Maximize is greyed out and the command is refused. The
+    // app can.
+    HMENU system_menu = GetSystemMenu(mini_hwnd, FALSE);
+    check(system_menu && (GetMenuState(system_menu, SC_MAXIMIZE, MF_BYCOMMAND) & MF_GRAYED),
+          "a window that cannot be resized has its system menu's Maximize greyed out");
+    send_to_own(mini_hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+    co_await Delay{250};
+    check(!wsu_window_is_maximized(mini), "and the user's maximize command is refused");
     wsu_window_toggle_maximize(mini);
     co_await Delay{250};
     check(wsu_window_is_maximized(mini), "toggle_maximize maximizes");

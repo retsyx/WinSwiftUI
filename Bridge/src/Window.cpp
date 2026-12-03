@@ -164,9 +164,16 @@ void apply_style(Window *window, uint32_t style, muw::OverlappedPresenter reused
     window->xaml.ExtendsContentIntoTitleBar((style & WSUWindowStyleFullSizeContent) != 0);
 
     // There is no presenter switch for the close button: grey out the system
-    // menu's Close, which also disables the caption button and Alt+F4.
+    // menu's Close, which also disables the caption button and Alt+F4. A window
+    // that cannot be resized has the system menu's Maximize greyed out too,
+    // and the command refused (window_subclass, WM_SYSCOMMAND). The caption
+    // WinUI draws for a title bar given colours (apply_chrome_theme) ignores
+    // IsMaximizable: its button stays enabled and maximizes through the presenter.
     if (HMENU menu = GetSystemMenu(window->hwnd, FALSE))
+    {
         EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | ((style & WSUWindowStyleClosable) ? MF_ENABLED : MF_GRAYED));
+        EnableMenuItem(menu, SC_MAXIMIZE, MF_BYCOMMAND | ((style & WSUWindowStyleResizable) ? MF_ENABLED : MF_GRAYED));
+    }
 }
 
 WSUSize content_size(Window *window)
@@ -725,6 +732,10 @@ template <typename Next> LRESULT window_message(Window *window, UINT message, WP
                 break;
             }
         }
+        // A window that cannot be resized cannot be maximized through the
+        // system menu or the keyboard, as AppKit greys out its zoom button.
+        // The app still can (wsu_window_toggle_maximize, through the presenter).
+        if ((wparam & 0xFFF0) == SC_MAXIMIZE && !(window->style & WSUWindowStyleResizable)) return 0;
         break;
     case WM_DPICHANGED: {
         const LRESULT result = next();
