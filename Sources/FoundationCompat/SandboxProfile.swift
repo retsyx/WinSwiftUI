@@ -28,7 +28,9 @@ internal struct SandboxPolicy: Equatable {
     /// Whether the profile denies creating symbolic links,
     /// `(deny file-write-create (vnode-type SYMLINK))`: nothing the child
     /// makes may be a path that leads somewhere else. Here that is a
-    /// symbolic link or a junction.
+    /// symbolic link or a junction, and Windows refuses both to every
+    /// sandboxed child, so the launcher does nothing for it
+    /// (Docs/process-and-sandbox.md, "Measured: links").
     var deniesSymbolicLinks = false
     /// Mac locations named by file rules, which grant nothing here.
     var dropped: [String] = []
