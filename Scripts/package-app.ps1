@@ -41,7 +41,8 @@
 #   DisplayName        the name of the Start menu shortcut and of the folder
 #                      command (default: the app's name)
 #   Icon               an .ico file, or a script that writes one, for the
-#                      executable (default: none, Windows' generic icon)
+#                      executable (default: none, Windows' generic icon);
+#                      build-app.ps1's debug builds carry it too
 #   Content            a script that adds the app's own files to the folder and
 #                      returns a notice for each (see below)
 #   FolderExtensions   extensions of folders that are the app's documents
@@ -220,34 +221,8 @@ $manifestText = $manifest.ToString()
 $utf8 = New-Object Text.UTF8Encoding($false)
 [IO.File]::WriteAllText((Join-Path $work 'app.manifest'), $manifestText, $utf8)
 
-$icon = $null
-if ($declared.ContainsKey('Icon')) {
-    'making the icon'
-    $declaredIcon = Join-Path $application.RecipeFolder $declared['Icon']
-    if ($declaredIcon -match '\.ps1$') {
-        $icon = Join-Path $work 'app.ico'
-        Invoke-Hook 'Icon' @{ Out = $icon } | Select-Object -Last 1
-    } else {
-        $icon = $declaredIcon
-    }
-    if (-not (Test-Path $icon)) { throw "the icon $icon was not made" }
-    if ($icon -ne (Join-Path $work 'app.ico')) { Copy-Item $icon (Join-Path $work 'app.ico') -Force }
-}
-
-# Resource script: the manifest (type 24, RT_MANIFEST, as resource 1, the
-# one Windows reads for a process) and the icon.
-$rc = "1 24 `"app.manifest`"`n"
-if ($icon) { $rc = "1 ICON `"app.ico`"`n" + $rc }
-[IO.File]::WriteAllText((Join-Path $work 'app.rc'), $rc, $utf8)
-$res = Join-Path $work 'app.res'
-$compiler = Get-Command llvm-rc -ErrorAction SilentlyContinue
-if (-not $compiler) { $compiler = Get-Command rc.exe -ErrorAction SilentlyContinue }
-if (-not $compiler) { throw 'neither llvm-rc (Swift toolchain) nor rc.exe (Windows SDK) was found' }
-Push-Location $work
-try {
-    & $compiler.Source /nologo /fo app.res app.rc
-    if ($LASTEXITCODE -ne 0) { throw "$($compiler.Name) failed with exit code $LASTEXITCODE" }
-} finally { Pop-Location }
+if ($declared.ContainsKey('Icon')) { 'making the icon' }
+$res = New-AppResources $application $work -Manifest
 
 # MARK: The release build
 

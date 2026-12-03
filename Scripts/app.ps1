@@ -38,7 +38,9 @@
 #                executable for Bundle.main
 #   AfterBuild   a script run after every successful build-app.ps1
 #   TestSetup    a script run before the app's tests (run-app-tests.ps1)
-#   DisplayName, Icon, Content, FolderExtensions
+#   Icon         the executable's icon: an .ico file, or a script that writes
+#                one, given -Out <path of the .ico to write>
+#   DisplayName, Content, FolderExtensions
 #                for package-app.ps1 (see its header)
 #
 # and two things are found by name in the recipe's folder:
@@ -207,6 +209,47 @@ function Invoke-RecipeHook($App, [string]$Key, [hashtable]$Arguments = @{}) {
     $given = @{}
     foreach ($key in $offered.Keys) { if ($declared -contains $key) { $given[$key] = $offered[$key] } }
     & $script @given
+}
+
+# Compiles $Folder\app.res, the resources linked into the app's executable:
+# the recipe's Icon (an .ico file, or a script given -Out, which writes one),
+# as $Folder\app.ico, and with -Manifest the application manifest the caller
+# wrote to $Folder\app.manifest, as resource 1 of type 24 (RT_MANIFEST), the
+# one Windows reads for a process. app.res is replaced only when its bytes
+# change, so its time says when they last did. Returns its path, or nothing
+# when there is nothing to put in it.
+function New-AppResources($App, [string]$Folder, [switch]$Manifest) {
+    $Folder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Folder)
+    New-Item -ItemType Directory -Force $Folder | Out-Null
+    $lines = @()
+    if ($App.Recipe.ContainsKey('Icon')) {
+        $icon = Join-Path $Folder 'app.ico'
+        if ($App.Recipe['Icon'] -match '\.ps1$') {
+            Invoke-RecipeHook $App 'Icon' @{ Out = $icon } | Select-Object -Last 1 | Write-Host
+        } else {
+            Copy-Item (Join-Path $App.RecipeFolder $App.Recipe['Icon']) $icon -Force
+        }
+        if (-not (Test-Path $icon)) { throw "the recipe's Icon, $($App.Recipe['Icon']), made no icon" }
+        $lines += '1 ICON "app.ico"'
+    }
+    if ($Manifest) { $lines += '1 24 "app.manifest"' }
+    if (-not $lines) { return }
+    [IO.File]::WriteAllText((Join-Path $Folder 'app.rc'), ($lines -join "`n") + "`n", (New-Object Text.UTF8Encoding($false)))
+    $compiler = Get-Command llvm-rc -ErrorAction SilentlyContinue
+    if (-not $compiler) { $compiler = Get-Command rc.exe -ErrorAction SilentlyContinue }
+    if (-not $compiler) { throw 'neither llvm-rc (Swift toolchain) nor rc.exe (Windows SDK) was found' }
+    Push-Location $Folder
+    try {
+        & $compiler.Source /nologo /fo app.res.new app.rc
+        if ($LASTEXITCODE -ne 0) { throw "$($compiler.Name) failed with exit code $LASTEXITCODE" }
+    } finally { Pop-Location }
+    $res = Join-Path $Folder 'app.res'
+    if ((Test-Path $res) -and (Get-FileHash $res).Hash -eq (Get-FileHash "$res.new").Hash) {
+        Remove-Item -Force "$res.new"
+    } else {
+        Move-Item -Force "$res.new" $res
+    }
+    $res
 }
 
 # The lowering tool, built from this checkout. Returns its path.

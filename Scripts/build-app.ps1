@@ -10,8 +10,9 @@
 #
 # The build keeps going after errors, so that Apps\<Name>\build.log lists every
 # file's; the script prints how many there are and the names most often
-# missing. A build that succeeds gets, beside the executable, what it needs to
-# show windows: the native bridge (built first, so that the DLL is the one its
+# missing. The recipe's Icon is linked into the executable, as in a package.
+# A build that succeeds gets, beside the executable, what it needs to show
+# windows: the native bridge (built first, so that the DLL is the one its
 # header describes: the shim refuses a DLL of another version), the Windows
 # App Runtime's bootstrap DLL, an application manifest (without one the
 # process is not DPI-aware and Windows scales its windows as bitmaps) and the
@@ -33,15 +34,26 @@ Invoke-Lowering $target
 Write-AdapterManifest $target
 if ($LowerOnly) { return }
 
+$bin = Get-AdapterBin $target $ScratchPath
+$exe = Join-Path $bin "$($target.Product).exe"
+$extra = @('--product', $target.Product)
+# The recipe's icon, linked into the executable. SwiftPM does not know the
+# resource file as an input, so an executable older than it is removed, to be
+# linked again.
+$scratch = if ($ScratchPath) { $ScratchPath } else { Join-Path $target.Work '.build' }
+$res = New-AppResources $target (Join-Path $scratch 'resources')
+if ($res) {
+    $extra += @('-Xlinker', $res)
+    if ((Test-Path $exe) -and (Get-Item $res).LastWriteTimeUtc -gt (Get-Item $exe).LastWriteTimeUtc) { Remove-Item -Force $exe }
+}
+
 $log = Join-Path $target.Work 'build.log'
 "building $($target.Product) (the log is $log)"
-$status = Invoke-AdapterBuild $target $ScratchPath $log @('--product', $target.Product)
+$status = Invoke-AdapterBuild $target $ScratchPath $log $extra
 Write-Census $log
 "$($target.Product) build exit code: $status"
 if ($status -ne 0) { exit $status }
 
-$bin = Get-AdapterBin $target $ScratchPath
-$exe = Join-Path $bin "$($target.Product).exe"
 if (-not (Test-Path $exe)) { throw "$exe was not produced" }
 Invoke-BridgeBuild
 foreach ($file in 'WSUBridge.dll', 'Microsoft.WindowsAppRuntime.Bootstrap.dll') {
