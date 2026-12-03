@@ -367,9 +367,35 @@ MenuView::Entry make_entry(MenuView *view, size_t index)
     return entry;
 }
 
-/// Replaces the view's XAML items with ones made from its menu's record.
+/// Whether the view's XAML items can show its menu's record as it is now:
+/// the same kinds of item in the same order, each submenu the same menu.
+bool entries_fit(MenuView const *view)
+{
+    auto const &items = view->menu->items;
+    if (view->entries.size() != items.size()) return false;
+    const bool in_bar = static_cast<bool>(view->bar);
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+        auto const &entry = view->entries[i];
+        if (entry.kind != kind_of(items[i], in_bar)) return false;
+        Menu *shown = entry.sub ? entry.sub->menu.get() : nullptr;
+        if (shown != (entry.kind == ItemKind::Skipped ? nullptr : submenu_of(items[i]))) return false;
+    }
+    return true;
+}
+
+/// Shows the view's menu record: in the XAML items it has when they fit
+/// (`entries_fit`), or else in new ones. An open menu goes on showing the
+/// items it opened with, and a click on one that was replaced reaches no
+/// entry and chooses nothing; owners set a menu's items again as it opens.
 void rebuild(MenuView *view)
 {
+    if (entries_fit(view))
+    {
+        for (size_t i = 0; i < view->entries.size(); ++i)
+            apply_spec(view->entries[i], view->menu->items[i], view->host->dark);
+        return;
+    }
     for (auto &entry : view->entries)
         if (entry.sub) entry.sub->entries.clear();
     view->entries.clear();
@@ -1133,15 +1159,40 @@ void invoke_as_user(mux::UIElement const &element, bool expand)
 
 } // namespace
 
+namespace {
+
+/// The XAML item `wsu_testing_menu` holds (action 3).
+struct HeldItem
+{
+    mux::UIElement element{nullptr};
+};
+HeldItem &g_held = *new HeldItem();
+
+} // namespace
+
 /// Not part of the interface. Acts as assistive technology would on a menu
 /// on screen, through WinUI's automation peers: `action` 0 chooses the item
 /// with `tag` in an open view of `menu`; 1 opens `menu` where it is a
 /// submenu or a menu of the menu bar (expanding the item that holds it); 2
-/// closes every pop-up menu and the menu bars' open menus, as Escape would.
+/// closes every pop-up menu and the menu bars' open menus, as Escape would;
+/// 3 holds the XAML item that shows the item with `tag` now, and 4 chooses
+/// the item held, as a user's click on what the menu showed then would.
 extern "C" __declspec(dllexport) WSUStatus wsu_testing_menu(WSUMenu handle, int32_t action, uint64_t tag)
 {
     WSU_UI_THREAD();
     return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        if (action == 4)
+        {
+            if (!g_held.element)
+            {
+                set_error(E_NOT_VALID_STATE, "wsu_testing_menu: no item is held");
+                return E_NOT_VALID_STATE;
+            }
+            auto held = g_held.element;
+            g_held.element = nullptr;
+            invoke_as_user(held, false);
+            return 0;
+        }
         if (action == 2)
         {
             for (auto const &host : std::vector<std::shared_ptr<MenuHost>>(g_popups))
@@ -1161,7 +1212,7 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_menu(WSUMenu handle, int3
         }
         auto menu = checked_menu(handle, __func__);
         if (!menu) return E_INVALIDARG;
-        if (action == 0)
+        if (action == 0 || action == 3)
         {
             auto element = find_item(menu, tag, false, nullptr);
             if (!element)
@@ -1170,7 +1221,8 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_menu(WSUMenu handle, int3
                           static_cast<unsigned long long>(tag));
                 return E_NOT_VALID_STATE;
             }
-            invoke_as_user(element, false);
+            if (action == 3) g_held.element = element;
+            else invoke_as_user(element, false);
             return 0;
         }
         if (action == 1)

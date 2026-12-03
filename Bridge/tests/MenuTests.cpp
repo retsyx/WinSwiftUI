@@ -21,6 +21,18 @@ TestingMenu testing_menu()
     return function;
 }
 
+/// How an open view of `menu` shows its item at `position`, as
+/// `wsu_testing_menu_item` describes it: "kind|text|enabled|critical".
+std::string shown_item(WSUMenu menu, int32_t position)
+{
+    using TestingMenuItem = int32_t (*)(WSUMenu, int32_t, char *, int32_t);
+    static auto function =
+        reinterpret_cast<TestingMenuItem>(GetProcAddress(GetModuleHandleW(L"WSUBridge.dll"), "wsu_testing_menu_item"));
+    char buffer[256] = {};
+    if (function) function(menu, position, buffer, sizeof buffer);
+    return buffer;
+}
+
 TestingPointer testing_pointer()
 {
     static auto function =
@@ -420,6 +432,26 @@ Task scenario_menus()
     check(testing_menu()(file->menu, 0, 5) == 0, "Save is on screen: %s", wsu_last_error_message());
     co_await wait_until([] { return g_log.size() >= 2; }, 2000);
     check(take_log() == "File.chosen(5),File.closed", "choosing in the menu bar: chosen, then closed");
+
+    // An owner sets an open menu's items again (SwiftUI's commands and
+    // AppKit's menus do as a menu opens). What the menu showed when it opened
+    // takes the new record, and a click on it chooses.
+    check(testing_menu()(file->menu, 1, 0) == 0, "the File menu opens again: %s", wsu_last_error_message());
+    co_await wait_until([] { return !g_log.empty(); }, 2000);
+    co_await Delay{200};
+    check(testing_menu()(file->menu, 3, 5) == 0, "Save is on screen to be clicked: %s", wsu_last_error_message());
+    WSUMenuItem save_all = item("Save All", 5);
+    save_all.shortcut_key = 'S';
+    save_all.shortcut_modifiers = WSUModifierControl;
+    WSUMenuItem renewed[] = {save_all, item("Print", 6)};
+    wsu_menu_set_items(file->menu, renewed, 2);
+    const std::string shown = shown_item(file->menu, 0);
+    check(shown == "item|Save All|1|0", "the open menu shows the new record: %s", shown.c_str());
+    check(testing_menu()(nullptr, 4, 0) == 0, "the item the menu showed is clicked: %s", wsu_last_error_message());
+    co_await wait_until([] { return g_log.size() >= 3; }, 2000);
+    const std::string clicked = take_log();
+    check(clicked == "File.open,File.chosen(5),File.closed", "and it chooses its item: %s", clicked.c_str());
+    wsu_menu_set_items(file->menu, file_items, 2);
 
     // Taking the bar away gives the window its size back.
     wsu_window_set_menu_bar(window, nullptr);

@@ -1582,7 +1582,8 @@ WSU_API void wsu_menu_set_callbacks(WSUMenu menu, const WSUMenuCallbacks *callba
 /// sees unless the bridge shows the menu's own title somewhere; it never
 /// fails on a live menu, open or not.
 WSU_API void wsu_menu_set_title(WSUMenu menu, const char *title);
-/// Replaces every item. Submenus are retained.
+/// Replaces every item. Submenus are retained. A menu open now stays open,
+/// and each item it shows can still be chosen.
 WSU_API void wsu_menu_set_items(WSUMenu menu, const WSUMenuItem *items, int32_t count);
 /// Changes one item in place, found by tag.
 WSU_API void wsu_menu_update_item(WSUMenu menu, uint64_t tag, const WSUMenuItem *item);
