@@ -101,6 +101,62 @@ extension _TaskModifier {
     @MainActor func _makeNode() -> _ViewNode { _TaskNode<ID>() }
 }
 
+// MARK: - onReceive
+
+/// The node of `onReceive(_:perform:)`.
+///
+/// The node subscribes to the publisher when it is mounted and cancels the
+/// subscription when it is unmounted. Each value runs the action of the
+/// latest view value, on the main thread: at once when the publisher emits
+/// there, and otherwise on the main queue's next turn.
+///
+/// Assumption, where Apple's documentation is silent: the node keeps the
+/// subscription it made for as long as it is mounted. A view's body makes a
+/// new publisher value each time it runs; the later ones are not subscribed
+/// to.
+@MainActor
+internal final class _ReceiveNode<P: Publisher>: _ModifierNode<_ReceiveModifier<P>> where P.Failure == Never {
+    private var subscription: AnyCancellable?
+
+    override func didMount() {
+        let target = _ReceiveTarget(self)
+        subscription = modifier.publisher.sink { value in
+            let carried = _ReceivedValue(value: value)
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { target.node?.receive(carried.value) }
+            } else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { target.node?.receive(carried.value) } }
+            }
+        }
+    }
+
+    override func willUnmount() {
+        subscription?.cancel()
+        subscription = nil
+    }
+
+    fileprivate func receive(_ value: P.Output) {
+        guard subscription != nil else { return }
+        modifier.action(value)
+    }
+}
+
+/// The node a subscription delivers to, held weakly so that the
+/// subscription does not keep it.
+private final class _ReceiveTarget<P: Publisher>: @unchecked Sendable where P.Failure == Never {
+    weak var node: _ReceiveNode<P>?
+    init(_ node: _ReceiveNode<P>) { self.node = node }
+}
+
+/// A value carried to the main thread.
+private struct _ReceivedValue<Value>: @unchecked Sendable {
+    let value: Value
+}
+
+extension _ReceiveModifier {
+    @MainActor func _makeNode() -> _ViewNode { _ReceiveNode<P>() }
+}
+
 // MARK: - onChange
 
 /// The node of `onChange(of:initial:_:)` in all its forms.

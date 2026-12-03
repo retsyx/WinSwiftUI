@@ -303,6 +303,46 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         _contentRect(forFrameRect: fRect, insets: _styleInsets(style))
     }
 
+    /// The number of the frontmost window a mouse-down at `point`, in screen
+    /// coordinates, would hit, below the window numbered `windowNumber` when
+    /// that is not 0; 0 when there is none. Windows that are not visible, are
+    /// minimized or ignore mouse events are passed over.
+    ///
+    /// The platform keeps the order of the windows on screen and the shim
+    /// cannot read it, so this sees the application's own windows only, in
+    /// the order AppKit knows: a child window, such as a shown popover's,
+    /// above the window it is in, the key window above the others, and the
+    /// rest newest first. A Mac would also return another application's
+    /// window there; here the window behind it is returned, or 0.
+    open class func windowNumber(at point: NSPoint, belowWindowWithWindowNumber windowNumber: Int) -> Int {
+        var order = _frontToBack
+        if windowNumber != 0 {
+            guard let start = order.firstIndex(where: { $0.windowNumber == windowNumber }) else { return 0 }
+            order.removeFirst(start + 1)
+        }
+        let hit = order.first { $0.isVisible && !$0.isMiniaturized && !$0.ignoresMouseEvents && $0.frame.contains(point) }
+        return hit?.windowNumber ?? 0
+    }
+
+    /// The application's windows front to back, as `windowNumber(at:below…)`
+    /// orders them.
+    static var _frontToBack: [NSWindow] {
+        let all = NSApplication.shared.windows
+        let key = NSApplication.shared.keyWindow
+        var topLevel = Array(all.filter { $0.parent == nil }.reversed())
+        if let key = key.flatMap({ window -> NSWindow? in
+            var top = window
+            while let parent = top.parent { top = parent }
+            return top
+        }), let index = topLevel.firstIndex(where: { $0 === key }) {
+            topLevel.insert(topLevel.remove(at: index), at: 0)
+        }
+        func withChildren(_ window: NSWindow) -> [NSWindow] {
+            window._childWindows.reversed().flatMap(withChildren) + [window]
+        }
+        return topLevel.flatMap(withChildren)
+    }
+
     /// The distances from the window's frame in to its content area: the
     /// title bar, the menu bar it shows, and the border. Its platform
     /// window's, or for a closed window those of its style with the menu bar

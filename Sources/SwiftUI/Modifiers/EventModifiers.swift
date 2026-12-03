@@ -21,6 +21,12 @@ internal struct _ValueActionModifier<Value: Equatable>: _PrimitiveModifier {
     var action: (_ oldValue: Value, _ newValue: Value) -> Void
 }
 
+/// Runs an action with each value a publisher emits while the view is shown.
+internal struct _ReceiveModifier<P: Publisher>: _PrimitiveModifier where P.Failure == Never {
+    var publisher: P
+    var action: (P.Output) -> Void
+}
+
 internal struct _HoverModifier: _PrimitiveModifier {
     var action: (Bool) -> Void
 }
@@ -100,6 +106,17 @@ nonisolated extension View {
         @_inheritActorContext _ action: @escaping @Sendable () async -> Void
     ) -> some View {
         modifier(_TaskModifier(id: value, priority: priority, action: action))
+    }
+}
+
+// MARK: - Publishers
+
+nonisolated extension View {
+    /// Adds an action to perform when this view detects data emitted by the
+    /// given publisher.
+    public func onReceive<P: Publisher>(_ publisher: P, perform action: @escaping (P.Output) -> Void) -> some View
+        where P.Failure == Never {
+        modifier(_ReceiveModifier(publisher: publisher, action: action))
     }
 }
 
