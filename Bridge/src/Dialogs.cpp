@@ -990,15 +990,21 @@ bool alert_shown_over(Window const *window)
 bool dialog_shown_for(Window const *window, HWND hwnd)
 {
     if (!window || !hwnd) return false;
+    // Activation can name a window inside the dialog rather than the dialog:
+    // moving to the colour panel as the user works in it, it names one of
+    // the input-site windows WinUI keeps inside the panel (measured). The
+    // dialog is the window's root.
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (!root) root = hwnd;
     // The colour panel, shared by the app's windows.
     if (auto const &panel = color_panel().window)
     {
         HWND panel_hwnd = nullptr;
-        if (SUCCEEDED(panel.as<IWindowNative>()->get_WindowHandle(&panel_hwnd)) && panel_hwnd == hwnd) return true;
+        if (SUCCEEDED(panel.as<IWindowNative>()->get_WindowHandle(&panel_hwnd)) && panel_hwnd == root) return true;
     }
     // A file dialog the window owns, while it is shown.
     return std::find(g_file_dialog_owners.begin(), g_file_dialog_owners.end(), window->hwnd) != g_file_dialog_owners.end() &&
-           GetWindow(hwnd, GW_OWNER) == window->hwnd;
+           GetWindow(root, GW_OWNER) == window->hwnd;
 }
 
 } // namespace wsu

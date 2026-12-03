@@ -1092,6 +1092,14 @@ bool popover_shown()
     return wsu_element_window(g_dialog_popover.content) == g_dialog_popover.window;
 }
 
+/// The window inside `parent` as deep as first children go, or nullptr.
+HWND innermost_window(HWND parent)
+{
+    HWND found = nullptr;
+    for (HWND child = parent ? GetWindow(parent, GW_CHILD) : nullptr; child; child = GetWindow(child, GW_CHILD)) found = child;
+    return found;
+}
+
 } // namespace
 
 Task scenario_dialog_popovers()
@@ -1130,6 +1138,13 @@ Task scenario_dialog_popovers()
     check(popover_shown() && s.dismissals == 0, "activation moving to the colour panel keeps the window's popover");
     activate(s.window);
     check(popover_shown() && s.dismissals == 0, "and so does activation coming back");
+    // Working in the panel moves activation to one of the windows WinUI keeps
+    // inside it, which is what the deactivation names (measured).
+    HWND inside = innermost_window(panel);
+    deactivate_towards(s.window, inside);
+    check(inside != nullptr && popover_shown() && s.dismissals == 0,
+          "activation moving to a window inside the colour panel keeps the popover too");
+    activate(s.window);
     deactivate_towards(s.window, panel);
     activate(other);
     check(!popover_shown() && s.dismissals == 1, "from the panel to another of the app's windows, it closes (%d)",
