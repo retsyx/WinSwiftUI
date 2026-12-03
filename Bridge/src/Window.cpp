@@ -67,22 +67,65 @@ bool theme_is_dark(WSUTheme theme)
     return system_is_dark();
 }
 
-/// The window's chrome in its theme (B15): the title bar and its caption
-/// buttons through AppWindowTitleBar, and the frame's colour through DWM.
-/// The colours are those Windows 11 gives a light or dark title bar.
+/// The window's chrome in its theme (B15). Windows draws an ordinary
+/// window's title bar and caption buttons, the buttons as the window's style
+/// has them (Maximize greyed out for a window that cannot be resized): the
+/// bridge gives it the theme (DWMWA_USE_IMMERSIVE_DARK_MODE) and the colour
+/// of the menu bar under it (DWMWA_CAPTION_COLOR, which systems before
+/// Windows 11 refuse, keeping their own). A window whose content runs under
+/// its title bar has caption buttons WinUI draws over the content, coloured
+/// through AppWindowTitleBar. Colours given an ordinary title bar that way
+/// would make WinUI draw its caption too, and WinUI's caption ignores
+/// IsMaximizable. The colours are those Windows 11 gives a light or dark
+/// title bar.
 void apply_chrome_theme(Window *window)
 {
     const WSUTheme theme = window->theme;
     const bool dark = theme_is_dark(theme);
+    const BOOL immersive_dark = dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(window->hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &immersive_dark, sizeof immersive_dark);
+    using Color = winrt::Windows::UI::Color;
+    using Reference = wf::IReference<Color>;
+    const Color background = chrome_background_color(theme);
     auto bar = window->app_window.TitleBar();
+    if (!(window->style & WSUWindowStyleFullSizeContent))
+    {
+        const COLORREF caption = RGB(background.R, background.G, background.B);
+        DwmSetWindowAttribute(window->hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof caption);
+        if (!window->title_bar_coloured) return;
+        // The content ran under the title bar before: its colours go.
+        window->title_bar_coloured = false;
+        bar.PreferredTheme(muw::TitleBarTheme::UseDefaultAppMode);
+        try
+        {
+            bar.BackgroundColor(nullptr);
+            bar.InactiveBackgroundColor(nullptr);
+            bar.ForegroundColor(nullptr);
+            bar.InactiveForegroundColor(nullptr);
+            bar.ButtonBackgroundColor(nullptr);
+            bar.ButtonInactiveBackgroundColor(nullptr);
+            bar.ButtonForegroundColor(nullptr);
+            bar.ButtonInactiveForegroundColor(nullptr);
+            bar.ButtonHoverBackgroundColor(nullptr);
+            bar.ButtonHoverForegroundColor(nullptr);
+            bar.ButtonPressedBackgroundColor(nullptr);
+            bar.ButtonPressedForegroundColor(nullptr);
+        }
+        catch (...)
+        {
+            // Title bar colours are not supported on this system: none were given.
+        }
+        return;
+    }
+    // The caption WinUI draws over the content.
+    const COLORREF system_caption = DWMWA_COLOR_DEFAULT;
+    DwmSetWindowAttribute(window->hwnd, DWMWA_CAPTION_COLOR, &system_caption, sizeof system_caption);
     muw::TitleBarTheme title_theme = muw::TitleBarTheme::UseDefaultAppMode;
     if (theme == WSUThemeLight) title_theme = muw::TitleBarTheme::Light;
     if (theme == WSUThemeDark) title_theme = muw::TitleBarTheme::Dark;
     bar.PreferredTheme(title_theme);
-    using Color = winrt::Windows::UI::Color;
-    using Reference = wf::IReference<Color>;
+    window->title_bar_coloured = true;
     auto grey = [](uint8_t level) { return Color{255, level, level, level}; };
-    const Color background = chrome_background_color(theme);
     const Color text = dark ? grey(0xFF) : grey(0x00);
     const Color inactive_text = dark ? grey(0x8A) : grey(0x7A);
     const Color hover = dark ? grey(0x2D) : grey(0xE5);
@@ -107,8 +150,6 @@ void apply_chrome_theme(Window *window)
         // Title bar colours are not supported on this system; the preferred
         // theme and the frame's colour still apply.
     }
-    const BOOL immersive_dark = dark ? TRUE : FALSE;
-    DwmSetWindowAttribute(window->hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &immersive_dark, sizeof immersive_dark);
 }
 
 /// Applies the window's theme, its own or the application's, to its chrome
@@ -942,6 +983,7 @@ void leave_full_screen(Window *window)
     SizingByCall sizing(window);
     FullScreenChanging changing(window);
     apply_style(window, window->style, same_kind ? kept : nullptr);
+    apply_chrome_theme(window);
     if (window->full_screen_changing_iconic)
     {
         // Minimized by the system, it stays minimized (V4): restoring it
@@ -1194,7 +1236,11 @@ extern "C" WSU_API void wsu_window_set_style(WSUWindow handle, uint32_t style)
         window->style = style;
         return;
     }
-    guarded_void(__func__, [&] { apply_style(window, style); });
+    guarded_void(__func__, [&] {
+        apply_style(window, style);
+        // Whether Windows or WinUI draws the caption follows the style.
+        apply_chrome_theme(window);
+    });
 }
 
 extern "C" WSU_API void wsu_window_set_theme(WSUWindow handle, WSUTheme theme)
@@ -1753,8 +1799,9 @@ extern "C" __declspec(dllexport) WSUElement wsu_testing_xaml_focus(WSUWindow han
 }
 
 /// Not part of the interface. The colours the window's title bar was given
-/// (AppWindowTitleBar, which a test cannot read from outside): its
-/// background and its caption buttons' glyphs. False when none were set.
+/// through AppWindowTitleBar (which a test cannot read from outside): its
+/// background and its caption buttons' glyphs. False when none were set, as
+/// for an ordinary window, whose caption Windows draws (apply_chrome_theme).
 extern "C" __declspec(dllexport) bool wsu_testing_title_bar(WSUWindow handle, WSUColor *background, WSUColor *buttons)
 {
     WSU_UI_THREAD();

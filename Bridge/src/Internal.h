@@ -230,6 +230,10 @@ struct Window : Object
     /// own (`own_theme`, from `wsu_window_set_theme`) is System.
     WSUTheme theme = WSUThemeSystem;
     WSUTheme own_theme = WSUThemeSystem;
+    /// Whether the title bar has colours of the bridge's through
+    /// AppWindowTitleBar, which only a window whose content runs under the
+    /// title bar is given (apply_chrome_theme).
+    bool title_bar_coloured = false;
     double last_scale = 0;
     /// The bridge's own resizes are under way: the user's limits do not apply.
     int sizing_by_call = 0;

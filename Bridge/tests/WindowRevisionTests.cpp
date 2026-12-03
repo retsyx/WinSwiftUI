@@ -863,14 +863,26 @@ Task scenario_window_theme()
     wsu_element_insert_child(wsu_window_root(w), button, -1);
     co_await Delay{200};
     WSUColor background{}, glyphs{};
-    // The tests' app runs in the light theme.
-    check(!dark_frame(hwnd) && title_bar(w, &background, &glyphs) && background.red > 0.9f && glyphs.red < 0.1f,
-          "a window with no theme of its own follows the app's light theme: light frame, title bar and caption buttons");
+    // The tests' app runs in the light theme. Windows draws an ordinary
+    // window's caption: WinUI's title bar has no colours of the bridge's.
+    check(!dark_frame(hwnd) && !title_bar(w, &background, &glyphs),
+          "a window with no theme of its own follows the app's light theme: a light frame, the caption Windows draws");
     Pixels light = co_await Render{button, 120};
     wsu_window_set_theme(w, WSUThemeDark);
     check(dark_frame(hwnd), "its own dark theme makes the frame dark (DWMWA_USE_IMMERSIVE_DARK_MODE)");
-    check(title_bar(w, &background, &glyphs) && background.red < 0.2f && glyphs.red > 0.9f,
-          "and the title bar and caption buttons (%.2f, %.2f)", background.red, glyphs.red);
+    // A window whose content runs under its title bar has the caption WinUI
+    // draws over the content, coloured in its theme; made ordinary, Windows'.
+    WSUWindow under = make_window(WSUWindowStyleTitled | WSUWindowStyleClosable | WSUWindowStyleFullSizeContent,
+                                  "WSU theme under", {200, 120});
+    wsu_window_set_theme(under, WSUThemeDark);
+    check(title_bar(under, &background, &glyphs) && background.red < 0.2f && glyphs.red > 0.9f,
+          "a window whose content runs under its title bar has WinUI's caption in its theme (%.2f, %.2f)",
+          background.red, glyphs.red);
+    wsu_window_set_style(under, WSUWindowStyleTitled | WSUWindowStyleClosable);
+    check(!title_bar(under, &background, &glyphs) && dark_frame(hwnd_of("WSU theme under")),
+          "made ordinary, it has Windows' caption, still in its theme");
+    wsu_window_close(under);
+    wsu_release(under);
     co_await Delay{100};
     Pixels dark = co_await Render{button, 120};
     const double light_level = brightness(light, 3, 6, 9, 26), dark_level = brightness(dark, 3, 6, 9, 26);
