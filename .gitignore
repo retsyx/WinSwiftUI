@@ -27,6 +27,9 @@ Thumbs.db
 build.log
 build-tests.log
 
+# Briefs for delegated work: kept on this machine only
+/Docs/briefs/
+
 # Agent worktrees
 .worktrees/
 .claude/worktrees/

@@ -40,4 +40,4 @@ In PowerShell, .NET file calls (`[IO.File]::WriteAllText`, `[IO.Directory]`, `Ne
 .\Scripts\package-app.ps1 ..\WinSwiftUI-LAD   # a release build as a folder that runs with nothing installed (DESIGN.md 5.4)
 ```
 
-From a git worktree, LAD's recipe is not `..\WinSwiftUI-LAD`: give its full path, `C:\Users\user\Documents\WinSwiftUI-LAD`. A worktree's first build clones the app from the main checkout's `Apps\<Name>\Upstream`, with no network.
+From a git worktree, LAD's recipe is not `..\WinSwiftUI-LAD`: give its full path: `WinSwiftUI-LAD` beside the main checkout, the first path `git worktree list` prints. A worktree's first build clones the app from the main checkout's `Apps\<Name>\Upstream`, with no network.
