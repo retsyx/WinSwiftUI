@@ -223,7 +223,8 @@ WSU_API void wsu_application_terminate(bool force);
 WSU_API void wsu_application_set_theme(WSUTheme theme);
 /// The app's icon, as `NSApp.applicationIconImage` sets it: shown by the
 /// taskbar for the app's windows, present and later, and in their title
-/// bars. NULL goes back to the executable's own icon. The bridge takes a
+/// bars. NULL goes back to the executable's own icon, which windows show
+/// until an icon is set. The bridge takes a
 /// reference to the image; it is scaled to each size the system asks for.
 WSU_API void wsu_application_set_icon(WSUImage image);
 /// A short label shown over the app's taskbar button, as

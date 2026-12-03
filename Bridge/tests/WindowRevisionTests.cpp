@@ -1040,7 +1040,12 @@ Task scenario_app_icon()
     co_await Delay{300};
     HWND hwnd = hwnd_of("WSU icon test");
     const UINT dpi = GetDpiForWindow(hwnd);
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    const UINT own_icons = ExtractIconExW(path, -1, nullptr, nullptr, 0);
     const HICON before = reinterpret_cast<HICON>(send_to_own(hwnd, WM_GETICON, ICON_BIG, 0));
+    check(own_icons > 0 ? before != nullptr : before == nullptr,
+          "until the app sets an icon, a window shows the executable's own (%s)", own_icons > 0 ? "its first icon" : "it has none");
 
     WSUImage red = solid_image(64, 64, 0, 0, 255);
     check(quietly([&] { wsu_application_set_icon(red); }), "the app's icon is set");
@@ -1069,9 +1074,6 @@ Task scenario_app_icon()
     wsu_release(not_an_image);
     wsu_application_set_icon(nullptr);
     const HICON after = reinterpret_cast<HICON>(send_to_own(hwnd, WM_GETICON, ICON_BIG, 0));
-    wchar_t path[MAX_PATH];
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    const UINT own_icons = ExtractIconExW(path, -1, nullptr, nullptr, 0);
     big = look(after);
     check(own_icons > 0 ? (after && !(big.centre.b == 255 && big.centre.r == 0)) : (after == nullptr && before == nullptr),
           "NULL goes back to the executable's own icon (%s)", own_icons > 0 ? "its first icon" : "it has none");

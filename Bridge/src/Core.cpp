@@ -571,13 +571,12 @@ void application_set_active(bool active)
 namespace {
 
 /// The app's icon drawn at each size asked for, in pixels; and the
-/// executable's own, for going back to it.
+/// executable's own, which windows show while the app has set none, as a
+/// Mac app's windows and Dock tile show its bundle's icon. WinUI gives a
+/// window no icon of its own.
 std::map<int, HICON> g_icons;
 HICON g_executable_icons[2] = {nullptr, nullptr};
 bool g_executable_icons_read = false;
-/// Whether `wsu_application_set_icon` was ever called: until then windows
-/// keep the icon WinUI gives them.
-bool g_icon_was_set = false;
 
 /// An icon of `size` pixels square showing `pixels` (BGRA8 premultiplied,
 /// `size` square).
@@ -717,7 +716,7 @@ std::vector<uint8_t> draw_badge(std::wstring const &label, int size, std::wstrin
 
 void application_icon_apply(Window *window)
 {
-    if (!window || window->closed || !g_icon_was_set) return;
+    if (!window || window->closed) return;
     guarded_void("showing the application's icon", [&] {
         const UINT dpi = GetDpiForWindow(window->hwnd);
         // (`small` is a macro of the Windows headers.)
@@ -1021,7 +1020,6 @@ extern "C" WSU_API void wsu_application_set_icon(WSUImage handle)
     guarded_void(__func__, [&] {
         forget_app_icons();
         app().icon = Ref<Object>(image);
-        g_icon_was_set = true;
         for (auto window : app().windows) application_icon_apply(window);
     });
 }
