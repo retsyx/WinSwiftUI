@@ -1,0 +1,162 @@
+import WSUPlatform
+import XCTest
+
+@testable import WSUSwiftUI
+
+// The grouped form style (Runtime/GroupedForm.swift), against the headless
+// platform: "scrolling, grouped rows" whose rows "have leading aligned labels
+// and trailing aligned controls within visually grouped sections".
+//
+// With a 10-point font a character is 10 points wide and a line 20 high.
+// Hosts are 400 by 300. The form insets its sections by 20, and each row of
+// a box by 7 above and below and 10 at either side.
+
+@MainActor
+private struct Shown {
+    let host: _ViewHost
+    let root: HeadlessElement
+
+    /// The frames of every node of a class, in tree order.
+    func frames<T>(of type: T.Type) -> [CGRect] {
+        var frames: [CGRect] = []
+        host.root.walk { if $0 is T { frames.append($0.frame) } }
+        return frames
+    }
+
+    /// The frame of the text node showing `string`.
+    func frame(ofText string: String) -> CGRect? {
+        var found: CGRect?
+        host.root.walk { if let text = $0 as? _TextNode, text.string == string { found = text.frame } }
+        return found
+    }
+
+    /// The shape elements anywhere under the root, in tree order.
+    var shapes: [HeadlessShapeElement] {
+        var found: [HeadlessShapeElement] = []
+        func visit(_ element: HeadlessElement) {
+            if let shape = element as? HeadlessShapeElement { found.append(shape) }
+            element.children.forEach(visit)
+        }
+        visit(root)
+        return found
+    }
+}
+
+@MainActor
+private func show<V: View>(_ view: V) -> Shown {
+    let platform = HeadlessPlatform()
+    platform.characterWidthFactor = 1
+    platform.lineHeightFactor = 2
+    let host = _ViewHost(services: platform)
+    var environment = EnvironmentValues()
+    environment.font = .system(size: 10)
+    host.environment = environment
+    let root = platform.makeContainer() as! HeadlessElement
+    host.rootElement = root
+    host.size = CGSize(width: 400, height: 300)
+    host.setRoot(view)
+    host.update()
+    return Shown(host: host, root: root)
+}
+
+@MainActor
+final class GroupedFormTests: XCTestCase {
+    func testAGroupedFormScrollsAndStartsAtTheTop() throws {
+        let shown = show(Form {
+            Section("Head") { LabeledContent("Key") { Text("v") } }
+        }
+        .formStyle(.grouped))
+        XCTAssertEqual(shown.frames(of: (any _ScrollableNode).self), [CGRect(x: 0, y: 0, width: 400, height: 300)],
+                       "the form is a scroll view that fills what it is offered")
+        let head = try XCTUnwrap(shown.frame(ofText: "Head"))
+        XCTAssertEqual(head.origin, CGPoint(x: 20, y: 20), "the first section's header is at the top, inset")
+        let box = try XCTUnwrap(shown.frames(of: _GroupedFormBoxNode.self).first)
+        XCTAssertEqual(box.minY, head.maxY + 6, "the box is under the header")
+        XCTAssertEqual(box.minX, 20)
+        XCTAssertEqual(box.width, 360, "the box is as wide as the form, inset")
+    }
+
+    func testARowPutsItsLabelAtTheLeadingEdgeAndItsControlAtTheTrailingEdge() throws {
+        let shown = show(Form {
+            Section {
+                LabeledContent("Key") { Text("v") }
+                Toggle("Flag", isOn: .constant(true))
+                Picker("Pick", selection: .constant(1)) {
+                    Text("One").tag(1)
+                    Text("Two").tag(2)
+                }
+            }
+        }
+        .formStyle(.grouped))
+        let box = try XCTUnwrap(shown.frames(of: _GroupedFormBoxNode.self).first)
+        let leading = box.minX + 10, trailing = box.maxX - 10
+        // The labelled content.
+        let key = try XCTUnwrap(shown.frame(ofText: "Key"))
+        XCTAssertEqual(key.origin, CGPoint(x: leading, y: box.minY + 7))
+        XCTAssertEqual(try XCTUnwrap(shown.frame(ofText: "v")).maxX, trailing)
+        // The toggle: its label first, its check box at the end.
+        let controls = shown.frames(of: _ControlLeafNode.self)
+        XCTAssertEqual(controls.count, 2)
+        XCTAssertEqual(try XCTUnwrap(shown.frame(ofText: "Flag")).minX, leading)
+        XCTAssertEqual(controls[0].maxX, trailing)
+        // The picker: likewise.
+        XCTAssertEqual(try XCTUnwrap(shown.frame(ofText: "Pick")).minX, leading)
+        XCTAssertEqual(controls[1].maxX, trailing)
+        // Rows one under another, each 7 below the one above's bottom plus 7.
+        let second = max(controls[0].height, 20)
+        XCTAssertEqual(controls[0].midY, box.minY + 34 + 7 + second / 2)
+        let third = max(controls[1].height, 20)
+        XCTAssertEqual(box.height, 34 + (second + 14) + (third + 14), "the box holds its rows and their insets")
+    }
+
+    func testTheBoxIsFilledOutlinedAndRuledBetweenRows() throws {
+        let shown = show(Form {
+            Section {
+                LabeledContent("A") { Text("1") }
+                LabeledContent("B") { Text("2") }
+                LabeledContent("C") { Text("3") }
+            }
+        }
+        .formStyle(.grouped))
+        let box = try XCTUnwrap(shown.shapes.first)
+        XCTAssertEqual(box.frame.size, CGSize(width: 360, height: 102), "three rows, each 20 and 14 of insets")
+        // The outline, then a line between each two rows, inset as the rows are.
+        let moves = box.path.elements.compactMap { element -> CGPoint? in
+            if case .move(let point) = element { return point }
+            return nil
+        }
+        XCTAssertEqual(moves.count, 3, "the outline and two separators")
+        XCTAssertEqual(Array(moves.dropFirst()), [CGPoint(x: 10, y: 34), CGPoint(x: 10, y: 68)])
+        XCTAssertTrue(box.path.elements.contains(.line(to: CGPoint(x: 350, y: 34))))
+        XCTAssertEqual(box.fill, .color(PlatformColor(red: 0, green: 0, blue: 0, alpha: 0.05)),
+                       "a faint fill of the label colour")
+        XCTAssertEqual(box.stroke, .color(_resolveColor(of: SeparatorShapeStyle(), in: EnvironmentValues(), level: 0)))
+    }
+
+    func testEachSectionIsABoxOfItsOwnWithItsFooterUnderIt() throws {
+        let shown = show(Form {
+            Section("First") { Text("a") }
+            Section { Text("b") } footer: { Text("Note") }
+        }
+        .formStyle(.grouped))
+        let boxes = shown.frames(of: _GroupedFormBoxNode.self)
+        XCTAssertEqual(boxes.count, 2)
+        XCTAssertEqual(boxes[1].minY, boxes[0].maxY + 18, "sections are 18 apart")
+        let note = try XCTUnwrap(shown.frame(ofText: "Note"))
+        XCTAssertEqual(note.minY, boxes[1].maxY + 6, "the footer is under its box")
+        XCTAssertEqual(note.minX, boxes[1].minX)
+    }
+
+    func testOtherFormStylesStackTheirRowsAsBefore() {
+        for form in [AnyView(Form { Section("S") { Toggle("Flag", isOn: .constant(true)) } }),
+                     AnyView(Form { Section("S") { Toggle("Flag", isOn: .constant(true)) } }.formStyle(.columns))] {
+            let shown = show(form)
+            XCTAssertTrue(shown.frames(of: _GroupedFormBoxNode.self).isEmpty, "no boxes")
+            XCTAssertTrue(shown.frames(of: (any _ScrollableNode).self).isEmpty, "no scrolling")
+            // The check box before its label, as outside a form.
+            let box = shown.frames(of: _ControlLeafNode.self)
+            XCTAssertEqual(box.count, 1)
+            XCTAssertLessThan(box[0].maxX, shown.frame(ofText: "Flag")?.minX ?? 0)
+        }
+    }
+}
