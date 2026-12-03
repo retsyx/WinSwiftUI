@@ -15,10 +15,10 @@
 # windows: the native bridge (built first, so that the DLL is the one its
 # header describes: the shim refuses a DLL of another version), the Windows
 # App Runtime's bootstrap DLL, an application manifest (without one the
-# process is not DPI-aware and Windows scales its windows as bitmaps) and the
-# app's Info.plist, which Windows Foundation reads there for Bundle.main. The
-# recipe's AfterBuild script then runs, given -Exe. The last line printed is
-# the executable's path.
+# process is not DPI-aware and Windows scales its windows as bitmaps). The
+# recipe's AfterBuild script then runs, given -Exe, and the app's Info.plist
+# goes where Windows Foundation reads it for Bundle.main (Get-InfoPlistPath in
+# app.ps1). The last line printed is the executable's path.
 param(
     [Parameter(Mandatory = $true, Position = 0)][string]$App,
     [string]$ScratchPath,
@@ -60,10 +60,11 @@ foreach ($file in 'WSUBridge.dll', 'Microsoft.WindowsAppRuntime.Bootstrap.dll') 
     Copy-Item (Join-Path $root "Bridge\build\Release\$file") $bin -Force
 }
 Copy-Item (Join-Path $root 'Bridge\tests\app.manifest') "$exe.manifest" -Force
-if ($target.InfoPlist) { Copy-Item $target.InfoPlist (Join-Path $bin 'Info.plist') -Force }
 if ($target.Recipe.AfterBuild) {
     "running the recipe's $($target.Recipe.AfterBuild)"
     Invoke-RecipeHook $target 'AfterBuild' @{ Exe = $exe }
 }
+# Where Foundation reads it, which may depend on what AfterBuild put there.
+Install-InfoPlist $target $bin
 "built: $exe"
 exit 0

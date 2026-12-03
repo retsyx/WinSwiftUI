@@ -23,8 +23,10 @@
 #                   registration and no installed runtime. The bridge sees
 #                   Microsoft.WindowsAppRuntime.dll beside the executable and
 #                   uses it instead of the bootstrapper.
-#   Info.plist      the app's own, when its recipe names one, which
-#                   Foundation reads beside the executable for Bundle.main
+#   Info.plist      the app's own, when its recipe names one, where
+#                   Foundation reads it for Bundle.main: beside the
+#                   executable, or in Contents\ when the app's files are
+#                   laid out as a Mac app's (Get-InfoPlistPath in app.ps1)
 #   <Package>_<Target>.resources   the app's SwiftPM resource bundles, beside
 #                   the executable, where Bundle.module looks first
 #   the app's own files (its recipe's Content script)
@@ -261,8 +263,6 @@ if (-not ($headers -match 'Type: MANIFEST')) { throw "$exeBuilt has no embedded 
 if (Test-Path $Out) { Get-ChildItem -Force $Out | Remove-Item -Recurse -Force }
 New-Item -ItemType Directory -Force $Out | Out-Null
 Copy-Item $exeBuilt $Out
-$plist = $application.InfoPlist
-if ($plist) { Copy-Item $plist (Join-Path $Out 'Info.plist') }
 $resourceBundles = @(Get-ChildItem $bin -Directory | Where-Object { $_.Name -match '\.(resources|bundle)$' })
 foreach ($bundle in $resourceBundles) { Copy-Item -Recurse $bundle.FullName (Join-Path $Out $bundle.Name) }
 Copy-Item (Join-Path $bridgeOut 'WSUBridge.dll') $Out
@@ -375,6 +375,9 @@ if ($declared.ContainsKey('Content')) {
         elseif ($null -ne $item) { "  $item" }
     }
 }
+# Where Foundation reads it, which may depend on what the app's files are.
+$plist = $application.InfoPlist
+Install-InfoPlist $application $Out
 
 # MARK: The check
 
@@ -531,8 +534,8 @@ $lines.Add('')
 $lines.Add("  $product.exe")
 $lines.Add('      The app, built in release configuration on WinSwiftUI, with its manifest and icon embedded.')
 if ($plist) {
-    $lines.Add('  Info.plist')
-    $lines.Add('      The app''s Info.plist, which Foundation reads beside the executable: its identifier and the types it declares.')
+    $lines.Add("  $((Get-InfoPlistPath $Out).Substring($Out.Length + 1))")
+    $lines.Add('      The app''s Info.plist, where Foundation reads it: its name, identifier and version, and the types it declares.')
 }
 $lines.Add('  WSUBridge.dll')
 $lines.Add("      WinSwiftUI's native bridge to WinUI 3, Direct3D 11 and Windows' services.")

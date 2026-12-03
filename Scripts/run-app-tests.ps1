@@ -385,14 +385,14 @@ foreach ($name in $toRun) { $queue.Enqueue($name) }
 $resultsFile = Join-Path $OutputPath 'results.jsonl'
 $number = 0
 $startedAt = Get-Date
-# The app's Info.plist, which build-app.ps1 puts beside its executable in this
-# folder, is set aside for the run: Foundation reads the Info.plist beside an
-# executable as Bundle.main's, so the workers would have the app's bundle identifier, and
+# The app's Info.plist, which build-app.ps1 puts in this folder where
+# Foundation reads it as Bundle.main's (Get-InfoPlistPath), is set aside for the
+# run: the workers would have the app's bundle identifier, and
 # with it one UserDefaults file for all of them (%LOCALAPPDATA%\<identifier>.plist,
 # which no worker's cleanup removes). `swift test` on a Mac runs the tests
 # without the app's Info.plist too.
-$appPlist = Join-Path $binDir 'Info.plist'
-$appPlistAside = Join-Path $binDir 'Info.plist.set-aside'
+$appPlist = Get-InfoPlistPath $binDir
+$appPlistAside = "$appPlist.set-aside"
 if (Test-Path -LiteralPath $appPlist) { Move-Item -LiteralPath $appPlist $appPlistAside -Force }
 try {
     while ($queue.Count -gt 0 -or ($workers | Where-Object { $_.Running })) {

@@ -34,8 +34,8 @@
 #   Product      the executable target, when the rule above does not find it
 #   Exclude      files of the app that are not compiled on Windows (names,
 #                or paths relative to the target's folder)
-#   InfoPlist    the app's Info.plist, a path in its checkout, put beside the
-#                executable for Bundle.main
+#   InfoPlist    the app's Info.plist, a path in its checkout, put where
+#                Foundation reads it for Bundle.main (Get-InfoPlistPath)
 #   AfterBuild   a script run after every successful build-app.ps1
 #   TestSetup    a script run before the app's tests (run-app-tests.ps1)
 #   Icon         the executable's icon: an .ico file, or a script that writes
@@ -209,6 +209,32 @@ function Invoke-RecipeHook($App, [string]$Key, [hashtable]$Arguments = @{}) {
     $given = @{}
     foreach ($key in $offered.Keys) { if ($declared -contains $key) { $given[$key] = $offered[$key] } }
     & $script @given
+}
+
+# Where Foundation reads Bundle.main's Info.plist for an executable in
+# $Folder. CoreFoundation tells a bundle's layout by its folders: one named
+# Contents (a Mac app's) puts the file in Contents\, else one named Resources
+# or Support Files (older layouts) in that folder, else it is beside the
+# executable. A recipe that lays out the app's files as a Mac app's (in
+# Contents\Resources) gets the Mac's place for it.
+function Get-InfoPlistPath([string]$Folder) {
+    foreach ($layout in 'Contents', 'Resources', 'Support Files') {
+        if (Test-Path -LiteralPath (Join-Path $Folder $layout) -PathType Container) {
+            return Join-Path $Folder "$layout\Info.plist"
+        }
+    }
+    Join-Path $Folder 'Info.plist'
+}
+
+# Puts the app's Info.plist where Foundation reads it in $Folder, once the
+# folder's other contents are in place, and takes away a copy an earlier
+# build left where it is no longer read.
+function Install-InfoPlist($App, [string]$Folder) {
+    if (-not $App.InfoPlist) { return }
+    $path = Get-InfoPlistPath $Folder
+    $beside = Join-Path $Folder 'Info.plist'
+    if ($path -ne $beside -and (Test-Path -LiteralPath $beside)) { Remove-Item -LiteralPath $beside -Force }
+    Copy-Item -LiteralPath $App.InfoPlist $path -Force
 }
 
 # Compiles $Folder\app.res, the resources linked into the app's executable:
