@@ -453,6 +453,30 @@ extension NotificationCenter {
     }
 }
 
+// Blocks run on another thread or queue. A Mac imports these members from
+// Objective-C, which makes them `@preconcurrency`; Windows Foundation declares
+// the block plainly `@Sendable`, which warns where a Mac does not.
+// FoundationCompat/SendableBlocks.swift.
+
+extension NotificationCenter {
+    /// Adds a block that runs for each matching notification.
+    @preconcurrency
+    func addObserver(
+        forName name: NSNotification.Name?, object obj: Any?, queue: OperationQueue?,
+        using block: @escaping @Sendable (Notification) -> Void
+    ) -> any NSObjectProtocol {
+        _wsuAddObserver(forName: name, object: obj, queue: queue, using: block)
+    }
+}
+
+extension Thread {
+    /// A thread that runs the block once started.
+    @preconcurrency
+    convenience init(block: @escaping @Sendable () -> Void) {
+        self.init(_wsuBlock: block, ())
+    }
+}
+
 // A value set in `UserDefaults` is saved moments later, as on a Mac, where
 // apps do not call `synchronize()`; Windows Foundation saves only when it is
 // called. And the app's stores are kept in the local application data folder
