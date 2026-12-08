@@ -69,8 +69,8 @@ public final class BridgeImage: PlatformImage {
 }
 
 /// The system clipboard. The bridge maps uniform type identifiers to
-/// Windows clipboard formats: text, file URLs and PNG to the standard ones,
-/// anything else to a registered format of the same name.
+/// Windows clipboard formats: text, file URLs, PNG, HTML and RTF to the
+/// standard ones, anything else to a registered format of the same name.
 @MainActor
 final class BridgeClipboard: PlatformClipboard {
     func set(_ items: [DataItem]) {

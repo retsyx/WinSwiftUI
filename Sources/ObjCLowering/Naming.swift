@@ -110,6 +110,20 @@ enum ObjCNaming {
         "draggedImage:endedAt:deposited:",
     ]
 
+    /// Methods of `NSObject` itself that a class overrides to change how
+    /// messages reach it, by full Swift name, with the selectors the runtime
+    /// looks for them under (Sources/ObjectiveC/Forwarding.swift).
+    ///
+    /// Foundation's `NSObject` on Windows lacks them, and no shim class
+    /// declares them, so an override of one in any class becomes an
+    /// ordinary method, unless a superclass in the module declares it.
+    /// `methodSignature(for:)` and `forwardInvocation(_:)` are not here:
+    /// Apple's Swift does not offer them, as it offers no `NSInvocation`.
+    static let rootObjectMethods: [String: String] = [
+        "responds(to:)": "respondsToSelector:",
+        "forwardingTarget(for:)": "forwardingTargetForSelector:",
+    ]
+
     /// Spellings of the root class that the informal protocols extend.
     static let rootObjectNames: Set<String> = ["NSObject", "Foundation.NSObject", "ObjectiveC.NSObject"]
 }

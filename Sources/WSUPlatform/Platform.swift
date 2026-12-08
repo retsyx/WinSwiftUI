@@ -1,4 +1,5 @@
 import Foundation
+import WSUCoreGraphics
 
 // The platform seam: everything the AppKit and SwiftUI shims need from
 // Windows, as Swift protocols. Two implementations exist: one over the native
@@ -34,12 +35,22 @@ public enum Platform {
                 + "\(environmentVariable)=headless; apps link the bridge.")
         }
         installed = platform
+        connectPointer()
         return platform
     }
 
     /// Replaces the platform. For tests.
     public static func install(_ platform: (any PlatformServices)?) {
         installed = platform
+        connectPointer()
+    }
+
+    /// Gives Core Graphics the platform's pointer, which a new `CGEvent`
+    /// takes as its location.
+    private static func connectPointer() {
+        CGEvent._platformPointerLocation = {
+            Thread.isMainThread ? MainActor.assumeIsolated { installed?.pointerLocation } : nil
+        }
     }
 }
 

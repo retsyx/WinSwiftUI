@@ -16,6 +16,9 @@
 //   forward to, so that an app gets absolute paths as `/C:/...`
 //   (Docs/path-form.md).
 // - UndoManager.swift: `UndoManager`.
+// - Markdown.swift, PresentationIntent.swift: `AttributedString(markdown:)`
+//   and the attributes it gives, parsed by Apple's swift-cmark.
+// - ListFormatter.swift: `ListFormatter`.
 //
 // A member Foundation already has under the same signature cannot be replaced
 // from here; the standard overlay pins those inside the app module and

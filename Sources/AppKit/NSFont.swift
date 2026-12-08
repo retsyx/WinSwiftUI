@@ -57,14 +57,21 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
         case named(String)
     }
 
+    /// Core Foundation's type word (`_wsuCFTypeInfo`): it must stay the first
+    /// stored property, so that values of attributes compare.
+    let _cfTypeInfo = _wsuCFTypeInfo
+
     public let _face: _Face
     public let _weight: Weight
     public let pointSize: CGFloat
+    /// The face's italic, which a font descriptor's italic trait asks for.
+    public let _isItalic: Bool
 
-    init(face: _Face, size: CGFloat, weight: Weight) {
+    init(face: _Face, size: CGFloat, weight: Weight, italic: Bool = false) {
         _face = face
         pointSize = size
         _weight = weight
+        _isItalic = italic
         super.init()
     }
 
@@ -119,8 +126,14 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
     open class func controlContentFont(ofSize fontSize: CGFloat) -> NSFont { systemFont(ofSize: fontSize) }
     open class func titleBarFont(ofSize fontSize: CGFloat) -> NSFont { boldSystemFont(ofSize: fontSize) }
     open class func toolTipsFont(ofSize fontSize: CGFloat) -> NSFont { systemFont(ofSize: fontSize > 0 ? fontSize : 11) }
-    open class func userFont(ofSize fontSize: CGFloat) -> NSFont? { unimplemented() }
-    open class func userFixedPitchFont(ofSize fontSize: CGFloat) -> NSFont? { unimplemented() }
+    /// The font of text under the user's control: the system font, at 12
+    /// points for a size of 0 or less, as a Mac's default.
+    open class func userFont(ofSize fontSize: CGFloat) -> NSFont? { systemFont(ofSize: fontSize > 0 ? fontSize : 12) }
+    /// Its fixed-pitch counterpart: the monospaced system font, at 11 points
+    /// for a size of 0 or less, as a Mac's default.
+    open class func userFixedPitchFont(ofSize fontSize: CGFloat) -> NSFont? {
+        monospacedSystemFont(ofSize: fontSize > 0 ? fontSize : 11, weight: .regular)
+    }
 
     open class func preferredFont(forTextStyle style: TextStyle, options: [TextStyleOptionKey: Any] = [:]) -> NSFont {
         unimplemented()
@@ -153,7 +166,7 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
 
     /// The same face at another size.
     open func withSize(_ fontSize: CGFloat) -> NSFont {
-        NSFont(face: _face, size: fontSize, weight: _weight)
+        NSFont(face: _face, size: fontSize, weight: _weight, italic: _isItalic)
     }
 
     // MARK: Drawing
@@ -168,6 +181,7 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
     open override func isEqual(_ object: Any?) -> Bool {
         guard let other = object as? NSFont else { return false }
         return other._face == _face && other._weight == _weight && other.pointSize == pointSize
+            && other._isItalic == _isItalic
     }
 
     open override var hash: Int {
@@ -175,6 +189,7 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
         hasher.combine(_face)
         hasher.combine(_weight)
         hasher.combine(pointSize)
+        hasher.combine(_isItalic)
         return hasher.finalize()
     }
 }

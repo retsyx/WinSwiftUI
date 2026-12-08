@@ -82,10 +82,20 @@ let support: [Target] = [
     .target(name: "ShimSupport"),
     // Foundation API that Windows Foundation lacks. Re-exports Foundation and,
     // as Apple's Foundation does, Combine.
-    .target(name: "FoundationCompat", dependencies: [
-        shim("ObjectiveC"), shim("CoreFoundation"), shim("Darwin"), shim("Combine"),
-        shim("UniformTypeIdentifiers"), "ShimSupport",
-    ]),
+    // Markdown is parsed by Apple's swift-cmark, the CommonMark parser with
+    // GitHub's extensions that Apple's Foundation parses with.
+    .target(
+        name: "FoundationCompat",
+        dependencies: [
+            shim("ObjectiveC"), shim("CoreFoundation"), shim("Darwin"), shim("Combine"),
+            shim("UniformTypeIdentifiers"), "ShimSupport",
+            .product(name: "cmark-gfm", package: "swift-cmark"),
+            .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
+        ],
+        // swift-cmark builds as a static library on Windows; without this its
+        // header declares its functions as imported from a DLL.
+        swiftSettings: [.unsafeFlags(["-Xcc", "-DCMARK_GFM_STATIC_DEFINE"])]
+    ),
     // The seam to the native bridge (WinUI 3, Direct3D 11, system services).
     // Its headless platform draws an element into a bitmap with Core Graphics.
     .target(name: "WSUPlatform", dependencies: [shim("CoreGraphics"), "ShimSupport"]),
@@ -154,6 +164,8 @@ let package = Package(
         .package(url: "https://github.com/swiftlang/swift-syntax.git", "600.0.0"..<"700.0.0"),
         .package(url: "https://github.com/OpenCombine/OpenCombine.git", from: "0.14.0"),
         .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"5.0.0"),
+        // The release Swift 6.4's toolchain is built with.
+        .package(url: "https://github.com/swiftlang/swift-cmark.git", exact: "0.8.0"),
     ],
     targets: shims.map { .target(name: $0.name, dependencies: $0.dependencies, path: $0.path) } + support + [
         // The lowering tool: rewrites Objective-C-only syntax before compilation.

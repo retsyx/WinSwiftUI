@@ -71,6 +71,15 @@ std::wstring widen(const char *utf8);
 std::wstring widen(const char *utf8, size_t length);
 std::string narrow(std::wstring_view text);
 
+// MARK: Clipboard formats (Clipboard.cpp)
+
+/// HTML as Windows' "HTML Format" (CF_HTML): a header of UTF-8 byte offsets
+/// to the document and to the fragment marked in its body.
+std::string cf_html_from_html(std::string_view html);
+/// The HTML document an "HTML Format" holds: from StartHTML to EndHTML, or
+/// the fragment when there is no document.
+std::string html_from_cf_html(std::string_view cf_html);
+
 // MARK: Handles
 
 enum class ObjectType : uint32_t { Window = 1, Element, Path, Font, Image, Menu, DragSession, AlertSession };

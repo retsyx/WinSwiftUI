@@ -371,6 +371,16 @@ AppKit's `NSCursor.hide()`, `unhide()` and `setHiddenUntilMouseMoves(_:)`, which
 | P3 | `wsu_pointer_is_hidden` | `isPointerHidden` | Either hides it. |
 
 - **AppKit.** `hide()` is counted, as on a Mac: the pointer shows again when `unhide()` has balanced every call, and an `unhide()` with nothing to balance changes nothing. Neither touches P2, and a pointer hidden by `hide()` stays hidden through a move. A Mac hides the pointer everywhere while the app is active; Windows keeps the hiding to the app's windows, and the headless platform keeps the two flags, a change of its pointer's position ending P2.
+
+# Version 7: rich text and named types on the clipboard
+
+LAD copies an agent's reply as plain text, markdown (`net.daringfireball.markdown`), RTF and HTML; other Windows programs read rich text only from their own formats. No function changes; what three kinds of type are in Windows' clipboard and drags does (note 75, note 132).
+
+| Type | Windows format | Rule in brief |
+| --- | --- | --- |
+| C1 `public.html` | "HTML Format" (CF_HTML) | Written as Version 0.9 with StartHTML, EndHTML, StartFragment and EndFragment as ten-digit UTF-8 byte offsets from the start of the data; the fragment is the body's contents, marked with `<!--StartFragment-->` and `<!--EndFragment-->`, and HTML without a body is wrapped in one. Read back (another app's too, and a drag's), the type is the HTML from StartHTML to EndHTML, or the fragment when StartHTML is absent, without the header. |
+| C2 `public.rtf` | "Rich Text Format" | The RTF, ended by a NUL. |
+| C3 any other type | the registered format of its own name | The exact bytes; no bytes are one NUL, which reads as none, since the clipboard holds no empty block. Was "WSUBridge:<type>" with the length first, which no other program reads; a type on a Mac's pasteboard is there under its own name for every app, and Windows' registered formats are its names. The transient and concealed markers are formats of their names too, and still not types. |
 ## Not in this revision
 
 - **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it. *Superseded by the second amendment above (3.19), which adds full screen through WinUI's full-screen presenter.*

@@ -63,6 +63,13 @@
 // 6"): `wsu_pointer_set_hidden`, `wsu_pointer_set_hidden_until_moved` and
 // `wsu_pointer_is_hidden`.
 //
+// Version 7 changes what the clipboard's and drags' types are in Windows'
+// formats (Bridge/INTERFACE-RULINGS.md, "Version 7"): "public.html" is
+// "HTML Format" (CF_HTML) and reads back as the HTML document,
+// "public.rtf" is "Rich Text Format", and any other type is the registered
+// format of its own name holding the exact bytes, no longer
+// "WSUBridge:<type>".
+//
 // Versions. The bridge is not a public interface: the DLL and the shim that
 // loads it are built from this one header and shipped together. So there is
 // no compatibility between versions, in either direction. Every change to
@@ -125,7 +132,7 @@ extern "C" {
 // MARK: Basic types
 
 /// The version of this header. See "Versions" above for when it changes.
-#define WSU_BRIDGE_VERSION 6
+#define WSU_BRIDGE_VERSION 7
 
 typedef int32_t WSUStatus;
 
@@ -323,6 +330,14 @@ WSU_API WSUStatus wsu_reveal_in_file_manager(const char *path);
 
 /// One representation of a clipboard or drag item. `type` is a uniform type
 /// identifier such as "public.utf8-plain-text", "public.file-url" or "public.png".
+///
+/// In Windows' clipboard and drags, text is CF_UNICODETEXT, file URLs a file
+/// drop list, PNG the "PNG" format and a bitmap, "public.html" the "HTML
+/// Format" (CF_HTML, its header's offsets in UTF-8 bytes, the body's contents
+/// the fragment) and "public.rtf" the "Rich Text Format". Any other type is
+/// the registered format of its own name, holding the exact bytes; another
+/// app's registered format is the type of its name. Read back, "public.html"
+/// is the HTML document the "HTML Format" holds, without its header.
 typedef struct WSUDataItem {
     const char *type;
     const uint8_t *bytes;

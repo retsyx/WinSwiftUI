@@ -49,6 +49,10 @@ public struct NSUnderlineStyle: OptionSet, Sendable {
 /// The paragraph attributes of a run of text: spacing, indents, alignment and
 /// line breaking. Immutable; see `NSMutableParagraphStyle`.
 open class NSParagraphStyle: NSObject, NSCopying, NSMutableCopying, @unchecked Sendable {
+    /// Core Foundation's type word (`_wsuCFTypeInfo`): it must stay the first
+    /// stored property, so that values of attributes compare.
+    let _cfTypeInfo = _wsuCFTypeInfo
+
     public override init() { super.init() }
 
     /// The style used when text has none.
@@ -69,6 +73,14 @@ open class NSParagraphStyle: NSObject, NSCopying, NSMutableCopying, @unchecked S
     var _hyphenationFactor: Float = 0
     var _defaultTabInterval: CGFloat = 0
     var _allowsDefaultTighteningForTruncation = false
+    var _tabStops: [NSTextTab] = NSParagraphStyle._defaultTabStops
+    var _textBlocks: [NSTextBlock] = []
+    var _lineBreakStrategy: LineBreakStrategy = []
+
+    /// Twelve left tab stops 28 points apart, AppKit's default.
+    static var _defaultTabStops: [NSTextTab] {
+        (1...12).map { NSTextTab(textAlignment: .left, location: CGFloat($0) * 28) }
+    }
 
     open var lineSpacing: CGFloat { _lineSpacing }
     open var paragraphSpacing: CGFloat { _paragraphSpacing }
@@ -85,6 +97,27 @@ open class NSParagraphStyle: NSObject, NSCopying, NSMutableCopying, @unchecked S
     open var hyphenationFactor: Float { _hyphenationFactor }
     open var defaultTabInterval: CGFloat { _defaultTabInterval }
     open var allowsDefaultTighteningForTruncation: Bool { _allowsDefaultTighteningForTruncation }
+    /// The tab stops, in order of location. Past the last, tabs stop every
+    /// `defaultTabInterval` points, when that is not zero.
+    open var tabStops: [NSTextTab] { _tabStops }
+    /// The text blocks the paragraph is in, outermost first.
+    open var textBlocks: [NSTextBlock] { _textBlocks }
+    /// Kept, and not acted on: lines break where DirectWrite breaks them,
+    /// as the platform's text elements' lines do, whatever the strategy.
+    open var lineBreakStrategy: LineBreakStrategy { _lineBreakStrategy }
+
+    /// How lines are broken beyond where words allow.
+    public struct LineBreakStrategy: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+
+        /// Lines are pushed out to avoid a single word on a paragraph's last line.
+        public static let pushOut = LineBreakStrategy(rawValue: 1 << 0)
+        /// Korean is broken between words rather than between characters.
+        public static let hangulWordPriority = LineBreakStrategy(rawValue: 1 << 16)
+        /// The system's standard strategy.
+        public static let standard = LineBreakStrategy(rawValue: 0xFFFF)
+    }
 
     func _copyValues(to other: NSParagraphStyle) {
         other._lineSpacing = _lineSpacing
@@ -102,6 +135,9 @@ open class NSParagraphStyle: NSObject, NSCopying, NSMutableCopying, @unchecked S
         other._hyphenationFactor = _hyphenationFactor
         other._defaultTabInterval = _defaultTabInterval
         other._allowsDefaultTighteningForTruncation = _allowsDefaultTighteningForTruncation
+        other._tabStops = _tabStops
+        other._textBlocks = _textBlocks
+        other._lineBreakStrategy = _lineBreakStrategy
     }
 
     open func copy(with zone: NSZone? = nil) -> Any {
@@ -126,6 +162,8 @@ open class NSParagraphStyle: NSObject, NSCopying, NSMutableCopying, @unchecked S
             && _lineBreakMode == other._lineBreakMode && _baseWritingDirection == other._baseWritingDirection
             && _hyphenationFactor == other._hyphenationFactor && _defaultTabInterval == other._defaultTabInterval
             && _allowsDefaultTighteningForTruncation == other._allowsDefaultTighteningForTruncation
+            && _tabStops == other._tabStops && _lineBreakStrategy == other._lineBreakStrategy
+            && _textBlocks.count == other._textBlocks.count && zip(_textBlocks, other._textBlocks).allSatisfy { $0 === $1 }
     }
 }
 
@@ -150,9 +188,79 @@ open class NSMutableParagraphStyle: NSParagraphStyle, @unchecked Sendable {
         set { _allowsDefaultTighteningForTruncation = newValue }
     }
 
+    open override var tabStops: [NSTextTab] {
+        get { _tabStops }
+        set { _tabStops = newValue.sorted { $0.location < $1.location } }
+    }
+
+    open override var textBlocks: [NSTextBlock] { get { _textBlocks } set { _textBlocks = newValue } }
+
+    open override var lineBreakStrategy: LineBreakStrategy {
+        get { _lineBreakStrategy }
+        set { _lineBreakStrategy = newValue }
+    }
+
+    /// Adds a tab stop, in its place by location.
+    open func addTabStop(_ anObject: NSTextTab) {
+        tabStops = _tabStops + [anObject]
+    }
+
+    /// Removes the tab stops equal to `anObject`.
+    open func removeTabStop(_ anObject: NSTextTab) {
+        _tabStops.removeAll { $0 == anObject }
+    }
+
     /// Replaces every attribute with those of `obj`.
     open func setParagraphStyle(_ obj: NSParagraphStyle) {
         obj._copyValues(to: self)
+    }
+}
+
+/// A tab stop: where a tab takes the text after it, and how that text sits
+/// on the stop.
+open class NSTextTab: NSObject, NSCopying {
+    public struct OptionKey: RawRepresentable, Hashable, Sendable {
+        public var rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        /// The characters that end a column at a right tab stop: a decimal tab.
+        public static let columnTerminators = OptionKey(rawValue: "NSTabColumnTerminatorsAttributeName")
+    }
+
+    /// From the start of the line fragment's text.
+    public let location: CGFloat
+    /// Left (natural, justified): the text starts at the stop; right: it
+    /// ends there; centre: it is centred on it.
+    public let alignment: NSTextAlignment
+    public let options: [OptionKey: Any]
+
+    public init(textAlignment alignment: NSTextAlignment, location loc: CGFloat, options: [OptionKey: Any] = [:]) {
+        self.alignment = alignment
+        self.location = loc
+        self.options = options
+        super.init()
+    }
+
+    /// The characters that end a column of numbers in a locale: its decimal
+    /// separator, and the space and tab.
+    open class func columnTerminators(for aLocale: Locale?) -> CharacterSet {
+        var set = CharacterSet(charactersIn: " \u{9}")
+        set.insert(charactersIn: (aLocale ?? .current).decimalSeparator ?? ".")
+        return set
+    }
+
+    open func copy(with zone: NSZone? = nil) -> Any { self }
+
+    open override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? NSTextTab else { return false }
+        return other.location == location && other.alignment == alignment
+    }
+
+    open override var hash: Int {
+        var hasher = Hasher()
+        hasher.combine(location)
+        hasher.combine(alignment.rawValue)
+        return hasher.finalize()
     }
 }
 
@@ -171,6 +279,11 @@ open class NSTextStorage: NSMutableAttributedString {
     public static let willProcessEditingNotification = NSNotification.Name("NSTextStorageWillProcessEditingNotification")
     public static let didProcessEditingNotification = NSNotification.Name("NSTextStorageDidProcessEditingNotification")
 
+    /// An empty text storage.
+    public convenience init() {
+        self.init(string: "")
+    }
+
     private var _layoutManagers: [NSLayoutManager] = []
 
     open var layoutManagers: [NSLayoutManager] { _layoutManagers }
@@ -186,6 +299,146 @@ open class NSTextStorage: NSMutableAttributedString {
         _layoutManagers.removeAll { $0 === aLayoutManager }
         if aLayoutManager._textStorage === self { aLayoutManager._textStorage = nil }
     }
+
+    // MARK: Editing
+    //
+    // Every change to the text, made through any of the mutable attributed
+    // string's methods, is an edit: `edited(_:range:changeInLength:)` records
+    // it, and `processEditing()` tells the delegate, the notification's
+    // observers and the layout managers, at once or, between `beginEditing()`
+    // and `endEditing()`, when the outermost editing ends.
+
+    open weak var delegate: (any NSTextStorageDelegate)?
+
+    /// What the edits being processed changed.
+    open private(set) var editedMask: EditActions = []
+    /// The edited characters, in the text as it is now.
+    open private(set) var editedRange = NSRange(location: NSNotFound, length: 0)
+    /// How much longer the edits made the text.
+    open private(set) var changeInLength = 0
+
+    private var _editingDepth = 0
+    /// A mutating method is running: the methods it calls are not edits of
+    /// their own.
+    private var _mutating = 0
+
+    /// Records an edit of the characters that were at `editedRange`.
+    open func edited(_ editedMask: EditActions, range editedRange: NSRange, changeInLength delta: Int) {
+        let now = NSRange(location: editedRange.location, length: max(0, editedRange.length + delta))
+        if self.editedMask.isEmpty {
+            self.editedRange = now
+            changeInLength = delta
+        } else {
+            var before = self.editedRange
+            if NSMaxRange(before) >= editedRange.location { before.length = max(0, before.length + delta) }
+            self.editedRange = NSUnionRange(before, now)
+            changeInLength += delta
+        }
+        self.editedMask.formUnion(editedMask)
+        if _editingDepth == 0 { processEditing() }
+    }
+
+    /// Tells the delegate, the observers and the layout managers about the
+    /// edits recorded, and forgets them.
+    open func processEditing() {
+        let mask = editedMask, range = editedRange, delta = changeInLength
+        guard !mask.isEmpty else { return }
+        delegate?.textStorage(self, willProcessEditing: mask, range: range, changeInLength: delta)
+        NotificationCenter.default.post(name: NSTextStorage.willProcessEditingNotification, object: self)
+        delegate?.textStorage(self, didProcessEditing: mask, range: range, changeInLength: delta)
+        NotificationCenter.default.post(name: NSTextStorage.didProcessEditingNotification, object: self)
+        editedMask = []
+        editedRange = NSRange(location: NSNotFound, length: 0)
+        changeInLength = 0
+        for manager in _layoutManagers {
+            manager.processEditing(for: self, edited: mask, range: range, changeInLength: delta, invalidatedRange: range)
+        }
+    }
+
+    open override func beginEditing() {
+        _editingDepth += 1
+        super.beginEditing()
+    }
+
+    open override func endEditing() {
+        super.endEditing()
+        _editingDepth = max(0, _editingDepth - 1)
+        if _editingDepth == 0 { processEditing() }
+    }
+
+    private func _edit(_ mask: EditActions, _ range: NSRange, _ delta: Int, _ body: () -> Void) {
+        _mutating += 1
+        body()
+        _mutating -= 1
+        if _mutating == 0 { edited(mask, range: range, changeInLength: delta) }
+    }
+
+    open override func replaceCharacters(in range: NSRange, with str: String) {
+        _edit(.editedCharacters, range, (str as NSString).length - range.length) {
+            super.replaceCharacters(in: range, with: str)
+        }
+    }
+
+    open override func replaceCharacters(in range: NSRange, with attrString: NSAttributedString) {
+        _edit([.editedCharacters, .editedAttributes], range, attrString.length - range.length) {
+            super.replaceCharacters(in: range, with: attrString)
+        }
+    }
+
+    open override func setAttributes(_ attrs: [NSAttributedString.Key: Any]?, range: NSRange) {
+        _edit(.editedAttributes, range, 0) { super.setAttributes(attrs, range: range) }
+    }
+
+    open override func addAttribute(_ name: NSAttributedString.Key, value: Any, range: NSRange) {
+        _edit(.editedAttributes, range, 0) { super.addAttribute(name, value: value, range: range) }
+    }
+
+    open override func addAttributes(_ attrs: [NSAttributedString.Key: Any], range: NSRange) {
+        _edit(.editedAttributes, range, 0) { super.addAttributes(attrs, range: range) }
+    }
+
+    open override func removeAttribute(_ name: NSAttributedString.Key, range: NSRange) {
+        _edit(.editedAttributes, range, 0) { super.removeAttribute(name, range: range) }
+    }
+
+    open override func insert(_ attrString: NSAttributedString, at loc: Int) {
+        _edit([.editedCharacters, .editedAttributes], NSRange(location: loc, length: 0), attrString.length) {
+            super.insert(attrString, at: loc)
+        }
+    }
+
+    open override func append(_ attrString: NSAttributedString) {
+        _edit([.editedCharacters, .editedAttributes], NSRange(location: length, length: 0), attrString.length) {
+            super.append(attrString)
+        }
+    }
+
+    open override func deleteCharacters(in range: NSRange) {
+        _edit(.editedCharacters, range, -range.length) { super.deleteCharacters(in: range) }
+    }
+
+    open override func setAttributedString(_ attrString: NSAttributedString) {
+        _edit([.editedCharacters, .editedAttributes], NSRange(location: 0, length: length), attrString.length - length) {
+            super.setAttributedString(attrString)
+        }
+    }
+}
+
+/// Is told about a text storage's edits.
+///
+/// Every requirement is optional in Apple's protocol and has a default here.
+public protocol NSTextStorageDelegate: NSObjectProtocol {
+    func textStorage(_ textStorage: NSTextStorage, willProcessEditing editedMask: NSTextStorage.EditActions,
+                     range editedRange: NSRange, changeInLength delta: Int)
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorage.EditActions,
+                     range editedRange: NSRange, changeInLength delta: Int)
+}
+
+extension NSTextStorageDelegate {
+    public func textStorage(_ textStorage: NSTextStorage, willProcessEditing editedMask: NSTextStorage.EditActions,
+                            range editedRange: NSRange, changeInLength delta: Int) {}
+    public func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorage.EditActions,
+                            range editedRange: NSRange, changeInLength delta: Int) {}
 }
 
 /// A region in which text is laid out.
@@ -204,8 +457,8 @@ open class NSTextContainer: NSObject {
         self.init(size: aContainerSize)
     }
 
-    /// The container's text view shows a change to the size, the padding
-    /// and the tracking in its editor.
+    /// A change to the size, the padding or the tracking lays the text out
+    /// again, and the container's text view shows it in its editor.
     open var size: NSSize {
         didSet { if size != oldValue { _layoutDidChange() } }
     }
@@ -233,7 +486,10 @@ open class NSTextContainer: NSObject {
     weak var _layoutManager: NSLayoutManager?
     weak var _textView: NSTextView?
 
+    /// The layout manager lays the text out again, and the text view shows
+    /// the change.
     private func _layoutDidChange() {
+        _layoutManager?.textContainerChangedGeometry(self)
         _onMain { [weak self] in
             guard let self, let textView = _textView, textView.textContainer === self else { return }
             textView._pushEditorState()
@@ -246,167 +502,6 @@ open class NSTextContainer: NSObject {
     @preconcurrency @MainActor open var textView: NSTextView? { _textView }
 
     open var isSimpleRectangularTextContainer: Bool { exclusionPaths.isEmpty }
-}
-
-/// Lays out the glyphs of a text storage in text containers.
-///
-/// The connections between the three text system objects are kept here.
-/// Layout is the platform's: what is asked of it is measured when it is
-/// asked, with the platform's text measurement (or, for the container of a
-/// text view in a window, its editor's), so there is nothing to ensure in
-/// advance. A glyph is a UTF-16 unit of the text, so glyph and character
-/// ranges are the same. Only the first container is laid out.
-open class NSLayoutManager: NSObject {
-    public override init() { super.init() }
-
-    weak var _textStorage: NSTextStorage?
-    private var _textContainers: [NSTextContainer] = []
-
-    open var textStorage: NSTextStorage? { _textStorage }
-    open var textContainers: [NSTextContainer] { _textContainers }
-
-    open func addTextContainer(_ container: NSTextContainer) {
-        insertTextContainer(container, at: _textContainers.count)
-    }
-
-    open func insertTextContainer(_ container: NSTextContainer, at index: Int) {
-        container._layoutManager?._textContainers.removeAll { $0 === container }
-        _textContainers.insert(container, at: min(index, _textContainers.count))
-        container._layoutManager = self
-    }
-
-    open func removeTextContainer(at index: Int) {
-        let container = _textContainers.remove(at: index)
-        container._layoutManager = nil
-    }
-
-    open var allowsNonContiguousLayout: Bool = false
-    open var usesFontLeading: Bool = true
-    open var showsInvisibleCharacters: Bool = false
-    open var showsControlCharacters: Bool = false
-
-    open var numberOfGlyphs: Int { _textStorage?.length ?? 0 }
-
-    /// Layout is measured when it is asked for; see the class comment.
-    open func ensureLayout(for container: NSTextContainer) {}
-    /// Layout is measured when it is asked for; see the class comment.
-    open func ensureLayout(forCharacterRange charRange: NSRange) {}
-
-    /// The rectangle the text takes in the container: as wide as its
-    /// longest line plus the line fragment padding on both sides, as high
-    /// as its lines.
-    open func usedRect(for container: NSTextContainer) -> NSRect {
-        guard container === _textContainers.first, let storage = _textStorage else { return .zero }
-        let padding = container.lineFragmentPadding
-        let width = _lineWidth(in: container)
-        let measured = _measure(storage, width: width)
-        let editorHeight: CGFloat? = _onMain {
-            guard let textView = container.textView, textView.textContainer === container,
-                  let editor = textView._editorField else { return nil }
-            return CGFloat(editor.contentHeight(forWidth: Double(width.isFinite ? width : .greatestFiniteMagnitude)))
-        }
-        return NSRect(x: 0, y: 0, width: measured.width + 2 * padding, height: editorHeight ?? measured.height)
-    }
-
-    open func glyphRange(for container: NSTextContainer) -> NSRange {
-        container === _textContainers.first ? NSRange(location: 0, length: numberOfGlyphs) : NSRange(location: 0, length: 0)
-    }
-
-    open func glyphRange(forCharacterRange charRange: NSRange, actualCharacterRange actualCharRange: NSRangePointer?) -> NSRange {
-        let range = _clamped(charRange)
-        actualCharRange?.pointee = range
-        return range
-    }
-
-    open func characterRange(forGlyphRange glyphRange: NSRange, actualGlyphRange: NSRangePointer?) -> NSRange {
-        let range = _clamped(glyphRange)
-        actualGlyphRange?.pointee = range
-        return range
-    }
-
-    /// The line a glyph is on, across the container's width (or, in a
-    /// container as wide as can be, as far as the line's text and its
-    /// padding); see `lineFragmentUsedRect`.
-    open func lineFragmentRect(forGlyphAt glyphIndex: Int, effectiveRange effectiveGlyphRange: NSRangePointer?) -> NSRect {
-        guard let container = _textContainers.first else { return .zero }
-        let used = lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: effectiveGlyphRange)
-        let width = container.size.width < CGFloat.greatestFiniteMagnitude / 2
-            ? container.size.width
-            : used.maxX + container.lineFragmentPadding
-        return NSRect(x: 0, y: used.minY, width: width, height: used.height)
-    }
-
-    /// The part of a glyph's line its text takes, in the container's
-    /// coordinates: the platform's rectangle of the line, moved right by the
-    /// line fragment padding. For the container of a text view shown in a
-    /// window it is the editor's own line (`PlatformField.lineRect`); for
-    /// any other, the line of the text laid out at the container's width
-    /// (`PlatformServices.textLineRect`), as `usedRect(for:)` measures it.
-    /// The platform does not say where a line starts and ends, so the
-    /// effective range is the glyph alone.
-    open func lineFragmentUsedRect(forGlyphAt glyphIndex: Int, effectiveRange effectiveGlyphRange: NSRangePointer?) -> NSRect {
-        guard let container = _textContainers.first, let storage = _textStorage, storage.length > 0 else { return .zero }
-        let index = min(max(0, glyphIndex), storage.length - 1)
-        effectiveGlyphRange?.pointee = NSRange(location: index, length: 1)
-        let shown: CGRect? = _onMain {
-            guard let textView = container.textView, textView.textContainer === container,
-                  let editor = textView._ownEditor else { return nil }
-            return editor.lineRect(containing: index)
-        }
-        let line: CGRect
-        if let shown {
-            line = shown
-        } else {
-            let layout = _NSTextLayout(_uncoloured(storage))
-            let proposed = CGSize(width: _lineWidth(in: container), height: .infinity)
-            line = _onMain {
-                Platform.current.textLineRect(layout.runs, options: layout.options, proposed: proposed, index: index)
-            }
-        }
-        return NSRect(x: line.minX + container.lineFragmentPadding, y: line.minY, width: line.width, height: line.height)
-    }
-
-    /// The width lines wrap at: the container's, or its text view's when it
-    /// tracks it, less the padding; unlimited for a container that is.
-    func _lineWidth(in container: NSTextContainer) -> CGFloat {
-        var width = container.size.width
-        if container.widthTracksTextView, let tracked: CGFloat = _onMain({
-            container.textView.map { $0.bounds.width - 2 * $0.textContainerInset.width }
-        }) {
-            width = tracked
-        }
-        guard width < CGFloat.greatestFiniteMagnitude / 2 else { return .infinity }
-        return max(0, width - 2 * container.lineFragmentPadding)
-    }
-
-    /// The size of text laid out at a width. Colour does not change the
-    /// size, so it is left out rather than resolved.
-    private func _measure(_ text: NSAttributedString, width: CGFloat) -> CGSize {
-        _NSTextLayout(_uncoloured(text)).size(proposed: CGSize(width: width, height: .infinity))
-    }
-
-    private func _uncoloured(_ text: NSAttributedString) -> NSAttributedString {
-        let uncoloured = NSMutableAttributedString(attributedString: text)
-        uncoloured.removeAttribute(.foregroundColor, range: NSRange(location: 0, length: uncoloured.length))
-        return uncoloured
-    }
-
-    private func _clamped(_ range: NSRange) -> NSRange {
-        let length = numberOfGlyphs
-        let location = min(max(0, range.location), length)
-        return NSRange(location: location, length: min(max(0, range.length), length - location))
-    }
-
-    open func boundingRect(forGlyphRange glyphRange: NSRange, in container: NSTextContainer) -> NSRect { unimplemented() }
-    open func location(forGlyphAt glyphIndex: Int) -> NSPoint { unimplemented() }
-    open func glyphIndex(for point: NSPoint, in container: NSTextContainer) -> Int { unimplemented() }
-
-    open func characterIndex(for point: NSPoint, in container: NSTextContainer, fractionOfDistanceBetweenInsertionPoints partialFraction: UnsafeMutablePointer<CGFloat>?) -> Int {
-        unimplemented()
-    }
-
-    open func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) { unimplemented() }
-    open func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) { unimplemented() }
 }
 
 // MARK: String drawing

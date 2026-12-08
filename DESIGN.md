@@ -325,6 +325,8 @@ Windows has no Objective-C runtime, so the shim supplies a small one for the fea
 - A `Selector` type holding an Objective-C-style name such as `clicked:`.
 - A registry mapping a class and a selector name to a function that calls the Swift method. Lookup walks up the superclass chain.
 - Built on the registry: target/action, `perform`, `responds(to:)`, and actions sent to no particular target, which travel the responder chain.
+- A class's own `responds(to:)` and `forwardingTarget(for:)`, registered under `respondsToSelector:` and `forwardingTargetForSelector:`, take part as in Objective-C: the first answers every question whether the object responds, and a message the object has no method for goes to the second's result. Apple's Swift offers no `methodSignature(for:)` or `forwardInvocation(_:)`.
+- Optional requirements. A requirement Apple declares `@objc optional` has a default implementation here, which does what the framework does when the method is absent. Objective-C decides before the call whether to send one, and so does the runtime: it picks the receiver (the object, the object it forwards to, or none) from the registry, and the call is then an ordinary Swift call on it, so arguments are evaluated once and only if it is made. Absence is known only for a class whose whole hierarchy the lowering saw (an app class hanging from `NSObject`); for any other, the message is sent and the default answers where a Mac would give nil. A window's and the application's messages to their delegates go through the same choice, but are always sent unless the delegate's `responds(to:)` says no; other framework classes still call their delegates directly.
 - The selector-based APIs that Foundation lacks on Windows, such as the `NotificationCenter` and `Timer` forms.
 - The shim's own framework classes register their standard actions (`paste:`, `insertNewline:` and so on) by hand.
 
@@ -338,6 +340,10 @@ Windows has no Objective-C runtime, so the shim supplies a small one for the fea
 | `@objc dynamic var` | Registry entries for get and set, with change notification | No |
 | `@objc(Name)`, `@objcMembers` | Name recorded; members exposed | No |
 | `@objc optional` protocol requirements | A requirement with a default implementation; partial support | No |
+| `x.requirement?(...)`, an optional requirement of a framework protocol | The runtime's choice of receiver, then an ordinary call: `_objcOptional(x, "sel")?.requirement(...)`. Recognised by name from a table generated from the shim's protocols, unless the module declares a property of that name | Yes |
+| A method that implements an optional requirement of a framework protocol | A registry entry, as for `@objc` | Yes |
+| `override func responds(to:)`, `forwardingTarget(for:)` | `override` removed unless a superclass in the module declares the method; a registry entry under the Objective-C selector; `super` in their calls becomes NSObject's answer | Yes |
+| `NSAttributedString()`, `NSMutableAttributedString()` | `(string: "")`: Windows Foundation's classes do not inherit `NSObject`'s `init()`, and an extension cannot add it | Yes |
 | Anything it cannot lower | A build error naming the construct and its location | |
 
 Rules for the plugin:

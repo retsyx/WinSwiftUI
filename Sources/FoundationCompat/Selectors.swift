@@ -27,10 +27,19 @@ private func unmanaged(_ result: Any?) -> Unmanaged<AnyObject>! {
 }
 
 extension NSObjectProtocol {
-    /// Whether the receiver has a method for the selector.
+    /// Whether the receiver has a method for the selector, or what its
+    /// class's own `responds(to:)` says, if it declares one (DESIGN.md 6.7).
     public func responds(to aSelector: Selector!) -> Bool {
         guard let aSelector else { return false }
         return _objcResponds(self, to: aSelector)
+    }
+
+    /// The object that receives the messages the receiver has no method
+    /// for: what its class's own `forwardingTarget(for:)` returns, if it
+    /// declares one, and otherwise nil.
+    public func forwardingTarget(for aSelector: Selector!) -> Any? {
+        guard let aSelector else { return nil }
+        return _objcForwardingTarget(self, aSelector)
     }
 
     /// Sends a message with no arguments and returns its result, if it is an object.

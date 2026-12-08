@@ -660,6 +660,10 @@ extension NSAffineTransform {
         case custom(NSImage, NSPoint)
     }
 
+    /// Core Foundation's type word (`_wsuCFTypeInfo`): it must stay the first
+    /// stored property, so that values of attributes compare.
+    let _cfTypeInfo = _wsuCFTypeInfo
+
     let _kind: _Kind
 
     private init(_ name: String) {

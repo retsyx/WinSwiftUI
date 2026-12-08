@@ -1,5 +1,5 @@
 import XCTest
-import WSUCoreGraphics
+@testable import WSUCoreGraphics
 
 final class CGEventTests: XCTestCase {
     func testPixelScrollEventCarriesPixelsAndLines() throws {
@@ -28,6 +28,24 @@ final class CGEventTests: XCTestCase {
     func testWheelCountOutsideOneToThreeGivesNoEvent() {
         XCTAssertNil(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 0, wheel1: 1, wheel2: 0, wheel3: 0))
         XCTAssertNil(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 4, wheel1: 1, wheel2: 0, wheel3: 0))
+    }
+
+    /// A new event takes the pointer's position at its creation: the
+    /// platform's, where one is installed.
+    func testANewEventTakesThePointersPosition() throws {
+        let saved = CGEvent._platformPointerLocation
+        defer { CGEvent._platformPointerLocation = saved }
+        CGEvent._platformPointerLocation = { CGPoint(x: 120, y: 45) }
+        let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                          wheel1: 1, wheel2: 0, wheel3: 0))
+        CGEvent._platformPointerLocation = { CGPoint(x: 999, y: 999) }
+        XCTAssertEqual(event.location, CGPoint(x: 120, y: 45), "where the pointer was when the event was made")
+        event.location = CGPoint(x: 3, y: 4)
+        XCTAssertEqual(event.location, CGPoint(x: 3, y: 4))
+        // Without the platform's answer the system's cursor is read; nothing
+        // is asserted of where the user's pointer is.
+        CGEvent._platformPointerLocation = { nil }
+        XCTAssertNotNil(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0)?.location)
     }
 
     func testLocationFieldsAndFlagsAreKeptAndCopied() throws {

@@ -24,8 +24,14 @@ extension NSApplication {
     /// Tells the delegate, then posts the notification.
     func _announce(_ name: NSNotification.Name, _ tellDelegate: (any NSApplicationDelegate, Notification) -> Void) {
         let notification = Notification(name: name, object: self)
-        if let delegate { tellDelegate(delegate, notification) }
+        if let delegate = _delegate(for: _delegateSelector(for: name)) { tellDelegate(delegate, notification) }
         NotificationCenter.default.post(notification)
+    }
+
+    /// The object that receives the delegate message `selector`
+    /// (Runtime/DelegateMessages.swift).
+    func _delegate(for selector: Selector) -> (any NSApplicationDelegate)? {
+        _objcMessageTarget(delegate, selector)
     }
 
     /// The theme the platform is asked for: the system's unless the
@@ -75,7 +81,7 @@ extension NSApplication {
     /// what its scenes handle; the delegate gets the rest.
     func _platformOpen(_ urls: [URL]) {
         let remaining = NSApplication._sceneOpenURLs?(urls) ?? urls
-        if !remaining.isEmpty { delegate?.application(self, open: remaining) }
+        if !remaining.isEmpty { _delegate(for: "application:open:")?.application(self, open: remaining) }
     }
 
     /// The user started the application again while it runs, with nothing
@@ -87,7 +93,8 @@ extension NSApplication {
     func _platformDidReopen() {
         let ordinary = windows.filter { !($0 is NSPanel) }
         let hasVisibleWindows = ordinary.contains { $0.isVisible && !$0.isMiniaturized }
-        if let delegate, !delegate.applicationShouldHandleReopen(self, hasVisibleWindows: hasVisibleWindows) { return }
+        if let delegate = _delegate(for: "applicationShouldHandleReopen:hasVisibleWindows:"),
+           !delegate.applicationShouldHandleReopen(self, hasVisibleWindows: hasVisibleWindows) { return }
         if hasVisibleWindows {
             activate(ignoringOtherApps: true)
             let front = keyWindow ?? mainWindow ?? ordinary.first { $0.isVisible && !$0.isMiniaturized }
@@ -124,7 +131,7 @@ extension NSApplication {
     /// `reply(toApplicationShouldTerminate:)` terminates later.
     func _platformShouldTerminate() -> Bool {
         if _isAwaitingTerminationReply { return false }
-        switch delegate?.applicationShouldTerminate(self) ?? .terminateNow {
+        switch _delegate(for: "applicationShouldTerminate:")?.applicationShouldTerminate(self) ?? .terminateNow {
         case .terminateNow: return true
         case .terminateCancel: return false
         case .terminateLater:
@@ -168,7 +175,7 @@ extension NSApplication {
             if Platform.current.quitsWithLastWindow {
                 guard !application.isHidden else { return }
             } else {
-                guard let delegate = application.delegate,
+                guard let delegate = application._delegate(for: "applicationShouldTerminateAfterLastWindowClosed:"),
                       delegate.applicationShouldTerminateAfterLastWindowClosed(application) else { return }
             }
             application.terminate(application)

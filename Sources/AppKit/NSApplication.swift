@@ -253,7 +253,7 @@ import WSUPlatform
     /// running until `reply(toApplicationShouldTerminate:)`.
     open func terminate(_ sender: Any?) {
         guard !_isAwaitingTerminationReply else { return }
-        switch delegate?.applicationShouldTerminate(self) ?? .terminateNow {
+        switch _delegate(for: "applicationShouldTerminate:")?.applicationShouldTerminate(self) ?? .terminateNow {
         case .terminateCancel: return
         case .terminateLater: _isAwaitingTerminationReply = true
         case .terminateNow: _terminateNow()
@@ -332,12 +332,14 @@ import WSUPlatform
     /// the windows were updated. The loop does this after handling events.
     open func updateWindows() {
         NotificationCenter.default.post(name: NSApplication.willUpdateNotification, object: self)
-        delegate?.applicationWillUpdate(Notification(name: NSApplication.willUpdateNotification, object: self))
+        _delegate(for: "applicationWillUpdate:")?
+            .applicationWillUpdate(Notification(name: NSApplication.willUpdateNotification, object: self))
         for window in windows where window.isVisible {
             window.displayIfNeeded()
             window._announce(NSWindow.didUpdateNotification) { $0.windowDidUpdate($1) }
         }
-        delegate?.applicationDidUpdate(Notification(name: NSApplication.didUpdateNotification, object: self))
+        _delegate(for: "applicationDidUpdate:")?
+            .applicationDidUpdate(Notification(name: NSApplication.didUpdateNotification, object: self))
         NotificationCenter.default.post(name: NSApplication.didUpdateNotification, object: self)
     }
 

@@ -81,12 +81,12 @@ import WSUPlatform
     /// (after the frame-change notification, as GNUstep's does; Apple does
     /// not give the order), which posts the bounds-change notification when
     /// that moves them.
-    open override var frame: NSRect {
-        didSet {
-            guard frame.size != oldValue.size else { return }
-            _fitTextDocument()
-            _keepBoundsInDocument()
-        }
+    open override func setFrameSize(_ newSize: NSSize) {
+        let oldSize = frame.size
+        super.setFrameSize(newSize)
+        guard frame.size != oldSize else { return }
+        _fitTextDocument()
+        _keepBoundsInDocument()
     }
 
     /// The document view's frame changed: the bounds are kept inside the

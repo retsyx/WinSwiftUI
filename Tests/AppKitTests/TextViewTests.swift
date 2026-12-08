@@ -362,10 +362,11 @@ final class TextViewTests: XCTestCase {
         }
     }
 
-    func testTheLayoutManagerMeasuresWithThePlatform() {
+    func testTheLayoutManagerLaysTextOutWithCoreGraphicsTextEngine() {
         onMainActor {
             installHeadlessPlatform()
-            let storage = NSTextStorage(string: "one two three", attributes: [.font: NSFont.systemFont(ofSize: 10)])
+            let font = NSFont.systemFont(ofSize: 10)
+            let storage = NSTextStorage(string: "one two three", attributes: [.font: font])
             let container = NSTextContainer(size: CGSize(width: 50, height: CGFloat.greatestFiniteMagnitude))
             container.lineFragmentPadding = 0
             let layout = NSLayoutManager()
@@ -373,15 +374,24 @@ final class TextViewTests: XCTestCase {
             storage.addLayoutManager(layout)
             layout.ensureLayout(for: container)
             XCTAssertEqual(layout.numberOfGlyphs, 13)
-            // Six points a character, so eight to a line of 50: two lines of 12.
-            XCTAssertEqual(layout.usedRect(for: container), rect(0, 0, 48, 24))
             XCTAssertEqual(layout.glyphRange(forCharacterRange: NSRange(location: 9, length: 9), actualCharacterRange: nil),
                            NSRange(location: 9, length: 4))
-            // Each glyph's line, as the platform lays the text out: "one two "
-            // and "three".
-            XCTAssertEqual(layout.lineFragmentUsedRect(forGlyphAt: 9, effectiveRange: nil), rect(0, 12, 30, 12))
-            XCTAssertEqual(layout.lineFragmentUsedRect(forGlyphAt: 1, effectiveRange: nil), rect(0, 0, 48, 12))
-            XCTAssertEqual(layout.lineFragmentRect(forGlyphAt: 9, effectiveRange: nil), rect(0, 12, 50, 12))
+            // The lines Core Graphics's text engine breaks the text into at
+            // 50 points, each as high as the font's line.
+            let lines = CGContext.layoutParagraph([CGTextRun("one two three", font: font.cgTextFont, color: CGColor(gray: 0, alpha: 1))],
+                                                  options: CGTextParagraphOptions(lineEnd: 50)).lines
+            XCTAssertGreaterThan(lines.count, 1)
+            let height = lines[0].height
+            for (index, line) in lines.enumerated() {
+                var range = NSRange(location: 0, length: 0)
+                XCTAssertEqual(layout.lineFragmentUsedRect(forGlyphAt: line.range.lowerBound, effectiveRange: &range),
+                               rect(0, CGFloat(index) * height, line.width, height))
+                XCTAssertEqual(range, NSRange(location: line.range.lowerBound, length: line.range.count))
+                XCTAssertEqual(layout.lineFragmentRect(forGlyphAt: line.range.lowerBound, effectiveRange: nil),
+                               rect(0, CGFloat(index) * height, 50, height))
+            }
+            XCTAssertEqual(layout.usedRect(for: container),
+                           rect(0, 0, lines.map(\.width).max() ?? 0, CGFloat(lines.count) * height))
         }
     }
 

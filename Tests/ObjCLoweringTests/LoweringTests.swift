@@ -435,6 +435,24 @@ final class LoweringTests: XCTestCase {
         XCTAssertTrue(text.contains("@NSApplicationDelegateAdaptor(Kept.self, _make: { Kept() }) var kept"), text)
     }
 
+    func testEmptyAttributedStringsGetTheirArgument() {
+        let source = """
+            let a = NSAttributedString()
+            let b = NSMutableAttributedString(); let c = NSMutableAttributedString.init()
+            let d = NSAttributedString(string: "x"), e = NSMutableAttributedString(attributedString: d)
+            let f = Foundation.NSAttributedString(), g = MyAttributedString(), h: NSAttributedString = .init()
+            """
+        let (text, module) = lowerOne(source)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        let lines = text.components(separatedBy: "\n").dropFirst(2)
+        XCTAssertEqual(Array(lines), [
+            #"let a = NSAttributedString(string: "")"#,
+            #"let b = NSMutableAttributedString(string: ""); let c = NSMutableAttributedString.init(string: "")"#,
+            #"let d = NSAttributedString(string: "x"), e = NSMutableAttributedString(attributedString: d)"#,
+            "let f = Foundation.NSAttributedString(), g = MyAttributedString(), h: NSAttributedString = .init()",
+        ])
+    }
+
     func testFileWithNothingToLowerIsOtherwiseUnchanged() {
         let source = "struct Plain {\n    var x = 1\n}\n"
         let (text, module) = lowerOne(source)

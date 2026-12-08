@@ -254,6 +254,18 @@ A Mac lists a folder's names as they are at the moment (`readdir`), and `content
 
 `enumerator(at:includingPropertiesForKeys:options:errorHandler:)` has the same fault (it tells the handler "the file doesn't exist" for an entry that went, and without a handler ends early). The pinned one goes on past such an entry without telling the handler, and without a handler goes on past every error, as Apple documents for nil (`_wsuSteadyEnumerator`).
 
+## Markdown in attributed strings
+
+Windows Foundation has no `AttributedString(markdown:)`, `PresentationIntent`, `InlinePresentationIntent` or `markdownSourcePosition`. Apple's Foundation parses with cmark-gfm in the form Apple keeps as [swift-cmark](https://github.com/swiftlang/swift-cmark): that fork has the modes `interpretedSyntax` names (`CMARK_OPT_INLINE_ONLY`, `CMARK_OPT_PRESERVE_WHITESPACE`) and the `^[text](attributes)` syntax. The shim parses with the same library, pinned to 0.8.0, the release Swift 6.4's toolchain is built from, with GitHub's table, strikethrough and autolink extensions (Text on a Mac links `www.` and mail addresses; it leaves `[x] ` task boxes as text, which LAD relies on), and maps cmark's tree to the attributes (`Sources/FoundationCompat/Markdown.swift`).
+
+What LAD's tests fix, and the mapping gives: no text between blocks; identities numbered in document order from 1, a container before its contents, shared by every run of one block; components innermost first; adjacent text one run; a code block's text with its last line break, its position the block's, fences included (an indented block followed by a blank line ends at column 0); a table's header row `.tableHeaderRow`, body rows from 1, cells from 0, an empty cell no run; ordinals from the list's start; positions in lines and UTF-8 columns from 1, the end column the last byte's.
+
+Chosen where nothing documents Apple's output: a soft break is `" "` and a hard break `"\n"`, neither with a position; a thematic break is `"\n"` without a position; a code block's language hint is the whole info string; `languageCode` becomes every run's `languageIdentifier`; `^[text](attributes)` without `allowsExtendedAttributes` is its text. cmark misplaces what its autolink extension links (a web address starts a column early, a mail address has no position); those are placed by their length. In this cmark both inline modes keep whitespace, and every inline position in them is on line 1 (cmark counts no lines there); that is left as cmark gives it. Not built: extended attributes (a `^[text](attributes)` with `allowsExtendedAttributes` traps), `NSAttributedString(markdown:)`.
+
+`ListFormatter` joins with ICU's list pattern for its locale, through Foundation's `ListFormatStyle` (`ListFormatter.swift`).
+
+Tests: `FoundationCompatTests.MarkdownTests`, `FoundationCompatTests.ListFormatterTests`.
+
 ## The test environment
 
 `Scripts/run-app-tests.ps1`:

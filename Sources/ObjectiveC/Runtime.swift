@@ -168,8 +168,17 @@ public func _objcLookupClassMethod(_ cls: AnyClass, _ selector: Selector) -> _Ob
     }
 }
 
-/// Whether `object` has an implementation for `selector`.
+/// Whether `object` responds to `selector`, as `respondsToSelector:` answers:
+/// its class's own `responds(to:)` when it overrides it (Forwarding.swift),
+/// otherwise whether it has an implementation.
 public func _objcResponds(_ object: AnyObject, to selector: Selector) -> Bool {
+    if let answer = _objcRespondsOverride(object, selector) { return answer }
+    return _objcHasMethod(object, selector)
+}
+
+/// Whether `object`'s class or a superclass has an implementation for
+/// `selector`: what `NSObject`'s own `respondsToSelector:` answers.
+public func _objcHasMethod(_ object: AnyObject, _ selector: Selector) -> Bool {
     _objcLookup(type(of: object), selector) != nil
 }
 
@@ -180,16 +189,21 @@ public func _objcInstancesRespond(_ cls: AnyClass, to selector: Selector) -> Boo
 
 // MARK: Sending
 
-/// Sends `selector` to `object`. Does nothing and reports `.notHandled` when
-/// the object does not respond; callers that require delivery check the result.
+/// Sends `selector` to `object`. A message the object has no implementation
+/// for goes where its `forwardingTarget(for:)` says, as `objc_msgSend` sends
+/// it. Does nothing and reports `.notHandled` when no object in that line has
+/// an implementation; callers that require delivery check the result.
 @discardableResult
 public func _objcSend(
     _ object: AnyObject,
     _ selector: Selector,
     _ arguments: [Any?] = []
 ) -> _ObjCSendResult {
-    guard let imp = _objcLookup(type(of: object), selector) else { return .notHandled }
-    return .handled(imp(object, _ObjCArguments(arguments)))
+    if let imp = _objcLookup(type(of: object), selector) {
+        return .handled(imp(object, _ObjCArguments(arguments)))
+    }
+    guard let target = _objcForwardingObject(object, selector) else { return .notHandled }
+    return _objcSend(target, selector, arguments)
 }
 
 /// Sends `selector` to a class object.

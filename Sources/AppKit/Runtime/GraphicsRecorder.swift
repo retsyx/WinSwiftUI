@@ -172,13 +172,13 @@ extension NSFont {
         let weight = named.min { abs($0.0 - _weight.rawValue) < abs($1.0 - _weight.rawValue) }?.1 ?? 400
         switch _face {
         case .system:
-            return FontDescription(size: Double(pointSize), weight: weight)
+            return FontDescription(size: Double(pointSize), weight: weight, isItalic: _isItalic)
         case .systemMonospacedDigit:
-            return FontDescription(size: Double(pointSize), weight: weight, hasMonospacedDigits: true)
+            return FontDescription(size: Double(pointSize), weight: weight, isItalic: _isItalic, hasMonospacedDigits: true)
         case .systemMonospaced:
-            return FontDescription(size: Double(pointSize), weight: weight, design: .monospaced)
+            return FontDescription(size: Double(pointSize), weight: weight, isItalic: _isItalic, design: .monospaced)
         case .named(let name):
-            return FontDescription(family: name, size: Double(pointSize), weight: weight)
+            return FontDescription(family: name, size: Double(pointSize), weight: weight, isItalic: _isItalic)
         }
     }
 

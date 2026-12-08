@@ -85,6 +85,39 @@ public enum NSAccessibility {
     public static func post(element: Any, notification: Notification) { unimplemented() }
 }
 
+extension NSAccessibility.Role {
+    /// What assistive technology calls an element of the role, refined by
+    /// a subrole: "text" for static text, "close button" for a button that
+    /// closes a window. Nil for a role it has no name for.
+    public func description(with subrole: NSAccessibility.Subrole?) -> String? {
+        switch (self, subrole) {
+        case (.button, .closeButton?): return "close button"
+        case (.button, .minimizeButton?): return "minimize button"
+        case (.button, .zoomButton?): return "zoom button"
+        case (.button, .toggle?): return "toggle button"
+        case (.checkBox, .switch?): return "switch"
+        case (.window, .standardWindow?): return "standard window"
+        case (.window, .dialog?): return "dialog"
+        case (.window, .floatingWindow?): return "floating window"
+        case (.textField, .searchField?): return "search text field"
+        case (.textField, .secureTextField?): return "secure text field"
+        default: break
+        }
+        let names: [NSAccessibility.Role: String] = [
+            .application: "application", .window: "window", .sheet: "sheet", .group: "group", .button: "button",
+            .radioButton: "radio button", .checkBox: "checkbox", .popUpButton: "pop up button", .menuButton: "menu button",
+            .slider: "slider", .textField: "text field", .textArea: "text entry area", .staticText: "text",
+            .image: "image", .scrollArea: "scroll area", .scrollBar: "scroll bar", .splitGroup: "split group",
+            .splitter: "splitter", .list: "list", .table: "table", .outline: "outline", .row: "row", .column: "column",
+            .cell: "cell", .toolbar: "toolbar", .menu: "menu", .menuItem: "menu item", .menuBar: "menu bar",
+            .colorWell: "color well", .link: "link", .progressIndicator: "progress indicator",
+            .disclosureTriangle: "disclosure triangle", .handle: "handle", .popover: "popover",
+            .layoutArea: "layout area", .layoutItem: "layout item", .unknown: "unknown",
+        ]
+        return names[self]
+    }
+}
+
 /// What an interface element tells assistive applications about itself, and
 /// the actions they can ask it to perform.
 ///

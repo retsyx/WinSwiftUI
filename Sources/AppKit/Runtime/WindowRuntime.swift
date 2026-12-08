@@ -327,7 +327,7 @@ extension NSWindow {
     // MARK: Closing
 
     func _shouldClose() -> Bool {
-        delegate?.windowShouldClose(self) ?? true
+        _delegate(for: "windowShouldClose:")?.windowShouldClose(self) ?? true
     }
 
     func _announceWillClose() {

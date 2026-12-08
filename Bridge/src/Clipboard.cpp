@@ -1,15 +1,19 @@
 // Clipboard.cpp: the clipboard, over the Win32 clipboard.
 //
-// Types are uniform type identifiers. Three map to the formats other Windows
+// Types are uniform type identifiers. Five map to the formats other Windows
 // apps use:
 //   public.utf8-plain-text   CF_UNICODETEXT
 //   public.file-url          CF_HDROP (newline-separated file URLs)
 //   public.png               "PNG", plus CF_DIBV5 for apps that only read
 //                            bitmaps; read back from a bitmap when there is
 //                            no PNG (a screenshot, say)
-// and two more are recognised when reading: "HTML Format" as public.html and
-// "Rich Text Format" as public.rtf. Any other type is a registered format
-// named "WSUBridge:<type>" holding the exact bytes.
+//   public.html              "HTML Format" (CF_HTML): the HTML after a header
+//                            of byte offsets, its body's contents marked as
+//                            the fragment; read back as the HTML document
+//   public.rtf               "Rich Text Format"
+// Any other type is the registered format of its own name holding the exact
+// bytes, as a type on a Mac's pasteboard is there under its own name for
+// every app; another app's registered format reads as the type of its name.
 //
 // The nspasteboard.org types org.nspasteboard.TransientType and
 // org.nspasteboard.ConcealedType, which macOS apps put on the pasteboard to
@@ -41,7 +45,7 @@ UINT rtf_format() { static const UINT format = registered(L"Rich Text Format"); 
 
 UINT custom_format(std::string const &type)
 {
-    return registered((L"WSUBridge:" + widen(type.c_str())).c_str());
+    return registered(widen(type.c_str()).c_str());
 }
 
 bool is_private_type(std::string const &type)
@@ -75,17 +79,25 @@ struct OpenClipboardScope
     }
 };
 
+/// The bytes in a block of their own size. The clipboard holds no empty
+/// block, so no bytes are one NUL, which `exact_bytes` reads as none.
 HGLOBAL global_copy(const void *bytes, size_t length)
 {
     HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, std::max<size_t>(length, 1));
     if (!memory) throw std::bad_alloc();
-    if (length)
-    {
-        void *target = GlobalLock(memory);
-        std::memcpy(target, bytes, length);
-        GlobalUnlock(memory);
-    }
+    void *target = GlobalLock(memory);
+    if (length) std::memcpy(target, bytes, length);
+    else *static_cast<uint8_t *>(target) = 0;
+    GlobalUnlock(memory);
     return memory;
+}
+
+/// Text with the NUL that ends it.
+HGLOBAL global_text(std::string_view text)
+{
+    std::string terminated(text);
+    terminated.push_back('\0');
+    return global_copy(terminated.data(), terminated.size());
 }
 
 void put(UINT format, HGLOBAL memory)
@@ -105,6 +117,14 @@ std::vector<uint8_t> global_bytes(HANDLE handle)
     if (!data) return bytes;
     bytes.assign(static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + GlobalSize(handle));
     GlobalUnlock(handle);
+    return bytes;
+}
+
+/// The bytes `global_copy` was given: a lone NUL is none.
+std::vector<uint8_t> exact_bytes(HANDLE handle)
+{
+    auto bytes = global_bytes(handle);
+    if (bytes.size() == 1 && bytes[0] == 0) bytes.clear();
     return bytes;
 }
 
@@ -213,13 +233,9 @@ std::string type_of(UINT format)
     if (text == L"ExcludeClipboardContentFromMonitorProcessing" || text == L"CanIncludeInClipboardHistory" ||
         text == L"CanUploadToCloudClipboard")
         return {};
-    if (text.rfind(L"WSUBridge:", 0) == 0)
-    {
-        // The transient and concealed markers carry no data and are not types.
-        std::string type = narrow(text.substr(10));
-        return is_private_type(type) ? std::string() : type;
-    }
-    return narrow(text);
+    // The transient and concealed markers carry no data and are not types.
+    std::string type = narrow(text);
+    return is_private_type(type) ? std::string() : type;
 }
 
 std::vector<std::string> clipboard_types()
@@ -237,7 +253,105 @@ std::vector<std::string> clipboard_types()
 
 thread_local std::string t_type;
 
+/// Where a tag that starts with `name` ("<body", "</body") is, case
+/// ignored, or npos.
+size_t find_tag(std::string_view html, std::string_view name, size_t from = 0)
+{
+    for (size_t at = html.find('<', from); at != std::string_view::npos; at = html.find('<', at + 1))
+    {
+        if (html.size() - at < name.size()) break;
+        bool same = true;
+        for (size_t i = 0; i < name.size() && same; ++i)
+            same = std::tolower(static_cast<unsigned char>(html[at + i])) == name[i];
+        if (!same) continue;
+        const size_t after = at + name.size();
+        // "<body" and not "<bodyx".
+        if (after == html.size() || html[after] == '>' || std::isspace(static_cast<unsigned char>(html[after]))) return at;
+    }
+    return std::string_view::npos;
+}
+
+/// The value of a CF_HTML header field ("StartHTML:"), or -1.
+long long header_value(std::string_view header, std::string_view field)
+{
+    const size_t at = header.find(field);
+    if (at == std::string_view::npos) return -1;
+    size_t i = at + field.size();
+    bool negative = false;
+    if (i < header.size() && header[i] == '-') negative = true, ++i;
+    long long value = 0;
+    bool digits = false;
+    for (; i < header.size() && header[i] >= '0' && header[i] <= '9'; ++i)
+    {
+        digits = true;
+        value = value * 10 + (header[i] - '0');
+        if (value > (1LL << 40)) return -1;
+    }
+    return digits && !negative ? value : -1;
+}
+
 } // namespace
+
+std::string cf_html_from_html(std::string_view html)
+{
+    // The fragment is the body's contents; HTML without a body is wrapped
+    // in one.
+    std::string document;
+    const size_t body = find_tag(html, "<body");
+    const size_t body_open_end = body == std::string_view::npos ? body : html.find('>', body);
+    const size_t body_close = body_open_end == std::string_view::npos ? body_open_end : find_tag(html, "</body", body_open_end);
+    size_t fragment_start = 0, fragment_end = 0;
+    constexpr std::string_view start_marker = "<!--StartFragment-->";
+    constexpr std::string_view end_marker = "<!--EndFragment-->";
+    if (body_close != std::string_view::npos)
+    {
+        document.append(html.substr(0, body_open_end + 1));
+        document.append(start_marker);
+        fragment_start = document.size();
+        document.append(html.substr(body_open_end + 1, body_close - body_open_end - 1));
+        fragment_end = document.size();
+        document.append(end_marker);
+        document.append(html.substr(body_close));
+    }
+    else
+    {
+        document = "<html><body>";
+        document.append(start_marker);
+        fragment_start = document.size();
+        document.append(html);
+        fragment_end = document.size();
+        document.append(end_marker);
+        document.append("</body></html>");
+    }
+    // A header of fixed length: each offset in ten digits.
+    auto header = [](size_t start_html, size_t end_html, size_t start_fragment, size_t end_fragment) {
+        char text[160];
+        std::snprintf(text, sizeof text,
+                      "Version:0.9\r\nStartHTML:%010zu\r\nEndHTML:%010zu\r\nStartFragment:%010zu\r\nEndFragment:%010zu\r\n",
+                      start_html, end_html, start_fragment, end_fragment);
+        return std::string(text);
+    };
+    const size_t length = header(0, 0, 0, 0).size();
+    return header(length, length + document.size(), length + fragment_start, length + fragment_end) + document;
+}
+
+std::string html_from_cf_html(std::string_view cf_html)
+{
+    // The header ends where the HTML starts.
+    const size_t first_tag = cf_html.find('<');
+    const std::string_view header = cf_html.substr(0, first_tag);
+    const long long start_html = header_value(header, "StartHTML:");
+    const long long end_html = header_value(header, "EndHTML:");
+    const long long start_fragment = header_value(header, "StartFragment:");
+    const long long end_fragment = header_value(header, "EndFragment:");
+    const long long size = static_cast<long long>(cf_html.size());
+    if (start_html >= 0 && end_html > start_html && start_html <= size)
+        return std::string(cf_html.substr(static_cast<size_t>(start_html), static_cast<size_t>(std::min(end_html, size) - start_html)));
+    if (start_fragment >= 0 && end_fragment > start_fragment && start_fragment <= size)
+        return std::string(
+            cf_html.substr(static_cast<size_t>(start_fragment), static_cast<size_t>(std::min(end_fragment, size) - start_fragment)));
+    return first_tag == std::string_view::npos ? std::string() : std::string(cf_html.substr(first_tag));
+}
 
 } // namespace wsu
 
@@ -328,14 +442,19 @@ extern "C" WSU_API WSUStatus wsu_clipboard_set(const WSUDataItem *items, int32_t
                 {
                 }
             }
+            else if (type == html_type)
+            {
+                put(html_format(), global_text(cf_html_from_html(
+                                       std::string_view(reinterpret_cast<const char *>(bytes), length))));
+            }
+            else if (type == rtf_type)
+            {
+                put(rtf_format(), global_text(std::string_view(reinterpret_cast<const char *>(bytes), length)));
+            }
             else
             {
-                // The exact bytes, after their length.
-                std::vector<uint8_t> block(sizeof(uint64_t) + length);
-                const uint64_t size = length;
-                std::memcpy(block.data(), &size, sizeof size);
-                if (length) std::memcpy(block.data() + sizeof size, bytes, length);
-                put(custom_format(type), global_copy(block.data(), block.size()));
+                // The exact bytes, under the type's own name.
+                put(custom_format(type), global_copy(bytes, length));
                 if (is_private_type(type)) keep_private = true;
             }
         }
@@ -388,8 +507,7 @@ extern "C" WSU_API bool wsu_clipboard_has_type(const char *type_name)
                    IsClipboardFormatAvailable(CF_DIB) || IsClipboardFormatAvailable(CF_BITMAP);
         if (type == html_type) return IsClipboardFormatAvailable(html_format()) != 0;
         if (type == rtf_type) return IsClipboardFormatAvailable(rtf_format()) != 0;
-        return IsClipboardFormatAvailable(custom_format(type)) ||
-               IsClipboardFormatAvailable(registered(widen(type_name).c_str()));
+        return IsClipboardFormatAvailable(custom_format(type)) != 0;
     });
 }
 
@@ -477,25 +595,19 @@ extern "C" WSU_API WSUStatus wsu_clipboard_read(const char *type_name,
                         // Text formats end at their terminating NUL.
                         auto end = std::find(bytes.begin(), bytes.end(), 0);
                         bytes.erase(end, bytes.end());
+                        if (format == html_format())
+                        {
+                            const std::string html = html_from_cf_html(
+                                std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+                            bytes.assign(html.begin(), html.end());
+                        }
                         found = true;
                     }
                 }
                 else if (HANDLE handle = GetClipboardData(custom_format(type)))
                 {
-                    auto raw = global_bytes(handle);
-                    uint64_t size = 0;
-                    if (raw.size() >= sizeof size)
-                    {
-                        std::memcpy(&size, raw.data(), sizeof size);
-                        size = std::min<uint64_t>(size, raw.size() - sizeof size);
-                        bytes.assign(raw.begin() + sizeof size, raw.begin() + sizeof size + static_cast<size_t>(size));
-                    }
-                    found = true;
-                }
-                else if (HANDLE other = GetClipboardData(registered(widen(type_name).c_str())))
-                {
-                    // Another app's format of that name, as it is.
-                    bytes = global_bytes(other);
+                    // The type's own format, this app's or another's, as it is.
+                    bytes = exact_bytes(handle);
                     found = true;
                 }
             }

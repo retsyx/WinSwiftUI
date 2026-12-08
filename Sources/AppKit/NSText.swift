@@ -240,6 +240,7 @@ extension NSTextDelegate {
         if let field = _editorField, let first = new.first, field.selection != first { field.selection = first }
         guard new != _selectedRanges else { return }
         _selectedRanges = new
+        if _drawsText { needsDisplay = true }
         _selectionMovedForUndo(to: new)
         let notification = Notification(name: NSTextView.didChangeSelectionNotification, object: self)
         delegate?.textViewDidChangeSelection(notification)
@@ -256,9 +257,15 @@ extension NSTextDelegate {
         isEditable ? selectedRange() : NSRange(location: NSNotFound, length: 0)
     }
 
-    open var selectedTextAttributes: [NSAttributedString.Key: Any] = [:]
+    open var selectedTextAttributes: [NSAttributedString.Key: Any] = [:] {
+        didSet { if _drawsText { needsDisplay = true } }
+    }
     open var markedTextAttributes: [NSAttributedString.Key: Any]?
-    open var linkTextAttributes: [NSAttributedString.Key: Any]?
+    /// How links are shown: AppKit's link colour, underlined, with the
+    /// pointing hand over them, unless set otherwise.
+    open var linkTextAttributes: [NSAttributedString.Key: Any]? = NSTextView._defaultLinkTextAttributes {
+        didSet { if _drawsText { needsDisplay = true } }
+    }
 
     /// The attributes typed text takes: the text's one font and colour,
     /// which setting them changes. Other attributes are not kept.
@@ -481,6 +488,17 @@ extension NSTextDelegate {
         isContinuousSpellCheckingEnabled.toggle()
     }
 
+    open func toggleGrammarChecking(_ sender: Any?) { isGrammarCheckingEnabled.toggle() }
+    open func toggleAutomaticSpellingCorrection(_ sender: Any?) { isAutomaticSpellingCorrectionEnabled.toggle() }
+    open func toggleSmartInsertDelete(_ sender: Any?) { smartInsertDeleteEnabled.toggle() }
+    open func toggleAutomaticQuoteSubstitution(_ sender: Any?) { isAutomaticQuoteSubstitutionEnabled.toggle() }
+    open func toggleAutomaticDashSubstitution(_ sender: Any?) { isAutomaticDashSubstitutionEnabled.toggle() }
+    open func toggleAutomaticLinkDetection(_ sender: Any?) { isAutomaticLinkDetectionEnabled.toggle() }
+    open func toggleAutomaticDataDetection(_ sender: Any?) { isAutomaticDataDetectionEnabled.toggle() }
+    open func toggleAutomaticTextReplacement(_ sender: Any?) { isAutomaticTextReplacementEnabled.toggle() }
+    /// The system's substitutions panel, which Windows does not have.
+    open func orderFrontSubstitutionsPanel(_ sender: Any?) { unimplemented() }
+
     open func performFindPanelAction(_ sender: Any?) { unimplemented() }
 
     // MARK: Pasteboard
@@ -558,11 +576,12 @@ extension NSTextDelegate {
         _withUndoActionName("Paste") { _ = readSelection(from: .general, type: .rtf) }
     }
 
-    /// Copies the selected text to the general pasteboard. A secure
-    /// field's editor copies nothing.
+    /// Copies the selection to the general pasteboard, in the types the
+    /// view writes (`writablePasteboardTypes`, with
+    /// `writeSelection(to:types:)`). A secure field's editor copies nothing.
     open override func copy(_ sender: Any?) {
-        guard selectedRange().length > 0, !_isSecure else { return }
-        writeSelection(to: .general, types: [.string])
+        guard selectedRanges.contains(where: { $0.rangeValue.length > 0 }), !_isSecure else { return }
+        writeSelection(to: .general, types: writablePasteboardTypes)
     }
 
     open override func cut(_ sender: Any?) {
@@ -652,6 +671,15 @@ extension NSTextDelegate {
     open func characterIndexForInsertion(at point: NSPoint) -> Int {
         let length = _storage.length
         guard length > 0, let layoutManager else { return 0 }
+        if _ownEditor == nil, let container = textContainer {
+            // The layout manager's own lines.
+            var fraction: CGFloat = 0
+            let local = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+            let index = layoutManager.characterIndex(for: local, in: container, fractionOfDistanceBetweenInsertionPoints: &fraction)
+            guard index < length else { return length }
+            let character = (_storage.string as NSString).rangeOfComposedCharacterSequence(at: index)
+            return fraction > 0.5 ? min(length, NSMaxRange(character)) : character.location
+        }
         let y = point.y - textContainerOrigin.y
         func line(_ index: Int) -> NSRect { layoutManager.lineFragmentUsedRect(forGlyphAt: index, effectiveRange: nil) }
         /// The least index in `range` for which `test` holds, which holds
@@ -697,7 +725,7 @@ extension NSTextDelegate {
     /// read. Every other action the view responds to is enabled.
     open func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         guard let action = item.action else { return false }
-        let hasSelection = selectedRange().length > 0
+        let hasSelection = selectedRanges.contains { $0.rangeValue.length > 0 }
         switch action {
         case Selector("copy:"): return hasSelection && !_isSecure
         case Selector("cut:"), Selector("delete:"): return hasSelection && isEditable && !_isSecure
@@ -743,8 +771,22 @@ extension NSTextDelegate {
     /// How the editing that is ending ended, when a command said.
     var _pendingMovement: Int?
 
+    /// A text view that cannot be edited when it enters a window lays out
+    /// and draws its text itself (TextKit/TextViewDrawing.swift); any other
+    /// shows the platform's editor. A scroll view's document view keeps the
+    /// editor, which scrolls long text without drawing all of it.
     override func _elementDidAttach() {
         super._elementDidAttach()
+        if !isEditable, !isFieldEditor, !_isScrollViewDocument {
+            _drawsText = true
+            needsDisplay = true
+            return
+        }
+        _attachEditor()
+    }
+
+    /// Shows the platform's editor in the view's element.
+    func _attachEditor() {
         let editor = Platform.current.makeField(.textEditor)
         _ownEditor = editor
         _pushEditorState()
@@ -757,6 +799,7 @@ extension NSTextDelegate {
     }
 
     override func _elementWillDetach() {
+        _drawsText = false
         if let editor = _ownEditor {
             editor.handlers = ControlHandlers()
             editor.input = InputHandlers()
@@ -832,8 +875,18 @@ extension NSTextDelegate {
         return (scrollView.hasHorizontalScroller, scrollView.hasVerticalScroller)
     }
 
+    /// A view that draws its text and becomes editable moves to an editor;
+    /// one that shows an editor keeps it when it stops being editable.
     open override var isEditable: Bool {
-        didSet { if isEditable != oldValue { _pushEditorState() } }
+        didSet {
+            guard isEditable != oldValue else { return }
+            if isEditable, _drawsText {
+                _drawsText = false
+                needsDisplay = true
+                _attachEditor()
+            }
+            _pushEditorState()
+        }
     }
 
     open override var isSelectable: Bool {
@@ -881,11 +934,86 @@ extension NSTextDelegate {
         didSet { if backgroundColor !== oldValue { needsDisplay = true } }
     }
 
-    /// The background, behind the editor, which draws none.
+    /// The background, behind the editor, which draws none; and the text,
+    /// for a view that draws it.
     open override func draw(_ dirtyRect: NSRect) {
-        guard drawsBackground, let backgroundColor else { return }
-        backgroundColor.setFill()
-        NSBezierPath.fill(bounds)
+        if drawsBackground, let backgroundColor {
+            backgroundColor.setFill()
+            NSBezierPath.fill(bounds)
+        }
+        if _drawsText { _drawText(in: dirtyRect) }
+    }
+
+    // MARK: A view that draws its text
+    //
+    // TextKit/TextViewDrawing.swift says what these do. Every other mouse
+    // event and key goes on as for any view.
+
+    /// The view lays out and draws its text, and handles the mouse itself.
+    var _drawsText: Bool {
+        get { _drawsTextStorage }
+        set { _drawsTextStorage = newValue }
+    }
+
+    private var _drawsTextStorage = false
+    /// Where a drag of the mouse began selecting, and by what unit.
+    var _selectionAnchor: (range: NSRange, granularity: NSSelectionGranularity)?
+    /// The link a press began on, followed if the mouse comes up on it.
+    var _pressedLink: (link: Any, index: Int)?
+    /// Where a vertical move of the insertion point keeps to.
+    var _verticalMoveX: CGFloat?
+
+    open override func mouseDown(with event: NSEvent) {
+        guard _drawsText, isSelectable else { return super.mouseDown(with: event) }
+        _textMouseDown(event)
+    }
+
+    open override func mouseDragged(with event: NSEvent) {
+        guard _drawsText, isSelectable else { return super.mouseDragged(with: event) }
+        _textMouseDragged(event)
+    }
+
+    open override func mouseUp(with event: NSEvent) {
+        guard _drawsText, isSelectable else { return super.mouseUp(with: event) }
+        _textMouseUp(event)
+    }
+
+    open override func resetCursorRects() {
+        guard _drawsText else { return super.resetCursorRects() }
+        _addTextCursorRects()
+    }
+
+    open override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if _drawsText, _performTextKeyEquivalent(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    /// The text view's standard context menu (`defaultMenu`), or its own
+    /// menu when it has one, as the delegate leaves it.
+    open override func menu(for event: NSEvent) -> NSMenu? {
+        guard let menu = self.menu ?? Self.defaultMenu else { return nil }
+        guard let delegate else { return menu }
+        let index = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
+        return delegate.textView(self, menu: menu, for: event, at: index)
+    }
+
+    /// Cut, Copy and Paste, then the Spelling and Grammar and the
+    /// Substitutions submenus with their standard actions. A new menu each
+    /// time.
+    open override class var defaultMenu: NSMenu? { _standardTextMenu() }
+
+    open override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became, _drawsText { needsDisplay = true }
+        return became
+    }
+
+    /// Clicks a link: the delegate may handle it; if it does not, the link
+    /// opens with the system.
+    open func clicked(onLink link: Any, at charIndex: Int) {
+        if delegate?.textView(self, clickedOnLink: link, at: charIndex) == true { return }
+        let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
+        if let url { NSWorkspace.shared.open(url) }
     }
 
     /// The text changed other than by the user: the editor shows it, the
@@ -1002,6 +1130,7 @@ extension NSTextDelegate {
     open override func resignFirstResponder() -> Bool {
         if _editingBegan, !_askShouldEndEditing() { return false }
         _endEditingSession()
+        if _drawsText { needsDisplay = true }
         return super.resignFirstResponder()
     }
 
@@ -1124,27 +1253,45 @@ extension NSTextDelegate {
     open override func moveForward(_ sender: Any?) { moveRight(sender) }
 
     open override func moveUp(_ sender: Any?) {
-        _performNatively { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+        _performNatively {
+            guard _drawsText else { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+            _moveByLine(down: false, extending: false)
+        }
     }
 
     open override func moveDown(_ sender: Any?) {
-        _performNatively { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+        _performNatively {
+            guard _drawsText else { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+            _moveByLine(down: true, extending: false)
+        }
     }
 
     open override func moveUpAndModifySelection(_ sender: Any?) {
-        _performNatively { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+        _performNatively {
+            guard _drawsText else { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+            _moveByLine(down: false, extending: true)
+        }
     }
 
     open override func moveDownAndModifySelection(_ sender: Any?) {
-        _performNatively { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+        _performNatively {
+            guard _drawsText else { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+            _moveByLine(down: true, extending: true)
+        }
     }
 
     open override func moveWordLeft(_ sender: Any?) {
-        _performNatively { unimplemented("moving by a word outside a key press") }
+        _performNatively {
+            guard _drawsText else { unimplemented("moving by a word outside a key press") }
+            _moveByWord(forward: false)
+        }
     }
 
     open override func moveWordRight(_ sender: Any?) {
-        _performNatively { unimplemented("moving by a word outside a key press") }
+        _performNatively {
+            guard _drawsText else { unimplemented("moving by a word outside a key press") }
+            _moveByWord(forward: true)
+        }
     }
 
     open override func moveToBeginningOfDocument(_ sender: Any?) {
@@ -1177,27 +1324,45 @@ extension NSTextDelegate {
     }
 
     open override func pageUp(_ sender: Any?) {
-        _performNatively { unimplemented("moving by a page outside a key press") }
+        _performNatively {
+            guard _drawsText else { unimplemented("moving by a page outside a key press") }
+            super.pageUp(sender)
+        }
     }
 
     open override func pageDown(_ sender: Any?) {
-        _performNatively { unimplemented("moving by a page outside a key press") }
+        _performNatively {
+            guard _drawsText else { unimplemented("moving by a page outside a key press") }
+            super.pageDown(sender)
+        }
     }
 
     open override func scrollPageUp(_ sender: Any?) {
-        _performNatively { unimplemented("scrolling the editor outside a key press") }
+        _performNatively {
+            guard _drawsText else { unimplemented("scrolling the editor outside a key press") }
+            super.scrollPageUp(sender)
+        }
     }
 
     open override func scrollPageDown(_ sender: Any?) {
-        _performNatively { unimplemented("scrolling the editor outside a key press") }
+        _performNatively {
+            guard _drawsText else { unimplemented("scrolling the editor outside a key press") }
+            super.scrollPageDown(sender)
+        }
     }
 
     open override func scrollToBeginningOfDocument(_ sender: Any?) {
-        _performNatively { unimplemented("scrolling the editor outside a key press") }
+        _performNatively {
+            guard _drawsText else { unimplemented("scrolling the editor outside a key press") }
+            super.scrollToBeginningOfDocument(sender)
+        }
     }
 
     open override func scrollToEndOfDocument(_ sender: Any?) {
-        _performNatively { unimplemented("scrolling the editor outside a key press") }
+        _performNatively {
+            guard _drawsText else { unimplemented("scrolling the editor outside a key press") }
+            super.scrollToEndOfDocument(sender)
+        }
     }
 
     /// Deletes the selection, or the character before the insertion point.
@@ -1282,6 +1447,10 @@ extension NSTextDelegate {
             editor.scrollRangeToVisible(range)
             return
         }
+        if _drawsText {
+            _scrollTextRangeToVisible(range)
+            return
+        }
         guard let field = _editorField else { return }
         let selection = field.selection
         field.selection = range
@@ -1302,7 +1471,7 @@ extension NSTextDelegate {
     /// its `minSize` is the clip view's size, which AppKit gives it too (an
     /// empty text view fills its scroll view), and it never needs more.
     var _isScrollViewDocument: Bool {
-        guard let clip = superview as? NSClipView else { return false }
+        guard !_drawsText, let clip = superview as? NSClipView else { return false }
         return clip.documentView === self
     }
 
@@ -1311,12 +1480,14 @@ extension NSTextDelegate {
     /// view's font. Empty text is one line.
     func _contentHeight(forWidth width: CGFloat) -> CGFloat {
         if let field = _editorField { return CGFloat(field.contentHeight(forWidth: Double(width))) }
+        if _drawsText, let height = _laidOutTextSize(width: width)?.height { return height }
         let run = TextRun(_storage.length > 0 ? _storage.string : " ", font: _shownFont._platformFont, color: .black)
         return Platform.current.measureText([run], options: TextLayoutOptions(), proposed: CGSize(width: width, height: .infinity)).height
     }
 
     /// The width the text takes on unwrapped lines.
     func _contentWidth() -> CGFloat {
+        if _drawsText, let width = _laidOutTextSize(width: .infinity)?.width { return width }
         let run = TextRun(_storage.string, font: _shownFont._platformFont, color: .black)
         return Platform.current.measureText([run], options: TextLayoutOptions(), proposed: CGSize(width: CGFloat.infinity, height: .infinity)).width
     }
@@ -1355,6 +1526,13 @@ extension NSTextDelegate {
         }
         setFrameSize(size)
     }
+}
+
+/// The unit a selection grows by as the mouse drags.
+public enum NSSelectionGranularity: UInt, Sendable {
+    case selectByCharacter = 0
+    case selectByWord = 1
+    case selectByParagraph = 2
 }
 
 /// The smallest replacement that turns one text into another: what the user

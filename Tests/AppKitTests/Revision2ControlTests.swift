@@ -243,23 +243,35 @@ final class Revision2ControlTests: XCTestCase {
         }
     }
 
-    func testAStandaloneLayoutManagersLinesAreThePlatformsLaidOutText() {
+    func testAStandaloneLayoutManagersLinesAreCoreGraphicsLaidOutText() {
         onMainActor {
             installHeadlessPlatform()
             // LAD's conversation search: no padding, line spacing 4.
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = 4
-            let storage = NSTextStorage(string: "abcdefghij\nxyz",
-                                        attributes: [.font: NSFont.systemFont(ofSize: 10), .paragraphStyle: paragraph])
+            let font = NSFont.systemFont(ofSize: 10)
+            let storage = NSTextStorage(string: "abcdefghij\nxyz", attributes: [.font: font, .paragraphStyle: paragraph])
             let container = NSTextContainer(size: CGSize(width: 36, height: CGFloat.greatestFiniteMagnitude))
             container.lineFragmentPadding = 0
             let layout = NSLayoutManager()
             layout.addTextContainer(container)
             storage.addLayoutManager(layout)
-            // Six characters to a 36-point line: "abcdef", "ghij", "xyz".
-            XCTAssertEqual(layout.lineFragmentUsedRect(forGlyphAt: 7, effectiveRange: nil), rect(0, 16, 24, 12))
-            XCTAssertEqual(layout.lineFragmentUsedRect(forGlyphAt: 12, effectiveRange: nil), rect(0, 32, 18, 12))
-            XCTAssertEqual(layout.usedRect(for: container).height, 44)
+            // Each paragraph's lines as Core Graphics's text engine breaks
+            // them at 36 points, the line spacing after every line but the last.
+            let black = CGColor(gray: 0, alpha: 1)
+            let first = CGContext.layoutParagraph([CGTextRun("abcdefghij\n", font: font.cgTextFont, color: black)],
+                                                  options: CGTextParagraphOptions(lineEnd: 36)).lines
+            let second = CGContext.layoutParagraph([CGTextRun("xyz", font: font.cgTextFont, color: black)],
+                                                   options: CGTextParagraphOptions(lineEnd: 36)).lines
+            XCTAssertGreaterThan(first.count, 1, "the first paragraph wraps")
+            let height = first[0].height
+            for (index, line) in first.enumerated() {
+                XCTAssertEqual(layout.lineFragmentUsedRect(forGlyphAt: line.range.lowerBound, effectiveRange: nil),
+                               rect(0, CGFloat(index) * (height + 4), line.width, height + 4))
+            }
+            let last = CGFloat(first.count) * (height + 4)
+            XCTAssertEqual(layout.lineFragmentUsedRect(forGlyphAt: 12, effectiveRange: nil), rect(0, last, second[0].width, height))
+            XCTAssertEqual(layout.usedRect(for: container).height, last + height)
         }
     }
 

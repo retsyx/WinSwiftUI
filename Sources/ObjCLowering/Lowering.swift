@@ -85,7 +85,7 @@ public func lowerModule(_ inputs: [SourceInput], options: LoweringOptions = .ini
     let indexer = IndexVisitor()
     for (_, tree) in parsed { indexer.walk(tree) }
     var index = indexer.index
-    index.resolveCategoryOverrides()
+    index.resolve()
 
     var sources: [LoweredSource] = []
     var diagnostics: [LoweringDiagnostic] = []
@@ -192,7 +192,13 @@ private final class LoweringPass: SyntaxVisitor {
 
     func result() -> LoweredSource {
         var bytes = Array(input.text.utf8)
-        for edit in edits.sorted(by: { ($0.start, $0.end) > ($1.start, $1.end) }) {
+        // From the end backwards. Of two insertions at one place, the one
+        // made first, for the outer expression, goes in last and so ends up
+        // first in the text.
+        let ordered = edits.enumerated().sorted {
+            ($0.element.start, $0.element.end, $0.offset) > ($1.element.start, $1.element.end, $1.offset)
+        }
+        for (_, edit) in ordered {
             bytes.replaceSubrange(edit.start..<edit.end, with: Array(edit.replacement.utf8))
         }
         let body = String(decoding: bytes, as: UTF8.self)
@@ -292,6 +298,9 @@ private final class LoweringPass: SyntaxVisitor {
             let position = node.memberBlock.leftBrace.endPositionBeforeTrailingTrivia.utf8Offset
             edits.append(Edit(start: position, end: position, replacement:
                 " private let __objcToken: \(runtime)._ObjCToken? = \(runtime)._objcEnsure(\(options.moduleGlobalName));"))
+            if index.knowsEveryMethod(of: type) {
+                register("\(runtime)._objcRegisterKnownClass(\(type).self)", in: type)
+            }
         }
         return .visitChildren
     }
@@ -415,13 +424,47 @@ private final class LoweringPass: SyntaxVisitor {
     // MARK: Members
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
-        if memberIsInType, overridesObjectCategoryMethod(node) {
+        if memberIsInType, context.innermostType?.isProtocol != true,
+           let selector = Exposure.rootObjectOverrideSelector(node) {
+            lower(rootObjectOverride: node, selector: selector)
+        } else if memberIsInType, overridesObjectCategoryMethod(node) {
             lower(categoryOverride: node)
         } else if memberIsInType, isExposed(node.attributes, modifiers: node.modifiers) {
+            lower(function: node)
+        } else if memberIsInType, implementsFrameworkRequirement(node) {
             lower(function: node)
         }
         context.push(.init(isLocalScope: true))
         return .visitChildren
+    }
+
+    /// Whether `node` is how its class implements an optional requirement of
+    /// a framework protocol that the class adopts, which makes it visible to
+    /// Objective-C on macOS, and can be registered. One that cannot be (an
+    /// async method, a method of a generic type) is left out without a
+    /// diagnostic: the runtime is then not told that it knows the class, and
+    /// the method is still called.
+    private func implementsFrameworkRequirement(_ node: FunctionDeclSyntax) -> Bool {
+        guard context.innermostType?.isProtocol != true, let type = context.qualifiedTypeName,
+              !context.typeIsLocal, !context.enclosingTypeIsGeneric,
+              context.innermostType?.isConstrainedExtension != true, Exposure.isRegistrable(node) else { return false }
+        let name = SwiftName(base: ObjCNaming.plain(node.name.text), labels: parameterLabels(node)).fullName
+        return index.frameworkRequirements(of: type).contains(name)
+    }
+
+    /// `override func responds(to:)` or `forwardingTarget(for:)`. Unless a
+    /// superclass in the module declares the method, `override` goes, as
+    /// there is nothing to override; either way the method is registered
+    /// under the selector the runtime asks for.
+    private func lower(rootObjectOverride node: FunctionDeclSyntax, selector: String) {
+        guard let type = context.qualifiedTypeName else { return }
+        let name = SwiftName(base: ObjCNaming.plain(node.name.text), labels: parameterLabels(node)).fullName
+        if !index.superclassDeclares(name, above: type) {
+            for modifier in node.modifiers where modifier.name.text == "override" {
+                replace(modifier, with: String(repeating: " ", count: modifier.trimmedDescription.utf8.count))
+            }
+        }
+        lower(function: node, selector: selector)
     }
 
     /// Whether `node` overrides a method that Apple declares in a category on
@@ -448,7 +491,7 @@ private final class LoweringPass: SyntaxVisitor {
     }
     override func visitPost(_ node: FunctionDeclSyntax) { context.pop() }
 
-    private func lower(function node: FunctionDeclSyntax) {
+    private func lower(function node: FunctionDeclSyntax, selector explicitSelector: String? = nil) {
         if context.innermostType?.isProtocol == true {
             if node.modifiers.contains(where: { $0.name.text == "optional" }) {
                 report("optional protocol requirements cannot be lowered yet", at: node)
@@ -474,7 +517,7 @@ private final class LoweringPass: SyntaxVisitor {
             let value = "a[\(position)]" + annotation(for: typeText)
             arguments.append(label == "_" ? value : "\(parameter.firstName.text): \(value)")
         }
-        let selector = Exposure.explicitName(in: node.attributes)
+        let selector = explicitSelector ?? Exposure.explicitName(in: node.attributes)
             ?? ObjCNaming.methodSelector(base: ObjCNaming.plain(node.name.text), labels: labels)
         let call = "\(node.name.text)(\(arguments.joined(separator: ", ")))"
         let isStatic = node.modifiers.contains { $0.name.text == "static" || $0.name.text == "class" }
@@ -527,6 +570,94 @@ private final class LoweringPass: SyntaxVisitor {
             // Observers alone leave a stored property; `set` makes a computed one writable.
             return kinds.contains("set") || kinds.isSubset(of: ["willSet", "didSet"])
         }
+    }
+
+    // MARK: NSObject's own forwarding methods through super
+
+    /// `super.responds(to:)` or `super.forwardingTarget(for:)` in a class
+    /// whose superclasses in the module do not declare it reaches NSObject's,
+    /// which Windows Foundation lacks: `_ObjCRootObject(self)` stands in.
+    override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
+        guard let base = node.base, base.is(SuperExprSyntax.self),
+              let call = node.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == node.id,
+              let type = context.qualifiedTypeName else { return .visitChildren }
+        let labels = call.arguments.map { argument -> String? in argument.label.map { ObjCNaming.plain($0.text) } }
+        let name = SwiftName(base: ObjCNaming.plain(node.declName.baseName.text), labels: labels).fullName
+        if ObjCNaming.rootObjectMethods[name] != nil, !index.superclassDeclares(name, above: type) {
+            replace(base, with: "\(runtime)._ObjCRootObject(self)")
+        }
+        return .visitChildren
+    }
+
+    // MARK: Optional requirements
+
+    /// `x.requirement?(arguments)` or `x?.requirement?(arguments)` for a
+    /// requirement of a framework protocol, which Apple declares optional and
+    /// the shim gives a default implementation. The runtime picks the object
+    /// that receives it, or nil, and the call is made on that:
+    ///
+    ///     x?.windowShouldClose?(w)  ->  _objcOptional(x, "windowShouldClose:")?.windowShouldClose(w)
+    ///
+    /// The arguments, and the rest of the optional chain, are left as they
+    /// are. A call of a property that the module declares is a call of an
+    /// optional closure, and is left alone.
+    override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+        lower(emptyAttributedString: node)
+        guard let chained = node.calledExpression.as(OptionalChainingExprSyntax.self),
+              let member = chained.expression.as(MemberAccessExprSyntax.self), member.declName.argumentNames == nil,
+              let base = member.base, !base.is(SuperExprSyntax.self) else { return .visitChildren }
+        let name = ObjCNaming.plain(member.declName.baseName.text)
+        guard let candidates = FrameworkProtocols.requirementsByBase[name], !index.propertyNames.contains(name) else {
+            return .visitChildren
+        }
+        let written = node.arguments.map { argument -> String? in argument.label.map { ObjCNaming.plain($0.text) } }
+        let trailing = node.additionalTrailingClosures.map { ObjCNaming.plain($0.label.text) }
+        let matches = Set(candidates.map(SwiftName.init).filter { requirement in
+            let count = written.count + (node.trailingClosure == nil ? 0 : 1) + trailing.count
+            guard requirement.labels.count == count,
+                  Array(requirement.labels.prefix(written.count)) == written else { return false }
+            return Array(requirement.labels.suffix(trailing.count)).map { $0 ?? "_" } == trailing
+        }.map(\.selector))
+        guard let selector = matches.first else { return .visitChildren }
+        if matches.count > 1 {
+            report("cannot tell which requirement this call of \(name) names. Write the trailing closure as an argument.", at: node)
+            return .visitChildren
+        }
+        let open = "\(runtime)._objcOptional("
+        if let receiver = base.as(OptionalChainingExprSyntax.self) {
+            insert(open, at: receiver.expression.positionAfterSkippingLeadingTrivia.utf8Offset)
+            replace(receiver.questionMark, with: ", \"\(selector)\")?")
+        } else {
+            insert(open, at: base.positionAfterSkippingLeadingTrivia.utf8Offset)
+            insert(", \"\(selector)\")?", at: base.endPositionBeforeTrailingTrivia.utf8Offset)
+        }
+        replace(chained.questionMark, with: "")
+        return .visitChildren
+    }
+
+    private func insert(_ text: String, at position: Int) {
+        edits.append(Edit(start: position, end: position, replacement: text))
+    }
+
+    // MARK: Empty attributed strings
+
+    /// `NSAttributedString()` and `NSMutableAttributedString()`, or their
+    /// `.init()` spelling, make an empty string with `NSObject`'s `init()` on
+    /// macOS. Windows Foundation's classes declare initializers of their
+    /// own, so they do not inherit it, and the shim cannot add it: an
+    /// extension cannot override `NSObject.init()` without Objective-C. The
+    /// call gets the argument that makes the same empty string.
+    private func lower(emptyAttributedString node: FunctionCallExprSyntax) {
+        guard node.arguments.isEmpty, node.trailingClosure == nil, node.additionalTrailingClosures.isEmpty,
+              let leftParen = node.leftParen else { return }
+        var callee = node.calledExpression
+        if let member = callee.as(MemberAccessExprSyntax.self), member.declName.baseName.text == "init",
+           member.declName.argumentNames == nil, let base = member.base {
+            callee = base
+        }
+        guard let reference = callee.as(DeclReferenceExprSyntax.self), reference.argumentNames == nil,
+              ["NSAttributedString", "NSMutableAttributedString"].contains(reference.baseName.text) else { return }
+        insert("string: \"\"", at: leftParen.endPositionBeforeTrailingTrivia.utf8Offset)
     }
 
     // MARK: #selector and #keyPath

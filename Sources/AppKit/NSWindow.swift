@@ -659,8 +659,14 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     func _announce(_ name: NSNotification.Name, userInfo: [AnyHashable: Any]? = nil,
                    _ tellDelegate: (any NSWindowDelegate, Notification) -> Void) {
         let notification = Notification(name: name, object: self, userInfo: userInfo)
-        if let delegate { tellDelegate(delegate, notification) }
+        if let delegate = _delegate(for: _delegateSelector(for: name)) { tellDelegate(delegate, notification) }
         NotificationCenter.default.post(notification)
+    }
+
+    /// The object that receives the delegate message `selector`
+    /// (Runtime/DelegateMessages.swift).
+    func _delegate(for selector: Selector) -> (any NSWindowDelegate)? {
+        _objcMessageTarget(delegate, selector)
     }
 
     // MARK: Screen and coordinates
@@ -887,10 +893,11 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     /// refuse with `windowShouldZoom(_:toFrame:)`.
     open func zoom(_ sender: Any?) {
         guard let platformWindow = _platformWindow, !styleMask.contains(.fullScreen) else { return }
-        if !platformWindow.isMaximized, let delegate {
+        if !platformWindow.isMaximized, delegate != nil {
             let available = (screen ?? NSScreen.main)?.visibleFrame ?? _frame
-            let standard = delegate.windowWillUseStandardFrame(self, defaultFrame: available)
-            guard delegate.windowShouldZoom(self, toFrame: standard) else { return }
+            let standard = _delegate(for: "windowWillUseStandardFrame:defaultFrame:")?
+                .windowWillUseStandardFrame(self, defaultFrame: available) ?? available
+            guard _delegate(for: "windowShouldZoom:toFrame:")?.windowShouldZoom(self, toFrame: standard) ?? true else { return }
         }
         platformWindow.toggleMaximize()
         _syncFrameFromPlatform()
@@ -969,7 +976,9 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     /// as Apple documents. Views find it along the responder chain.
     open override var undoManager: UndoManager? {
         if let own = _ownUndoManager { return own }
-        if let supplied = delegate?.windowWillReturnUndoManager(self) { return supplied }
+        if let supplied = _delegate(for: "windowWillReturnUndoManager:")?.windowWillReturnUndoManager(self) {
+            return supplied
+        }
         let own = UndoManager()
         _ownUndoManager = own
         return own

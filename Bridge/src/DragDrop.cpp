@@ -201,7 +201,6 @@ std::string type_of_format(hstring const &format)
     if (format == wadt::StandardDataFormats::Rtf()) return rtf_type;
     if (format == wadt::StandardDataFormats::WebLink() || format == wadt::StandardDataFormats::Uri()) return url_type;
     std::wstring name(format);
-    if (name.rfind(L"WSUBridge:", 0) == 0) return narrow(name.substr(10));
     if (name == L"PNG") return png_type;
     return narrow(name);
 }
@@ -288,7 +287,7 @@ wf::IAsyncAction load_view(Ref<DragSession> session)
             }
             else if (format == wadt::StandardDataFormats::Html())
             {
-                session->data[type] = bytes_of(narrow(co_await view.GetHtmlFormatAsync()));
+                session->data[type] = bytes_of(html_from_cf_html(narrow(co_await view.GetHtmlFormatAsync())));
             }
             else if (format == wadt::StandardDataFormats::Rtf())
             {
@@ -309,14 +308,6 @@ wf::IAsyncAction load_view(Ref<DragSession> session)
                 if (auto stream = value.try_as<wss::IRandomAccessStream>()) bytes = buffer_bytes(co_await read_stream(stream));
                 else if (auto buffer = value.try_as<wss::IBuffer>()) bytes = buffer_bytes(buffer);
                 else if (auto text = value.try_as<hstring>()) bytes = bytes_of(narrow(*text));
-                // The bridge's own formats hold their exact bytes after their length.
-                if (std::wstring(format).rfind(L"WSUBridge:", 0) == 0 && bytes.size() >= sizeof(uint64_t))
-                {
-                    uint64_t size = 0;
-                    std::memcpy(&size, bytes.data(), sizeof size);
-                    size = std::min<uint64_t>(size, bytes.size() - sizeof size);
-                    bytes = std::vector<uint8_t>(bytes.begin() + sizeof size, bytes.begin() + sizeof size + static_cast<size_t>(size));
-                }
                 if (type == png_type) bytes = as_png(bytes);
                 session->data[type] = std::move(bytes);
             }
@@ -490,14 +481,18 @@ com_ptr<IDataObject> make_data_object(DragSession const &session)
         {
             put(static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"PNG")), bytes.data(), bytes.size());
         }
+        else if (type == html_type || type == rtf_type)
+        {
+            // Text formats, with the NUL that ends them.
+            std::string text(bytes.begin(), bytes.end());
+            if (type == html_type) text = cf_html_from_html(text);
+            const wchar_t *name = type == html_type ? L"HTML Format" : L"Rich Text Format";
+            put(static_cast<CLIPFORMAT>(RegisterClipboardFormatW(name)), text.c_str(), text.size() + 1);
+        }
         else
         {
-            std::vector<uint8_t> block(sizeof(uint64_t) + bytes.size());
-            const uint64_t size = bytes.size();
-            std::memcpy(block.data(), &size, sizeof size);
-            if (!bytes.empty()) std::memcpy(block.data() + sizeof size, bytes.data(), bytes.size());
-            put(static_cast<CLIPFORMAT>(RegisterClipboardFormatW((L"WSUBridge:" + widen(type.c_str())).c_str())), block.data(),
-                block.size());
+            // The exact bytes, under the type's own name.
+            put(static_cast<CLIPFORMAT>(RegisterClipboardFormatW(widen(type.c_str()).c_str())), bytes.data(), bytes.size());
         }
     }
     return object;
@@ -777,12 +772,8 @@ extern "C" __declspec(dllexport) int32_t wsu_testing_drag(WSUWindow window_handl
                 }
                 else
                 {
-                    // Another app's format, as the bridge's own drags offer it.
-                    std::vector<uint8_t> block(sizeof(uint64_t) + length);
-                    const uint64_t size = length;
-                    std::memcpy(block.data(), &size, sizeof size);
-                    if (length) std::memcpy(block.data() + sizeof size, bytes, length);
-                    package.SetData(L"WSUBridge:" + widen(type.c_str()), memory_stream(block.data(), block.size()));
+                    // Another app's format of the type's name.
+                    package.SetData(widen(type.c_str()), memory_stream(bytes, length));
                 }
             }
             package.RequestedOperation(to_package_operation(allowed));

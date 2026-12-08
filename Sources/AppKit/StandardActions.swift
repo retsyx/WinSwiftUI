@@ -123,6 +123,15 @@ private func registerTextActions() {
     action(v, "pasteAsRichText:") { $0.pasteAsRichText($1) }
     action(v, "performFindPanelAction:") { $0.performFindPanelAction($1) }
     action(v, "toggleContinuousSpellChecking:") { $0.toggleContinuousSpellChecking($1) }
+    action(v, "toggleGrammarChecking:") { $0.toggleGrammarChecking($1) }
+    action(v, "toggleAutomaticSpellingCorrection:") { $0.toggleAutomaticSpellingCorrection($1) }
+    action(v, "toggleSmartInsertDelete:") { $0.toggleSmartInsertDelete($1) }
+    action(v, "toggleAutomaticQuoteSubstitution:") { $0.toggleAutomaticQuoteSubstitution($1) }
+    action(v, "toggleAutomaticDashSubstitution:") { $0.toggleAutomaticDashSubstitution($1) }
+    action(v, "toggleAutomaticLinkDetection:") { $0.toggleAutomaticLinkDetection($1) }
+    action(v, "toggleAutomaticDataDetection:") { $0.toggleAutomaticDataDetection($1) }
+    action(v, "toggleAutomaticTextReplacement:") { $0.toggleAutomaticTextReplacement($1) }
+    action(v, "orderFrontSubstitutionsPanel:") { $0.orderFrontSubstitutionsPanel($1) }
 
     action(NSTextField.self, "selectText:") { $0.selectText($1) }
 }

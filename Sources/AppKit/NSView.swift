@@ -266,37 +266,55 @@ import WSUPlatform
     var _frame: NSRect
     var _bounds: NSRect
 
+    /// Setting the frame resizes the view with `setFrameSize(_:)` and moves
+    /// it with `setFrameOrigin(_:)`, as AppKit does, so that a subclass that
+    /// overrides either sees every change. Changing both is one change.
     open var frame: NSRect {
         get { _frame }
         set {
             guard newValue != _frame else { return }
-            let oldBoundsSize = _bounds.size
-            let oldFrameSize = _frame.size
-            _frame = newValue
-            if newValue.size != oldFrameSize {
-                // The bounds keep their scale relative to the frame.
-                let scaleX = oldFrameSize.width != 0 ? _bounds.width / oldFrameSize.width : 1
-                let scaleY = oldFrameSize.height != 0 ? _bounds.height / oldFrameSize.height : 1
-                _bounds.size = NSSize(width: newValue.width * scaleX, height: newValue.height * scaleY)
-                _syncElementFrame()
-                if autoresizesSubviews { resizeSubviews(withOldSize: oldBoundsSize) }
-                // A subview's element is placed from this view's top edge,
-                // so every subview's element moves when the size changes,
-                // whether or not autoresizing changed its frame.
-                _syncSubviewElementFrames()
-                needsLayout = true
-            } else {
-                _syncElementFrame()
+            if newValue.size != _frame.size {
+                _frameOriginForResize = newValue.origin
+                defer { _frameOriginForResize = nil }
+                setFrameSize(newValue.size)
             }
-            _geometryDidChange()
-            needsDisplay = true
-            _superview?.needsDisplay = true
-            // A clip view follows its document view's frame whether or not
-            // the document posts notifications.
-            if let clip = _superview as? NSClipView, clip.documentView === self { clip._documentFrameDidChange() }
-            if postsFrameChangedNotifications {
-                NotificationCenter.default.post(name: NSView.frameDidChangeNotification, object: self)
-            }
+            if newValue.origin != _frame.origin { setFrameOrigin(newValue.origin) }
+        }
+    }
+
+    /// The origin a resize that `frame` started moves the view to at once.
+    private var _frameOriginForResize: NSPoint?
+
+    /// Changes the frame: what `setFrameOrigin(_:)` and `setFrameSize(_:)`
+    /// do.
+    private func _setFrame(_ newValue: NSRect) {
+        guard newValue != _frame else { return }
+        let oldBoundsSize = _bounds.size
+        let oldFrameSize = _frame.size
+        _frame = newValue
+        if newValue.size != oldFrameSize {
+            // The bounds keep their scale relative to the frame.
+            let scaleX = oldFrameSize.width != 0 ? _bounds.width / oldFrameSize.width : 1
+            let scaleY = oldFrameSize.height != 0 ? _bounds.height / oldFrameSize.height : 1
+            _bounds.size = NSSize(width: newValue.width * scaleX, height: newValue.height * scaleY)
+            _syncElementFrame()
+            if autoresizesSubviews { resizeSubviews(withOldSize: oldBoundsSize) }
+            // A subview's element is placed from this view's top edge,
+            // so every subview's element moves when the size changes,
+            // whether or not autoresizing changed its frame.
+            _syncSubviewElementFrames()
+            needsLayout = true
+        } else {
+            _syncElementFrame()
+        }
+        _geometryDidChange()
+        needsDisplay = true
+        _superview?.needsDisplay = true
+        // A clip view follows its document view's frame whether or not
+        // the document posts notifications.
+        if let clip = _superview as? NSClipView, clip.documentView === self { clip._documentFrameDidChange() }
+        if postsFrameChangedNotifications {
+            NotificationCenter.default.post(name: NSView.frameDidChangeNotification, object: self)
         }
     }
 
@@ -314,8 +332,10 @@ import WSUPlatform
         }
     }
 
-    open func setFrameOrigin(_ newOrigin: NSPoint) { frame = NSRect(origin: newOrigin, size: _frame.size) }
-    open func setFrameSize(_ newSize: NSSize) { frame = NSRect(origin: _frame.origin, size: newSize) }
+    open func setFrameOrigin(_ newOrigin: NSPoint) { _setFrame(NSRect(origin: newOrigin, size: _frame.size)) }
+    open func setFrameSize(_ newSize: NSSize) {
+        _setFrame(NSRect(origin: _frameOriginForResize ?? _frame.origin, size: newSize))
+    }
     open func setBoundsOrigin(_ newOrigin: NSPoint) { bounds = NSRect(origin: newOrigin, size: _bounds.size) }
     open func setBoundsSize(_ newSize: NSSize) { bounds = NSRect(origin: _bounds.origin, size: newSize) }
 
@@ -564,6 +584,10 @@ import WSUPlatform
 
     /// The menu to show for a context click. The default is the view's menu.
     open func menu(for event: NSEvent) -> NSMenu? { menu }
+
+    /// The context menu views of the class have when they have none of
+    /// their own. None for a plain view.
+    open class var defaultMenu: NSMenu? { nil }
 
     open override func rightMouseDown(with event: NSEvent) {
         if let menu = menu(for: event) {

@@ -125,6 +125,10 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
         case dynamic(_NSDynamicColorProvider)
     }
 
+    /// Core Foundation's type word (`_wsuCFTypeInfo`): it must stay the first
+    /// stored property, so that values of attributes compare.
+    let _cfTypeInfo = _wsuCFTypeInfo
+
     let _storage: _Storage
 
     init(_ storage: _Storage) {
@@ -286,6 +290,8 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
     public static let selectedTextColor = NSColor(.catalog("selectedTextColor"))
     public static let textBackgroundColor = NSColor(.catalog("textBackgroundColor"))
     public static let selectedTextBackgroundColor = NSColor(.catalog("selectedTextBackgroundColor"))
+    public static let unemphasizedSelectedTextColor = NSColor(.catalog("unemphasizedSelectedTextColor"))
+    public static let unemphasizedSelectedTextBackgroundColor = NSColor(.catalog("unemphasizedSelectedTextBackgroundColor"))
     public static let keyboardFocusIndicatorColor = NSColor(.catalog("keyboardFocusIndicatorColor"))
     public static let linkColor = NSColor(.catalog("linkColor"))
     public static let separatorColor = NSColor(.catalog("separatorColor"))
@@ -741,6 +747,8 @@ enum _NSSystemColors {
         "selectedTextColor": (gray(0), gray(255)),
         "textBackgroundColor": (gray(255), gray(30)),
         "selectedTextBackgroundColor": (rgb(179, 215, 255), rgb(63, 99, 139)),
+        "unemphasizedSelectedTextColor": (gray(0), gray(255)),
+        "unemphasizedSelectedTextBackgroundColor": (gray(220), gray(70)),
         "linkColor": (rgb(0, 104, 218), rgb(65, 156, 255)),
         "separatorColor": (gray(0, 0.1), gray(255, 0.1)),
         "gridColor": (gray(230), gray(26)),

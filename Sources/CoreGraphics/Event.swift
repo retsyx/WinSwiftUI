@@ -1,8 +1,10 @@
 // CGEvent: Quartz Event Services. An event here is a record in memory; reading
 // the state of the input devices and delivering an event to the system both
-// need the platform, and trap.
+// need the platform, and trap, but for the pointer's position, which a new
+// event takes.
 
 import ShimSupport
+import WinSDK
 
 /// The kind of a low-level input event.
 public enum CGEventType: UInt32, Sendable {
@@ -118,7 +120,7 @@ public final class CGEvent: @unchecked Sendable {
 
     private var integerFields: [CGEventField: Int64] = [:]
     private var doubleFields: [CGEventField: Double] = [:]
-    private var assignedLocation: CGPoint?
+    private var storedLocation: CGPoint
 
     public var type: CGEventType
     public var flags: CGEventFlags = []
@@ -126,6 +128,7 @@ public final class CGEvent: @unchecked Sendable {
 
     private init(type: CGEventType) {
         self.type = type
+        storedLocation = CGEvent._currentPointerLocation()
     }
 
     /// A scroll-wheel event. `wheel1` scrolls vertically, `wheel2`
@@ -156,13 +159,23 @@ public final class CGEvent: @unchecked Sendable {
     /// origin is the top-left corner of the main display. A new event takes
     /// the pointer's current position.
     public var location: CGPoint {
-        get {
-            guard let assignedLocation else {
-                unimplemented("CGEvent.location of an event that was not given one (the pointer's current position)")
-            }
-            return assignedLocation
-        }
-        set { assignedLocation = newValue }
+        get { storedLocation }
+        set { storedLocation = newValue }
+    }
+
+    /// Where the pointer is now, in the coordinates of `location`, as the
+    /// platform in use has it. WSUPlatform sets this when a platform is
+    /// installed; it answers on the main thread and gives nil elsewhere.
+    package nonisolated(unsafe) static var _platformPointerLocation: (@Sendable () -> CGPoint?)?
+
+    /// The pointer's position now: the platform's, or else the system's
+    /// cursor in points at the system's scale.
+    static func _currentPointerLocation() -> CGPoint {
+        if let location = _platformPointerLocation?() { return location }
+        var point = POINT()
+        guard GetCursorPos(&point) else { return .zero }
+        let scale = Double(GetDpiForSystem()) / 96
+        return CGPoint(x: Double(point.x) / scale, y: Double(point.y) / scale)
     }
 
     /// `location` in the coordinates whose origin is the bottom-left corner
@@ -194,7 +207,7 @@ public final class CGEvent: @unchecked Sendable {
         copy.timestamp = timestamp
         copy.integerFields = integerFields
         copy.doubleFields = doubleFields
-        copy.assignedLocation = assignedLocation
+        copy.storedLocation = storedLocation
         return copy
     }
 

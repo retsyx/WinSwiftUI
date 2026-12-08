@@ -373,6 +373,40 @@ extension COMPointer where Interface == DWrite.TextLayout {
         return metrics
     }
 
+    /// IDWriteTextLayout::DetermineMinWidth, slot 63: the width of the
+    /// widest piece of text the layout cannot break.
+    func minimumWidth() throws -> Float {
+        typealias Method = @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<Float>) -> HRESULT
+        var width: Float = 0
+        try comCheck(comMethod(raw, 63, Method.self)(raw, &width), "IDWriteTextLayout::DetermineMinWidth")
+        return width
+    }
+
+    /// IDWriteTextLayout::HitTestPoint, slot 64: the character at a point
+    /// in the layout, whether the point is past its middle, and the
+    /// character's box.
+    func hitTest(x: Float, y: Float) throws -> (metrics: DWrite.HitTestMetrics, isTrailing: Bool) {
+        typealias Method = @convention(c) (UnsafeMutableRawPointer, Float, Float, UnsafeMutablePointer<Int32>,
+                                           UnsafeMutablePointer<Int32>, UnsafeMutableRawPointer) -> HRESULT
+        var trailing: Int32 = 0, inside: Int32 = 0
+        var metrics = DWrite.HitTestMetrics()
+        try comCheck(comMethod(raw, 64, Method.self)(raw, x, y, &trailing, &inside, &metrics),
+                     "IDWriteTextLayout::HitTestPoint")
+        return (metrics, trailing != 0)
+    }
+
+    /// IDWriteTextLayout::HitTestTextPosition, slot 65: where the caret is
+    /// at the leading or the trailing edge of a character.
+    func caret(at position: Int, trailing: Bool) throws -> (x: Float, y: Float) {
+        typealias Method = @convention(c) (UnsafeMutableRawPointer, UInt32, Int32, UnsafeMutablePointer<Float>,
+                                           UnsafeMutablePointer<Float>, UnsafeMutableRawPointer) -> HRESULT
+        var x: Float = 0, y: Float = 0
+        var metrics = DWrite.HitTestMetrics()
+        try comCheck(comMethod(raw, 65, Method.self)(raw, UInt32(position), trailing ? 1 : 0, &x, &y, &metrics),
+                     "IDWriteTextLayout::HitTestTextPosition")
+        return (x, y)
+    }
+
     /// IDWriteTextLayout::HitTestTextRange, slot 66, at the layout's origin.
     func hitTest(start: Int, length: Int) throws -> [DWrite.HitTestMetrics] {
         typealias Method = @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32, Float, Float, UnsafeMutableRawPointer?,
@@ -392,9 +426,20 @@ extension COMPointer where Interface == DWrite.TextLayout {
     /// has that interface (Windows 8.1 and later).
     func setCharacterSpacing(trailing: Float, start: Int, length: Int) throws {
         guard let layout1: COMPointer<DWrite.TextLayout> = query(DWrite.textLayout1) else { return }
+        try layout1.setCharacterSpacing1(trailing: trailing, start: start, length: length)
+    }
+
+    /// SetCharacterSpacing on a pointer that is already the layout's
+    /// IDWriteTextLayout1, which `asLayout1()` gives.
+    func setCharacterSpacing1(trailing: Float, start: Int, length: Int) throws {
         typealias Method = @convention(c) (UnsafeMutableRawPointer, Float, Float, Float, UInt64) -> HRESULT
-        try comCheck(comMethod(layout1.raw, 69, Method.self)(layout1.raw, 0, trailing, 0, DWrite.range(start, length)),
+        try comCheck(comMethod(raw, 69, Method.self)(raw, 0, trailing, 0, DWrite.range(start, length)),
                      "IDWriteTextLayout1::SetCharacterSpacing")
+    }
+
+    /// The layout's IDWriteTextLayout1 interface, when it has one.
+    func asLayout1() -> COMPointer<DWrite.TextLayout>? {
+        query(DWrite.textLayout1)
     }
 }
 

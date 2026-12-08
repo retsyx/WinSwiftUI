@@ -420,33 +420,7 @@ enum Engine {
         let maxWidth = width.isFinite ? Float(width) : 1.0e7
         let layout = try factory.makeTextLayout(text, format: format, maxWidth: maxWidth,
                                                 maxHeight: Float.greatestFiniteMagnitude)
-        var starts: [Int] = []
-        var position = 0
-        for run in spec.runs {
-            let length = run.text.count
-            starts.append(position)
-            defer { position += length }
-            guard length > 0 else { continue }
-            let face = run.face
-            try layout.setFontFamily(face.family, start: position, length: length)
-            try layout.setFontSize(Float(face.size), start: position, length: length)
-            try layout.setFontWeight(face.weight, start: position, length: length)
-            try layout.setFontStyle(italic: face.isItalic, start: position, length: length)
-            if run.isUnderlined { try layout.setUnderline(start: position, length: length) }
-            if run.isStruckThrough { try layout.setStrikethrough(start: position, length: length) }
-            // XAML spaces characters in whole thousandths of an em, and puts
-            // no space after the text's last character.
-            let spacing = (run.tracking / face.size * 1000).rounded() / 1000 * face.size
-            let spaced = position + length == text.count ? length - 1 : length
-            if spacing != 0, spaced > 0 {
-                try layout.setCharacterSpacing(trailing: Float(spacing), start: position, length: spaced)
-            }
-            if face.hasMonospacedDigits {
-                let typography = try factory.makeTypography()
-                try typography.addFeature(DWrite.featureTabularFigures)
-                try layout.setTypography(typography, start: position, length: length)
-            }
-        }
+        let starts = try setRuns(spec.runs, on: layout, length: text.count)
         if trims {
             let sign = try factory.makeEllipsisTrimmingSign(format)
             try layout.setTrimming(DWrite.Trimming(granularity: DWrite.trimmingCharacter, delimiter: 0, delimiterCount: 0),
@@ -504,6 +478,42 @@ enum Engine {
             }
         }
         return laidOut
+    }
+
+    /// Gives each run's stretch of a layout of `length` UTF-16 units its
+    /// font, decorations, tracking and figures; returns where each run
+    /// starts.
+    @discardableResult
+    static func setRuns(_ runs: [Spec.Run], on layout: COMPointer<DWrite.TextLayout>, length total: Int) throws -> [Int] {
+        let factory = try DWrite.factory()
+        var starts: [Int] = []
+        var position = 0
+        for run in runs {
+            let length = run.text.count
+            starts.append(position)
+            defer { position += length }
+            guard length > 0 else { continue }
+            let face = run.face
+            try layout.setFontFamily(face.family, start: position, length: length)
+            try layout.setFontSize(Float(face.size), start: position, length: length)
+            try layout.setFontWeight(face.weight, start: position, length: length)
+            try layout.setFontStyle(italic: face.isItalic, start: position, length: length)
+            if run.isUnderlined { try layout.setUnderline(start: position, length: length) }
+            if run.isStruckThrough { try layout.setStrikethrough(start: position, length: length) }
+            // XAML spaces characters in whole thousandths of an em, and puts
+            // no space after the text's last character.
+            let spacing = (run.tracking / face.size * 1000).rounded() / 1000 * face.size
+            let spaced = position + length == total ? length - 1 : length
+            if spacing != 0, spaced > 0 {
+                try layout.setCharacterSpacing(trailing: Float(spacing), start: position, length: spaced)
+            }
+            if face.hasMonospacedDigits {
+                let typography = try factory.makeTypography()
+                try typography.addFeature(DWrite.featureTabularFigures)
+                try layout.setTypography(typography, start: position, length: length)
+            }
+        }
+        return starts
     }
 
     /// The size of the text laid out as `plan` says at `width`.

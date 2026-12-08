@@ -109,6 +109,18 @@ std::string as_string(std::vector<uint8_t> const &bytes)
     return std::string(bytes.begin(), bytes.end());
 }
 
+/// A format's bytes as the clipboard, open, holds them.
+std::string raw_format(UINT format)
+{
+    HANDLE handle = GetClipboardData(format);
+    if (!handle) return {};
+    auto data = static_cast<const char *>(GlobalLock(handle));
+    if (!data) return {};
+    std::string bytes(data, GlobalSize(handle));
+    GlobalUnlock(handle);
+    return bytes;
+}
+
 } // namespace
 
 Task scenario_clipboard()
@@ -212,6 +224,93 @@ Task scenario_clipboard()
     status = wsu_clipboard_set(custom_items, 2);
     check(status == 0 && wsu_clipboard_has_type("com.example.custom"), "a custom type is put on the clipboard");
     check(as_string(read_type("com.example.custom")) == custom, "and reads back exactly (%zu bytes)", custom.size());
+    open_clipboard(nullptr);
+    const UINT custom_format = RegisterClipboardFormatW(L"com.example.custom");
+    const auto custom_raw = IsClipboardFormatAvailable(custom_format) ? raw_format(custom_format) : std::string();
+    CloseClipboard();
+    check(custom_raw == custom, "as the registered format of its own name, which other programs read (version 7)");
+    const std::string nothing;
+    WSUDataItem empty_items[] = {item("com.example.empty", nothing), item("org.nspasteboard.TransientType", transient_marker)};
+    status = wsu_clipboard_set(empty_items, 2);
+    bool empty_present = false;
+    const auto empty = read_type("com.example.empty", &empty_present);
+    check(status == 0 && wsu_clipboard_has_type("com.example.empty") && empty_present && empty.empty(),
+          "a custom type with no bytes reads back as present and empty (%zu bytes)", empty.size());
+
+    // Rich text in the formats other programs read (version 7).
+    const std::string rtf = "{\\rtf1\\ansi Rich {\\b text}\\par}";
+    const std::string html = "<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"></head>\n<body style=\"margin: 0\">"
+                             "<p>Caf\xC3\xA9 <b>bold</b></p></body>\n</html>\n";
+    const std::string markdown = "Caf\xC3\xA9 **bold**";
+    const std::string plain = "Caf\xC3\xA9 bold";
+    WSUDataItem rich_items[] = {item("public.utf8-plain-text", plain), item("net.daringfireball.markdown", markdown),
+                                item("public.rtf", rtf), item("public.html", html),
+                                item("org.nspasteboard.TransientType", transient_marker)};
+    status = wsu_clipboard_set(rich_items, 5);
+    std::vector<std::string> rich_types;
+    for (int32_t i = 0; i < wsu_clipboard_type_count(); ++i) rich_types.push_back(wsu_clipboard_type(i));
+    check(status == 0 &&
+              rich_types == std::vector<std::string>{"public.utf8-plain-text", "net.daringfireball.markdown", "public.rtf", "public.html"},
+          "text, markdown, RTF and HTML are the types, in order (%zu types)", rich_types.size());
+    open_clipboard(nullptr);
+    const std::string rtf_raw = raw_format(RegisterClipboardFormatW(L"Rich Text Format"));
+    const std::string html_raw = raw_format(RegisterClipboardFormatW(L"HTML Format"));
+    const std::string markdown_raw = raw_format(RegisterClipboardFormatW(L"net.daringfireball.markdown"));
+    CloseClipboard();
+    check(rtf_raw == rtf + std::string(1, '\0'), "RTF is \"Rich Text Format\", ended by a NUL");
+    check(markdown_raw == markdown, "markdown is the registered format of its name");
+    auto offset = [&](const char *field) -> size_t {
+        const size_t at = html_raw.find(field);
+        return at == std::string::npos ? 0 : static_cast<size_t>(std::strtoull(html_raw.c_str() + at + std::strlen(field), nullptr, 10));
+    };
+    const size_t start_html = offset("StartHTML:"), end_html = offset("EndHTML:");
+    const size_t start_fragment = offset("StartFragment:"), end_fragment = offset("EndFragment:");
+    check(html_raw.rfind("Version:0.9\r\nStartHTML:", 0) == 0 && start_html == html_raw.find('<') &&
+              end_html == html_raw.size() - 1 && html_raw.back() == '\0',
+          "HTML is \"HTML Format\" with a header of byte offsets to the document (%zu to %zu of %zu)", start_html, end_html,
+          html_raw.size());
+    check(start_fragment > start_html && end_fragment >= start_fragment && end_fragment <= end_html &&
+              html_raw.substr(start_fragment, end_fragment - start_fragment) == "<p>Caf\xC3\xA9 <b>bold</b></p>" &&
+              html_raw.compare(start_fragment - 20, 20, "<!--StartFragment-->") == 0 &&
+              html_raw.compare(end_fragment, 18, "<!--EndFragment-->") == 0,
+          "the fragment is the body's contents, counted in UTF-8 bytes and marked");
+    const std::string html_read = as_string(read_type("public.html"));
+    check(html_read == html_raw.substr(start_html, end_html - start_html),
+          "HTML reads back as the document, without the header:\n    %s", html_read.c_str());
+    check(as_string(read_type("public.rtf")) == rtf && as_string(read_type("net.daringfireball.markdown")) == markdown,
+          "RTF and markdown read back the same");
+
+    const std::string bare_html = "<b>bare</b>";
+    WSUDataItem bare_items[] = {item("public.html", bare_html), item("org.nspasteboard.TransientType", transient_marker)};
+    wsu_clipboard_set(bare_items, 2);
+    const std::string bare = as_string(read_type("public.html"));
+    check(bare == "<html><body><!--StartFragment--><b>bare</b><!--EndFragment--></body></html>",
+          "HTML without a body is wrapped in one: %s", bare.c_str());
+
+    // Another program's HTML with no document, only a fragment.
+    {
+        const std::string fragment = "<i>only a fragment</i>";
+        std::string header = "Version:1.0\r\nStartHTML:-1\r\nEndHTML:-1\r\nStartFragment:0000000000\r\nEndFragment:0000000000\r\n";
+        char numbers[64];
+        std::snprintf(numbers, sizeof numbers, "StartFragment:%010zu\r\nEndFragment:%010zu\r\n", header.size(),
+                      header.size() + fragment.size());
+        header.replace(header.find("StartFragment:"), std::string::npos, numbers);
+        const std::string other = header + fragment;
+        static HWND owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+        if (open_clipboard(owner))
+        {
+            EmptyClipboard();
+            put(RegisterClipboardFormatW(L"HTML Format"), other.c_str(), other.size() + 1);
+            const DWORD no = 0;
+            put(RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing"), &no, sizeof no);
+            put(RegisterClipboardFormatW(L"CanIncludeInClipboardHistory"), &no, sizeof no);
+            put(RegisterClipboardFormatW(L"CanUploadToCloudClipboard"), &no, sizeof no);
+            CloseClipboard();
+        }
+        const std::string read = as_string(read_type("public.html"));
+        check(read == fragment, "another program's HTML with only a fragment reads as the fragment: %s", read.c_str());
+    }
+
     WSUDataItem invalid[] = {{nullptr, nullptr, 0}};
     check(wsu_clipboard_set(invalid, 1) != 0, "an item with no type is refused: %s", wsu_last_error_message());
 

@@ -1,4 +1,5 @@
 import Foundation
+import WSUCoreGraphics
 
 /// A platform that shows nothing, records everything it is asked to show,
 /// and lets a test act as the user. It makes the AppKit and SwiftUI layers
@@ -35,6 +36,11 @@ public final class HeadlessPlatform: PlatformServices {
     public var characterWidthFactor: Double = 0.6
     /// A line's height as a multiple of the largest font size on it.
     public var lineHeightFactor: Double = 1.2
+    /// Text is measured with Core Graphics's text engine, which makes the
+    /// bridge's decisions with DirectWrite (WSUCoreGraphics's Text.swift),
+    /// instead of `HeadlessTextLayout`'s arithmetic: for tests that compare
+    /// text laid out in-process with the platform's. Off by default.
+    public var measuresTextWithDirectWrite = false
     /// The title bar height of a titled window, in points.
     public var titleBarHeight: Double = 32
     /// The height of a window's menu bar, in points, which sits between the
@@ -387,7 +393,11 @@ public final class HeadlessPlatform: PlatformServices {
 
     /// See `HeadlessTextLayout` for the arithmetic.
     public func measureText(_ runs: [TextRun], options: TextLayoutOptions, proposed: CGSize) -> CGSize {
-        textLayout.size(runs, options: options, proposed: proposed)
+        if measuresTextWithDirectWrite {
+            let text = HeadlessPlatform.coreGraphicsText(runs, options)
+            return CGContext.measureText(text.runs, options: text.options, proposed: proposed)
+        }
+        return textLayout.size(runs, options: options, proposed: proposed)
     }
 
     /// The text is laid out into lines as `measureText` lays it out. Each
@@ -402,7 +412,49 @@ public final class HeadlessPlatform: PlatformServices {
     /// for `n` kept lines of heights h₀ … hₙ₋₁. No runs give (0, 0).
     public func textBaselines(_ runs: [TextRun], options: TextLayoutOptions, proposed: CGSize)
         -> (first: Double, last: Double) {
-        textLayout.baselines(runs, options: options, proposed: proposed)
+        if measuresTextWithDirectWrite {
+            // The last baseline is the last font's descent above the bottom.
+            let text = HeadlessPlatform.coreGraphicsText(runs, options)
+            let first = CGContext.textFirstBaseline(text.runs, options: text.options, proposed: proposed)
+            let height = CGContext.measureText(text.runs, options: text.options, proposed: proposed).height
+            let descent = text.runs.last.map { CGContext.textLineMetrics($0.font).descent } ?? 0
+            return (Double(first), Double(height - descent))
+        }
+        return textLayout.baselines(runs, options: options, proposed: proposed)
+    }
+
+    /// Runs and options as Core Graphics's text engine takes them.
+    static func coreGraphicsText(_ runs: [TextRun], _ options: TextLayoutOptions)
+        -> (runs: [CGTextRun], options: CGTextOptions) {
+        let converted = runs.map { run -> CGTextRun in
+            let design: CGTextFont.Design
+            switch run.font.design {
+            case .default: design = .default
+            case .monospaced: design = .monospaced
+            case .rounded: design = .rounded
+            case .serif: design = .serif
+            }
+            let font = CGTextFont(family: run.font.family, size: CGFloat(run.font.size), weight: run.font.weight,
+                                  isItalic: run.font.isItalic, design: design,
+                                  hasMonospacedDigits: run.font.hasMonospacedDigits)
+            return CGTextRun(run.text, font: font, color: CGColor(gray: 0, alpha: 1), isUnderlined: run.isUnderlined,
+                             isStruckThrough: run.isStruckThrough, tracking: CGFloat(run.tracking))
+        }
+        let alignment: CGTextOptions.Alignment
+        switch options.alignment {
+        case .leading: alignment = .leading
+        case .center: alignment = .center
+        case .trailing: alignment = .trailing
+        }
+        let truncation: CGTextOptions.Truncation
+        switch options.truncation {
+        case .tail: truncation = .tail
+        case .head: truncation = .head
+        case .middle: truncation = .middle
+        case .clip: truncation = .clip
+        }
+        return (converted, CGTextOptions(alignment: alignment, lineLimit: options.lineLimit, truncation: truncation,
+                                         lineSpacing: CGFloat(options.lineSpacing)))
     }
 
     /// From the line height `lineHeightFactor × size`: ascent 3/4 of it,
