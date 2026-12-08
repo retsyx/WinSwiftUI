@@ -397,6 +397,49 @@ final class ColorsCursorsDragsTests: XCTestCase {
         }
     }
 
+    func testHidingTheCursor() {
+        onMainActor {
+            let platform = setUpPlatform()
+            let window = makeShownWindow()
+            XCTAssertFalse(platform.isPointerHidden)
+            NSCursor.hide()
+            NSCursor.hide()
+            XCTAssertTrue(platform.isPointerHidden)
+            NSCursor.unhide()
+            XCTAssertTrue(platform.isPointerHidden, "until every hide() is balanced")
+            NSCursor.pointingHand.set()
+            window.headless.userPointerMove(to: CGPoint(x: 10, y: 10))
+            XCTAssertTrue(platform.isPointerHidden, "whichever cursor is current, and a move does not show it")
+            NSCursor.unhide()
+            XCTAssertFalse(platform.isPointerHidden)
+            NSCursor.unhide()
+            NSCursor.hide()
+            XCTAssertTrue(platform.isPointerHidden, "an unhide() with nothing to balance is not counted")
+            NSCursor.unhide()
+            XCTAssertFalse(platform.isPointerHidden)
+
+            NSCursor.setHiddenUntilMouseMoves(true)
+            XCTAssertTrue(platform.isPointerHidden)
+            window.headless.userPointerMove(to: CGPoint(x: 10, y: 10))
+            XCTAssertTrue(platform.isPointerHidden, "a move to where the pointer is is no move")
+            window.headless.userPointerMove(to: CGPoint(x: 20, y: 10))
+            XCTAssertFalse(platform.isPointerHidden, "the mouse moving shows it")
+            NSCursor.setHiddenUntilMouseMoves(true)
+            platform.userMovesPointerOutside(to: CGPoint(x: -500, y: -500))
+            XCTAssertFalse(platform.isPointerHidden, "outside the app's windows too")
+            NSCursor.setHiddenUntilMouseMoves(true)
+            NSCursor.setHiddenUntilMouseMoves(false)
+            XCTAssertFalse(platform.isPointerHidden)
+
+            NSCursor.hide()
+            NSCursor.setHiddenUntilMouseMoves(true)
+            window.headless.userPointerMove(to: CGPoint(x: 30, y: 10))
+            XCTAssertTrue(platform.isPointerHidden, "hide() holds over a move")
+            NSCursor.unhide()
+            XCTAssertFalse(platform.isPointerHidden)
+        }
+    }
+
     // MARK: Dragging out
 
     func testDraggingOutOfAView() {

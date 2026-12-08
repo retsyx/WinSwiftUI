@@ -22,6 +22,9 @@ static const char *const names[] = {
     "wsu_current_modifiers",
     "wsu_current_pointer_buttons",
     "wsu_pointer_location",
+    "wsu_pointer_set_hidden",
+    "wsu_pointer_set_hidden_until_moved",
+    "wsu_pointer_is_hidden",
     "wsu_beep",
     "wsu_open_url",
     "wsu_reveal_in_file_manager",
@@ -240,6 +243,9 @@ MISSING(wsu_screen_info)
 MISSING(wsu_current_modifiers)
 MISSING(wsu_current_pointer_buttons)
 MISSING(wsu_pointer_location)
+MISSING(wsu_pointer_set_hidden)
+MISSING(wsu_pointer_set_hidden_until_moved)
+MISSING(wsu_pointer_is_hidden)
 MISSING(wsu_beep)
 MISSING(wsu_open_url)
 MISSING(wsu_reveal_in_file_manager)
@@ -447,6 +453,9 @@ static void (*const stubs[])(void) = {
     missing_wsu_current_modifiers,
     missing_wsu_current_pointer_buttons,
     missing_wsu_pointer_location,
+    missing_wsu_pointer_set_hidden,
+    missing_wsu_pointer_set_hidden_until_moved,
+    missing_wsu_pointer_is_hidden,
     missing_wsu_beep,
     missing_wsu_open_url,
     missing_wsu_reveal_in_file_manager,

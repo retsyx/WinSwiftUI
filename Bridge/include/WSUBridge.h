@@ -59,6 +59,10 @@
 // a window a click does not activate (`wsu_window_set_activates_on_click`). A
 // borderless window has no rounded corners and no border line on Windows 11.
 //
+// Version 6 adds hiding the pointer (Bridge/INTERFACE-RULINGS.md, "Version
+// 6"): `wsu_pointer_set_hidden`, `wsu_pointer_set_hidden_until_moved` and
+// `wsu_pointer_is_hidden`.
+//
 // Versions. The bridge is not a public interface: the DLL and the shim that
 // loads it are built from this one header and shipped together. So there is
 // no compatibility between versions, in either direction. Every change to
@@ -121,7 +125,7 @@ extern "C" {
 // MARK: Basic types
 
 /// The version of this header. See "Versions" above for when it changes.
-#define WSU_BRIDGE_VERSION 5
+#define WSU_BRIDGE_VERSION 6
 
 typedef int32_t WSUStatus;
 
@@ -292,6 +296,23 @@ WSU_API uint32_t wsu_current_modifiers(void);
 WSU_API uint32_t wsu_current_pointer_buttons(void);
 /// The pointer's position in screen coordinates, in points.
 WSU_API WSUPoint wsu_pointer_location(void);
+/// Since version 6. Hides the pointer over the application's windows while
+/// `hidden` is true, title bars and stock controls included, and shows it
+/// again when it is false, unless `wsu_pointer_set_hidden_until_moved`
+/// still hides it. Over other applications' windows the pointer shows as
+/// they show it. UI thread.
+WSU_API void wsu_pointer_set_hidden(bool hidden);
+/// Since version 6. Hides the pointer as `wsu_pointer_set_hidden` does
+/// until it next moves, anywhere, or until this is called with false; either
+/// shows it again unless `wsu_pointer_set_hidden` still hides it. A move is
+/// a pointer move the bridge handles in one of the application's windows
+/// (`wsu_testing_pointer` makes one) to a point on the screen other than
+/// where the pointer was when it was hidden, or the pointer's being
+/// somewhere else on the screen when the bridge looks, every 16 ms while
+/// the pointer is hidden this way. UI thread.
+WSU_API void wsu_pointer_set_hidden_until_moved(bool hidden);
+/// Since version 6. Whether either call hides the pointer now. UI thread.
+WSU_API bool wsu_pointer_is_hidden(void);
 WSU_API void wsu_beep(void);
 /// Opens a URL or a file with its default application.
 WSU_API WSUStatus wsu_open_url(const char *url);

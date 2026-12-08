@@ -241,8 +241,33 @@ public final class HeadlessPlatform: PlatformServices {
 
     public internal(set) var currentModifiers: Modifiers = []
     public internal(set) var currentPointerButtons: PointerButtons = []
-    /// In screen coordinates: where the last pointer event happened.
-    public internal(set) var pointerLocation: CGPoint = .zero
+    /// In screen coordinates: where the last pointer event happened. A
+    /// change ends `setPointerHiddenUntilMoved`'s hiding.
+    public internal(set) var pointerLocation: CGPoint = .zero {
+        didSet {
+            if pointerLocation != oldValue { isPointerHiddenUntilMoved = false }
+        }
+    }
+    /// What `setPointerHidden` was last told.
+    public private(set) var isPointerHiddenByCall = false
+    /// What `setPointerHiddenUntilMoved` was last told, until the pointer
+    /// moves.
+    public private(set) var isPointerHiddenUntilMoved = false
+    public var isPointerHidden: Bool { isPointerHiddenByCall || isPointerHiddenUntilMoved }
+
+    public func setPointerHidden(_ hidden: Bool) {
+        isPointerHiddenByCall = hidden
+    }
+
+    public func setPointerHiddenUntilMoved(_ hidden: Bool) {
+        isPointerHiddenUntilMoved = hidden
+    }
+
+    /// The user moves the pointer to `point` on the screen, over none of
+    /// the app's windows.
+    public func userMovesPointerOutside(to point: CGPoint) {
+        pointerLocation = point
+    }
     public private(set) var beepCount = 0
     public private(set) var openedURLs: [URL] = []
     public private(set) var revealedPaths: [String] = []

@@ -343,6 +343,15 @@ bool window_paints_clear(Window const *window) noexcept;
 /// Whether the window draws something at `point`, in content coordinates, by
 /// the rules at `wsu_window_takes_pointer_at`. (Transparency.cpp)
 bool window_draws_at(Window *window, WSUPoint point);
+/// Where `wsu_testing_pointer_over` put the pointer, in screen pixels, while
+/// it has: what the bridge's looks at the pointer take instead of the real
+/// pointer's. (Transparency.cpp)
+std::optional<POINT> testing_pointer_position() noexcept;
+
+/// The bridge handled a pointer move in the window to `point`, in content
+/// coordinates: a pointer hidden until it moves shows again if it is
+/// somewhere other than where it was hidden. (PointerVisibility.cpp)
+void pointer_visibility_moved(Window const *window, WSUPoint point) noexcept;
 
 /// Only `wsu_window_show(window, true)` and the user activate a window: the
 /// bridge never takes activation, or the foreground, by anything else it

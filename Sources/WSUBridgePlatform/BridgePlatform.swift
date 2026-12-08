@@ -236,6 +236,16 @@ public final class BridgePlatform: PlatformServices {
     public var currentPointerButtons: PointerButtons { PointerButtons(rawValue: bridge.wsu_current_pointer_buttons()) }
     public var pointerLocation: CGPoint { CGPoint(bridge.wsu_pointer_location()) }
 
+    public func setPointerHidden(_ hidden: Bool) {
+        bridge.wsu_pointer_set_hidden(hidden)
+    }
+
+    public func setPointerHiddenUntilMoved(_ hidden: Bool) {
+        bridge.wsu_pointer_set_hidden_until_moved(hidden)
+    }
+
+    public var isPointerHidden: Bool { bridge.wsu_pointer_is_hidden() }
+
     public func beep() {
         bridge.wsu_beep()
     }

@@ -66,6 +66,7 @@ let scenarios: [Scenario] = [
     Scenario(name: "cg-text", run: coreGraphicsTextScenario),
     Scenario(name: "automation", run: automationScenario),
     Scenario(name: "transparency", run: transparencyScenario),
+    Scenario(name: "pointer-hiding", run: pointerHidingScenario),
     Scenario(name: "controls", isPending: true, run: controlsScenario),
     Scenario(name: "fields", isPending: true, run: fieldsScenario),
     Scenario(name: "scroll", isPending: true, run: scrollScenario),

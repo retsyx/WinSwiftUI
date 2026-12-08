@@ -359,11 +359,23 @@ AppKit's window transparency, which LAD's region screenshot needs (a borderless 
 - **X5 borderless.** A borderless window has square corners and no border line (`WSUWindowStyleBorderless`), opaque or not: Windows 11 gave it both, which a clear window shows as a frame and a Mac's borderless window does not have.
 - **X6 shadows.** Not in the seam. Windows draws a titled window's shadow whatever the app asks, and none for a borderless window; a Mac's borderless window has one by default, following its content's alpha, which the bridge would have to draw itself. AppKit keeps `hasShadow` and shows it by nothing; a borderless window with `hasShadow` false, as LAD's overlay is, looks as on a Mac.
 - **Not done.** A Mac orders a child window in when it is added to a window on screen (`addChildWindow(_:ordered:)`), which LAD's overlay relies on to appear; the shim's does not, and it is not part of this revision.
+
+# Version 6: hiding the pointer
+
+AppKit's `NSCursor.hide()`, `unhide()` and `setHiddenUntilMouseMoves(_:)`, which LAD calls when Escape ends a grab in its viewport. What Windows was measured to do is in note 170.
+
+| Item | Header | Swift | Rule in brief |
+| --- | --- | --- | --- |
+| P1 hidden | `wsu_pointer_set_hidden` | `setPointerHidden(_:)` | Hidden over the app's windows, title bars and controls included, until set false; over other applications' windows the pointer shows as they show it. |
+| P2 hidden until it moves | `wsu_pointer_set_hidden_until_moved` | `setPointerHiddenUntilMoved(_:)` | Hidden as P1 until the pointer moves, anywhere, or until set false. A move to where the pointer was hidden, which Windows reports when a window changes under a pointer that stays, is no move. |
+| P3 | `wsu_pointer_is_hidden` | `isPointerHidden` | Either hides it. |
+
+- **AppKit.** `hide()` is counted, as on a Mac: the pointer shows again when `unhide()` has balanced every call, and an `unhide()` with nothing to balance changes nothing. Neither touches P2, and a pointer hidden by `hide()` stays hidden through a move. A Mac hides the pointer everywhere while the app is active; Windows keeps the hiding to the app's windows, and the headless platform keeps the two flags, a change of its pointer's position ending P2.
 ## Not in this revision
 
 - **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it. *Superseded by the second amendment above (3.19), which adds full screen through WinUI's full-screen presenter.*
 - **A screens-changed callback.** The shim can read `wsu_screen_info` again when a window's scale or position changes; nothing needs monitors' arrival on its own yet.
-- **Hiding the cursor.** `NSCursor.hide()` needs a process-wide count kept in step with WinUI's own cursor handling; no caller needs it yet.
+- **Hiding the cursor.** `NSCursor.hide()` needs a process-wide count kept in step with WinUI's own cursor handling; no caller needs it yet. *Superseded by version 6 above, which adds it.*
 - **The double-click interval.** The bridge counts clicks itself (note 15); `NSEvent.doubleClickInterval` can read the system setting without the seam.
 - **Clipboard items as a list.** The flat list of types covers every pasteboard use found; several items need formats of their own in Windows' clipboard, a design of its own.
 - **Cap insets and tiling for images.** The shim can draw a nine-part image with a canvas today; a native form waits for a measured cost.

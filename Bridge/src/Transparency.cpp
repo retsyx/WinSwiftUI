@@ -309,6 +309,11 @@ bool subtree_draws_at(Element *element, WSUPoint point, WSUSize root_size)
 
 } // namespace
 
+std::optional<POINT> testing_pointer_position() noexcept
+{
+    return g_testing_pointer;
+}
+
 bool paint_can_draw(PaintSpec const &paint) noexcept
 {
     switch (paint.kind)

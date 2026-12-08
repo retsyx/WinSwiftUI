@@ -696,10 +696,13 @@ extension NSAffineTransform {
 
     private static var _current: NSCursor = .arrow
     private static var _stack: [NSCursor] = []
+    /// The `hide()` calls that `unhide()` has not balanced yet.
+    private static var _hideCount = 0
 
     static func _reset() {
         _current = .arrow
         _stack = []
+        _hideCount = 0
     }
 
     /// The platform's cursor for this one. The platform has nine cursors;
@@ -763,7 +766,28 @@ extension NSAffineTransform {
         guard let previous = _stack.popLast() else { return }
         previous.set()
     }
-    open class func hide() { unimplemented() }
-    open class func unhide() { unimplemented() }
-    open class func setHiddenUntilMouseMoves(_ flag: Bool) { unimplemented() }
+
+    /// Hides the cursor, whichever is current, until `unhide()` balances
+    /// this call, whatever `setHiddenUntilMouseMoves(_:)` says. On Windows
+    /// it is hidden over the application's windows; over other
+    /// applications' windows it shows as they show it.
+    open class func hide() {
+        _hideCount += 1
+        if _hideCount == 1 { Platform.current.setPointerHidden(true) }
+    }
+
+    /// Balances one `hide()`: the cursor shows again when every one is
+    /// balanced, unless `setHiddenUntilMouseMoves(_:)` still hides it. A
+    /// call with nothing to balance changes nothing.
+    open class func unhide() {
+        guard _hideCount > 0 else { return }
+        _hideCount -= 1
+        if _hideCount == 0 { Platform.current.setPointerHidden(false) }
+    }
+
+    /// With `flag` true, hides the cursor until the mouse next moves, or
+    /// until this is called again with false.
+    open class func setHiddenUntilMouseMoves(_ flag: Bool) {
+        Platform.current.setPointerHiddenUntilMoved(flag)
+    }
 }

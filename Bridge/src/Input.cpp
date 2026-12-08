@@ -675,6 +675,7 @@ bool pointer_down(Window *window, PointerInput input, bool from_xaml = false, El
 
 bool pointer_moved(Window *window, PointerInput input)
 {
+    pointer_visibility_moved(window, input.point);
     window->pointer = input.point;
     window->has_pointer = true;
     update_hover(window);

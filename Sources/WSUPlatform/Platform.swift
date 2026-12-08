@@ -615,6 +615,16 @@ public protocol PlatformServices: AnyObject {
     var currentPointerButtons: PointerButtons { get }
     /// In screen coordinates, in points.
     var pointerLocation: CGPoint { get }
+    /// Hides the pointer over the app's windows while `hidden` is true, and
+    /// shows it again when it is false unless `setPointerHiddenUntilMoved`
+    /// still hides it (`NSCursor.hide()`, `unhide()`).
+    func setPointerHidden(_ hidden: Bool)
+    /// Hides the pointer as `setPointerHidden` does until it next moves,
+    /// anywhere, or until this is called with false
+    /// (`NSCursor.setHiddenUntilMouseMoves(_:)`).
+    func setPointerHiddenUntilMoved(_ hidden: Bool)
+    /// Whether either hides the pointer now.
+    var isPointerHidden: Bool { get }
     func beep()
     /// Opens a URL or a file with its default application.
     func open(_ url: URL) -> Bool
