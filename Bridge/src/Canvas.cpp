@@ -837,6 +837,83 @@ void canvas_draw_coverage(Element *element, ID2D1RenderTarget *target)
     context->SetTransform(base);
 }
 
+bool canvas_draws_at(Element *element, WSUPoint point)
+{
+    if (!element->canvas || !element->canvas->shown) return false;
+    auto const &list = *element->canvas->shown;
+    // Nothing outside the canvas size is drawn (note 102).
+    if (!(point.x >= 0 && point.y >= 0 && point.x < list.size.width && point.y < list.size.height)) return false;
+    const D2D1_POINT_2F p{static_cast<float>(point.x), static_cast<float>(point.y)};
+    // The drawing state as `replay` keeps it, with the clips in force and the
+    // transforms they were set in.
+    struct State
+    {
+        D2D1::Matrix3x2F transform;
+        float opacity;
+        size_t clips;
+    };
+    std::vector<State> states{{D2D1::Matrix3x2F::Identity(), 1.0f, 0}};
+    std::vector<std::pair<ID2D1Geometry *, D2D1::Matrix3x2F>> clips;
+    auto in_clips = [&] {
+        for (auto const &[geometry, transform] : clips)
+        {
+            BOOL inside = FALSE;
+            geometry->FillContainsPoint(p, transform, &inside);
+            if (!inside) return false;
+        }
+        return true;
+    };
+    // The point in the coordinates of the drawing, inside `rect`.
+    auto in_rect = [&](D2D1::Matrix3x2F transform, D2D1_RECT_F const &rect, D2D1_POINT_2F *local) {
+        if (!transform.Invert()) return false;
+        *local = transform.TransformPoint(p);
+        return local->x >= rect.left && local->y >= rect.top && local->x < rect.right && local->y < rect.bottom;
+    };
+    for (auto const &command : list.commands)
+    {
+        auto &state = states.back();
+        BOOL inside = FALSE;
+        D2D1_POINT_2F local{};
+        switch (command.op)
+        {
+        case Command::Save: states.push_back({state.transform, state.opacity, clips.size()}); break;
+        case Command::Restore:
+            if (states.size() > 1)
+            {
+                clips.resize(states.back().clips);
+                states.pop_back();
+            }
+            break;
+        case Command::Concat: state.transform = matrix(command.matrix) * state.transform; break;
+        case Command::Opacity: state.opacity = command.opacity; break;
+        case Command::Clip: clips.emplace_back(command.geometry.get(), state.transform); break;
+        case Command::Fill:
+            if (!(state.opacity > 0) || !paint_can_draw(command.paint)) break;
+            command.geometry->FillContainsPoint(p, state.transform, &inside);
+            if (inside && in_clips()) return true;
+            break;
+        case Command::Stroke:
+            if (!(state.opacity > 0) || !paint_can_draw(command.paint)) break;
+            command.geometry->StrokeContainsPoint(p, command.line_width, command.stroke_style.get(), state.transform, &inside);
+            if (inside && in_clips()) return true;
+            break;
+        case Command::DrawImage: {
+            if (!(state.opacity > 0) || !command.image) break;
+            if (!in_rect(state.transform, command.rect, &local)) break;
+            const WSURect rect{command.rect.left, command.rect.top, command.rect.right - command.rect.left,
+                               command.rect.bottom - command.rect.top};
+            if (image_has_alpha_at(*command.image.get(), rect, {local.x, local.y}) && in_clips()) return true;
+            break;
+        }
+        case Command::DrawText:
+            if (!(state.opacity > 0)) break;
+            if (in_rect(state.transform, command.rect, &local) && in_clips()) return true;
+            break;
+        }
+    }
+    return false;
+}
+
 void canvas_replay_into(ID2D1DeviceContext *context, Element *element)
 {
     if (!element->canvas || !element->canvas->shown) return;
@@ -1239,6 +1316,9 @@ extern "C" WSU_API void wsu_canvas_draw_text(WSUElement handle, const char *text
         if (!drawing) return;
         Command command{Command::DrawText};
         command.text = std::move(drawing);
+        // Where the text is, for what the canvas covers (canvas_draws_at).
+        command.rect = D2D1::RectF(static_cast<float>(bounds.x), static_cast<float>(bounds.y),
+                                   static_cast<float>(bounds.x + bounds.width), static_cast<float>(bounds.y + bounds.height));
         add(list, std::move(command));
     });
 }

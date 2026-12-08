@@ -28,6 +28,11 @@ import Foundation
 ///
 /// The minimum and maximum content sizes limit the user's resizing and
 /// maximizing only; sizes set through the protocol are applied as given.
+///
+/// The pointer passes through the window where it does not take it
+/// (`pointerPassThrough`, `takesPointer(at:)`): a `user…` pointer event
+/// there, while the window holds no press of its own, reaches nothing in it,
+/// and its hovered elements are exited as when the pointer leaves.
 @MainActor
 public final class HeadlessWindow: PlatformWindow {
     public unowned let platform: HeadlessPlatform
@@ -73,6 +78,15 @@ public final class HeadlessWindow: PlatformWindow {
     private weak var ownerWindow: HeadlessWindow?
     public var isAlwaysOnTop = false
     public var opacity: Double = 1
+    /// As set; true by default. What the window draws is
+    /// `HeadlessTransparency.swift`'s.
+    public var isOpaque = true
+    /// As set; `.none` by default. The `user…` pointer methods deliver
+    /// nothing at a point the window does not take (`takesPointer(at:)`).
+    public var pointerPassThrough: PointerPassThrough = .none
+    /// As set; true by default. A press by `userPointerDown` does not
+    /// activate a window a click does not activate.
+    public var activatesOnClick = true
     public var menuBar: (any PlatformMenu)? {
         didSet {
             (oldValue as? HeadlessMenu)?.menuBarUseCount -= 1
@@ -585,6 +599,37 @@ public final class HeadlessWindow: PlatformWindow {
         isClosed || platform.isShowingAlert(over: self) ? nil : hitTest(point)
     }
 
+    /// Whether the window takes the pointer at `point`, in content
+    /// coordinates: inside its frame (the content area grown by its insets)
+    /// with `.none`; nowhere with `.all`; with `.transparent` where it draws
+    /// something (`draws(at:)`, HeadlessTransparency.swift). False once it
+    /// is closed.
+    public func takesPointer(at point: CGPoint) -> Bool {
+        guard !isClosed else { return false }
+        let insets = contentInsets
+        let frameArea = CGRect(x: -insets.leading, y: -insets.top, width: Double(size.width) + insets.leading + insets.trailing,
+                               height: Double(size.height) + insets.top + insets.bottom)
+        guard frameArea.contains(point) else { return false }
+        switch pointerPassThrough {
+        case .none: return true
+        case .all: return false
+        case .transparent: return draws(at: point)
+        }
+    }
+
+    /// The pointer at `point` passes through the window to what is behind
+    /// it: the window does not take it there, and holds no press of its own.
+    /// The window then sees the pointer leave, as when it moves to another
+    /// window.
+    private func passesPointer(at point: CGPoint) -> Bool {
+        guard pressedButtons.isEmpty, capturedElement == nil, !takesPointer(at: point) else { return false }
+        if pointerLocation != nil {
+            updateHover(leaving: true)
+            pointerLocation = nil
+        }
+        return true
+    }
+
     /// The hover hit test: the element enters, exits and moves with no
     /// button held at `point` start from: the deepest element that takes
     /// presses or tracks hover, topmost first, through the same layers.
@@ -632,11 +677,14 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     /// The user presses a pointer button at a point in content coordinates.
-    /// An inactive window is activated first, as a click does, and the press
-    /// says so (`activatedWindow`). A press outside every shown popover
+    /// An inactive window is activated first, as a click does, unless a
+    /// click does not activate it (`activatesOnClick`), and the press says
+    /// so (`activatedWindow`). A press outside every shown popover
     /// dismisses them and is consumed. The event goes to the capturing
     /// element or, failing that, the press hit test's target, and then up
-    /// its ancestors until one handles it. Returns whether one did.
+    /// its ancestors until one handles it. Returns whether one did. A press
+    /// where the window lets the pointer through (`takesPointer(at:)`) goes
+    /// to what is behind it: nothing here hears of it.
     @discardableResult
     public func userPointerDown(at point: CGPoint, button: PointerButtons = .primary,
                                 device: PointerDevice = .mouse) -> Bool {
@@ -644,7 +692,8 @@ public final class HeadlessWindow: PlatformWindow {
         precondition(button.rawValue != 0 && button.rawValue & (button.rawValue - 1) == 0,
                      "HeadlessWindow.userPointerDown: press one button at a time")
         precondition(platform.activeDrag == nil, "HeadlessWindow.userPointerDown: a drag is in progress")
-        let activating = !isActive
+        if passesPointer(at: point) { return false }
+        let activating = !isActive && activatesOnClick
         if activating { activate() }
         pointerArrives(at: point)
         platform.currentPointerButtons.insert(button)
@@ -686,6 +735,7 @@ public final class HeadlessWindow: PlatformWindow {
             drag.move(to: point, in: self)
             return true
         }
+        if passesPointer(at: point) { return false }
         movePointer(to: point)
         updateHover()
         let event = PointerEvent(location: point, windowLocation: point, button: [],
@@ -708,6 +758,9 @@ public final class HeadlessWindow: PlatformWindow {
         if let drag = platform.activeDrag {
             drag.drop(at: point, in: self)
             return true
+        }
+        if !pressedButtons.contains(button) && !swallowedButtons.contains(button) && passesPointer(at: point) {
+            return false
         }
         pointerArrives(at: point)
         platform.currentPointerButtons.remove(button)
@@ -787,6 +840,7 @@ public final class HeadlessWindow: PlatformWindow {
     public func userScroll(at point: CGPoint, delta: CGSize, isPrecise: Bool = false, phase: GesturePhase = .none,
                            momentumPhase: GesturePhase = .none) -> Bool {
         requireUsable("HeadlessWindow.userScroll")
+        if passesPointer(at: point) { return false }
         pointerArrives(at: point)
         let event = ScrollEvent(location: point, windowLocation: point, delta: delta, isPrecise: isPrecise,
                                 modifiers: platform.currentModifiers, timestamp: platform.now, phase: phase,
@@ -832,6 +886,7 @@ public final class HeadlessWindow: PlatformWindow {
     @discardableResult
     public func userMagnify(at point: CGPoint, by magnification: Double, phase: GesturePhase = .none) -> Bool {
         requireUsable("HeadlessWindow.userMagnify")
+        if passesPointer(at: point) { return false }
         pointerArrives(at: point)
         return dispatchingPointer { () -> Bool in
             var element = capturedElement ?? hitTest(point)

@@ -306,7 +306,9 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     /// The number of the frontmost window a mouse-down at `point`, in screen
     /// coordinates, would hit, below the window numbered `windowNumber` when
     /// that is not 0; 0 when there is none. Windows that are not visible, are
-    /// minimized or ignore mouse events are passed over.
+    /// minimized or ignore mouse events are passed over, and so is a window
+    /// that lets the mouse through where it draws nothing, there
+    /// (`ignoresMouseEvents`).
     ///
     /// The platform keeps the order of the windows on screen and the shim
     /// cannot read it, so this sees the application's own windows only, in
@@ -320,8 +322,22 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
             guard let start = order.firstIndex(where: { $0.windowNumber == windowNumber }) else { return 0 }
             order.removeFirst(start + 1)
         }
-        let hit = order.first { $0.isVisible && !$0.isMiniaturized && !$0.ignoresMouseEvents && $0.frame.contains(point) }
+        let hit = order.first { $0.isVisible && !$0.isMiniaturized && $0._takesMouseDown(at: point) }
         return hit?.windowNumber ?? 0
+    }
+
+    /// Whether a mouse-down at a point on screen reaches the window: it is in
+    /// the frame, and the window does not let it through there. Where it lets
+    /// the mouse through depends on what it draws, which its platform window
+    /// tells.
+    func _takesMouseDown(at point: NSPoint) -> Bool {
+        guard _frame.contains(point), !ignoresMouseEvents else { return false }
+        guard let platformWindow = _platformWindow, _pointerPassThrough == .transparent else { return true }
+        // The platform's content coordinates: from the content area's
+        // top-left corner, y down.
+        let local = convertPoint(fromScreen: point)
+        let content = _contentArea
+        return platformWindow.takesPointer(at: CGPoint(x: local.x - content.minX, y: content.maxY - local.y))
     }
 
     /// The application's windows front to back, as `windowNumber(at:below…)`
@@ -381,6 +397,7 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         didSet {
             guard styleMask != oldValue else { return }
             _platformWindow?.style = NSWindow._platformStyle(styleMask)
+            _platformWindow?.activatesOnClick = canBecomeKey
             _chromeDidChange()
         }
     }
@@ -421,19 +438,59 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     open var isExcludedFromWindowsMenu: Bool = false
     open var acceptsMouseMovedEvents: Bool = false
 
-    open var ignoresMouseEvents: Bool = false {
-        didSet { _platformWindow?.root.isHitTestable = !ignoresMouseEvents }
+    /// Whether the window is transparent to mouse events: they go to
+    /// whatever is behind it on the desktop, another application's window
+    /// included. False by default; but a window that is not opaque and was
+    /// never told either way lets them through where it draws nothing, as
+    /// the Mac's window server does with clear pixels, and takes them
+    /// elsewhere. Setting false makes it take them everywhere.
+    open var ignoresMouseEvents: Bool {
+        get { _ignoresMouseEvents ?? false }
+        set {
+            _ignoresMouseEvents = newValue
+            _platformWindow?.root.isHitTestable = !newValue
+            _platformWindow?.pointerPassThrough = _pointerPassThrough
+        }
     }
 
-    open var isOpaque: Bool = true
+    /// `ignoresMouseEvents` as the application set it; nil while it never has.
+    var _ignoresMouseEvents: Bool?
+
+    /// Where the platform window lets the pointer through.
+    var _pointerPassThrough: PointerPassThrough {
+        switch _ignoresMouseEvents {
+        case true?: return .all
+        case false?: return .none
+        case nil: return isOpaque ? .none : .transparent
+        }
+    }
+
+    /// Whether the window fills itself. One that is not opaque is composed
+    /// with what is behind it on the desktop, pixel by pixel: where it draws
+    /// nothing, that shows through, and a `backgroundColor` with alpha below
+    /// 1 is translucent over it.
+    open var isOpaque: Bool = true {
+        didSet {
+            guard isOpaque != oldValue, let platformWindow = _platformWindow else { return }
+            platformWindow.isOpaque = isOpaque
+            platformWindow.pointerPassThrough = _pointerPassThrough
+        }
+    }
+
+    /// Kept, and shown by nothing: Windows draws a titled window's shadow
+    /// around its frame whatever this says, and draws none for a borderless
+    /// window.
     open var hasShadow: Bool = true
 
+    /// Applies to the whole window on top of what it draws, a window that
+    /// is not opaque included.
     open var alphaValue: CGFloat = 1 {
         didSet { _platformWindow?.opacity = Double(alphaValue) }
     }
 
     /// Drawn behind the content view by the frame view, in the window's
-    /// appearance.
+    /// appearance. In a window that is not opaque a colour with alpha below
+    /// 1 is translucent over the desktop, and `.clear` shows it.
     open var backgroundColor: NSColor! = .windowBackgroundColor {
         didSet { _frameView.needsDisplay = true }
     }

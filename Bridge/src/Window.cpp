@@ -215,6 +215,9 @@ void apply_style(Window *window, uint32_t style, muw::OverlappedPresenter reused
         EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | ((style & WSUWindowStyleClosable) ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(menu, SC_MAXIMIZE, MF_BYCOMMAND | ((style & WSUWindowStyleResizable) ? MF_ENABLED : MF_GRAYED));
     }
+    // A borderless window's corners, and what the window's transparency asks
+    // of the extended style, which a new presenter may have reset.
+    window_apply_transparency(window);
 }
 
 WSUSize content_size(Window *window)
@@ -653,6 +656,22 @@ template <typename Next> LRESULT window_message(Window *window, UINT message, WP
 {
     switch (message)
     {
+    case WM_MOUSEACTIVATE:
+        // A window a click does not activate says so to the click, which
+        // WinUI's input site passes up to it (Transparency.cpp).
+        if (!window->activates_on_click) return MA_NOACTIVATE;
+        break;
+    case WM_ERASEBKGND:
+        // A window that is not opaque: its redirection surface is transparent
+        // black, which DWM composes with its alpha (Transparency.cpp).
+        if (window_paints_clear(window))
+        {
+            RECT client{};
+            GetClientRect(window->hwnd, &client);
+            FillRect(reinterpret_cast<HDC>(wparam), &client, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+            return 1;
+        }
+        break;
     case WM_NCCALCSIZE:
         // Borderless: the client area is the whole window, with no
         // non-client border left over from the presenter.
@@ -917,6 +936,7 @@ void enter_full_screen(Window *window)
         SizingByCall sizing(window);
         FullScreenChanging changing(window);
         window->app_window.SetPresenter(muw::AppWindowPresenterKind::FullScreen);
+        window_apply_transparency(window);
     }
     catch (...)
     {
@@ -1048,8 +1068,10 @@ ActivationRefusal::~ActivationRefusal()
     --window->refusing_activation;
     if (auto found = std::find(g_refused.begin(), g_refused.end(), hwnd); found != g_refused.end()) g_refused.erase(found);
     if (!IsWindow(hwnd)) return;
+    // A window a click does not activate keeps the style (Transparency.cpp).
     const LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if (ex_style & WS_EX_NOACTIVATE) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & ~WS_EX_NOACTIVATE);
+    if ((ex_style & WS_EX_NOACTIVATE) && window->activates_on_click)
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & ~WS_EX_NOACTIVATE);
 }
 
 DialogActivationRefusal::DialogActivationRefusal() : first(g_refused_dialogs.size())
@@ -1669,29 +1691,6 @@ extern "C" WSU_API void wsu_window_set_always_on_top(WSUWindow handle, bool on_t
         if (overlapped) overlapped.IsAlwaysOnTop(on_top);
         else if (!window->full_screen)
             set_error(E_NOT_VALID_STATE, "wsu_window_set_always_on_top: the window has no overlapped presenter");
-    });
-}
-
-extern "C" WSU_API void wsu_window_set_opacity(WSUWindow handle, double opacity)
-{
-    WSU_UI_THREAD();
-    auto window = checked(handle, __func__);
-    if (!window) return;
-    guarded_void(__func__, [&] {
-        const double clamped = std::clamp(opacity, 0.0, 1.0);
-        LONG_PTR ex_style = GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE);
-        if (clamped >= 1.0)
-        {
-            if (ex_style & WS_EX_LAYERED)
-            {
-                SetLayeredWindowAttributes(window->hwnd, 0, 255, LWA_ALPHA);
-                SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, ex_style & ~WS_EX_LAYERED);
-            }
-            return;
-        }
-        if (!(ex_style & WS_EX_LAYERED)) SetWindowLongPtrW(window->hwnd, GWL_EXSTYLE, ex_style | WS_EX_LAYERED);
-        if (!SetLayeredWindowAttributes(window->hwnd, 0, static_cast<BYTE>(std::lround(clamped * 255)), LWA_ALPHA))
-            set_error(HRESULT_FROM_WIN32(GetLastError()), "wsu_window_set_opacity: SetLayeredWindowAttributes failed");
     });
 }
 

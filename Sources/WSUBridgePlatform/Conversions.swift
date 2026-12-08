@@ -128,6 +128,14 @@ enum Convert {
         }
     }
 
+    static func passThrough(_ mode: PointerPassThrough) -> WSUPointerPassThrough {
+        switch mode {
+        case .none: return WSUPointerPassThroughNone
+        case .all: return WSUPointerPassThroughAll
+        case .transparent: return WSUPointerPassThroughTransparent
+        }
+    }
+
     static func cursor(_ cursor: PlatformCursor) -> WSUCursor {
         switch cursor {
         case .arrow: return WSUCursorArrow

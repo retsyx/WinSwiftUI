@@ -202,6 +202,8 @@ template <typename F> auto dispatching(F &&body)
 
 // MARK: Hit testing
 
+} // namespace
+
 bool clip_contains(Element *element, WSUPoint p)
 {
     auto clip = element->clip.get();
@@ -221,6 +223,8 @@ bool clip_contains(Element *element, WSUPoint p)
     }
     }
 }
+
+namespace {
 
 /// The headless platform's hit test: the deepest element of the subtree
 /// under a point (in the parent's coordinates) that counts for the test,

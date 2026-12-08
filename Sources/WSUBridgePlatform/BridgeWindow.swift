@@ -250,6 +250,26 @@ public final class BridgeWindow: PlatformWindow {
         didSet { if opacity != oldValue { bridge.wsu_window_set_opacity(handle, opacity) } }
     }
 
+    public var isOpaque = true {
+        didSet { if isOpaque != oldValue { bridge.wsu_window_set_opaque(handle, isOpaque) } }
+    }
+
+    public var pointerPassThrough: PointerPassThrough = .none {
+        didSet {
+            guard pointerPassThrough != oldValue else { return }
+            bridge.wsu_window_set_pointer_pass_through(handle, Convert.passThrough(pointerPassThrough))
+        }
+    }
+
+    /// False once the window has closed.
+    public func takesPointer(at point: CGPoint) -> Bool {
+        !isClosed && bridge.wsu_window_takes_pointer_at(handle, WSUPoint(point))
+    }
+
+    public var activatesOnClick = true {
+        didSet { if activatesOnClick != oldValue { bridge.wsu_window_set_activates_on_click(handle, activatesOnClick) } }
+    }
+
     public var menuBar: (any PlatformMenu)? {
         didSet {
             guard menuBar !== oldValue else { return }

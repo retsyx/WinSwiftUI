@@ -344,6 +344,21 @@ Also corrected in the header: the content insets' top includes the menu bar (one
 | W4 occlusion | Note 157, stated at `occlusion_changed`: what visible means, and that a call reports it last. *Headless:* the same order. |
 | W5 the background mode | Note 160, stated at `wsu_window_show`. It is an environment variable read at start, not a call: tools set it, an app cannot. |
 
+# Version 5: windows that are not opaque
+
+AppKit's window transparency, which LAD's region screenshot needs (a borderless child window over the document window, clear, taking the mouse everywhere, never key), and which Apple's `isOpaque`, `backgroundColor`, `alphaValue`, `ignoresMouseEvents` and `canBecomeKey` give any window. What WinUI was measured to need is in notes 166 to 169.
+
+| Item | Header | Swift | Rule in brief |
+| --- | --- | --- | --- |
+| X1 not opaque | `wsu_window_set_opaque` | `PlatformWindow.isOpaque` | Nothing behind the root: the desktop composes the window with what is behind it, pixel by pixel; title bar, menu bar and border stay. `wsu_window_set_opacity` applies on top. |
+| X2 pass-through | `WSUPointerPassThrough`, `wsu_window_set_pointer_pass_through` | `PointerPassThrough`, `PlatformWindow.pointerPassThrough` | None (the default), All, or Transparent: through where the window draws nothing; for an opaque window, None. A press the window took stays the window's. |
+| X3 where a window draws | `wsu_window_takes_pointer_at` | `PlatformWindow.takesPointer(at:)` | The rules are stated at the function, and the headless platform keeps the same ones over its elements (HeadlessTransparency.swift): elements and their coverage, not the desktop's pixels. |
+| X4 a click that does not activate | `wsu_window_set_activates_on_click` | `PlatformWindow.activatesOnClick` | The click still reaches the window; the active window stays active. |
+
+- **AppKit.** `isOpaque` and `alphaValue` are the platform window's. `ignoresMouseEvents` has three states, as the Mac's window server has them: never set, a window that is not opaque lets the mouse through where it draws nothing (Transparent; the getter still says false); set false, it takes it everywhere (None); set true, nowhere (All). `backgroundColor` is the frame view's drawing as before: in a window that is not opaque a colour with alpha below 1 is translucent over the desktop, and a clear one draws nothing, so the mouse passes there unless told otherwise. `activatesOnClick` is `canBecomeKey`, read when the window is shown and when its style changes, so that a click on a window that cannot become key (a borderless one, by default) leaves the key window key. `NSWindow.windowNumber(at:belowWindowWithWindowNumber:)` passes over a window where it lets the mouse through.
+- **X5 borderless.** A borderless window has square corners and no border line (`WSUWindowStyleBorderless`), opaque or not: Windows 11 gave it both, which a clear window shows as a frame and a Mac's borderless window does not have.
+- **X6 shadows.** Not in the seam. Windows draws a titled window's shadow whatever the app asks, and none for a borderless window; a Mac's borderless window has one by default, following its content's alpha, which the bridge would have to draw itself. AppKit keeps `hasShadow` and shows it by nothing; a borderless window with `hasShadow` false, as LAD's overlay is, looks as on a Mac.
+- **Not done.** A Mac orders a child window in when it is added to a window on screen (`addChildWindow(_:ordered:)`), which LAD's overlay relies on to appear; the shim's does not, and it is not part of this revision.
 ## Not in this revision
 
 - **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it. *Superseded by the second amendment above (3.19), which adds full screen through WinUI's full-screen presenter.*

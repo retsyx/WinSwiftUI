@@ -65,6 +65,7 @@ let scenarios: [Scenario] = [
     Scenario(name: "full-screen", run: fullScreenScenario),
     Scenario(name: "cg-text", run: coreGraphicsTextScenario),
     Scenario(name: "automation", run: automationScenario),
+    Scenario(name: "transparency", run: transparencyScenario),
     Scenario(name: "controls", isPending: true, run: controlsScenario),
     Scenario(name: "fields", isPending: true, run: fieldsScenario),
     Scenario(name: "scroll", isPending: true, run: scrollScenario),

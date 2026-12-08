@@ -52,6 +52,13 @@
 // `wsu_window_show` with `activate` and the user activate a window (at
 // `wsu_window_show`), and when `occlusion_changed` is reported.
 //
+// Version 5 adds what AppKit's window transparency needs
+// (Bridge/INTERFACE-RULINGS.md, "Version 5"): a window that is not opaque
+// (`wsu_window_set_opaque`), the pointer passing through a window
+// (`wsu_window_set_pointer_pass_through`, `wsu_window_takes_pointer_at`), and
+// a window a click does not activate (`wsu_window_set_activates_on_click`). A
+// borderless window has no rounded corners and no border line on Windows 11.
+//
 // Versions. The bridge is not a public interface: the DLL and the shim that
 // loads it are built from this one header and shipped together. So there is
 // no compatibility between versions, in either direction. Every change to
@@ -114,7 +121,7 @@ extern "C" {
 // MARK: Basic types
 
 /// The version of this header. See "Versions" above for when it changes.
-#define WSU_BRIDGE_VERSION 4
+#define WSU_BRIDGE_VERSION 5
 
 typedef int32_t WSUStatus;
 
@@ -334,7 +341,9 @@ typedef enum WSUWindowStyle {
     /// A tool window: a small caption and no taskbar entry. It stays above
     /// another window only once `wsu_window_set_owner` gives it an owner.
     WSUWindowStyleUtility = 1 << 5,
-    /// No frame at all.
+    /// No frame at all: no title bar, no border, and (since version 5) no
+    /// rounded corners and no border line, which Windows 11 otherwise gives
+    /// it. Windows draws no shadow for it.
     WSUWindowStyleBorderless = 1 << 6,
 } WSUWindowStyle;
 // Without `Titled` the window has no title bar. Without `Closable` the close
@@ -522,7 +531,73 @@ WSU_API bool wsu_window_is_full_screen(WSUWindow window);
 WSU_API void wsu_window_set_owner(WSUWindow window, WSUWindow owner);
 WSU_API void wsu_window_set_always_on_top(WSUWindow window, bool on_top);
 /// The opacity of the whole window. It does not appear in `wsu_element_render`.
+/// It applies on top of a window that is not opaque, to everything in it.
 WSU_API void wsu_window_set_opacity(WSUWindow window, double opacity);
+/// Since version 5. Whether the window fills its content area with the
+/// theme's window background behind its root (true, the default). A window
+/// that is not opaque has nothing behind its root: the desktop composes it
+/// with what is behind it, pixel by pixel, so where the root and the elements
+/// in it draw nothing, what is behind the window shows, and what they draw
+/// with alpha below 1 is translucent over it. The title bar, the menu bar and
+/// the border, where the style has them, are drawn as ever; a borderless
+/// window that is not opaque and draws nothing cannot be seen at all. The
+/// pointer still reaches the whole window unless
+/// `wsu_window_set_pointer_pass_through` says otherwise. Neither
+/// `wsu_element_render` nor `wsu_element_render_image` shows what is behind
+/// a window: they draw elements alone.
+WSU_API void wsu_window_set_opaque(WSUWindow window, bool opaque);
+
+/// Since version 5. Where the pointer goes over a window: to the window, or
+/// through it to whatever is behind it on the desktop, another
+/// application's window included.
+typedef enum WSUPointerPassThrough {
+    /// The window takes the pointer over its whole frame. The default.
+    WSUPointerPassThroughNone = 0,
+    /// The pointer passes through the whole window: it takes no press, move
+    /// or wheel, and a click does not activate it.
+    WSUPointerPassThroughAll = 1,
+    /// The pointer passes through where the window draws nothing, as
+    /// `wsu_window_takes_pointer_at` decides. An opaque window draws
+    /// everywhere, so for it this is None.
+    WSUPointerPassThroughTransparent = 2,
+} WSUPointerPassThrough;
+/// Since version 5. Sets where the pointer goes over the window. A press
+/// that passed through reaches no callback of the window's; one the window
+/// took keeps its target until the buttons are up, wherever the pointer
+/// goes, as any press does. With Transparent, the bridge follows the
+/// pointer while it is over the window and lets it through, or not, as it
+/// moves; the decision lags a move by up to 16 ms (note 168).
+WSU_API void wsu_window_set_pointer_pass_through(WSUWindow window, WSUPointerPassThrough mode);
+/// Since version 5. Whether the window takes the pointer at `point`, in its
+/// content coordinates (the title bar, the menu bar and the border lie
+/// outside the content area, at negative coordinates or past its size): false
+/// outside the window's frame and with All, true inside it with None. With
+/// Transparent, true where the window draws something:
+/// * everywhere in an opaque window, and on its title bar, menu bar and
+///   border;
+/// * over a popover or sheet, and anywhere while a sheet or an alert is shown
+///   over the window;
+/// * over an element that draws there, unless it or an ancestor is hidden or
+///   has an opacity of 0, or the point is outside an ancestor's clip or a
+///   scroll element's viewport: a container with a background, over its
+///   frame; text, a swap chain, a stock control, over its frame; a shape,
+///   where its fill or its stroke covers the point (a paint that is entirely
+///   transparent covers nothing); an image, where its pixel there has
+///   alpha; a canvas, where one of its drawings covers the point: a fill or
+///   stroke as a shape's, an image where its pixel has alpha, text over its
+///   bounds, within the canvas's size and its clips.
+/// Whether the element takes input does not matter, nor does its colour's
+/// alpha beyond 0, its shadow, or what the drawing's opacity is above 0.
+/// The window's state (hidden, minimized) does not matter either.
+WSU_API bool wsu_window_takes_pointer_at(WSUWindow window, WSUPoint point);
+/// Since version 5. Whether the user's click activates the window (true,
+/// the default). A window a click does not activate still takes the click:
+/// it reaches the window's elements while the active window stays active,
+/// as a click on an AppKit window that cannot become key leaves the key
+/// window key. It is WS_EX_NOACTIVATE, which Windows also keeps off the
+/// taskbar. Whether `wsu_window_show` with `activate` activates it is not
+/// stated: the shim does not ask that of such a window.
+WSU_API void wsu_window_set_activates_on_click(WSUWindow window, bool activates);
 /// The menu bar shown in the window, between the title bar and the content
 /// area. NULL removes it. Adding it grows the frame by its height and
 /// removing it shrinks the frame, so that the content size stays and no

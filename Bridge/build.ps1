@@ -139,7 +139,7 @@ $objects = @($pchObj) + ($sources | ForEach-Object { Join-Path $obj ($_.BaseName
 # start_windows_app_runtime), so a packaged app need not have it.
 $systemLibs = @('WindowsApp.lib', 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'ole32.lib', 'oleaut32.lib',
     'shell32.lib', 'shlwapi.lib', 'shcore.lib', 'comctl32.lib', 'dwmapi.lib', 'd2d1.lib', 'dwrite.lib',
-    'windowscodecs.lib', 'd3d11.lib', 'dxgi.lib')
+    'windowscodecs.lib', 'd3d11.lib', 'dxgi.lib', 'CoreMessaging.lib')
 if (-not (Test-Path $dll) -or (Newest $objects) -gt (Get-Item $dll).LastWriteTimeUtc) {
     Invoke-Tool 'link.exe' (@('/nologo', '/DLL', '/WX', '/DEBUG', '/INCREMENTAL:NO', "/OUT:$dll", "/IMPLIB:$lib", "/PDB:$(Join-Path $out 'WSUBridge.pdb')") +
         $objects + $systemLibs) 'link WSUBridge.dll'

@@ -238,6 +238,18 @@ public struct WindowStyle: OptionSet, Hashable, Sendable {
     public static let borderless = WindowStyle(rawValue: 1 << 6)
 }
 
+/// Where the pointer goes over a window (`WSUPointerPassThrough`).
+public enum PointerPassThrough: Int32, Sendable {
+    /// The window takes the pointer over its whole frame.
+    case none = 0
+    /// The pointer passes through the whole window, to whatever is behind it:
+    /// no press, move or wheel reaches it, and a click does not activate it.
+    case all = 1
+    /// The pointer passes through where the window draws nothing
+    /// (`PlatformWindow.takesPointer(at:)`). For an opaque window, `.none`.
+    case transparent = 2
+}
+
 @MainActor
 public protocol PlatformWindowDelegate: AnyObject {
     /// The user asked to close the window. Return false to keep it open.
@@ -360,7 +372,28 @@ public protocol PlatformWindow: AnyObject {
     /// A window that floats above its owner and closes with it.
     var owner: (any PlatformWindow)? { get set }
     var isAlwaysOnTop: Bool { get set }
+    /// The opacity of the whole window, a window that is not opaque
+    /// included, on top of whatever its content draws.
     var opacity: Double { get set }
+    /// Whether the window fills its content area with the theme's window
+    /// background behind its root (true, the default). A window that is not
+    /// opaque is composed with what is behind it on the desktop, pixel by
+    /// pixel: where its elements draw nothing, what is behind shows, and what
+    /// they draw with alpha below 1 is translucent over it. Its title bar,
+    /// menu bar and border are drawn as ever (`wsu_window_set_opaque`).
+    var isOpaque: Bool { get set }
+    /// Where the pointer goes over the window: to it, or through it to
+    /// whatever is behind it on the desktop (`wsu_window_set_pointer_pass_through`).
+    var pointerPassThrough: PointerPassThrough { get set }
+    /// Whether the window, by `pointerPassThrough`, takes the pointer at
+    /// `point`, in its content coordinates: false outside the frame, and
+    /// with `.transparent` true only where the window draws something, by
+    /// the rules at `wsu_window_takes_pointer_at`.
+    func takesPointer(at point: CGPoint) -> Bool
+    /// Whether the user's click activates the window (true, the default). A
+    /// window a click does not activate still takes the click, while the
+    /// active window stays active (`wsu_window_set_activates_on_click`).
+    var activatesOnClick: Bool { get set }
     /// The menu bar shown in the window, between the title bar and the
     /// content area. Adding it grows the frame and keeps the content size
     /// (a maximized window's content shrinks instead); removing it does the

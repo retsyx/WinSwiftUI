@@ -116,6 +116,9 @@ extension NSWindow {
         _frame = _NSGeometry.appKitScreenRect(platformWindow.frame, primary: primary)
         _frameView.frame = NSRect(origin: .zero, size: _frame.size)
         platformWindow.opacity = Double(alphaValue)
+        platformWindow.isOpaque = isOpaque
+        platformWindow.pointerPassThrough = _pointerPassThrough
+        platformWindow.activatesOnClick = canBecomeKey
         // A new platform window follows the application's theme: only a
         // theme of the window's own is given to it.
         if _platformTheme != .system { platformWindow.theme = _platformTheme }
@@ -243,6 +246,9 @@ extension NSWindow {
         }
         _ensurePlatformWindow()
         guard let platformWindow = _platformWindow else { return }
+        // A click on a window that cannot become key leaves the key window
+        // key, as on a Mac. Read now, since a subclass may decide it late.
+        platformWindow.activatesOnClick = canBecomeKey
         platformWindow.show(activating: activating)
         _syncVisibility()
         _platformDidChangeMinimized(platformWindow.isMinimized)

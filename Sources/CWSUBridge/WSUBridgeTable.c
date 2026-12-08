@@ -62,6 +62,10 @@ static const char *const names[] = {
     "wsu_window_set_owner",
     "wsu_window_set_always_on_top",
     "wsu_window_set_opacity",
+    "wsu_window_set_opaque",
+    "wsu_window_set_pointer_pass_through",
+    "wsu_window_takes_pointer_at",
+    "wsu_window_set_activates_on_click",
     "wsu_window_set_menu_bar",
     "wsu_window_set_drag_region",
     "wsu_window_set_document_edited",
@@ -276,6 +280,10 @@ MISSING(wsu_window_is_full_screen)
 MISSING(wsu_window_set_owner)
 MISSING(wsu_window_set_always_on_top)
 MISSING(wsu_window_set_opacity)
+MISSING(wsu_window_set_opaque)
+MISSING(wsu_window_set_pointer_pass_through)
+MISSING(wsu_window_takes_pointer_at)
+MISSING(wsu_window_set_activates_on_click)
 MISSING(wsu_window_set_menu_bar)
 MISSING(wsu_window_set_drag_region)
 MISSING(wsu_window_set_document_edited)
@@ -479,6 +487,10 @@ static void (*const stubs[])(void) = {
     missing_wsu_window_set_owner,
     missing_wsu_window_set_always_on_top,
     missing_wsu_window_set_opacity,
+    missing_wsu_window_set_opaque,
+    missing_wsu_window_set_pointer_pass_through,
+    missing_wsu_window_takes_pointer_at,
+    missing_wsu_window_set_activates_on_click,
     missing_wsu_window_set_menu_bar,
     missing_wsu_window_set_drag_region,
     missing_wsu_window_set_document_edited,

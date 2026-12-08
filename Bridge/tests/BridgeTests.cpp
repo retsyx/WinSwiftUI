@@ -1924,6 +1924,8 @@ Task scenario_foreground();
 Task scenario_background();
 Task scenario_occlusion();
 Task scenario_slider_size();
+// TransparencyTests.cpp: windows that are not opaque, and pointer pass-through.
+Task scenario_transparency();
 } // namespace bridge_tests
 
 namespace {
@@ -1998,6 +2000,7 @@ const Scenario scenarios[] = {
     {"background", scenario_background},
     {"occlusion", scenario_occlusion},
     {"slider-size", scenario_slider_size},
+    {"transparency", scenario_transparency},
     {"errors", scenario_errors},
 };
 

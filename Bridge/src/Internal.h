@@ -252,6 +252,21 @@ struct Window : Object
     /// As `wsu_window_set_always_on_top` set it, for a presenter made later.
     bool always_on_top = false;
 
+    // Transparency (Transparency.cpp, version 5).
+    /// As `wsu_window_set_opaque` set it. A window that is not opaque has a
+    /// transparent system backdrop, and DWM composes its redirection surface,
+    /// painted transparent black, with its alpha.
+    bool opaque = true;
+    /// As `wsu_window_set_opacity` set it, 0 to 1.
+    double opacity = 1;
+    WSUPointerPassThrough pass_through = WSUPointerPassThroughNone;
+    /// With Transparent: the pointer was last found over a part of the
+    /// window that draws nothing, so the window lets it through now.
+    bool passing_pointer = false;
+    /// As `wsu_window_set_activates_on_click` set it: false keeps the window
+    /// WS_EX_NOACTIVATE.
+    bool activates_on_click = true;
+
     /// What the bridge does to the window now does not activate it
     /// (ActivationRefusal, Window.cpp): its activation is refused, its
     /// position changes take no activation, and a presenter's change of its
@@ -315,6 +330,19 @@ void windows_apply_theme(WSUTheme theme);
 /// The app's activation changed (WM_ACTIVATEAPP): a window still active is
 /// deactivated first, then the app's change is reported. (Window.cpp)
 void application_activation(bool active);
+
+/// Gives the window's Win32 and DWM state what its transparency, pass-through
+/// and activation settings ask for: the backdrop, DWM's alpha, the layered,
+/// transparent and no-activate extended styles, and a borderless window's
+/// square corners. Called when a setting changes and after a presenter is
+/// set, which may reset them. (Transparency.cpp)
+void window_apply_transparency(Window *window);
+/// The window's redirection surface is to be painted transparent black on
+/// WM_ERASEBKGND: it is not opaque. (Transparency.cpp)
+bool window_paints_clear(Window const *window) noexcept;
+/// Whether the window draws something at `point`, in content coordinates, by
+/// the rules at `wsu_window_takes_pointer_at`. (Transparency.cpp)
+bool window_draws_at(Window *window, WSUPoint point);
 
 /// Only `wsu_window_show(window, true)` and the user activate a window: the
 /// bridge never takes activation, or the foreground, by anything else it
@@ -835,6 +863,18 @@ muxc::Panel element_children_panel(Element const *element) noexcept;
 /// How far a scroll element's children are scrolled (its offset); zero for
 /// other elements.
 WSUPoint element_child_shift(Element const *element) noexcept;
+/// Whether `point`, in the element's coordinates, is inside its clip (any
+/// point is, without one). (Input.cpp)
+bool clip_contains(Element *element, WSUPoint point);
+/// Whether a canvas's drawing covers `point`, in the element's coordinates,
+/// by the rules at `wsu_window_takes_pointer_at`. (Canvas.cpp)
+bool canvas_draws_at(Element *element, WSUPoint point);
+/// Whether an image's pixel under `point` of `frame` (which the image is
+/// stretched over) has any alpha. (Transparency.cpp)
+bool image_has_alpha_at(Image &image, WSURect frame, WSUPoint point) noexcept;
+/// Whether a paint can draw anything: not none, and not entirely transparent.
+/// (Transparency.cpp)
+bool paint_can_draw(PaintSpec const &paint) noexcept;
 /// Where WinUI's keyboard focus goes for the element: its control, or
 /// nullptr for its host.
 mux::Controls::Control control_focus_target(Element const *element) noexcept;
