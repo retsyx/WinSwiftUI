@@ -747,4 +747,10 @@ open class NSScreen: NSObject {
         NSRect(x: rect.minX / backingScaleFactor, y: rect.minY / backingScaleFactor,
                width: rect.width / backingScaleFactor, height: rect.height / backingScaleFactor)
     }
+
+    /// The rectangle, in screen coordinates, with its edges moved onto the
+    /// screen's pixels as `options` says.
+    open func backingAlignedRect(_ rect: NSRect, options: AlignmentOptions = []) -> NSRect {
+        convertRectFromBacking(NSIntegralRectWithOptions(convertRectToBacking(rect), options))
+    }
 }

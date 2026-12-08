@@ -216,8 +216,15 @@ public final class HeadlessWindow: PlatformWindow {
 
     public var isActive: Bool { platform.activeWindow === self }
 
+    /// When the window was last shown, counted across the process: the later,
+    /// the nearer the front among windows that own none of each other.
+    private(set) var shownOrder = 0
+    private static var lastShownOrder = 0
+
     public func show(activating: Bool) {
         precondition(!isClosed, "HeadlessWindow.show: the window \"\(title)\" is closed")
+        Self.lastShownOrder += 1
+        shownOrder = Self.lastShownOrder
         reportingOcclusionLast {
             isVisible = true
             if activating {

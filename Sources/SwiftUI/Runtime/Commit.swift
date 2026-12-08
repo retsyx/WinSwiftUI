@@ -1,5 +1,6 @@
 import Foundation
 import WSUPlatform
+import ShimSupport
 
 // The commit step: after the tree has been updated and laid out, the
 // platform's element tree is made to agree with it. See "From nodes to
@@ -56,6 +57,8 @@ internal struct _CommittedState {
     var frame: CGRect?
     /// The element's children as last arranged, for an element that holds content.
     var children: [any PlatformElement] = []
+    /// The shadow last given to a leaf's element.
+    var shadow: PlatformShadow?
 }
 
 /// Where the commit step is in the element tree.
@@ -77,6 +80,9 @@ internal struct _CommitCursor {
     /// Whether the content here takes hits: false under
     /// `allowsHitTesting(false)`, where a control's stand-in takes none.
     var standInsTakeHits = true
+    /// The shadow of `shadow(color:radius:x:y:)` above the content here,
+    /// which every leaf's element casts.
+    var shadow: PlatformShadow?
 
     init(parent: any PlatformElement, origin: CGPoint, views: _HostedViewOrder?) {
         self.parent = parent
@@ -90,6 +96,7 @@ internal struct _CommitCursor {
     mutating func inherit(from outer: _CommitCursor, through node: _ViewNode?) {
         hidesStandIns = outer.hidesStandIns || node is _HiddenNode
         standInsTakeHits = outer.standInsTakeHits && (node as? _AllowsHitTestingNode)?.allowsHitTesting != false
+        shadow = outer.shadow
     }
 }
 
@@ -123,6 +130,15 @@ extension _ViewHost {
             commit(hosted, into: &cursor)
             return
         }
+        if let shadowing = node as? _ShadowNode {
+            // The platform gives an element one shadow; one shadow cast over
+            // another's content and shadow has nothing to draw it with.
+            if cursor.shadow != nil { unimplemented("shadow(color:radius:x:y:) inside another shadow") }
+            cursor.shadow = shadowing.platformShadow
+            for child in node.drawingChildren { commit(child, into: &cursor) }
+            cursor.shadow = nil
+            return
+        }
         guard let owner = node as? any _ElementNode, let frame = owner.elementFrame else {
             for child in node.drawingChildren { commit(child, into: &cursor) }
             return
@@ -151,6 +167,11 @@ extension _ViewHost {
             for child in node.drawingChildren { commit(child, into: &inner) }
             _arrange(inner.children, in: element, replacing: &node.committed.children)
         } else {
+            // What a leaf draws casts the shadow above it, if any.
+            if node.committed.shadow != cursor.shadow {
+                element.shadow = cursor.shadow
+                node.committed.shadow = cursor.shadow
+            }
             // A leaf has nothing under it; were there anything, it would be
             // drawn after the leaf, beside it.
             for child in node.drawingChildren { commit(child, into: &cursor) }

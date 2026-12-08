@@ -28,6 +28,11 @@
 
 @_exported import Foundation
 
+/// A display's identifier.
+public typealias CGDirectDisplayID = UInt32
+/// A window's identifier.
+public typealias CGWindowID = UInt32
+
 /// How colours are mapped when they fall outside the destination's gamut.
 public enum CGColorRenderingIntent: Int32, Sendable {
     case defaultIntent = 0

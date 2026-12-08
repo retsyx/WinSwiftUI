@@ -72,6 +72,11 @@ extension NSAttributedString {
     }
 }
 
+/// The font an attributed string names, as Core Text reads it (WSUCoreText).
+extension NSFont: CGTextFontSource {
+    package var cgTextFont: CGTextFont { _platformFont._cgTextFont }
+}
+
 extension FontDescription {
     var _cgTextFont: CGTextFont {
         let design: CGTextFont.Design

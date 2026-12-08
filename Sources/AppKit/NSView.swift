@@ -506,6 +506,12 @@ import WSUPlatform
         NSRect(origin: convertFromBacking(rect.origin), size: convertFromBacking(rect.size))
     }
 
+    /// The rectangle with its edges moved onto the backing store's pixels, as
+    /// `options` says: converted to pixels, made integral, and converted back.
+    open func backingAlignedRect(_ rect: NSRect, options: AlignmentOptions = []) -> NSRect {
+        convertFromBacking(NSIntegralRectWithOptions(convertToBacking(rect), options))
+    }
+
     open func convertToLayer(_ point: NSPoint) -> NSPoint { point }
     open func convertFromLayer(_ point: NSPoint) -> NSPoint { point }
     open func convertToLayer(_ rect: NSRect) -> NSRect { rect }

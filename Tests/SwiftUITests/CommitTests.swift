@@ -210,6 +210,66 @@ final class CommitTests: XCTestCase {
         XCTAssertEqual(inner.children.first?.frame, rect(10, 10, 10, 20))
     }
 
+    /// A shadow is cast by each thing drawn under it, each by its own
+    /// element, as on a Mac without `compositingGroup()`. It holds nothing
+    /// itself, and an effect's container under it passes it on.
+    func testAShadowIsCastByEveryLeafUnderIt() throws {
+        let shadow = PlatformShadow(color: PlatformColor(red: 0, green: 0, blue: 0, alpha: 1), radius: 4,
+                                    offset: CGSize(width: 1, height: 2))
+        let shown = show(HStack(spacing: 0) {
+            VStack(spacing: 0) { Text("a"); Color.red.frame(width: 10, height: 10) }
+                .background(Color.blue)
+                .opacity(0.5)
+                .shadow(color: .black, radius: 4, x: 1, y: 2)
+            Text("b")
+        })
+        XCTAssertEqual(shown.summary, ["container[shape, text(a), shape]", "text(b)"])
+        let container = try XCTUnwrap(shown.root.children.first)
+        XCTAssertNil(container.shadow, "the effect's container is no leaf")
+        XCTAssertEqual(container.children.map(\.shadow), [shadow, shadow, shadow])
+        XCTAssertNil(shown.root.children.last?.shadow, "outside the modifier, none")
+
+        // Apple's default: black at a third of opacity, in linear sRGB.
+        let plain = show(Text("a").shadow(radius: 3))
+        let cast = try XCTUnwrap(plain.root.children.first?.shadow)
+        XCTAssertEqual(cast.radius, 3)
+        XCTAssertEqual(cast.offset, .zero)
+        XCTAssertEqual(cast.color.alpha, 0.33, accuracy: 0.001)
+        XCTAssertEqual(cast.color.red, 0)
+    }
+
+    private struct Shadowing: View {
+        @State private var isOn = true
+        let capture: Capture<Bool>
+
+        var body: some View {
+            capture.binding = $isOn
+            return Text("a").shadow(color: .black, radius: isOn ? 2 : 0)
+        }
+    }
+
+    func testAShadowFollowsItsModifier() throws {
+        let capture = Capture<Bool>()
+        let shown = show(Shadowing(capture: capture))
+        let text = try XCTUnwrap(shown.root.children.first)
+        XCTAssertEqual(text.shadow?.radius, 2)
+        capture.binding?.wrappedValue = false
+        shown.host.update()
+        XCTAssertTrue(shown.root.children.first === text, "the element is kept")
+        XCTAssertEqual(text.shadow?.radius, 0)
+    }
+
+    /// With no animation yet a transition changes nothing shown: the view is
+    /// there or not at once, and no element stands for the transition.
+    func testATransitionIsKeptAndShowsNothing() {
+        let shown = show(VStack(spacing: 0) {
+            Text("a").transition(.opacity)
+            Text("b").transition(.asymmetric(insertion: .move(edge: .leading), removal: .scale.combined(with: .opacity)))
+            Text("c").transition(.slide.animation(.default))
+        })
+        XCTAssertEqual(shown.summary, ["text(a)", "text(b)", "text(c)"])
+    }
+
     func testClipScaleRotationHiddenAndHitTesting() throws {
         let clipped = show(Color.red.frame(width: 20, height: 10).clipShape(Rectangle()))
         let clip = try XCTUnwrap(clipped.root.children.first)

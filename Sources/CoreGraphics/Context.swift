@@ -182,6 +182,23 @@ public final class CGContext {
 
     private var bitmapBounds: CGRect { CGRect(x: 0, y: 0, width: pixelsWide, height: pixelsHigh) }
 
+    // MARK: Text
+
+    /// The transform from text space to user space, which Core Text draws a
+    /// line through (WSUCoreText's `CTLineDraw`). Its translation is the
+    /// text position. As on Apple's platforms it is not part of the graphics
+    /// state: saving and restoring the state leaves it as it is.
+    public var textMatrix = CGAffineTransform.identity
+
+    /// Where the next text is drawn, in user space: the text matrix's translation.
+    public var textPosition: CGPoint {
+        get { CGPoint(x: textMatrix.tx, y: textMatrix.ty) }
+        set {
+            textMatrix.tx = newValue.x
+            textMatrix.ty = newValue.y
+        }
+    }
+
     // MARK: Graphics state
 
     public func saveGState() { savedStates.append(state) }

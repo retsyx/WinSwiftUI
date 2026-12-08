@@ -30,6 +30,8 @@ public typealias CFBoolean = NSNumber
 public typealias CFNull = NSNull
 public typealias CFDate = NSDate
 public typealias CFError = NSError
+public typealias CFAttributedString = NSAttributedString
+public typealias CFMutableAttributedString = NSMutableAttributedString
 
 /// A memory allocator. Swift manages memory here, so the only allocator is
 /// the default one and passing it changes nothing.

@@ -57,6 +57,13 @@ internal struct _OpacityModifier: _PrimitiveModifier {
     var opacity: Double
 }
 
+internal struct _ShadowModifier: _PrimitiveModifier {
+    var color: Color
+    var radius: CGFloat
+    var x: CGFloat
+    var y: CGFloat
+}
+
 internal struct _ScaleEffectModifier: _PrimitiveModifier {
     var scale: CGSize
     var anchor: UnitPoint
@@ -249,6 +256,14 @@ nonisolated extension View {
     /// Sets the view's opacity, from 0 to 1.
     public func opacity(_ opacity: Double) -> some View {
         modifier(_OpacityModifier(opacity: opacity))
+    }
+
+    /// Adds a shadow to what the view draws, offset by `x` and `y` and
+    /// blurred by `radius`. As on a Mac without `compositingGroup()`, each
+    /// shape, text, image and colour under the modifier casts its own.
+    public func shadow(color: Color = Color(.sRGBLinear, white: 0, opacity: 0.33), radius: CGFloat,
+                       x: CGFloat = 0, y: CGFloat = 0) -> some View {
+        modifier(_ShadowModifier(color: color, radius: radius, x: x, y: y))
     }
 
     /// Scales the view's drawing about an anchor point.

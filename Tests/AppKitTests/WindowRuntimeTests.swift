@@ -147,6 +147,28 @@ final class WindowRuntimeTests: XCTestCase {
         }
     }
 
+    /// A rectangle aligned to the backing store's pixels: whole points at a
+    /// scale of 1, half points at 2, by the options Foundation's
+    /// `NSIntegralRectWithOptions` takes.
+    func testBackingAlignedRectsFallOnPixels() {
+        onMainActor {
+            installHeadlessPlatform()
+            let window = makeShownWindow()
+            let view = NSView(frame: rect(0, 0, 100, 100))
+            window.contentView?.addSubview(view)
+            let loose = rect(0.3, 0.6, 10.4, 5.2)
+            XCTAssertEqual(window.backingAlignedRect(loose, options: .alignAllEdgesNearest), rect(0, 1, 11, 5))
+            XCTAssertEqual(view.backingAlignedRect(loose, options: .alignAllEdgesNearest), rect(0, 1, 11, 5))
+            XCTAssertEqual(window.backingAlignedRect(loose, options: .alignAllEdgesOutward), rect(0, 0, 11, 6))
+            XCTAssertEqual(window.backingAlignedRect(loose, options: .alignAllEdgesInward), rect(1, 1, 9, 4))
+            XCTAssertEqual(NSScreen.screens.first?.backingAlignedRect(loose, options: .alignAllEdgesNearest), rect(0, 1, 11, 5))
+
+            window.headless.simulateScaleChange(to: 2)
+            XCTAssertEqual(window.backingAlignedRect(loose, options: .alignAllEdgesNearest), rect(0.5, 0.5, 10, 5.5))
+            XCTAssertEqual(view.backingAlignedRect(loose, options: .alignAllEdgesNearest), rect(0.5, 0.5, 10, 5.5))
+        }
+    }
+
     // MARK: Delegate calls and notifications
 
     func testDelegateCallsAndNotificationsInOrder() {
@@ -325,9 +347,18 @@ final class WindowRuntimeTests: XCTestCase {
             XCTAssertTrue(child.parent === window)
             XCTAssertTrue(child.headless.owner === window.headless)
             XCTAssertEqual(window.childWindows?.count, 1)
+            // Added to a window on screen, the child is ordered in, and not made key.
+            XCTAssertTrue(child.isVisible)
+            XCTAssertFalse(child.isKeyWindow)
+            XCTAssertTrue(window.isKeyWindow)
             window.removeChildWindow(child)
             XCTAssertNil(child.parent)
             XCTAssertNil(child.headless.owner)
+            // A window not on screen orders no child in.
+            let hidden = NSWindow(contentRect: rect(0, 0, 100, 100), styleMask: [.titled], backing: .buffered, defer: true)
+            let attached = NSPanel(contentRect: rect(0, 0, 50, 50), styleMask: [.titled], backing: .buffered, defer: true)
+            hidden.addChildWindow(attached, ordered: .above)
+            XCTAssertFalse(attached.isVisible)
 
             // The title bar's buttons are objects in AppKit's arrangement:
             // button, title bar view, container, frame view.

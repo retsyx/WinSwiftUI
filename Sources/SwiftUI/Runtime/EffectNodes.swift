@@ -76,6 +76,25 @@ extension _OpacityModifier {
     @MainActor func _makeNode() -> _ViewNode { _OpacityNode() }
 }
 
+/// The node of `shadow(color:radius:x:y:)`. It owns no element: SwiftUI
+/// shadows each thing drawn under it separately, so the commit step gives
+/// the shadow to the element of every shape, text, image and colour under
+/// the node (`_CommitCursor.shadow`), and the platform shadows each by its
+/// own coverage.
+@MainActor
+internal final class _ShadowNode: _ModifierNode<_ShadowModifier> {
+    /// The shadow as the platform draws it, with the colour resolved in the
+    /// node's environment.
+    var platformShadow: PlatformShadow {
+        PlatformShadow(color: modifier.color._resolve(in: environment), radius: Double(modifier.radius),
+                       offset: CGSize(width: modifier.x, height: modifier.y))
+    }
+}
+
+extension _ShadowModifier {
+    @MainActor func _makeNode() -> _ViewNode { _ShadowNode() }
+}
+
 @MainActor
 internal final class _ScaleEffectNode: _ModifierNode<_ScaleEffectModifier>, _DrawingEffectNode, _EffectElementNode {
     var scale: CGSize { modifier.scale }

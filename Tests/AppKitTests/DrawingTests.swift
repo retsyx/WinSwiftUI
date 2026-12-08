@@ -43,6 +43,52 @@ private func describe(_ command: DrawCommand) -> String {
 }
 
 final class DrawingTests: XCTestCase {
+    /// A view that draws through `NSGraphicsContext.current?.cgContext`, as
+    /// Mac views do, draws into a bitmap of its bounds at the backing scale,
+    /// shown over what it drew before it asked.
+    func testAViewsCoreGraphicsDrawingIsShownAsItsBitmap() throws {
+        try onMainActor {
+            let platform = installHeadlessPlatform()
+            let window = makeShownWindow()
+            window.headless.simulateScaleChange(to: 2)
+            let view = ClosureView(frame: rect(0, 0, 40, 20))
+            view.drawing = { _ in
+                NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1).setFill()
+                NSBezierPath(rect: NSRect(x: 0, y: 0, width: 40, height: 20)).fill()
+                let context = NSGraphicsContext.current!.cgContext
+                // The left half, in the view's coordinates: y up, as the view is not flipped.
+                context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+                context.fill(CGRect(x: 0, y: 0, width: 20, height: 10))
+                // The drawing classes go into the bitmap too, from now on.
+                NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1).setFill()
+                NSBezierPath(rect: NSRect(x: 30, y: 10, width: 10, height: 10)).fill()
+            }
+            window.contentView?.addSubview(view)
+            platform.runPostedWork()
+
+            let commands = try XCTUnwrap(view.headlessCanvas?.commands)
+            // The fill recorded before the context was asked for, then the bitmap over it.
+            XCTAssertEqual(commands.filter { if case .fill = $0 { return true }; return false }.count, 1)
+            let image = try XCTUnwrap(commands.lazy.compactMap { command -> (HeadlessImage, CGRect)? in
+                if case .image(let image as HeadlessImage, let rect, _, _) = command { return (image, rect) }
+                return nil
+            }.first)
+            XCTAssertEqual(image.1, rect(0, 0, 40, 20))
+            XCTAssertEqual(image.0.scale, 2)
+            let bitmap = try XCTUnwrap(image.0.pixels)
+            XCTAssertEqual(bitmap.width, 80)
+            XCTAssertEqual(bitmap.height, 40)
+            // BGRA, top row first: the red is at the bottom left, the green at the top right.
+            func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+                let at = y * bitmap.bytesPerRow + x * 4
+                return Array(bitmap.data[at..<at + 4])
+            }
+            XCTAssertEqual(pixel(10, 30), [0, 0, 255, 255], "red at the bottom left")
+            XCTAssertEqual(pixel(70, 10), [0, 255, 0, 255], "green at the top right")
+            XCTAssertEqual(pixel(50, 30), [0, 0, 0, 0], "the bitmap starts empty: the blue below shows through")
+        }
+    }
+
     func testDrawProducesCommandsOnACanvas() {
         onMainActor {
             let platform = installHeadlessPlatform()

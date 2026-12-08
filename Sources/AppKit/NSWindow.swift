@@ -718,6 +718,12 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
                width: rect.width / _backingScaleFactor, height: rect.height / _backingScaleFactor)
     }
 
+    /// The rectangle, in window coordinates, with its edges moved onto the
+    /// window's pixels as `options` says.
+    open func backingAlignedRect(_ rect: NSRect, options: AlignmentOptions = []) -> NSRect {
+        convertFromBacking(NSIntegralRectWithOptions(convertToBacking(rect), options))
+    }
+
     /// The pointer's position in window coordinates, read from the system and
     /// not from the event being handled.
     open var mouseLocationOutsideOfEventStream: NSPoint {
@@ -1196,13 +1202,19 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     /// Attaches a window that stays with this one: it floats above it and
     /// closes with it. The platform keeps an owned window above its owner,
-    /// so a child ordered `.below` is above its parent all the same.
+    /// so a child ordered `.below` is above its parent all the same. When
+    /// this window is on screen, the child is ordered in with it, without
+    /// being activated, as on a Mac. (A popover's window is shown by its
+    /// popover and is left to it.)
     open func addChildWindow(_ childWin: NSWindow, ordered place: OrderingMode) {
         guard childWin !== self, childWin._parent !== self else { return }
         childWin._parent?.removeChildWindow(childWin)
         _childWindows.append(childWin)
         childWin._parent = self
         childWin._platformWindow?.owner = _platformWindow
+        if isVisible, !isMiniaturized, childWin._hasPlatformWindowOfItsOwn, !childWin.isVisible {
+            childWin._show(activating: false)
+        }
     }
 
     open func removeChildWindow(_ childWin: NSWindow) {

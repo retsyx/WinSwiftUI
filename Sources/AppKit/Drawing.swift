@@ -502,29 +502,77 @@ open class NSGraphicsContext: NSObject {
         _cgContext = graphicsPort
         _recorder = nil
         isFlipped = initialFlippedState
+        _viewBounds = nil
+        _backingScale = 1
         super.init()
     }
 
-    /// A context that records what is drawn in it.
-    init(_recorder recorder: _NSDrawingRecorder, flipped: Bool) {
+    /// A context that records what is drawn in it. A view's drawing context
+    /// is given the view's bounds and backing scale, for its Core Graphics
+    /// context (`cgContext`).
+    init(_recorder recorder: _NSDrawingRecorder, flipped: Bool, viewBounds: NSRect? = nil, backingScale: CGFloat = 1) {
         _cgContext = nil
         _recorder = recorder
         isFlipped = flipped
+        _viewBounds = viewBounds
+        _backingScale = backingScale
         super.init()
     }
 
     /// The Core Graphics context of a context made over one or over a
-    /// bitmap; the drawing classes draw through it (Images/BitmapGraphicsContext.swift).
-    let _cgContext: CGContext?
+    /// bitmap, or of a view's drawing once it was asked for; the drawing
+    /// classes draw through it (Images/BitmapGraphicsContext.swift).
+    private(set) var _cgContext: CGContext?
     let _recorder: _NSDrawingRecorder?
     /// What the context draws into and must keep: the bitmap of a bitmap context.
     var _drawingTarget: AnyObject?
+    private let _viewBounds: NSRect?
+    private let _backingScale: CGFloat
+    /// The bitmap a view's drawing went into after it asked for `cgContext`.
+    private var _viewBitmap: CGContext?
 
-    /// The Core Graphics context this one draws through. A view's drawing
-    /// context records the platform's draw commands and has none.
+    /// The Core Graphics context this one draws through.
+    ///
+    /// In a view's `draw(_:)`, the first time it is asked for, it is a bitmap
+    /// as large as the view's bounds at the window's backing scale, in the
+    /// view's coordinates (turned over for a flipped view, as on a Mac), with
+    /// nothing in it. From then on everything drawn in the view goes into it,
+    /// the drawing classes' too, and it is shown over what was drawn before,
+    /// as a Mac shows a view's backing store (`_recordViewBitmap`). A
+    /// transform set before it was asked for does not carry into it.
     public var cgContext: CGContext {
-        guard let _cgContext else { unimplemented("the Core Graphics context of a view's drawing context") }
-        return _cgContext
+        if let _cgContext { return _cgContext }
+        guard let bounds = _viewBounds, bounds.width > 0, bounds.height > 0,
+              let bitmap = CGContext(data: nil, width: Int((bounds.width * _backingScale).rounded(.up)),
+                                     height: Int((bounds.height * _backingScale).rounded(.up)), bitsPerComponent: 8,
+                                     bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                     bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        else { unimplemented("the Core Graphics context of a drawing context with no bounds") }
+        bitmap.scaleBy(x: _backingScale, y: _backingScale)
+        if isFlipped {
+            bitmap.translateBy(x: -bounds.minX, y: bounds.maxY)
+            bitmap.scaleBy(x: 1, y: -1)
+        } else {
+            bitmap.translateBy(x: -bounds.minX, y: -bounds.minY)
+        }
+        bitmap.setShouldAntialias(shouldAntialias)
+        _viewBitmap = bitmap
+        _cgContext = bitmap
+        return bitmap
+    }
+
+    /// Records the bitmap a view's drawing went into, if it asked for one,
+    /// over what it recorded before: one image in the view's bounds.
+    func _recordViewBitmap() {
+        guard let bitmap = _viewBitmap, let bounds = _viewBounds, let recorder = _recorder,
+              let picture = bitmap.makeImage(), let pixels = picture.dataProvider?.data else { return }
+        let scale = Double(_backingScale)
+        guard let image = _onMain({
+            Platform.current.makeImage(pixels: pixels as Data, width: picture.width, height: picture.height,
+                                       bytesPerRow: picture.bytesPerRow, format: .bgra8Premultiplied, scale: scale)
+        }) else { return }
+        recorder.appendUpright(in: bounds, contextIsFlipped: isFlipped,
+                               .image(image, in: bounds, interpolation: .high, tint: nil))
     }
 
     public let isFlipped: Bool

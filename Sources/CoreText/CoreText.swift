@@ -1,0 +1,132 @@
+// WSUCoreText: stands in for Apple's Core Text.
+//
+// Lines of text: made from an attributed string, measured, truncated and
+// drawn into a Core Graphics context. They are laid out and drawn by Core
+// Graphics's text engine (WSUCoreGraphics's Text.swift), DirectWrite's, which
+// agrees with what AppKit draws and the platform's text elements show.
+//
+// An attributed string's font is read from its font attribute, AppKit's
+// `NSFont` (`kCTFontAttributeName` is `NSAttributedString.Key.font`), and its
+// colour from `kCTForegroundColorAttributeName`, a `CGColor`. Other
+// attributes do not change what is drawn. With no font a line is in the
+// system's font at 12 points, where Apple's is Helvetica at 12; with no
+// colour it is black, as Apple's is.
+
+@_exported import Foundation
+@_exported import WSUCoreFoundation
+@_exported import WSUCoreGraphics
+import ShimSupport
+
+// MARK: Attributes
+
+/// The font of a run of text: `NSAttributedString.Key.font`.
+public let kCTFontAttributeName: CFString = "NSFont"
+/// The colour of a run of text: a `CGColor`.
+public let kCTForegroundColorAttributeName: CFString = "CTForegroundColor"
+
+// MARK: Lines
+
+/// A line of text: an attributed string laid out as one line, never wrapped.
+public final class CTLine {
+    let runs: [CGTextRun]
+    let options: CGTextOptions
+    /// The width a truncated line is fitted to; nil for one that is not.
+    let truncatedWidth: CGFloat?
+
+    init(runs: [CGTextRun], options: CGTextOptions = CGTextOptions(lineLimit: 1), truncatedWidth: CGFloat? = nil) {
+        self.runs = runs
+        self.options = options
+        self.truncatedWidth = truncatedWidth
+    }
+
+    /// The line's width, and from its baseline how far it reaches up and down.
+    lazy var metrics: (width: CGFloat, ascent: CGFloat, descent: CGFloat) = {
+        let proposed = CGSize(width: truncatedWidth ?? .infinity, height: .infinity)
+        let size = CGContext.measureText(runs, options: options, proposed: proposed)
+        let baseline = CGContext.textFirstBaseline(runs, options: options, proposed: proposed)
+        return (size.width, baseline, size.height - baseline)
+    }()
+}
+
+/// Makes a line of an attributed string.
+public func CTLineCreateWithAttributedString(_ attrString: CFAttributedString) -> CTLine {
+    var runs: [CGTextRun] = []
+    let text = attrString.string as NSString
+    attrString.enumerateAttributes(in: NSRange(location: 0, length: attrString.length), options: []) { attributes, range, _ in
+        let font = (attributes[NSAttributedString.Key(kCTFontAttributeName as String)] as? CGTextFontSource)?.cgTextFont
+            ?? CGTextFont(size: 12)
+        let color = attributes[NSAttributedString.Key(kCTForegroundColorAttributeName as String)] as? CGColor
+            ?? CGColor(gray: 0, alpha: 1)
+        runs.append(CGTextRun(text.substring(with: range), font: font, color: color))
+    }
+    return CTLine(runs: runs)
+}
+
+/// Where a line that is too long loses its text.
+public enum CTLineTruncationType: UInt32, Sendable {
+    case start = 0
+    case end = 1
+    case middle = 2
+}
+
+/// Makes a line that fits `width`: the line itself when it fits, otherwise
+/// the line with text taken away where `truncationType` says and the token
+/// put in its place. Nil when the token is wider than `width`.
+///
+/// The token stands in as the text engine's ellipsis, in the font and colour
+/// of the line's text beside it, which is what an ellipsis token made with
+/// the line's own attributes draws on a Mac; a token of any other text is
+/// unimplemented. With no token the text is cut off at `width`. A truncated
+/// line measures what is left of it, no wider than `width`.
+public func CTLineCreateTruncatedLine(
+    _ line: CTLine, _ width: Double, _ truncationType: CTLineTruncationType, _ truncationToken: CTLine?
+) -> CTLine? {
+    let limit = CGFloat(width)
+    if line.metrics.width <= limit { return line }
+    var truncation: CGTextOptions.Truncation = .clip
+    if let truncationToken {
+        guard truncationToken.runs.map(\.text).joined() == "\u{2026}" else {
+            unimplemented("CTLineCreateTruncatedLine with a truncation token other than an ellipsis")
+        }
+        guard truncationToken.metrics.width <= limit else { return nil }
+        switch truncationType {
+        case .start: truncation = .head
+        case .end: truncation = .tail
+        case .middle: truncation = .middle
+        }
+    }
+    return CTLine(runs: line.runs, options: CGTextOptions(lineLimit: 1, truncation: truncation), truncatedWidth: limit)
+}
+
+/// What `CTLineGetBoundsWithOptions` measures.
+public struct CTLineBoundsOptions: OptionSet, Sendable {
+    public let rawValue: CFOptionFlags
+    public init(rawValue: CFOptionFlags) { self.rawValue = rawValue }
+
+    public static let excludeTypographicLeading = CTLineBoundsOptions(rawValue: 1 << 0)
+    public static let excludeTypographicShifts = CTLineBoundsOptions(rawValue: 1 << 1)
+    public static let useHangingPunctuation = CTLineBoundsOptions(rawValue: 1 << 2)
+    public static let useGlyphPathBounds = CTLineBoundsOptions(rawValue: 1 << 3)
+    public static let useOpticalBounds = CTLineBoundsOptions(rawValue: 1 << 4)
+    public static let includeLanguageExtents = CTLineBoundsOptions(rawValue: 1 << 5)
+}
+
+/// The line's bounds, with its origin on the baseline where it starts: as
+/// wide as the line, and from its descent below the baseline to its ascent
+/// above, as the platform's text lays the line out. Every option gives these
+/// typographic bounds; none narrows them to the glyphs' ink.
+public func CTLineGetBoundsWithOptions(_ line: CTLine, _ options: CTLineBoundsOptions) -> CGRect {
+    let metrics = line.metrics
+    return CGRect(x: 0, y: -metrics.descent, width: metrics.width, height: metrics.ascent + metrics.descent)
+}
+
+/// Draws the line in the context, its baseline starting at the text position,
+/// through the text matrix and the context's transform, clip and alpha.
+public func CTLineDraw(_ line: CTLine, _ context: CGContext) {
+    let bounds = CTLineGetBoundsWithOptions(line, [])
+    guard bounds.width > 0, bounds.height > 0 else { return }
+    context.saveGState()
+    defer { context.restoreGState() }
+    context.concatenate(context.textMatrix)
+    context.drawText(line.runs, options: line.options, in: bounds, flipped: false)
+}

@@ -46,6 +46,10 @@ let shims: [Shim] = [
     Shim(apple: "ImageIO", dependencies: [
         shim("CoreGraphics"), shim("CoreFoundation"), shim("UniformTypeIdentifiers"), "ShimSupport",
     ]),
+    // Lines of text, drawn by Core Graphics's text engine.
+    Shim(apple: "CoreText", dependencies: [shim("CoreGraphics"), shim("CoreFoundation"), "ShimSupport"]),
+    // Images of the app's own windows.
+    Shim(apple: "ScreenCaptureKit", dependencies: [shim("CoreGraphics"), shim("CoreFoundation"), "ShimSupport", "WSUPlatform"]),
     Shim(apple: "Metal", dependencies: ["ShimSupport", "WSUShaderTranslator"]),
     Shim(apple: "QuartzCore", dependencies: [
         shim("CoreGraphics"), shim("Metal"), shim("ObjectiveC"), "ShimSupport", "WSUPlatform",
@@ -55,7 +59,7 @@ let shims: [Shim] = [
     Shim(apple: "AppKit", dependencies: [
         "FoundationCompat", shim("ObjectiveC"), shim("CoreFoundation"), shim("CoreGraphics"),
         // Bitmaps decode and encode through ImageIO.
-        shim("ImageIO"),
+        shim("ImageIO"), shim("CoreText"),
         shim("QuartzCore"), shim("UniformTypeIdentifiers"), "WSUPlatform", "ShimSupport",
     ]),
     Shim(apple: "SceneKit", dependencies: [
@@ -173,6 +177,9 @@ let package = Package(
         .testTarget(name: "simdTests", dependencies: [shim("simd")]),
         .testTarget(name: "CoreGraphicsTests", dependencies: [shim("CoreGraphics")]),
         .testTarget(name: "ImageIOTests", dependencies: [shim("ImageIO")]),
+        // AppKit for NSFont, which an attributed string names.
+        .testTarget(name: "CoreTextTests", dependencies: [shim("CoreText"), shim("AppKit")]),
+        .testTarget(name: "ScreenCaptureKitTests", dependencies: [shim("ScreenCaptureKit"), "WSUPlatform"]),
         .testTarget(name: "MetalTests", dependencies: [shim("Metal"), shim("QuartzCore"), "WSUPlatform", "WSUShaderTranslator"]),
         .testTarget(name: "ShaderTranslatorTests", dependencies: ["WSUShaderTranslator"], exclude: ["Fixtures"]),
         .testTarget(name: "QuartzCoreTests", dependencies: [shim("QuartzCore")]),

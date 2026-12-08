@@ -21,3 +21,6 @@
 @_exported import FoundationCompat
 @_exported import WSUCoreGraphics
 @_exported import WSUQuartzCore
+// As a Mac's AppKit carries ApplicationServices, which carries both.
+@_exported import WSUImageIO
+@_exported import WSUCoreText

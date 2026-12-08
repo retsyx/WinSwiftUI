@@ -417,8 +417,14 @@ extension NSView {
             if wantsUpdateLayer, layer != nil {
                 updateLayer()
             } else {
-                let context = NSGraphicsContext(_recorder: recorder, flipped: isFlipped)
+                let context = NSGraphicsContext(_recorder: recorder, flipped: isFlipped, viewBounds: _bounds,
+                                                backingScale: _window?.backingScaleFactor ?? 1)
                 NSGraphicsContext._withCurrent(context) { draw(_bounds) }
+                // What went into the view's Core Graphics context, over what
+                // was recorded before it, with every state the drawing left
+                // saved closed first.
+                _ = recorder.finish()
+                context._recordViewBitmap()
             }
         } }
         _recordedDrawing = recorder.finish()

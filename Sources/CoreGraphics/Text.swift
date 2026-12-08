@@ -69,6 +69,14 @@ package struct CGTextRun {
     }
 }
 
+/// A font object of a framework above this one (AppKit's `NSFont`), as text
+/// drawing takes it. Core Text reads an attributed string's font through
+/// this: on Apple's platforms that font is a `CTFont`, toll-free bridged with
+/// `NSFont`, and Core Text does not depend on AppKit here either.
+package protocol CGTextFontSource: AnyObject {
+    var cgTextFont: CGTextFont { get }
+}
+
 /// How text is broken into lines and placed in its box.
 package struct CGTextOptions: Equatable, Sendable {
     package enum Alignment: Sendable { case leading, center, trailing }
