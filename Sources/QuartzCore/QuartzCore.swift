@@ -4,8 +4,10 @@
 // Files:
 //   QuartzCore.swift     this file: the re-exports and CACurrentMediaTime
 //   CALayer.swift        CALayer
+//   CAShapeLayer.swift   CAShapeLayer
 //   CAMetalLayer.swift   CAMetalLayer, CAMetalDrawable
 //   CATransaction.swift  CATransaction
+//   CATransform3D.swift  CATransform3D and its functions
 //
 // Apple's QuartzCore makes Metal visible to its importers, because
 // CAMetalLayer is declared in terms of Metal's types. So does this module.

@@ -4,10 +4,13 @@ import WSUPlatform
 //
 // A view's container element holds, back to front:
 //
-//   1. a swap chain, when the view's layer is a CAMetalLayer;
-//   2. a canvas, while `draw(_:)` or the layer's decoration records anything;
-//   3. the hosted element, when a host (SwiftUI) gave the view one;
-//   4. the subviews' elements, in the subviews' order.
+//   1. the shadow of the view's layer, when it has one (Runtime/LayerTree.swift);
+//   2. a swap chain, when the view's layer is a CAMetalLayer;
+//   3. a canvas, while `draw(_:)` or the layer's decoration records anything;
+//   4. the sublayer host, while the layer has sublayers or a shape to draw
+//      (Runtime/LayerTree.swift);
+//   5. the hosted element, when a host (SwiftUI) gave the view one;
+//   6. the subviews' elements, in the subviews' order.
 //
 // Elements are made when a view enters a window and released when it leaves.
 // Everything a view pushes to its element goes through the `_sync…` methods
@@ -51,6 +54,8 @@ extension NSView {
         _canvas?.removeFromParent()
         _canvas = nil
         _detachSwapChain()
+        _layerElements?.removeAll()
+        _layerElements = nil
         // Wherever the element is: in the superview's, or where a host put it.
         element.removeFromParent()
         element.dropHandlers = nil
@@ -91,11 +96,17 @@ extension NSView {
 
     // MARK: Order
 
+    // Where each of the view's own elements goes among its element's
+    // children, given which of them it has now.
+
+    private var _swapChainIndex: Int { _layerElements?.shadow != nil ? 1 : 0 }
+    private var _canvasIndex: Int { _swapChainIndex + (_swapChain != nil ? 1 : 0) }
+    private var _sublayerHostIndex: Int { _canvasIndex + (_canvas != nil ? 1 : 0) }
+    private var _hostedElementIndex: Int { _sublayerHostIndex + (_layerElements?.host != nil ? 1 : 0) }
+
     /// How many of the element's children are the view's own and come
     /// before its subviews' elements.
-    private var _ownElementCount: Int {
-        (_swapChain != nil ? 1 : 0) + (_canvas != nil ? 1 : 0) + (_hostedElement != nil ? 1 : 0)
-    }
+    private var _ownElementCount: Int { _hostedElementIndex + (_hostedElement != nil ? 1 : 0) }
 
     /// Puts a subview's element where the subview is among the subviews.
     /// A subview without an element, or whose element its host places, is
@@ -171,10 +182,10 @@ extension NSView {
     // MARK: The hosted element
 
     /// Keeps the hosted element in the view's element, behind the subviews
-    /// and in front of the canvas.
+    /// and in front of the canvas and the sublayers.
     func _syncHostedElement() {
         guard let element = _element, let hosted = _hostedElement else { return }
-        element.insertChild(hosted, at: (_swapChain != nil ? 1 : 0) + (_canvas != nil ? 1 : 0))
+        element.insertChild(hosted, at: _hostedElementIndex)
         _syncHostedElementFrame()
     }
 
@@ -238,6 +249,8 @@ extension NSView {
     /// The view was given another layer, or none.
     func _layerDidChange(from old: CALayer?) {
         _detachSwapChain()
+        _layerElements?.removeAll()
+        _layerElements = nil
         _committedLayerState = nil
         _layerDecoration = []
         if let layer {
@@ -270,7 +283,7 @@ extension NSView {
         if let metalLayer = layer as? CAMetalLayer {
             let swapChain = Platform.current.makeSwapChain()
             swapChain.frame = CGRect(origin: .zero, size: _frame.size)
-            element.insertChild(swapChain, at: 0)
+            element.insertChild(swapChain, at: _swapChainIndex)
             _swapChain = swapChain
             _attachedMetalLayer = metalLayer
             metalLayer._attach(to: swapChain)
@@ -288,15 +301,19 @@ extension NSView {
         _swapChain = nil
     }
 
-    /// Pushes the layer's appearance to the element if it changed since the
-    /// last time. A plain background is the element's own background. A
-    /// rounded background or a border is drawn on the canvas, under the
-    /// view's drawing, because an element's background is a rectangle.
-    /// Clipping to the bounds is the element's clip.
+    /// Pushes the layer's appearance to the element if it or anything in its
+    /// tree changed since the last time. A plain background is the element's
+    /// own background. A rounded background, the contents and a border are
+    /// drawn on the canvas, under the view's drawing, because an element's
+    /// background is a rectangle; so is any background when the layer casts
+    /// a shadow, which must be behind it. Clipping to the bounds is the
+    /// element's clip. The sublayers go to the sublayer host
+    /// (Runtime/LayerTree.swift).
     func _syncLayerToElement() {
         guard let element = _element, let layer else { return }
-        let state = _NSLayerState(layer, size: _frame.size)
-        guard state != _committedLayerState else { return }
+        let state = _NSLayerState(layer, size: _frame.size, reach: _window?.frame.size ?? .zero)
+        let previous = _committedLayerState
+        guard state != previous else { return }
         _committedLayerState = state
         _syncElementAppearance()
         let rect = CGRect(origin: .zero, size: state.size)
@@ -307,10 +324,16 @@ extension NSView {
         } else {
             element.clip = nil
         }
+        let elements = _layerElements ?? _NSLayerElements()
+        _layerElements = elements
+        let painter = _NSLayerPainter(images: elements.images)
+        let place = _NSLayerPlace.root(layer, elementSize: state.size)
+        let contents = painter.contents(of: layer, at: place, alpha: nil).commands
+        let castsShadow = _NSLayerPainter.shadow(of: layer, at: place) != nil
         let hasBorder = state.borderWidth > 0 && state.borderColor.alpha > 0
-        if state.cornerRadius <= 0 && !hasBorder {
+        if state.cornerRadius <= 0 && !hasBorder && !castsShadow {
             element.background = state.background
-            _layerDecoration = []
+            _layerDecoration = contents
         } else {
             element.background = .clear
             var commands: [DrawCommand] = []
@@ -318,6 +341,7 @@ extension NSView {
                 commands.append(.fill(PlatformPath([.roundedRect(rect, cornerSize: radius, continuous: false)]),
                                       .color(state.background), usesEvenOddRule: false))
             }
+            commands += contents
             if hasBorder {
                 // Core Animation draws the border inside the bounds.
                 let inset = state.borderWidth / 2
@@ -329,7 +353,41 @@ extension NSView {
             }
             _layerDecoration = commands
         }
+        elements.showSublayers(painter.sublayerItems(of: layer, at: place), in: element, at: _sublayerHostIndex,
+                               size: state.size, limit: state.limit)
+        elements.silhouette = castsShadow ? painter.sublayerSilhouette(of: layer, at: place) : _NSLayerDrawing()
+        elements.images.endPass()
+        // When only the sublayers changed, the canvas shows what it did; the
+        // layer's shadow, which they cast too, is drawn again.
+        if let previous, state.showsTheSameCanvas(as: previous), !castsShadow { return }
         _commitCanvas()
+    }
+
+    /// Casts the shadow of the view's layer, behind everything the view
+    /// shows, from the canvas's `commands` and the sublayers: or, with a
+    /// shadow path, from the path. The subviews cast none of it.
+    private func _syncLayerShadow(canvasCommands commands: [DrawCommand]) {
+        guard let element = _element, let elements = _layerElements else { return }
+        guard let layer, !(self is _NSWindowFrameView), let state = _committedLayerState else {
+            elements.removeShadow()
+            return
+        }
+        let place = _NSLayerPlace.root(layer, elementSize: state.size)
+        guard let shadow = _NSLayerPainter.shadow(of: layer, at: place) else {
+            elements.removeShadow()
+            return
+        }
+        let caster: _NSShadowCaster?
+        if let path = layer.shadowPath {
+            caster = path.isEmpty ? nil : .path(_NSLayerPainter.platformPath(path, transform: place.transform))
+        } else {
+            var drawing = _NSLayerDrawing(commands: commands,
+                                          extent: commands.isEmpty ? .null : CGRect(origin: .zero, size: state.size))
+            drawing.append(elements.silhouette)
+            caster = drawing.isEmpty ? nil : .drawing(drawing)
+        }
+        // Nothing drawn casts no shadow.
+        elements.showShadow(shadow, caster: caster, in: element, at: 0, size: state.size, limit: state.limit)
     }
 
     // MARK: Display
@@ -369,7 +427,8 @@ extension NSView {
     }
 
     /// Gives the canvas the layer's decoration and the recorded drawing, or
-    /// removes the canvas when there is neither.
+    /// removes the canvas when there is neither; and the layer's shadow what
+    /// the canvas now shows.
     func _commitCanvas() {
         guard let element = _element else { return }
         // The element's space: for the frame view, the content area.
@@ -385,6 +444,7 @@ extension NSView {
                 commands += [.saveState, .concatenate(transform)] + _recordedDrawing + [.restoreState]
             }
         }
+        defer { _syncLayerShadow(canvasCommands: commands) }
         if commands.isEmpty {
             _canvas?.removeFromParent()
             _canvas = nil
@@ -398,7 +458,7 @@ extension NSView {
         } else {
             canvas = Platform.current.makeCanvas()
             canvas.frame = fill
-            element.insertChild(canvas, at: _swapChain != nil ? 1 : 0)
+            element.insertChild(canvas, at: _canvasIndex)
             _canvas = canvas
         }
         canvas.draw(commands, size: space.elementSize)
@@ -457,8 +517,14 @@ struct _NSLayerState: Equatable {
     var isHidden: Bool
     var opacity: Float
     var size: CGSize
+    /// The layer and its sublayers, as they are drawn.
+    var tree: _NSLayerSnapshot
+    /// Where anything is drawn, in the element's coordinates: no further
+    /// from the element than a window's size, beyond which nothing could be
+    /// on screen.
+    var limit: CGRect
 
-    init(_ layer: CALayer, size: CGSize) {
+    init(_ layer: CALayer, size: CGSize, reach: CGSize) {
         background = _NSLayerState.color(layer.backgroundColor)
         borderColor = _NSLayerState.color(layer.borderColor)
         borderWidth = layer.borderWidth
@@ -467,6 +533,18 @@ struct _NSLayerState: Equatable {
         isHidden = layer.isHidden
         opacity = layer.opacity
         self.size = size
+        tree = _NSLayerSnapshot(layer)
+        limit = CGRect(origin: .zero, size: size)
+            .insetBy(dx: -max(reach.width, size.width), dy: -max(reach.height, size.height))
+    }
+
+    /// Whether the view's canvas shows the same in both states: whether all
+    /// but the sublayers is the same.
+    func showsTheSameCanvas(as other: _NSLayerState) -> Bool {
+        var mine = self, theirs = other
+        (mine.tree.sublayers, theirs.tree.sublayers) = ([], [])
+        (mine.limit, theirs.limit) = (.zero, .zero)
+        return mine == theirs
     }
 
     /// A Core Graphics colour as the platform's. Its components are taken

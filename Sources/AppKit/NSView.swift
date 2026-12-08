@@ -667,16 +667,25 @@ import WSUPlatform
     // MARK: Layers
 
     /// Setting this to true creates the backing layer at once, as AppKit does.
+    /// AppKit manages a layer it makes: its anchor point is the bounds'
+    /// origin, and it is geometry-flipped when the view is flipped, so that
+    /// its sublayers are placed in the view's own coordinates.
     open var wantsLayer: Bool = false {
         didSet {
-            if wantsLayer, layer == nil { layer = makeBackingLayer() }
+            guard wantsLayer, layer == nil else { return }
+            let backing = makeBackingLayer()
+            backing.anchorPoint = .zero
+            backing.isGeometryFlipped = isFlipped
+            layer = backing
         }
     }
 
-    /// The view's layer. Its background, border, corner radius, clipping,
-    /// opacity and hidden state are shown by the view's element; they are
-    /// read when layer changes are committed, at the end of a turn of the
-    /// loop. A `CAMetalLayer` is shown by a swap chain.
+    /// The view's layer. Its background, contents, border, corner radius,
+    /// clipping, opacity, hidden state and shadow are shown by the view's
+    /// element, and its sublayers in front of what the view draws and behind
+    /// its subviews (Runtime/LayerTree.swift); they are read when layer
+    /// changes are committed, at the end of a turn of the loop. A
+    /// `CAMetalLayer` is shown by a swap chain.
     open var layer: CALayer? {
         didSet {
             guard layer !== oldValue else { return }
@@ -705,9 +714,11 @@ import WSUPlatform
     weak var _attachedMetalLayer: CAMetalLayer?
     /// What of the layer was last pushed to the element.
     var _committedLayerState: _NSLayerState?
-    /// Drawing commands for the layer's background and border, which go
-    /// under what `draw(_:)` records.
+    /// Drawing commands for the layer's background, contents and border,
+    /// which go under what `draw(_:)` records.
     var _layerDecoration: [DrawCommand] = []
+    /// What shows the layer's sublayers and shadow (Runtime/LayerTree.swift).
+    var _layerElements: _NSLayerElements?
     var _recordedDrawing: [DrawCommand] = []
 
     /// The view's container element, or nil while the view is in no window.

@@ -1,9 +1,14 @@
 // CATransaction: groups changes to layers.
 //
 // There are no implicit animations in this layer yet: a change to a layer
-// property takes effect when it is made. A transaction therefore only carries
-// its properties and its completion block, which runs when the transaction
-// is committed because no animation outlives it.
+// property takes effect when it is made, and is shown, without animating, when
+// the AppKit shim next commits layer changes, at the end of the run loop's
+// turn. Core Animation would animate most changes made outside a transaction
+// that disables actions; here `setDisableActions(_:)` and
+// `setAnimationDuration(_:)` are kept and read back but change nothing on
+// screen. A transaction therefore only carries its properties and its
+// completion block, which runs when the transaction is committed because no
+// animation outlives it.
 
 /// The transactions of one thread, innermost last.
 private final class TransactionStack {

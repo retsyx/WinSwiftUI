@@ -1,7 +1,11 @@
-// CALayer: the subset that holds geometry, appearance and the layer tree.
+// CALayer: the subset that holds geometry, appearance, shadows and the layer
+// tree.
 //
-// These are stored properties and tree bookkeeping. Nothing composites a
-// layer yet; the object that shows a layer on screen reads this state.
+// These are stored properties and tree bookkeeping. A layer does not draw
+// itself: the AppKit shim shows a view's layer and its sublayers, reading
+// this state when it commits layer changes at the end of a turn of the run
+// loop (AppKit's Runtime/LayerTree.swift). Nothing is animated: a change is
+// shown, whole, at that commit (see CATransaction.swift).
 
 /// How a layer's contents are placed in its bounds.
 public struct CALayerContentsGravity: RawRepresentable, Hashable, Sendable {
@@ -37,6 +41,9 @@ open class CALayer: NSObject {
         position = other.position
         zPosition = other.zPosition
         anchorPoint = other.anchorPoint
+        transform = other.transform
+        sublayerTransform = other.sublayerTransform
+        isGeometryFlipped = other.isGeometryFlipped
         isHidden = other.isHidden
         masksToBounds = other.masksToBounds
         contents = other.contents
@@ -49,6 +56,11 @@ open class CALayer: NSObject {
         borderWidth = other.borderWidth
         borderColor = other.borderColor
         opacity = other.opacity
+        shadowColor = other.shadowColor
+        shadowOpacity = other.shadowOpacity
+        shadowRadius = other.shadowRadius
+        shadowOffset = other.shadowOffset
+        shadowPath = other.shadowPath
         name = other.name
     }
 
@@ -64,6 +76,41 @@ open class CALayer: NSObject {
 
     /// The point of the bounds that `position` places, in unit coordinates.
     open var anchorPoint = CGPoint(x: 0.5, y: 0.5)
+
+    /// The transform applied to the layer, about its anchor point, in its
+    /// superlayer's coordinates. It is drawn as it moves the plane of the
+    /// layer; perspective (m14, m24) is left out.
+    open var transform: CATransform3D = CATransform3DIdentity
+
+    /// The transform applied to the sublayers, about the layer's anchor point.
+    open var sublayerTransform: CATransform3D = CATransform3DIdentity
+
+    /// The layer's transform as an affine transform.
+    open func affineTransform() -> CGAffineTransform {
+        CATransform3DGetAffineTransform(transform)
+    }
+
+    open func setAffineTransform(_ m: CGAffineTransform) {
+        transform = CATransform3DMakeAffineTransform(m)
+    }
+
+    /// Whether the layer's own coordinates, in which its sublayers are placed
+    /// and its path or contents are laid out, have y growing the other way
+    /// from its superlayer's. The layer's contents are still drawn upright.
+    /// A view's backing layer has it as AppKit sets it (NSView.wantsLayer).
+    open var isGeometryFlipped: Bool = false
+
+    /// Whether the layer's contents are drawn flipped to stay upright: true
+    /// when the layer or an odd number of its superlayers is geometry-flipped.
+    open func contentsAreFlipped() -> Bool {
+        var flipped = false
+        var layer: CALayer? = self
+        while let current = layer {
+            if current.isGeometryFlipped { flipped.toggle() }
+            layer = current.superlayer
+        }
+        return flipped
+    }
 
     /// The layer's rectangle in its superlayer's coordinates, derived from
     /// `bounds`, `position` and `anchorPoint`.
@@ -82,8 +129,10 @@ open class CALayer: NSObject {
     // MARK: Appearance
 
     open var isHidden: Bool = false
+    /// The layer's opacity, applied to it and its sublayers as one group.
     open var opacity: Float = 1
-    /// Whether sublayers are clipped to the bounds.
+    /// Whether the layer's contents, sublayers and shadow are clipped to its
+    /// bounds, rounded by the corner radius.
     open var masksToBounds: Bool = false
     /// Whether the content covers the bounds completely with opaque pixels.
     open var isOpaque: Bool = false
@@ -92,12 +141,38 @@ open class CALayer: NSObject {
     open var borderWidth: CGFloat = 0
     open var borderColor: CGColor? = .black
 
-    /// What the layer shows: usually a CGImage.
+    /// What the layer shows over its background: a CGImage or, in AppKit, an
+    /// NSImage. Anything else shows nothing.
     open var contents: Any?
-    /// The number of content pixels per point.
+    /// The number of content pixels per point: a CGImage in `contents` is
+    /// its pixel size divided by this, in points.
     open var contentsScale: CGFloat = 1
+    /// How the contents are placed in the bounds. The positions name the
+    /// layer's own coordinates: `top` is the edge where y is greatest.
     open var contentsGravity: CALayerContentsGravity = .resize
     open var needsDisplayOnBoundsChange: Bool = false
+
+    // MARK: Shadow
+
+    /// The colour of the shadow. Opaque black by default.
+    open var shadowColor: CGColor? = .black
+    /// How opaque the shadow is, 0 to 1. 0 by default, which shows none.
+    open var shadowOpacity: Float = 0
+    /// The blur radius of the shadow, in points: the standard deviation of
+    /// its Gaussian blur. 3 by default.
+    open var shadowRadius: CGFloat = 3
+    /// Where the shadow lies from the layer, in the layer's coordinates:
+    /// (0, -3) by default, below the layer where y grows upward.
+    open var shadowOffset = CGSize(width: 0, height: -3)
+    /// The shape of the shadow, filled with the non-zero winding rule, in
+    /// place of the shape of what the layer draws. Nil by default.
+    open var shadowPath: CGPath? {
+        get { _shadowPath }
+        // Kept as a copy, so that a mutable path changed later does not change it.
+        set { _shadowPath = newValue?.copy() }
+    }
+
+    private var _shadowPath: CGPath?
 
     open var name: String?
 

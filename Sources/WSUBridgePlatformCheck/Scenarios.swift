@@ -51,6 +51,7 @@ let scenarios: [Scenario] = [
     Scenario(name: "launch", run: launchScenario),
     Scenario(name: "window", run: windowScenario),
     Scenario(name: "elements", run: elementsScenario),
+    Scenario(name: "shadow-casters", run: shadowCasterScenario),
     Scenario(name: "text", run: textScenario),
     Scenario(name: "focus", run: focusScenario),
     Scenario(name: "input", run: inputScenario),
