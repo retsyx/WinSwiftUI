@@ -52,6 +52,12 @@ final class PermissionTests: DarwinTestCase {
         static let authenticatedUsers = Identifier(wellKnown: WinAuthenticatedUserSid)
         /// The three identities a private object is open to.
         static let trusted: Set<Identifier> = [currentUser, system, administrators]
+        /// The private mark: the capability `wsu.madePrivate`.
+        static let madePrivate = Identifier(
+            "S-1-15-3-1024-1827423244-3470939649-3957885569-1012771203-1152549680-3473278839-1580714332-3169992906")
+        /// An account no machine has, standing for one the folder's owner
+        /// grants a folder to, as Codex's sandbox is granted its workspace.
+        static let agent = Identifier("S-1-5-21-1111111111-2222222222-3333333333-4321")
 
         var description: String {
             var text: LPWSTR?
@@ -138,11 +144,98 @@ final class PermissionTests: DarwinTestCase {
         status(name, file: file, line: line).st_mode & 0o777
     }
 
-    private func assertPrivateList(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
+    /// A list of its own that names the three trusted identities and, for a
+    /// folder, the private mark, and nobody else.
+    private func assertPrivateList(_ name: String, isFolder: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         guard let found = access(name) else { return XCTFail("could not read the access control list of \(name)", file: file, line: line) }
-        XCTAssertEqual(Set(found.allowed), Identifier.trusted, "\(name) names \(found.allowed)", file: file, line: line)
-        XCTAssertEqual(found.allowed.count, 3, file: file, line: line)
+        let expected = isFolder ? Identifier.trusted.union([.madePrivate]) : Identifier.trusted
+        XCTAssertEqual(Set(found.allowed), expected, "\(name) names \(found.allowed)", file: file, line: line)
+        XCTAssertEqual(found.allowed.count, expected.count, file: file, line: line)
         XCTAssertTrue(found.protected, "\(name) must not inherit from its folder", file: file, line: line)
+    }
+
+    /// The entries of an item's list that allow, split into its own and the
+    /// ones it inherited.
+    private func allowed(_ name: String) -> (own: [Identifier], inherited: [Identifier], protected: Bool)? {
+        var list: PACL?
+        var descriptor: PSECURITY_DESCRIPTOR?
+        var wide = Array(path(name).utf16) + [0]
+        guard GetNamedSecurityInfoW(&wide, SE_FILE_OBJECT, DWORD(DACL_SECURITY_INFORMATION), nil, nil, &list, nil, &descriptor)
+                == DWORD(ERROR_SUCCESS), let list
+        else { return nil }
+        defer { LocalFree(descriptor) }
+        var control: SECURITY_DESCRIPTOR_CONTROL = 0
+        var revision: DWORD = 0
+        GetSecurityDescriptorControl(descriptor, &control, &revision)
+        var own: [Identifier] = [], inherited: [Identifier] = []
+        for index in 0..<DWORD(list.pointee.AceCount) {
+            var entry: UnsafeMutableRawPointer?
+            guard GetAce(list, index, &entry), let entry else { return nil }
+            let header = entry.load(as: ACE_HEADER.self)
+            guard Int32(header.AceType) == ACCESS_ALLOWED_ACE_TYPE else { continue }
+            if Int32(header.AceFlags) & INHERITED_ACE != 0 { inherited.append(Identifier(entry + 8)) } else { own.append(Identifier(entry + 8)) }
+        }
+        return (own, inherited, Int32(control) & SE_DACL_PROTECTED != 0)
+    }
+
+    /// The list of an object made private inside a private folder: the
+    /// folder's, and of its own only the private mark (and, for a file its
+    /// owner may execute, the entry that is its execute bit).
+    private func assertTakesPrivateFolderList(
+        _ name: String, executable: Bool = false, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        guard let found = allowed(name) else { return XCTFail("could not read the access control list of \(name)", file: file, line: line) }
+        XCTAssertFalse(found.protected, "\(name) must take its folder's list", file: file, line: line)
+        let own: Set<Identifier> = executable ? [.madePrivate, .currentUser] : [.madePrivate]
+        XCTAssertEqual(Set(found.own), own, "\(name)'s own entries", file: file, line: line)
+        XCTAssertEqual(found.own.count, own.count, file: file, line: line)
+        XCTAssertTrue(Set(found.inherited).isSuperset(of: Identifier.trusted), "\(name) inherits \(found.inherited)", file: file, line: line)
+    }
+
+    /// Adds an entry to a folder's list that allows `identifier` to read and
+    /// change it and what is inside, keeping the list's protection, by the
+    /// call any program would make (`SetNamedSecurityInfoW`), which carries
+    /// it on to what inherits. So Codex grants its sandbox a workspace.
+    private func grant(_ name: String, to identifier: Identifier, mask: DWORD = 0x0013_01BF) {
+        var list: PACL?
+        var descriptor: PSECURITY_DESCRIPTOR?
+        var wide = Array(path(name).utf16) + [0]
+        guard GetNamedSecurityInfoW(&wide, SE_FILE_OBJECT, DWORD(DACL_SECURITY_INFORMATION), nil, nil, &list, nil, &descriptor)
+                == DWORD(ERROR_SUCCESS), let list
+        else { return XCTFail("could not read the list of \(name)") }
+        defer { LocalFree(descriptor) }
+        var control: SECURITY_DESCRIPTOR_CONTROL = 0
+        var revision: DWORD = 0
+        GetSecurityDescriptorControl(descriptor, &control, &revision)
+        var storage = [UInt8](repeating: 0, count: 8192)
+        let code: DWORD = storage.withUnsafeMutableBytes { raw in
+            let rewritten = raw.baseAddress!.assumingMemoryBound(to: ACL.self)
+            guard InitializeAcl(rewritten, DWORD(raw.count), DWORD(ACL_REVISION)) else { return GetLastError() }
+            for index in 0..<DWORD(list.pointee.AceCount) {
+                var entry: UnsafeMutableRawPointer?
+                guard GetAce(list, index, &entry), let entry else { return GetLastError() }
+                let header = entry.load(as: ACE_HEADER.self)
+                guard Int32(header.AceFlags) & INHERITED_ACE == 0 else { continue }
+                guard AddAce(rewritten, DWORD(ACL_REVISION), DWORD.max, entry, DWORD(header.AceSize)) else { return GetLastError() }
+            }
+            var bytes = identifier.bytes
+            guard AddAccessAllowedAceEx(rewritten, DWORD(ACL_REVISION), Self.inherited, mask, &bytes) else { return GetLastError() }
+            let protection: DWORD = Int32(control) & SE_DACL_PROTECTED != 0 ? 0x8000_0000 : 0x2000_0000
+            return SetNamedSecurityInfoW(&wide, SE_FILE_OBJECT, DWORD(DACL_SECURITY_INFORMATION) | protection, nil, nil, rewritten, nil)
+        }
+        XCTAssertEqual(code, DWORD(ERROR_SUCCESS), "could not grant \(name)")
+    }
+
+    /// Creates a file with the layer's `open`, with `mode`.
+    private func create(_ name: String, mode: mode_t, file: StaticString = #filePath, line: UInt = #line) {
+        let descriptor = open(path(name), O_WRONLY | O_CREAT | O_EXCL, mode)
+        XCTAssertGreaterThanOrEqual(descriptor, 0, "\(name): errno \(errno)", file: file, line: line)
+        XCTAssertEqual(close(descriptor), 0, file: file, line: line)
+    }
+
+    /// Creates a directory with the layer's `mkdir`, with `mode`.
+    private func createDirectory(_ name: String, mode: mode_t, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(mkdirat(AT_FDCWD, path(name), mode), 0, "\(name): errno \(errno)", file: file, line: line)
     }
 
     private func makeDirectory(_ name: String) throws {
@@ -162,6 +255,12 @@ final class PermissionTests: DarwinTestCase {
     /// created inside is marked as having inherited it.
     private func makeFolderOpenToUsers(_ name: String) throws {
         try makeDirectory(name)
+        openToUsers(name)
+    }
+
+    /// Sets a folder's list as `makeFolderOpenToUsers` does. The system works
+    /// out again what everything below that inherits has.
+    private func openToUsers(_ name: String) {
         var storage = [UInt8](repeating: 0, count: 4096)
         let code: DWORD = storage.withUnsafeMutableBytes { raw in
             let list = raw.baseAddress!.assumingMemoryBound(to: ACL.self)
@@ -195,7 +294,7 @@ final class PermissionTests: DarwinTestCase {
         XCTAssertEqual(info.st_mode & S_IFMT, S_IFDIR)
         XCTAssertEqual(info.st_mode & 0o777, 0o700)
         XCTAssertEqual(info.st_uid, getuid())
-        assertPrivateList("private")
+        assertPrivateList("private", isFolder: true)
         // The check Mac code makes, on a descriptor.
         let directory = openat(parent, "private", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         var opened = stat()
@@ -233,7 +332,7 @@ final class PermissionTests: DarwinTestCase {
         XCTAssertEqual(permissions("open/relative"), 0o600)
 
         XCTAssertEqual(mkdirat(parent, "folder", 0o700), 0)
-        assertPrivateList("open/folder")
+        assertPrivateList("open/folder", isFolder: true)
         XCTAssertEqual(permissions("open/folder"), 0o700)
 
         XCTAssertEqual(mkfifo(path("open/fifo"), 0o600), 0, "errno \(errno)")
@@ -329,6 +428,193 @@ final class PermissionTests: DarwinTestCase {
         // A folder keeps the right to search that its folder passes on.
         XCTAssertEqual(mkdirat(parent, "folder", 0o755), 0)
         XCTAssertEqual(permissions("open/folder"), 0o755)
+    }
+
+    // MARK: Inside a private folder
+
+    /// The private mark is the capability Windows derives from its name.
+    func testThePrivateMarkIsTheCapabilityOfItsName() throws {
+        typealias Derive = @convention(c) (
+            UnsafePointer<UInt16>?, UnsafeMutablePointer<UnsafeMutablePointer<PSID?>?>?, UnsafeMutablePointer<DWORD>?,
+            UnsafeMutablePointer<UnsafeMutablePointer<PSID?>?>?, UnsafeMutablePointer<DWORD>?
+        ) -> WindowsBool
+        let module = "kernelbase.dll".withCString(encodedAs: UTF16.self) { GetModuleHandleW($0) }
+        guard let module, let address = GetProcAddress(module, "DeriveCapabilitySidsFromName") else {
+            throw XCTSkip("this Windows cannot derive a capability's identifier")
+        }
+        let derive = unsafeBitCast(address, to: Derive.self)
+        var groups: UnsafeMutablePointer<PSID?>?, identifiers: UnsafeMutablePointer<PSID?>?
+        var groupCount: DWORD = 0, count: DWORD = 0
+        let derived = "wsu.madePrivate".withCString(encodedAs: UTF16.self) { derive($0, &groups, &groupCount, &identifiers, &count) }
+        XCTAssertTrue(derived.boolValue)
+        defer {
+            for index in 0..<Int(groupCount) { LocalFree(groups?[index]) }
+            for index in 0..<Int(count) { LocalFree(identifiers?[index]) }
+            LocalFree(groups)
+            LocalFree(identifiers)
+        }
+        let first = try XCTUnwrap(identifiers?[0])
+        XCTAssertEqual(Identifier(first), .madePrivate)
+    }
+
+    /// What is made private inside a folder made private takes that folder's
+    /// list, which is private too, so that what the folder's owner grants on
+    /// the folder later reaches it: Codex's sandbox runs as an account of its
+    /// own, and is granted the workspace and nothing else.
+    func testWhatIsMadePrivateInAPrivateFolderTakesItsList() throws {
+        createDirectory("task", mode: 0o700)
+        assertPrivateList("task", isFolder: true)
+        XCTAssertEqual(permissions("task"), 0o700)
+
+        // Made before anybody else is granted the folder: by a descriptor, by
+        // path, below a folder that itself took the list, and a program.
+        let task = open(path("task"), O_RDONLY | O_DIRECTORY)
+        let early = openat(task, "early.txt", O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        XCTAssertGreaterThanOrEqual(early, 0, "errno \(errno)")
+        XCTAssertEqual(writeAll(early, "early"), 5)
+        XCTAssertEqual(close(early), 0)
+        XCTAssertEqual(mkdirat(task, "context", 0o700), 0, "errno \(errno)")
+        XCTAssertEqual(close(task), 0)
+        create("task/context/layout.json", mode: 0o600)
+        create("task/tool", mode: 0o700)
+        for name in ["task/early.txt", "task/context", "task/context/layout.json"] { assertTakesPrivateFolderList(name) }
+        assertTakesPrivateFolderList("task/tool", executable: true)
+        // As private as before, and read back as created.
+        for (name, mode) in [("task/early.txt", mode_t(0o600)), ("task/context", 0o700), ("task/context/layout.json", 0o600),
+                             ("task/tool", 0o700)] {
+            let info = status(name)
+            XCTAssertEqual(info.st_mode & 0o777, mode, name)
+            XCTAssertEqual(info.st_uid, getuid(), name)
+            XCTAssertEqual(Set(access(name)?.allowed ?? []).subtracting([.madePrivate]), Identifier.trusted, name)
+        }
+        XCTAssertEqual(contents("task/early.txt"), "early")
+
+        // The folder's owner grants it to somebody: what is inside follows,
+        // and so does what is made afterwards.
+        grant("task", to: .agent)
+        create("task/late.txt", mode: 0o600)
+        createDirectory("task/renders", mode: 0o700)
+        create("task/renders/view.png", mode: 0o600)
+        for name in ["task/early.txt", "task/context", "task/context/layout.json", "task/tool", "task/late.txt", "task/renders",
+                     "task/renders/view.png"] {
+            XCTAssertTrue(access(name)?.allowed.contains(.agent) == true, "\(name) does not have the folder's grant")
+        }
+        // Which the bits show: it is no longer the user's alone.
+        XCTAssertNotEqual(permissions("task/early.txt") & 0o077, 0)
+        // A chmod to a private mode inside the folder takes its list too.
+        try make("task/written.txt", containing: "x")
+        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: path("task/written.txt"), to: 0o600), 0)
+        assertTakesPrivateFolderList("task/written.txt")
+        XCTAssertTrue(access("task/written.txt")?.allowed.contains(.agent) == true)
+    }
+
+    /// Elsewhere, and where taking the list would give anybody more than the
+    /// mode says, a private object keeps a list of its own.
+    func testAPrivateObjectKeepsAListOfItsOwnWhereTheFolderCannotKeepIt() throws {
+        // A folder with a private list that the layer did not make: the
+        // user's profile folder has one, and names another account besides.
+        try makeDirectory("plain")
+        setAccess("plain", [
+            Entry(identifier: .currentUser, mask: Self.fullControl, flags: Self.inherited),
+            Entry(identifier: .system, mask: Self.fullControl, flags: Self.inherited),
+            Entry(identifier: .administrators, mask: Self.fullControl, flags: Self.inherited),
+        ])
+        create("plain/file", mode: 0o600)
+        assertPrivateList("plain/file")
+
+        createDirectory("task", mode: 0o700)
+        // A mode that withholds reading or writing from the owner.
+        create("task/read-only", mode: 0o400)
+        assertPrivateList("task/read-only")
+        XCTAssertEqual(permissions("task/read-only"), 0o400)
+        createDirectory("task/unwritable", mode: 0o500)
+        assertPrivateList("task/unwritable", isFolder: true)
+        // A FIFO's marker keeps the list it is made with.
+        XCTAssertEqual(mkfifo(path("task/fifo"), 0o600), 0, "errno \(errno)")
+        assertPrivateList("task/fifo")
+        XCTAssertEqual(unlink(path("task/fifo")), 0)
+
+        // A folder inside that passes on to somebody the private folder does
+        // not grant: an entry somebody added there...
+        createDirectory("task/added", mode: 0o755)
+        grant("task/added", to: .users, mask: Self.readAndExecute)
+        create("task/added/file", mode: 0o600)
+        assertPrivateList("task/added/file")
+        // ...or one a folder moved in from elsewhere still carries.
+        try makeFolderOpenToUsers("open")
+        try makeDirectory("open/moved")
+        XCTAssertTrue(access("open/moved")?.allowed.contains(.users) == true)
+        let moved = path("open/moved").withCString(encodedAs: UTF16.self) { from in
+            path("task/moved").withCString(encodedAs: UTF16.self) { MoveFileExW(from, $0, 0) }
+        }
+        XCTAssertTrue(moved)
+        XCTAssertTrue(access("task/moved")?.allowed.contains(.users) == true, "the move kept the list")
+        create("task/moved/file", mode: 0o600)
+        assertPrivateList("task/moved/file")
+    }
+
+    /// A private folder given a shared mode opens up what takes its list. What
+    /// was made private there keeps the list it had: on a Mac a chmod of a
+    /// folder leaves a private file private.
+    func testOpeningAPrivateFolderUpLeavesWhatWasMadePrivateInItAsItWas() throws {
+        try makeFolderOpenToUsers("open")
+        createDirectory("open/task", mode: 0o700)
+        create("open/task/kept.txt", mode: 0o600)
+        createDirectory("open/task/kept", mode: 0o700)
+        create("open/task/kept/inside.txt", mode: 0o600)
+        createDirectory("open/task/plain", mode: 0o755)
+        create("open/task/plain/deep.txt", mode: 0o600)
+        try make("open/task/plain.txt", containing: "x")
+        grant("open/task", to: .agent)
+
+        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: path("open/task"), to: 0o755), 0, "errno \(errno)")
+        XCTAssertTrue(access("open/task")?.allowed.contains(.users) == true, "the folder takes its folder's list")
+        // Made private: the list each had, the grant included, as its own.
+        for name in ["open/task/kept.txt", "open/task/kept", "open/task/plain/deep.txt"] {
+            guard let found = allowed(name) else { return XCTFail("could not read \(name)") }
+            XCTAssertTrue(found.protected, name)
+            XCTAssertEqual(Set(found.own), Identifier.trusted.union([.madePrivate, .agent]), name)
+            XCTAssertEqual(found.inherited, [], name)
+        }
+        // Below a folder so locked, nothing changed either.
+        XCTAssertFalse(access("open/task/kept/inside.txt")?.allowed.contains(.users) ?? true)
+        // What was not made private follows its folder, as on a Mac a file
+        // made with no mode is readable once its folder is.
+        XCTAssertTrue(access("open/task/plain")?.allowed.contains(.users) == true)
+        XCTAssertTrue(access("open/task/plain.txt")?.allowed.contains(.users) == true)
+    }
+
+    /// What was made private moves out of a private folder with the list it
+    /// has, kept as its own: Windows works a moved item's list out again
+    /// from its new folder's the next time that changes.
+    func testMovingWhatWasMadePrivateOutOfAPrivateFolderKeepsItPrivate() throws {
+        try makeFolderOpenToUsers("open")
+        createDirectory("task", mode: 0o700)
+        // A rename within the folder changes nothing: so an app writes a file
+        // under another name and puts it in place.
+        create("task/draft", mode: 0o600)
+        XCTAssertEqual(rename(path("task/draft"), path("task/final")), 0, "errno \(errno)")
+        assertTakesPrivateFolderList("task/final")
+        // Nor does a move to another private folder.
+        createDirectory("other", mode: 0o700)
+        XCTAssertEqual(rename(path("task/final"), path("other/final")), 0, "errno \(errno)")
+        assertTakesPrivateFolderList("other/final")
+        grant("other", to: .agent)
+        XCTAssertTrue(access("other/final")?.allowed.contains(.agent) == true)
+
+        create("task/out.txt", mode: 0o600)
+        createDirectory("task/bundle", mode: 0o755)
+        create("task/bundle/inner.txt", mode: 0o600)
+        XCTAssertEqual(rename(path("task/out.txt"), path("open/out.txt")), 0, "errno \(errno)")
+        XCTAssertEqual(rename(path("task/bundle"), path("open/bundle")), 0, "errno \(errno)")
+        // The folder's list changes, and the system carries it on.
+        openToUsers("open")
+        for name in ["open/out.txt", "open/bundle/inner.txt"] {
+            XCTAssertTrue(allowed(name)?.protected == true, name)
+            XCTAssertFalse(access(name)?.allowed.contains(.users) ?? true, "\(name) was opened by its new folder")
+            XCTAssertEqual(permissions(name), 0o600, name)
+        }
+        XCTAssertTrue(access("open/bundle")?.allowed.contains(.users) == true, "a folder made with a shared mode follows its folder")
     }
 
     // MARK: Reading

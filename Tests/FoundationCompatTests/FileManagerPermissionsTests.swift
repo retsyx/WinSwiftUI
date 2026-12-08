@@ -109,10 +109,28 @@ final class FileManagerPermissionsTests: XCTestCase {
         return (allowed, Int32(control) & SE_DACL_PROTECTED != 0)
     }
 
+    /// The private mark, `wsu.madePrivate`, which a private folder's list
+    /// carries. It grants nothing that reads or changes anything.
+    private var madePrivate: [UInt8] {
+        var identifier: PSID?
+        let text = "S-1-15-3-1024-1827423244-3470939649-3957885569-1012771203-1152549680-3473278839-1580714332-3169992906"
+        precondition(text.withCString(encodedAs: UTF16.self) { ConvertStringSidToSidW($0, &identifier) })
+        defer { LocalFree(identifier) }
+        return Array(UnsafeRawBufferPointer(start: identifier, count: Int(GetLengthSid(identifier))))
+    }
+
     private func assertPrivate(_ url: URL, file: StaticString = #filePath, line: UInt = #line) {
         guard let found = accessList(url) else { return XCTFail("could not read the access control list", file: file, line: line) }
-        XCTAssertEqual(found.allowed, trusted, "\(url.lastPathComponent) is open to somebody else", file: file, line: line)
+        XCTAssertEqual(found.allowed.subtracting([madePrivate]), trusted, "\(url.lastPathComponent) is open to somebody else", file: file, line: line)
         XCTAssertTrue(found.protected, "\(url.lastPathComponent) must not inherit from its folder", file: file, line: line)
+    }
+
+    /// Made private inside a private folder: the folder's list, which is
+    /// private, with the private mark.
+    private func assertTakesPrivateFolderList(_ url: URL, file: StaticString = #filePath, line: UInt = #line) {
+        guard let found = accessList(url) else { return XCTFail("could not read the access control list", file: file, line: line) }
+        XCTAssertEqual(found.allowed, trusted.union([madePrivate]), "\(url.lastPathComponent) names others", file: file, line: line)
+        XCTAssertFalse(found.protected, "\(url.lastPathComponent) must take its folder's list", file: file, line: line)
     }
 
     private func assertInherits(_ url: URL, file: StaticString = #filePath, line: UInt = #line) {
@@ -151,9 +169,11 @@ final class FileManagerPermissionsTests: XCTestCase {
         XCTAssertEqual(mode(scratch.appendingPathComponent("request.json")), 0o600)
         XCTAssertEqual(accessList(scratch.appendingPathComponent("request.json"))?.allowed, trusted)
 
-        // The path form, and the errors Foundation gives.
+        // The path form, and the errors Foundation gives. Made inside a
+        // private folder, a private directory takes its list.
         try manager._wsuCreateDirectory(atPath: scratch.path + "/by-path", withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        assertPrivate(scratch.appendingPathComponent("by-path"))
+        assertTakesPrivateFolderList(scratch.appendingPathComponent("by-path"))
+        XCTAssertEqual(mode(scratch.appendingPathComponent("by-path")), 0o700)
         XCTAssertThrowsError(try manager._wsuCreateDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])) {
             XCTAssertEqual(code(of: $0), CocoaError.Code.fileWriteFileExists.rawValue)
         }
@@ -169,9 +189,11 @@ final class FileManagerPermissionsTests: XCTestCase {
 
         let deepest = folder.appendingPathComponent("existing/one/two/three", isDirectory: true)
         try manager._wsuCreateDirectory(at: deepest, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        // Every directory the call made is private; the one that was there is as it was.
+        // Every directory the call made is private; the one that was there is
+        // as it was. Below the first, each is in a private folder, and takes its list.
+        assertPrivate(folder.appendingPathComponent("existing/one"))
+        for created in ["existing/one/two", "existing/one/two/three"] { assertTakesPrivateFolderList(folder.appendingPathComponent(created)) }
         for created in ["existing/one", "existing/one/two", "existing/one/two/three"] {
-            assertPrivate(folder.appendingPathComponent(created))
             XCTAssertEqual(mode(folder.appendingPathComponent(created)), 0o700, created)
         }
         assertInherits(folder.appendingPathComponent("existing"))
@@ -238,6 +260,29 @@ final class FileManagerPermissionsTests: XCTestCase {
         assertInherits(folder.appendingPathComponent("log"))
         XCTAssertTrue(manager._wsuCreateFile(atPath: folder.appendingPathComponent("public").path, contents: Data("p".utf8), attributes: [.posixPermissions: 0o644]))
         assertInherits(folder.appendingPathComponent("public"))
+    }
+
+    /// Inside a folder made private, what is made private takes the folder's
+    /// list, by each of `FileManager`'s ways: Docs/darwin-descriptors.md,
+    /// "Inside a private folder".
+    func testWhatIsMadePrivateInAPrivateFolderTakesItsList() throws {
+        let workspace = folder.appendingPathComponent("workspace", isDirectory: true)
+        try manager._wsuCreateDirectory(at: workspace, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        assertPrivate(workspace)
+        let context = workspace.appendingPathComponent("context", isDirectory: true)
+        try manager._wsuCreateDirectory(at: context, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try manager._wsuSetAttributes([.posixPermissions: 0o700], ofItemAtPath: context.path)
+        let layout = context.appendingPathComponent("parts-layout.json")
+        XCTAssertTrue(manager._wsuCreateFile(atPath: layout.path, contents: Data("{}".utf8), attributes: [.posixPermissions: 0o600]))
+        try manager._wsuSetAttributes([.posixPermissions: 0o600], ofItemAtPath: layout.path)
+        let written = workspace.appendingPathComponent("written.txt")
+        try Data("x".utf8).write(to: written)
+        try manager._wsuSetAttributes([.posixPermissions: 0o600], ofItemAtPath: written.path)
+        for (url, expected) in [(context, mode_t(0o700)), (layout, 0o600), (written, 0o600)] {
+            assertTakesPrivateFolderList(url)
+            XCTAssertEqual(mode(url), expected, url.lastPathComponent)
+        }
+        XCTAssertEqual(try Data(contentsOf: layout), Data("{}".utf8))
     }
 
     // MARK: Changing

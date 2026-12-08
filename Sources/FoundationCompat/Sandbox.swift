@@ -1196,8 +1196,9 @@ internal enum Sandbox {
                 guard code == 0 else { throw failure(location, "its access control list cannot be changed", code) }
                 guard location.coversSubtree else { continue }
                 // What is below inherits the entry, except items with a list
-                // of their own that inherits nothing: the private files and
-                // folders the app made there. They get the entry themselves.
+                // of their own that inherits nothing: private files and
+                // folders the app made there that keep one (the Darwin shim's
+                // PrivateFolder.swift). They get the entry themselves.
                 for item in AccessList.descendants(of: location.path) {
                     guard let handle = AccessList.open(item.path) else {
                         throw failure(location, "the list of \(item.path.withoutExtendedPrefix) inside it cannot be changed", GetLastError())

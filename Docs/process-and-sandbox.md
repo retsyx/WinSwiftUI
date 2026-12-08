@@ -197,7 +197,7 @@ Measured on Windows 11 (build 26300), Developer Mode off, for a user without the
 - A sandboxed child can make no symbolic link and no junction, whether or not its profile denies them. A program that makes one where a Mac profile lets it fails here ("access denied"). A hard link to a file it may write is made, as on a Mac.
 - That a child can make no link is Windows' doing, measured on one build and not checked at a launch (see "Measured: links"). `SandboxTests` shows it on the machine it runs on.
 - There is no equivalent of `file-read-metadata` everywhere: the child cannot stat arbitrary paths. LAD's worker does not rely on it.
-- A rule covers what exists when the launch starts and what the child creates. A file the app creates with a private mode inside the output folder while the child runs is not reachable by the child.
+- A rule covers what exists when the launch starts and what the child creates. A file the app creates with a private mode inside the output folder while the child runs is reachable by the child only where it takes the output folder's list, the launch's entry with it (`Docs/darwin-descriptors.md`, "Inside a private folder").
 - A read grant on the runtime stays, for the app's capability. Any later sandboxed launch of the same app can read every location that any earlier profile of that app let it read.
 - Two children of one app that run at once are kept from each other's process, threads and output folder, and both read what the app's profiles let a child read.
 - The child's `TEMP` and `TMP` name a folder that does not exist (above). A program that does not honour `TMPDIR` and needs a temporary file fails where on a Mac it would have been denied.

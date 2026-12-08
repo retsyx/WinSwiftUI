@@ -23,6 +23,18 @@ internal enum Rights {
     static let write: DWORD = 0x0012_0116
     /// `FILE_GENERIC_EXECUTE`.
     static let execute: DWORD = 0x0012_00A0
+    /// `SYNCHRONIZE`.
+    static let synchronize: DWORD = 0x0010_0000
+
+    /// An access mask with the generic rights spelled out as a file's.
+    static func specific(_ mask: DWORD) -> DWORD {
+        var result = mask & 0x0FFF_FFFF
+        if mask & DWORD(GENERIC_ALL) != 0 { result |= all }
+        if mask & DWORD(GENERIC_READ) != 0 { result |= read }
+        if mask & DWORD(GENERIC_WRITE) != 0 { result |= write }
+        if mask & DWORD(GENERIC_EXECUTE) != 0 { result |= execute }
+        return result
+    }
 }
 
 // MARK: Identities
@@ -55,6 +67,36 @@ internal enum Identity {
     static let ownerRights = wellKnown(WinCreatorOwnerRightsSid)
     /// Everyone, `S-1-1-0`.
     static let everyone = wellKnown(WinWorldSid)
+
+    /// The mark of what this layer made private: the capability that
+    /// `DeriveCapabilitySidsFromName("wsu.madePrivate")` gives (a test checks
+    /// the two agree), which no process is given. Its entry grants
+    /// `SYNCHRONIZE` and applies to nothing below. On a folder with a list of
+    /// its own it says the layer made the folder private; on an object that
+    /// takes its folder's list it says the object was asked for as private
+    /// (Docs/darwin-descriptors.md, "Inside a private folder").
+    static let madePrivate: PSID? = {
+        var identifier: PSID?
+        let text = "S-1-15-3-1024-1827423244-3470939649-3957885569-1012771203-1152549680-3473278839-1580714332-3169992906"
+        guard text.withCString(encodedAs: UTF16.self, { ConvertStringSidToSidW($0, &identifier) }) else { return nil }
+        return identifier
+    }()
+
+    /// The bytes of an identifier, to compare and keep after the memory it is in has gone.
+    static func bytes(of identifier: PSID) -> [UInt8] {
+        guard IsValidSid(identifier) else { return [] }
+        return Array(UnsafeRawBufferPointer(start: identifier, count: Int(GetLengthSid(identifier))))
+    }
+
+    static let madePrivateBytes: [UInt8] = madePrivate.map(bytes(of:)) ?? []
+
+    /// The identities a private folder may pass on to without anything made
+    /// inside being any less private: the current user, the system account,
+    /// the Administrators group, and the placeholders for the creator and
+    /// for the owner, which in such a folder stand for the user.
+    static let trustedBytes: Set<[UInt8]> = Set([currentUser, system, administrators, creatorOwner, ownerRights].compactMap {
+        $0.map(bytes(of:))
+    })
 
     /// Whether the process holds the Administrators group enabled, which is
     /// what "running elevated" means. A filtered token carries the group for
@@ -234,7 +276,7 @@ internal struct Ownership {
             guard GetAce(list, index, &entry), let entry else { return 0o777 }
             let header = entry.load(as: ACE_HEADER.self)
             // Every kind of entry keeps its access mask after the header.
-            var mask = specific(entry.load(fromByteOffset: MemoryLayout<ACE_HEADER>.size, as: DWORD.self))
+            var mask = Rights.specific(entry.load(fromByteOffset: MemoryLayout<ACE_HEADER>.size, as: DWORD.self))
             let identifier = entry + MemoryLayout<ACE_HEADER>.size + MemoryLayout<DWORD>.size
             let inheritOnly = Int32(header.AceFlags) & INHERIT_ONLY_ACE != 0
             let inherited = Int32(header.AceFlags) & INHERITED_ACE != 0
@@ -260,16 +302,6 @@ internal struct Ownership {
         let others = sharedBits(grantedToOthers, inheritedEntriesExecute: inheritedEntriesExecute)
         let ownerBits = (bits(grantedToOwner & ~deniedToOwner) | (bits(grantedToOthers) & ~bits(deniedToOwner)))
         return ownerBits << 6 | others << 3 | others
-    }
-
-    /// An access mask with the generic rights spelled out as a file's.
-    private static func specific(_ mask: DWORD) -> DWORD {
-        var result = mask & 0x0FFF_FFFF
-        if mask & DWORD(GENERIC_ALL) != 0 { result |= Rights.all }
-        if mask & DWORD(GENERIC_READ) != 0 { result |= Rights.read }
-        if mask & DWORD(GENERIC_WRITE) != 0 { result |= Rights.write }
-        if mask & DWORD(GENERIC_EXECUTE) != 0 { result |= Rights.execute }
-        return result
     }
 
     /// `rwx` for the rights that read, change and run or search an object.
@@ -317,12 +349,19 @@ internal final class CreationSecurity {
     /// inheritance, so `mkdirat` sets a private directory's list again, as
     /// `chmod` does; only then is what is created inside marked as having
     /// inherited its entries, which give a file no execute bit.)
+    ///
+    /// A directory's list also carries the private mark (`Identity.madePrivate`),
+    /// which passes on to nothing: it is what makes the directory a private
+    /// folder (`PrivateFolder`).
     private init?(privateMode mode: mode_t, isDirectory: Bool) {
         guard let user = Identity.currentUser, let system = Identity.system, let administrators = Identity.administrators
         else { return nil }
+        let mark = isDirectory ? Identity.madePrivate : nil
 
         let size = MemoryLayout<ACL>.size
-            + [user, system, administrators].reduce(0) { $0 + MemoryLayout<ACCESS_ALLOWED_ACE>.size + Int(GetLengthSid($1)) }
+            + ([user, system, administrators] + (mark.map { [$0] } ?? [])).reduce(0) {
+                $0 + MemoryLayout<ACCESS_ALLOWED_ACE>.size + Int(GetLengthSid($1))
+            }
         list = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
         descriptor = UnsafeMutableRawPointer.allocate(
             byteCount: MemoryLayout<SECURITY_DESCRIPTOR>.size, alignment: MemoryLayout<SECURITY_DESCRIPTOR>.alignment)
@@ -334,6 +373,7 @@ internal final class CreationSecurity {
               AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), inheritance, Self.rights(forOwnerBits: mode >> 6), user),
               AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), inheritance, all, system),
               AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), inheritance, all, administrators),
+              mark.map({ AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), 0, Rights.synchronize, $0) }) ?? true,
               InitializeSecurityDescriptor(descriptor, DWORD(SECURITY_DESCRIPTOR_REVISION)),
               SetSecurityDescriptorDacl(descriptor, true, entries, false),
               SetSecurityDescriptorControl(descriptor, control, control)
@@ -367,7 +407,13 @@ internal final class CreationSecurity {
     /// list that `mode` stands for, by the same rule as creation.
     ///
     /// - A mode with no group or other bits gets the private list described
-    ///   above, protected from inheritance.
+    ///   above, protected from inheritance. Inside a private folder
+    ///   (`PrivateFolder`), a mode that gives the owner reading and writing
+    ///   (and, for a directory, searching) instead takes the list the folder
+    ///   passes on, which is private already, with the private mark as an
+    ///   entry of its own; a regular file that its owner may execute also
+    ///   gets the entry that is its execute bit (below). What the folder's
+    ///   owner grants on it later reaches the object too.
     /// - Any other mode gives the object back to its folder: its own entries
     ///   go, the protection goes, and it takes the list the folder passes on,
     ///   which is what a file newly created with that mode has. Windows has
@@ -387,10 +433,12 @@ internal final class CreationSecurity {
     /// `errno` set.
     static func apply(mode: mode_t, to handle: HANDLE, isDirectory: Bool) -> Int32 {
         if mode & 0o077 == 0 {
-            guard let security = CreationSecurity(privateMode: mode, isDirectory: isDirectory) else { return fail(EACCES) }
-            return withExtendedLifetime(security) { set(security.list.assumingMemoryBound(to: ACL.self), protected: true, on: handle) }
+            if PrivateFolder.mayTakeFolderList(mode, isDirectory: isDirectory), PrivateFolder.keepsPrivate(folderOf: handle) {
+                return takePrivateFolderList(handle, mode: mode, isDirectory: isDirectory)
+            }
+            return setPrivateList(mode: mode, isDirectory: isDirectory, on: handle)
         }
-        return inheritFromFolder(handle, executable: !isDirectory && mode & 0o100 != 0)
+        return inheritShared(handle, executable: !isDirectory && mode & 0o100 != 0)
     }
 
     /// What a regular file created with a shared mode that lets its owner
@@ -399,13 +447,55 @@ internal final class CreationSecurity {
     /// with the list its folder passes on, so nothing else changes. Returns
     /// 0, or -1 with `errno` set.
     static func grantExecute(toCreated handle: HANDLE) -> Int32 {
-        // The creating handle may not hold the rights to the list; the file's
-        // owner, who just created it, always has them.
+        withReopened(handle) { inheritShared($0, executable: true) }
+    }
+
+    /// What a regular file created with a private mode is given after
+    /// creation, through the creating handle: inside a private folder, the
+    /// list the folder passes on (see `apply`). It was created with the
+    /// private list, so that it is never open to anybody else for a moment;
+    /// elsewhere it keeps that. Returns 0, or -1 with `errno` set.
+    static func settle(createdFile handle: HANDLE, mode: mode_t) -> Int32 {
+        guard PrivateFolder.mayTakeFolderList(mode, isDirectory: false), PrivateFolder.keepsPrivate(folderOf: handle) else { return 0 }
+        return withReopened(handle) { takePrivateFolderList($0, mode: mode, isDirectory: false) }
+    }
+
+    /// Calls `body` with a second handle to a file just created, one that may
+    /// read and change its list. The creating handle may not hold those
+    /// rights; the file's owner, who just created it, always has them.
+    private static func withReopened(_ handle: HANDLE, _ body: (HANDLE) -> Int32) -> Int32 {
         let reopened = ReOpenFile(handle, DWORD(READ_CONTROL) | DWORD(WRITE_DAC),
                                   DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), 0)
         guard let reopened, reopened != INVALID_HANDLE_VALUE else { return failWithLastError() }
         defer { CloseHandle(reopened) }
-        return inheritFromFolder(reopened, executable: true)
+        return body(reopened)
+    }
+
+    /// Gives the object the private list, protected from inheritance.
+    private static func setPrivateList(mode: mode_t, isDirectory: Bool, on handle: HANDLE) -> Int32 {
+        guard let security = CreationSecurity(privateMode: mode, isDirectory: isDirectory) else { return fail(EACCES) }
+        return withExtendedLifetime(security) { set(security.list.assumingMemoryBound(to: ACL.self), protected: true, on: handle) }
+    }
+
+    /// Gives an object asked for as private, in a private folder, the list
+    /// the folder passes on, marked as made private. A folder that turns out
+    /// to pass nothing on would leave it with its own entries alone, which
+    /// let nobody read it; it gets the private list instead.
+    private static func takePrivateFolderList(_ handle: HANDLE, mode: mode_t, isDirectory: Bool) -> Int32 {
+        guard inheritFromFolder(handle, executable: !isDirectory && mode & 0o100 != 0, madePrivate: true) == 0 else { return -1 }
+        return inheritsNothing(handle) ? setPrivateList(mode: mode, isDirectory: isDirectory, on: handle) : 0
+    }
+
+    /// Gives an object with a shared mode the list its folder passes on.
+    ///
+    /// A folder that passes nothing on would leave the object with no entry
+    /// but its own, if any, which lets nobody read it. A new object in such a
+    /// folder gets the list the process gives by default; so does this one.
+    /// That list is the object's own, and lets its owner execute it.
+    private static func inheritShared(_ handle: HANDLE, executable: Bool) -> Int32 {
+        guard inheritFromFolder(handle, executable: executable, madePrivate: false) == 0 else { return -1 }
+        guard inheritsNothing(handle) else { return 0 }
+        return withDefaultList { set($0, protected: false, on: handle) } ?? 0
     }
 
     private static let listInformation: DWORD = 0x4
@@ -416,43 +506,49 @@ internal final class CreationSecurity {
         return code == DWORD(ERROR_SUCCESS) ? 0 : fail(code == DWORD(ERROR_ACCESS_DENIED) ? EPERM : errorNumber(forWindowsError: code))
     }
 
-    /// Gives the object the list its folder passes on, with, when
-    /// `executable`, the one entry of its own that lets the current user
-    /// execute it.
-    private static func inheritFromFolder(_ handle: HANDLE, executable: Bool) -> Int32 {
+    /// Gives the object the list its folder passes on, with entries of its
+    /// own: when `madePrivate`, the private mark; when `executable`, the one
+    /// that lets the current user execute it.
+    private static func inheritFromFolder(_ handle: HANDLE, executable: Bool, madePrivate: Bool) -> Int32 {
         let user = executable ? Identity.currentUser : nil
         if executable, user == nil { return fail(EACCES) }
-        let size = MemoryLayout<ACL>.size + (user.map { MemoryLayout<ACCESS_ALLOWED_ACE>.size + Int(GetLengthSid($0)) } ?? 0)
+        let mark = madePrivate ? Identity.madePrivate : nil
+        if madePrivate, mark == nil { return fail(EACCES) }
+        let size = MemoryLayout<ACL>.size + [mark, user].reduce(0) {
+            $0 + ($1.map { MemoryLayout<ACCESS_ALLOWED_ACE>.size + Int(GetLengthSid($0)) } ?? 0)
+        }
         let own = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
         defer { own.deallocate() }
         let entries = own.assumingMemoryBound(to: ACL.self)
         guard InitializeAcl(entries, DWORD(size), DWORD(ACL_REVISION)) else { return failWithLastError() }
+        if let mark, !AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), 0, Rights.synchronize, mark) {
+            return failWithLastError()
+        }
         if let user, !AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), 0, DWORD(FILE_EXECUTE), user) {
             return failWithLastError()
         }
-        guard set(entries, protected: false, on: handle) == 0 else { return -1 }
+        return set(entries, protected: false, on: handle)
+    }
 
-        // A folder that passes nothing on would leave the object with no
-        // entry but its own, if any, which lets nobody read it. A new object
-        // in such a folder gets the list the process gives by default; so
-        // does this one. That list is the object's own, and lets its owner
-        // execute it.
+    /// Whether the object's list has no entry it inherited. A list that
+    /// cannot be read counts as one that has.
+    private static func inheritsNothing(_ handle: HANDLE) -> Bool {
         var current: PACL?
         var descriptor: PSECURITY_DESCRIPTOR?
         guard GetSecurityInfo(handle, SE_FILE_OBJECT, listInformation, nil, nil, &current, nil, &descriptor) == DWORD(ERROR_SUCCESS)
-        else { return 0 }
+        else { return false }
         defer { LocalFree(descriptor) }
         var information = ACL_SIZE_INFORMATION()
         guard let current, GetAclInformation(current, &information, DWORD(MemoryLayout<ACL_SIZE_INFORMATION>.size), AclSizeInformation)
-        else { return 0 }
+        else { return false }
         for index in 0..<information.AceCount {
             var entry: UnsafeMutableRawPointer?
             if GetAce(current, index, &entry), let entry,
                Int32(entry.load(as: ACE_HEADER.self).AceFlags) & INHERITED_ACE != 0 {
-                return 0
+                return false
             }
         }
-        return withDefaultList { set($0, protected: false, on: handle) } ?? 0
+        return true
     }
 
     /// Calls `body` with the access control list the process gives to what it

@@ -918,7 +918,10 @@ final class SandboxTests: XCTestCase {
         XCTAssertFalse(runtimeList.contains("S-1-15-2-"), "an AppContainer is named in the runtime's list: \(runtimeList)")
         XCTAssertFalse(runtimeList.contains(launch), runtimeList)
         XCTAssertFalse(isRegistered(try XCTUnwrap(process.session?.containerName)), "the launch's AppContainer outlived it")
-        XCTAssertFalse(Probe.accessList(Probe.windows(outside))?.contains("S-1-15-") == true)
+        // The folder it was not given names nothing of the sandbox's: no
+        // AppContainer, and neither the launch's capability nor the app's.
+        let outsideList = try XCTUnwrap(Probe.accessList(Probe.windows(outside)))
+        for named in ["S-1-15-2-", launch, shared] { XCTAssertFalse(outsideList.contains(named), outsideList) }
     }
 
     func testAGrantLeftByAKilledLaunchAllowsNothingAndIsSweptByTheNext() throws {
@@ -1101,14 +1104,16 @@ final class SandboxTests: XCTestCase {
 
     func testAPrivateFilePastMAXPATHInTheOutputFolderIsGrantedForTheLaunch() throws {
         // A file the app made privately, deeper in the folder the worker may
-        // use than Win32 reaches by a plain path. Its list inherits nothing,
-        // so the launch has to find it and name itself there.
+        // use than Win32 reaches by a plain path, with a list of its own that
+        // inherits nothing: a mode that withholds writing from its owner keeps
+        // one even in a private folder. The launch has to find it and name
+        // itself there.
         var deep = writable!
         while deep.path.utf16.count < 300 { deep.appendPathComponent(String(repeating: "d", count: 40)) }
         try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
         defer { Sandbox.removeWithoutFollowing(Probe.windows(writable.appendingPathComponent(String(repeating: "d", count: 40)))) }
         let file = Probe.windows(deep.appendingPathComponent("private.txt"))
-        XCTAssertTrue(FileManager.default._wsuCreateFile(atPath: file, contents: Data("deep".utf8), attributes: [.posixPermissions: 0o600]))
+        XCTAssertTrue(FileManager.default._wsuCreateFile(atPath: file, contents: Data("deep".utf8), attributes: [.posixPermissions: 0o400]))
         XCTAssertGreaterThan(file.utf16.count, Int(MAX_PATH))
         func allows(_ identifier: SecurityIdentifier) throws -> Bool {
             let handle = try XCTUnwrap(AccessList.open(file, write: false), "the file's list could not be read: \(GetLastError())")

@@ -186,7 +186,9 @@ public func mkdirat(_ fd: Int32, _ path: UnsafePointer<CChar>!, _ mode: mode_t) 
         {
         case .success(let created):
             defer { CloseHandle(created.handle) }
-            // The directory is private either way; this only marks its list.
+            // The directory is private either way. This marks its list, or,
+            // inside a private folder, gives it the list the folder passes
+            // on; if that fails it keeps the list it was created with.
             if isPrivate { _ = CreationSecurity.apply(mode: mode, to: created.handle, isDirectory: true) }
             return 0
         case .failure(let failure):
@@ -256,6 +258,11 @@ public func _wsuChangeMode(ofItemAtPath path: String, to mode: mode_t) -> Int32 
     let known = GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, size)
     let attributes = known ? basic.FileAttributes : text.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
     let isDirectory = attributes != DWORD.max && attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
+    // A private folder given a shared mode opens up what takes its list. What
+    // was made private there first gets the list it has as its own.
+    if isDirectory, mode & 0o077 != 0, let folder = PrivateFolder.finalPath(handle), PrivateFolder.keepsPrivate(folder) {
+        guard PrivateFolder.lock(inside: folder) == 0 else { return -1 }
+    }
     guard CreationSecurity.apply(mode: mode, to: handle, isDirectory: isDirectory) == 0 else { return -1 }
 
     // A shared mode has nowhere to record that the owner may not write,
@@ -657,6 +664,14 @@ private func openFile(_ directory: Int32, _ path: UnsafePointer<CChar>, _ oflag:
         return fifo.open(oflag)
     }
 
+    // A new file with a private mode, inside a private folder, takes the
+    // list that folder passes on (`CreationSecurity.settle`).
+    if created, kind == .regularFile, mode & 0o077 == 0, CreationSecurity.settle(createdFile: handle, mode: mode) != 0 {
+        let code = errno
+        CloseHandle(handle)
+        return fail(code)
+    }
+
     // A new file with a shared mode that lets its owner execute it: the
     // list its folder passed on gives it no execute bit, the entry of its
     // own does (`CreationSecurity.apply`). A private mode's list says so already.
@@ -694,12 +709,30 @@ private func renameFile(
     defer { source.close() }
     guard let destination = Location(directory: toDirectory, path: to) else { return -1 }
     defer { destination.close() }
+    guard lockLeavingPrivateFolder(source, for: destination) == 0 else { return -1 }
+    if flags == UInt32(RENAME_SWAP) {
+        guard lockLeavingPrivateFolder(destination, for: source) == 0 else { return -1 }
+    }
 
     switch flags {
     case UInt32(RENAME_EXCL): return move(source, to: destination, replacing: false)
     case UInt32(RENAME_SWAP): return exchange(source, destination)
     default: return move(source, to: destination, replacing: true)
     }
+}
+
+/// Before an entry moves from a private folder to a folder that is not one,
+/// what was made private in it gets the list it has as its own
+/// (`PrivateFolder.lock`). Windows keeps a moved item's list as it was, and
+/// works it out again from the new folder's the next time that folder's list
+/// changes. Within one folder, or between private folders, nothing changes.
+/// Returns 0, or -1 with `errno` set.
+private func lockLeavingPrivateFolder(_ source: Location, for destination: Location) -> Int32 {
+    guard let from = PrivateFolder.finalPath(source.directory), let to = PrivateFolder.finalPath(destination.directory),
+          from.lowercased() != to.lowercased(),
+          PrivateFolder.keepsPrivate(from), !PrivateFolder.keepsPrivate(to)
+    else { return 0 }
+    return PrivateFolder.lock(at: PrivateFolder.child(of: from, named: source.name))
 }
 
 /// Renames one directory entry, by handle and with POSIX semantics: the
