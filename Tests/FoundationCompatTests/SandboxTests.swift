@@ -89,9 +89,10 @@ final class SandboxTests: XCTestCase {
         Sandbox.registeredLaunchNames().contains { $0.lowercased() == name.lowercased() }
     }
 
-    private func sandboxArguments(_ operations: [String], profile: String? = nil, command: String? = nil) -> [String] {
-        ["-D", "RUNTIME=\(runtime.path)", "-D", "IN=\(readable.path)", "-D", "OUT=\(writable.path)", "-D", "PROBE=\(probe.path)",
-         "-p", profile ?? self.profile, command ?? probe.path] + operations
+    private func sandboxArguments(_ operations: [String], profile: String? = nil, command: String? = nil,
+                                  output: URL? = nil) -> [String] {
+        ["-D", "RUNTIME=\(runtime.path)", "-D", "IN=\(readable.path)", "-D", "OUT=\((output ?? writable).path)",
+         "-D", "PROBE=\(probe.path)", "-p", profile ?? self.profile, command ?? probe.path] + operations
     }
 
     /// Runs the probe in the sandbox.
@@ -1142,6 +1143,70 @@ final class SandboxTests: XCTestCase {
         XCTAssertTrue(report.finished, report.text)
         XCTAssertEqual(report.outcome("read", "private.txt"), "ok", report.text)
         XCTAssertEqual(report.data("read", "private.txt"), "deep")
+    }
+
+    /// A child that is already running, as LAD's long-lived CAD worker is,
+    /// reads what the app stages for it afterwards in a new private folder
+    /// inside its output folder: a `0o700` folder, a `0o600` lease made by
+    /// `open`, and a request written atomically by Foundation. Returns the
+    /// child's report; the child waits for `go` before it reads.
+    private func readsWhatIsStagedAfterLaunch(in output: URL) throws -> ProbeReport {
+        let go = output.appendingPathComponent("go")
+        let staged = output.appendingPathComponent("request-folder", isDirectory: true)
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = sandboxArguments(
+            ["--wait-file=\(Probe.windows(go))", "--read=\(path(staged, "request.json"))", "--read=\(path(staged, "lease"))"],
+            output: output)
+        process.currentDirectoryURL = output
+        process.environment = ["PATH": "/usr/bin:/bin", "HOME": output.path]
+        let report = Pipe()
+        process.standardOutput = report
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        // Read the report as it comes, so that the child never waits on a full pipe.
+        final class Collected: @unchecked Sendable { var data = Data() }
+        let collected = Collected()
+        let read = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            collected.data = report.fileHandleForReading.readDataToEndOfFile()
+            read.signal()
+        }
+        let launch = try XCTUnwrap(process.session?.launch.text)
+        XCTAssertTrue(Probe.accessList(Probe.windows(output))?.contains(launch) == true, "the output folder does not name the launch")
+
+        try FileManager.default._wsuCreateDirectory(at: staged, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+        let lease = WSUDarwin.open(path(staged, "lease"), WSUDarwin.O_RDWR | WSUDarwin.O_CREAT | WSUDarwin.O_EXCL, 0o600)
+        XCTAssertGreaterThanOrEqual(lease, 0)
+        XCTAssertEqual(WSUDarwin.write(lease, "lease", 5), 5)
+        XCTAssertEqual(WSUDarwin.close(lease), 0)
+        try Data("request".utf8).write(to: staged.appendingPathComponent("request.json"), options: .atomic)
+        try Data().write(to: go)
+
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { process.waitUntilExit(); finished.signal() }
+        if finished.wait(timeout: .now() + 30) == .timedOut {
+            process.terminate()
+            process.waitUntilExit()
+            XCTFail("the child did not finish: it could not see the go file")
+        }
+        read.wait()
+        return ProbeReport(String(decoding: collected.data, as: UTF8.self))
+    }
+
+    func testWhatIsMadePrivateInTheOutputFolderAfterTheLaunchReachesTheRunningChild() throws {
+        // LAD's layout: the output folder made private in a folder that is
+        // not, so that it is the private folder whose list what is made in
+        // it takes, the launch's entry included.
+        let output = try Probe.makeFolder("SandboxOutput")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let report = try readsWhatIsStagedAfterLaunch(in: output)
+        XCTAssertTrue(report.finished, report.text)
+        XCTAssertEqual(report.outcome("read", "request.json"), "ok", report.text)
+        XCTAssertEqual(report.data("read", "request.json"), "request")
+        XCTAssertEqual(report.outcome("read", "lease"), "ok", report.text)
     }
 
     // MARK: No weaker mode
