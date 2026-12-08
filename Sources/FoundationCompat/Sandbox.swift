@@ -922,7 +922,7 @@ internal enum Sandbox {
     // MARK: One launch
 
     /// Marks an identifier as one made for a single launch by this code.
-    private static let launchTag: [UInt32] = [3, 1024, 0x5753_5553, 0x414E_4442]
+    private static let launchTag: [UInt32] = _wsuLaunchCapabilityTag
 
     private static func livenessName(_ random: ArraySlice<UInt32>) -> String {
         "Local\\WSU.sandbox." + random.map { String($0, radix: 16) }.joined(separator: "-")

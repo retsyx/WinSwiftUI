@@ -39,6 +39,12 @@ internal enum Rights {
 
 // MARK: Identities
 
+/// What every capability that the sandbox launcher (FoundationCompat's
+/// `Sandbox`) makes for a single launch begins with after `S-1-15-`: `3`,
+/// `1024` and a tag of this layer's. Six random numbers follow. Only that
+/// launch's child holds it.
+public let _wsuLaunchCapabilityTag: [UInt32] = [3, 1024, 0x5753_5553, 0x414E_4442]
+
 /// The security identifiers the rules name. They live for the whole process.
 internal enum Identity {
     /// The user the process runs as.
@@ -89,6 +95,21 @@ internal enum Identity {
     }
 
     static let madePrivateBytes: [UInt8] = madePrivate.map(bytes(of:)) ?? []
+
+    /// Whether an identifier, as bytes, is a capability made for one
+    /// sandboxed launch: `S-1-15-`, `_wsuLaunchCapabilityTag`, and six
+    /// random numbers.
+    static func isLaunchCapability(_ bytes: [UInt8]) -> Bool {
+        let tag = _wsuLaunchCapabilityTag
+        guard bytes.count == 8 + 4 * (tag.count + 6), bytes[0] == 1, Int(bytes[1]) == tag.count + 6,
+              bytes[2..<8].elementsEqual([0, 0, 0, 0, 0, 15]) else { return false }
+        return tag.indices.allSatisfy { index in
+            let offset = 8 + 4 * index
+            let part = UInt32(bytes[offset]) | UInt32(bytes[offset + 1]) << 8 | UInt32(bytes[offset + 2]) << 16
+                | UInt32(bytes[offset + 3]) << 24
+            return part == tag[index]
+        }
+    }
 
     /// The identities a private folder may pass on to without anything made
     /// inside being any less private: the current user, the system account,

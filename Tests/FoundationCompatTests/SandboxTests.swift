@@ -1209,6 +1209,17 @@ final class SandboxTests: XCTestCase {
         XCTAssertEqual(report.outcome("read", "lease"), "ok", report.text)
     }
 
+    func testWhatIsMadePrivateInANestedOutputFolderAfterTheLaunchReachesTheRunningChild() throws {
+        // The output folder inside another private folder, as this test's
+        // own is: the launch's entry is on the output folder, below the
+        // folder that carries the mark.
+        let report = try readsWhatIsStagedAfterLaunch(in: writable)
+        XCTAssertTrue(report.finished, report.text)
+        XCTAssertEqual(report.outcome("read", "request.json"), "ok", report.text)
+        XCTAssertEqual(report.data("read", "request.json"), "request")
+        XCTAssertEqual(report.outcome("read", "lease"), "ok", report.text)
+    }
+
     // MARK: No weaker mode
 
     private func refusal(_ arguments: [String], file: StaticString = #filePath, line: UInt = #line) -> String {

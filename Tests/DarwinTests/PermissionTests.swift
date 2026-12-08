@@ -58,6 +58,9 @@ final class PermissionTests: DarwinTestCase {
         /// An account no machine has, standing for one the folder's owner
         /// grants a folder to, as Codex's sandbox is granted its workspace.
         static let agent = Identifier("S-1-5-21-1111111111-2222222222-3333333333-4321")
+        /// A capability of the form the sandbox launcher makes for one
+        /// launch: its tag, then six numbers.
+        static let launch = Identifier("S-1-15-3-1024-1465079123-1095648322-11-22-33-44-55-66")
 
         var description: String {
             var text: LPWSTR?
@@ -551,6 +554,36 @@ final class PermissionTests: DarwinTestCase {
         XCTAssertTrue(access("task/moved")?.allowed.contains(.users) == true, "the move kept the list")
         create("task/moved/file", mode: 0o600)
         assertPrivateList("task/moved/file")
+    }
+
+    /// A sandboxed launch granted a folder inside a private folder, as a
+    /// child's output folder can be: what is made private there afterwards
+    /// takes the folder's list, the launch's entry with it, as a Mac's
+    /// sandbox lets its child into the user's private files below its
+    /// folders. Any other capability is somebody else.
+    func testALaunchsGrantOnAFolderInsideAPrivateFolderKeepsItPrivate() throws {
+        createDirectory("task", mode: 0o700)
+        createDirectory("task/output", mode: 0o700)
+        grant("task/output", to: .launch)
+        createDirectory("task/output/request", mode: 0o700)
+        create("task/output/request/request.json", mode: 0o600)
+        create("task/output/lease", mode: 0o600)
+        for name in ["task/output/request", "task/output/request/request.json", "task/output/lease"] {
+            assertTakesPrivateFolderList(name)
+            XCTAssertTrue(access(name)?.allowed.contains(.launch) == true, "\(name) does not have the launch's grant")
+        }
+
+        // internetClient, which many packaged apps hold, and an identifier
+        // that differs from a launch's in its tag.
+        for (name, other) in [("client", Identifier("S-1-15-3-1")),
+                              ("almost", Identifier("S-1-15-3-1024-1465079123-1095648323-11-22-33-44-55-66"))] {
+            createDirectory("task/\(name)", mode: 0o700)
+            grant("task/\(name)", to: other)
+            createDirectory("task/\(name)/request", mode: 0o700)
+            create("task/\(name)/file", mode: 0o600)
+            assertPrivateList("task/\(name)/request", isFolder: true)
+            assertPrivateList("task/\(name)/file")
+        }
     }
 
     /// A private folder given a shared mode opens up what takes its list. What

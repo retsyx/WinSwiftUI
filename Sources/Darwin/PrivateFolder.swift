@@ -38,9 +38,18 @@ internal enum PrivateFolder {
     /// - that folder, and every folder from it down to this one, is the
     ///   current user's, so that nobody else may have changed their lists;
     /// - and whatever this folder passes on to anybody but the user, the
-    ///   system account and administrators, that folder grants them on
-    ///   itself. So an entry that somebody added in between, or that a
-    ///   folder moved in from elsewhere still carries, makes it not one.
+    ///   system account, administrators and a sandboxed launch, that folder
+    ///   grants them on itself. So an entry that somebody added in between,
+    ///   or that a folder moved in from elsewhere still carries, makes it not
+    ///   one.
+    ///
+    /// A sandboxed launch's entry is the launcher's grant of a folder to the
+    /// app's own child. Only that child holds the launch's capability, and a
+    /// process in an AppContainer is let in only where the list also lets in
+    /// the user it runs as; so in a private folder the entry lets in nobody
+    /// but the user's child, as a Mac's sandbox lets its child into the
+    /// user's private files below the folders it is given. Any other
+    /// capability is somebody else: a packaged app may hold it.
     ///
     /// Anything that cannot be read makes it not one.
     static func keepsPrivate(_ folder: String) -> Bool {
@@ -59,7 +68,9 @@ internal enum PrivateFolder {
             if found.isProtected {
                 guard entries.contains(where: { $0.isMark }) else { return false }
                 return passedOn!.allSatisfy { given in
-                    if Identity.trustedBytes.contains(given.identifier) { return true }
+                    if Identity.trustedBytes.contains(given.identifier) || Identity.isLaunchCapability(given.identifier) {
+                        return true
+                    }
                     let granted = entries.reduce(DWORD(0)) { sum, own in
                         own.kind == .allow && own.appliesToItself && own.identifier == given.identifier
                             ? sum | Rights.specific(own.mask) : sum
