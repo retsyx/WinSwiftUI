@@ -139,6 +139,7 @@ extension NSTextDelegate {
         // A text view starts no smaller than it was made: as it grows and
         // shrinks with its text, the frame it was given is its least.
         minSize = frameRect.size
+        updateDragTypeRegistration()
     }
 
     /// A text view that displays `container`, which the caller has connected
@@ -149,6 +150,7 @@ extension NSTextDelegate {
         super.init(frame: frameRect)
         container?._textView = self
         minSize = frameRect.size
+        updateDragTypeRegistration()
     }
 
     public required init?(coder: NSCoder) { unimplemented() }
@@ -525,8 +527,9 @@ extension NSTextDelegate {
     }
 
     /// Replaces the selection, as typing would, with the pasteboard's text
-    /// of a type: plain text, or the paths of file URLs, one per line. The
-    /// text system holds plain text only, so rich text traps.
+    /// of a type: plain text, the paths of file URLs, one per line, or the
+    /// text of RTF or HTML. The editor shows one font and colour, so rich
+    /// text's own formatting is not kept; reading RTFD traps.
     @discardableResult
     open func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
         let text: String?
@@ -537,8 +540,12 @@ extension NSTextDelegate {
             let urls = pboard.readObjects(forClasses: [NSURL.self], options: nil)?.compactMap { $0 as? URL } ?? []
             // A file's path as app code sees one, in a Mac app's form (Docs/path-form.md).
             text = urls.isEmpty ? nil : urls.map { $0.isFileURL ? $0._wsuPath : $0.absoluteString }.joined(separator: "\n")
-        case .rtf, .rtfd, .html:
-            unimplemented("reading rich text into a text view")
+        case .rtf:
+            text = pboard.data(forType: .rtf).flatMap { NSAttributedString(rtf: $0, documentAttributes: nil) }?.string
+        case .html:
+            text = pboard.data(forType: .html).flatMap { NSAttributedString(html: $0, documentAttributes: nil) }?.string
+        case .rtfd:
+            unimplemented("reading RTFD into a text view")
         default:
             text = nil
         }
@@ -604,23 +611,30 @@ extension NSTextDelegate {
     // An editable text view takes a drop of a type it accepts as AppKit's
     // does: the dropped text goes in where it was dropped, and is selected.
     // These are the calls AppKit makes on a dragging destination, and that
-    // app code forwarding a drag to the view makes. AppKit registers an
-    // editable text view for its drag types itself; here the platform's
-    // editor already takes what is dragged onto it, so a text view
-    // registers only when `updateDragTypeRegistration()` is called, lest a
-    // drop reach both.
+    // app code forwarding a drag to the view makes. As AppKit's, a text view
+    // registers for its drag types while it is editable and rich text
+    // (`updateDragTypeRegistration()`); the platform's editor takes no drops
+    // of its own.
 
     /// The types the view takes dropped: file URLs, whose paths it inserts,
-    /// then the types it can read.
+    /// when it imports files (`importsGraphics`), then the types it can read.
     open var acceptableDragTypes: [NSPasteboard.PasteboardType] {
-        [.fileURL] + readablePasteboardTypes.filter { $0 != .fileURL }
+        let readable = readablePasteboardTypes
+        return importsGraphics ? [.fileURL] + readable.filter { $0 != .fileURL } : readable
     }
 
-    /// Registers the view for `acceptableDragTypes` while it is editable,
-    /// and for none otherwise.
+    /// Registers the text views of the view's layout manager for their
+    /// `acceptableDragTypes` while the view is editable and rich text, and
+    /// unregisters them otherwise. A text view calls it when it is made and
+    /// when it becomes, or stops being, editable or rich text, or importing
+    /// files.
     open func updateDragTypeRegistration() {
-        unregisterDraggedTypes()
-        if isEditable { registerForDraggedTypes(acceptableDragTypes) }
+        var views = layoutManager?.textContainers.compactMap(\.textView) ?? []
+        if !views.contains(where: { $0 === self }) { views.append(self) }
+        for view in views {
+            view.unregisterDraggedTypes()
+            if isEditable && isRichText { view.registerForDraggedTypes(view.acceptableDragTypes) }
+        }
     }
 
     /// What a drop of `type` would do: copy, where the source allows it,
@@ -886,7 +900,16 @@ extension NSTextDelegate {
                 _attachEditor()
             }
             _pushEditorState()
+            updateDragTypeRegistration()
         }
+    }
+
+    open override var isRichText: Bool {
+        didSet { if isRichText != oldValue { updateDragTypeRegistration() } }
+    }
+
+    open override var importsGraphics: Bool {
+        didSet { if importsGraphics != oldValue { updateDragTypeRegistration() } }
     }
 
     open override var isSelectable: Bool {

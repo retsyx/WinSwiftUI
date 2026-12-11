@@ -154,15 +154,33 @@ final class TextViewTests: XCTestCase {
             drag.draggingSourceOperationMask = [.move]
             XCTAssertEqual(text.draggingEntered(drag), [])
 
-            // Registered, it takes a drag from the platform.
-            XCTAssertEqual(text.registeredDraggedTypes, [], "the platform's editor takes drags itself")
-            text.updateDragTypeRegistration()
-            XCTAssertEqual(text.registeredDraggedTypes, [.fileURL, .string])
+            // As AppKit's, it is registered for its drag types while it is
+            // editable and rich text, and then takes a drag from the platform.
+            XCTAssertEqual(NSTextView(frame: .zero).registeredDraggedTypes, [.rtfd, .rtf, .html, .string],
+                           "a new text view, editable and rich, is registered")
+            XCTAssertEqual(text.registeredDraggedTypes, [], "a plain one is not")
+            text.isRichText = true
+            XCTAssertEqual(text.registeredDraggedTypes, [.rtfd, .rtf, .html, .string])
+            text.importsGraphics = true
+            XCTAssertEqual(text.registeredDraggedTypes, [.fileURL, .rtfd, .rtf, .html, .string],
+                           "with files when it imports them")
+            text.isEditable = false
+            XCTAssertEqual(text.registeredDraggedTypes, [], "and none when it cannot be edited")
+            text.isEditable = true
             text.string = ""
             let session = window.headless.userBeginsDrag(items: [DataItem(type: "public.utf8-plain-text", data: Data("dropped".utf8))],
                                                         allowed: [.copy], at: CGPoint(x: 50, y: 100))
             XCTAssertEqual(session.drop(), [.copy])
             XCTAssertEqual(text.string, "dropped")
+
+            // Rich text is read as the view's preferred type, HTML here.
+            text.string = ""
+            let rich = window.headless.userBeginsDrag(items: [
+                DataItem(type: "public.html", data: Data("<b>bold</b> words".utf8)),
+                DataItem(type: "public.utf8-plain-text", data: Data("plain".utf8)),
+            ], allowed: [.copy], at: CGPoint(x: 50, y: 100))
+            XCTAssertEqual(rich.drop(), [.copy])
+            XCTAssertEqual(text.string, "bold words")
         }
     }
 

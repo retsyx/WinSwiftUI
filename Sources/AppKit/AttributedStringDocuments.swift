@@ -4,10 +4,10 @@ import ShimSupport
 // HTML.
 //
 // Writing is implemented for plain text, RTF (RTFWriter.swift) and HTML
-// (HTMLWriter.swift). Reading is implemented for plain text; reading RTF,
-// RTFD, HTML and the word processor formats traps. Writing RTFD, Word and
-// OpenDocument formats traps too. `FileWrapper` is not in Foundation here,
-// so the file wrapper forms are not declared.
+// (HTMLWriter.swift), and so is reading (RTFReader.swift, HTMLReader.swift).
+// Reading and writing RTFD and the word processor formats trap.
+// `FileWrapper` is not in Foundation here, so the file wrapper forms are
+// not declared.
 
 extension NSAttributedString {
     /// A format an attributed string is read from or written to.
@@ -185,12 +185,14 @@ extension NSAttributedString {
     /// Reads a document. Plain text is read: in the encoding the options
     /// name, or the one its byte order mark shows, or UTF-8, or Windows
     /// Latin 1 when it is not UTF-8; it is given the default attributes the
-    /// options carry. Reading RTF, RTFD, HTML and the word processor formats
-    /// is not implemented: without a `documentType` option, data that
-    /// starts as one of those reads as that format.
+    /// options carry. RTF and HTML are read as their readers describe;
+    /// HTML in the encoding the options name, or its own, and with its links
+    /// relative to the `baseURL` option. Reading RTFD and the word processor
+    /// formats is not implemented. Without a `documentType` option, data
+    /// that starts as one of those formats reads as that format.
     ///
-    /// `dict`, when given, receives the document's attributes: its type and,
-    /// for plain text, its encoding.
+    /// `dict`, when given, receives the document's attributes: its type and
+    /// encoding, and those the document states.
     public convenience init(data: Data, options: [DocumentReadingOptionKey: Any] = [:],
                             documentAttributes dict: UnsafeMutablePointer<NSDictionary?>?) throws {
         let type = _NSDocumentAttributes.documentType(options[.documentType]) ?? _NSDocumentAttributes.guessedType(of: data)
@@ -208,11 +210,17 @@ extension NSAttributedString {
                 AnyHashable(DocumentAttributeKey.characterEncoding): NSNumber(value: encoding.rawValue),
             ])
         case .rtf:
-            unimplemented("NSAttributedString(data:options:documentAttributes:) reading RTF")
+            guard let reader = _NSRTFReader(data) else { throw CocoaError(.fileReadCorruptFile) }
+            self.init(attributedString: reader.text)
+            dict?.pointee = _NSDocumentAttributes.dictionary(reader.documentAttributes)
         case .rtfd:
             unimplemented("NSAttributedString(data:options:documentAttributes:) reading RTFD")
         case .html:
-            unimplemented("NSAttributedString(data:options:documentAttributes:) reading HTML")
+            guard let reader = _NSHTMLReader(data, options: options) else {
+                throw CocoaError(.fileReadInapplicableStringEncoding)
+            }
+            self.init(attributedString: reader.text)
+            dict?.pointee = _NSDocumentAttributes.dictionary(reader.documentAttributes)
         case .docFormat, .wordML, .officeOpenXML, .openDocument, .webArchive, .macSimpleText:
             unimplemented("NSAttributedString(data:options:documentAttributes:) reading a word processor document")
         default:
@@ -226,25 +234,34 @@ extension NSAttributedString {
         try self.init(data: Data(contentsOf: url), options: options, documentAttributes: dict)
     }
 
+    /// Reads RTF, as `init(data:options:documentAttributes:)` does; nil
+    /// when the data is not RTF.
     public convenience init?(rtf data: Data, documentAttributes dict: UnsafeMutablePointer<NSDictionary?>?) {
-        unimplemented("NSAttributedString(rtf:documentAttributes:)")
+        guard let reader = _NSRTFReader(data) else { return nil }
+        self.init(attributedString: reader.text)
+        dict?.pointee = _NSDocumentAttributes.dictionary(reader.documentAttributes)
     }
 
     public convenience init?(rtfd data: Data, documentAttributes dict: UnsafeMutablePointer<NSDictionary?>?) {
         unimplemented("NSAttributedString(rtfd:documentAttributes:)")
     }
 
+    /// Reads HTML, as `init(data:options:documentAttributes:)` does; nil
+    /// when it cannot be decoded.
     public convenience init?(html data: Data, documentAttributes dict: UnsafeMutablePointer<NSDictionary?>?) {
-        unimplemented("NSAttributedString(html:documentAttributes:)")
+        self.init(html: data, options: [:], documentAttributes: dict)
     }
 
+    /// Reads HTML whose links are relative to `base`.
     public convenience init?(html data: Data, baseURL base: URL, documentAttributes dict: UnsafeMutablePointer<NSDictionary?>?) {
-        unimplemented("NSAttributedString(html:baseURL:documentAttributes:)")
+        self.init(html: data, options: [.baseURL: base], documentAttributes: dict)
     }
 
     public convenience init?(html data: Data, options: [DocumentReadingOptionKey: Any] = [:],
                              documentAttributes dict: UnsafeMutablePointer<NSDictionary?>?) {
-        unimplemented("NSAttributedString(html:options:documentAttributes:)")
+        guard let reader = _NSHTMLReader(data, options: options) else { return nil }
+        self.init(attributedString: reader.text)
+        dict?.pointee = _NSDocumentAttributes.dictionary(reader.documentAttributes)
     }
 
     public convenience init?(docFormat data: Data, documentAttributes dict: UnsafeMutablePointer<NSDictionary?>?) {
@@ -277,6 +294,11 @@ enum _NSDocumentAttributes {
         case let value as NSNumber: return value.doubleValue
         default: return nil
         }
+    }
+
+    /// Document attributes as the dictionary AppKit's readers give them in.
+    static func dictionary(_ attributes: [NSAttributedString.DocumentAttributeKey: Any]) -> NSDictionary {
+        NSDictionary(dictionary: Dictionary(uniqueKeysWithValues: attributes.map { (AnyHashable($0.key), $0.value) }))
     }
 
     static func size(_ value: Any?) -> CGSize? {

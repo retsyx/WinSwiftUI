@@ -155,8 +155,11 @@ open class NSPasteboard: NSObject {
                         break
                     }
                 } else if cls is NSAttributedString.Type {
-                    if let string = item.string(forType: .string) {
-                        objects.append(NSAttributedString(string: string))
+                    // Rich text, then HTML, then plain text.
+                    if let text = item.data(forType: .rtf).flatMap({ NSAttributedString(rtf: $0, documentAttributes: nil) })
+                        ?? item.data(forType: .html).flatMap({ NSAttributedString(html: $0, documentAttributes: nil) })
+                        ?? item.string(forType: .string).map({ NSAttributedString(string: $0) }) {
+                        objects.append(text)
                         break
                     }
                 } else if cls is NSString.Type {
