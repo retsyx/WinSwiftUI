@@ -913,8 +913,8 @@ bool show_context_menu_for_key(Window *window, Element *target, WSUKeyEvent cons
     return false;
 }
 
-/// The key event, on its way up from an editable field, that types into the
-/// field: the field's, not an element's `key_down` (Fields.cpp). Known by
+/// The key event, on its way up from an editable field, that types or deletes
+/// in the field: the field's, not an element's `key_down` (Fields.cpp). Known by
 /// the event's own object, which every handler on its route is given, and
 /// forgotten when the next key event starts its route (on_preview_key).
 const void *g_fields_key = nullptr;

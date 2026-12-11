@@ -350,7 +350,10 @@ template <typename Box> void wire_common(Box const &box, std::shared_ptr<Control
             return;
         }
         // A key that types into an editable field is the field's, not the
-        // element's `key_down`.
+        // element's `key_down`, and so is Backspace, which deletes in it.
+        // WinUI's text box leaves Backspace unhandled (measured; Delete it
+        // marks handled), and an element that heard it deleted again: AppKit's
+        // text view, by `deleteBackward:`, so Backspace went back two.
         const uint32_t modifiers = modifiers_now();
         const bool shortcut = (modifiers & (WSUModifierControl | WSUModifierAlt | WSUModifierWindows)) != 0 &&
                               (modifiers & (WSUModifierControl | WSUModifierAlt)) != (WSUModifierControl | WSUModifierAlt);
@@ -365,7 +368,7 @@ template <typename Box> void wire_common(Box const &box, std::shared_ptr<Control
         // (VK_OEM_4 to VK_OEM_6) WinUI's text box then drops the character
         // that follows, and nothing is typed (measured; the other keys'
         // characters come through either way).
-        if (printable) input_key_is_fields(args);
+        if (printable || key == VK::Back) input_key_is_fields(args);
     }));
 }
 

@@ -996,8 +996,9 @@ typedef struct WSUKeyEvent {
 /// Order of a key press: the window's key preview; then the menu bar's
 /// shortcuts; then the focused control's own handling; then `key_down` on
 /// the focused element and up its ancestors. With nothing focused, a key
-/// goes to the window's root element. A key a field types (a printable
-/// character in an editable field) is the field's and reaches no `key_down`.
+/// goes to the window's root element. A key a field types or deletes with (a
+/// printable character, or Backspace, in an editable field) is the field's
+/// and reaches no `key_down`.
 /// What nothing handles then: a Tab moves focus to another focusable
 /// element (the order is the platform's); the context-menu key, or Shift+F10,
 /// shows the context menu of the focused element or of its nearest ancestor

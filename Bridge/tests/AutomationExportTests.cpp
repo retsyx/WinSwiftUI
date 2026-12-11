@@ -179,6 +179,30 @@ Task scenario_automation_exports()
         check(g_heard.keys.size() == heard_before, "and no element's key_down hears a key that types into a field (%zu more)",
               g_heard.keys.size() - heard_before);
     }
+    // Backspace and Delete edit the field themselves, so they are the field's
+    // too: an element's key_down that heard them would delete again (AppKit's
+    // text view did, and Backspace went back two characters).
+    {
+        wsu_field_set_text(field, "abcd");
+        wsu_field_set_selection(field, 4, 0);
+        const size_t heard = g_heard.keys.size();
+        hold(0);
+        key(window, VK_BACK, 2);
+        hold(WSUModifierShift);
+        key(window, VK_BACK, 2);
+        hold(-1);
+        co_await Delay{300};
+        wsu_field_set_selection(field, 0, 0);
+        hold(0);
+        key(window, VK_DELETE, 2);
+        hold(-1);
+        co_await Delay{300};
+        check(field_text(field) == "b", "Backspace and Shift-Backspace delete one character each, and Delete one: \"%s\"",
+              field_text(field).c_str());
+        std::string keys;
+        for (size_t i = heard; i < g_heard.keys.size(); ++i) keys += std::to_string(g_heard.keys[i].virtual_key) + ",";
+        check(g_heard.keys.size() == heard, "and no element's key_down hears them (%s)", keys.c_str());
+    }
 
     // A slider's press by point: the value under it, one edit.
     control(slider, 5, 159);

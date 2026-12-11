@@ -834,7 +834,7 @@ void input_install(Window *window);
 /// is cancelled; a focused element that can no longer hold focus loses it;
 /// hovered elements no longer in their window are forgotten.
 void input_tree_changed();
-/// A key going down in an editable field types into it: the elements'
+/// A key going down in an editable field types or deletes in it: the elements'
 /// `key_down` is not called for this event. (Input.cpp)
 void input_key_is_fields(winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const &args);
 /// The window was minimized, hidden or closed: its press is cancelled; when
