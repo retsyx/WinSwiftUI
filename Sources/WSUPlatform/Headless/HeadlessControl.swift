@@ -7,6 +7,8 @@ public enum VirtualKey {
     public static let enter: UInt32 = 0x0D
     public static let escape: UInt32 = 0x1B
     public static let space: UInt32 = 0x20
+    public static let pageUp: UInt32 = 0x21
+    public static let pageDown: UInt32 = 0x22
     public static let end: UInt32 = 0x23
     public static let home: UInt32 = 0x24
     public static let left: UInt32 = 0x25
@@ -508,8 +510,8 @@ public class HeadlessControl: HeadlessElement, PlatformControl {
 /// Typing goes through the window's key routing: `keyPreview`, then menu
 /// shortcuts, then the field. For a key the field receives:
 ///
-/// 1. Enter, Escape, Tab and the arrow keys go to `command` first; if it
-///    returns true the key is consumed.
+/// 1. Enter, Escape, Tab, the arrow keys, Home, End, Page Up and Page Down
+///    go to `command` first; if it returns true the key is consumed.
 /// 2. The field's own editing: printable characters replace the selection;
 ///    Backspace and Delete delete; Left and Right move the insertion point;
 ///    Ctrl+A, C, X and V select all, copy, cut and paste through the
@@ -739,6 +741,7 @@ public final class HeadlessField: HeadlessControl, PlatformField {
     private static let commandKeys: Set<UInt32> = [
         VirtualKey.enter, VirtualKey.escape, VirtualKey.tab,
         VirtualKey.left, VirtualKey.up, VirtualKey.right, VirtualKey.down,
+        VirtualKey.home, VirtualKey.end, VirtualKey.pageUp, VirtualKey.pageDown,
     ]
 
     static func isPrintable(_ characters: String) -> Bool {

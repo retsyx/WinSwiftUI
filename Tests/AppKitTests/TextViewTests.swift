@@ -332,6 +332,17 @@ final class TextViewTests: XCTestCase {
             editor.userPressesKey(VirtualKey.up)
             XCTAssertEqual(text.keyDowns, 1)
 
+            // So do Home, End, Page Up and Page Down: commands the editor
+            // carries out, which the editor here leaves alone too.
+            text.keyDowns = 0
+            recorder.log = []
+            for key in [VirtualKey.home, VirtualKey.end, VirtualKey.pageUp, VirtualKey.pageDown] {
+                editor.userPressesKey(key)
+            }
+            XCTAssertEqual(text.keyDowns, 4)
+            XCTAssertEqual(recorder.log, ["command(scrollToBeginningOfDocument:)", "command(scrollToEndOfDocument:)",
+                                          "command(scrollPageUp:)", "command(scrollPageDown:)"])
+
             // Tab is typed.
             editor.userPressesKey(VirtualKey.tab, characters: "\t")
             XCTAssertEqual(text.string, "ab\t\n", "inserted at the insertion point")

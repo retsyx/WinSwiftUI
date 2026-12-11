@@ -837,6 +837,10 @@ void input_tree_changed();
 /// A key going down in an editable field types or deletes in it: the elements'
 /// `key_down` is not called for this event. (Input.cpp)
 void input_key_is_fields(winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const &args);
+/// The time of a key event: when the route of the key WinUI is routing
+/// began, so that one press is reported with one time; now for any other.
+/// (Input.cpp)
+double input_key_timestamp(uint32_t virtual_key, bool down);
 /// The window was minimized, hidden or closed: its press is cancelled; when
 /// it closed, its focus is dropped too.
 void input_window_lost(Window *window, bool closed);

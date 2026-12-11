@@ -353,7 +353,7 @@ public struct ControlHandlers {
     public var editingChanged: (@MainActor (Bool) -> Void)?
     public var colorChanged: (@MainActor (PlatformColor) -> Void)?
     /// A field received a key the shim may want first (Enter, Escape, Tab,
-    /// arrows). Return true to consume it. Those keys go to `command`, then
+    /// the arrows, Home, End, Page Up, Page Down). Return true to consume it. Those keys go to `command`, then
     /// to the field's own editing, and only then to the element's `keyDown`
     /// handler and its ancestors'. Other keys skip `command`.
     public var command: (@MainActor (KeyEvent) -> Bool)?

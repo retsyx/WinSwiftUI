@@ -857,14 +857,23 @@ bool is_modifier_key(uint32_t key)
     }
 }
 
-void fill_key_event(WSUKeyEvent &event, uint32_t virtual_key, uint32_t scan_code, bool is_repeat,
+/// The key WinUI is routing, and when its route began (on_preview_key).
+struct KeyRoute
+{
+    uint32_t virtual_key = 0;
+    bool down = false;
+    double timestamp = -1;
+};
+KeyRoute g_key_route;
+
+void fill_key_event(WSUKeyEvent &event, uint32_t virtual_key, uint32_t scan_code, bool down, bool is_repeat,
                     std::string &characters, std::string &unmodified)
 {
     event.virtual_key = virtual_key;
     event.scan_code = scan_code;
     event.modifiers = modifiers_now();
     event.is_repeat = is_repeat;
-    event.timestamp = monotonic_seconds();
+    event.timestamp = input_key_timestamp(virtual_key, down);
     BYTE state[256] = {};
     keyboard_state_now(state);
     HKL layout = GetKeyboardLayout(0);
@@ -926,6 +935,13 @@ void input_key_is_fields(muxi::KeyRoutedEventArgs const &args)
     g_fields_key = winrt::get_abi(args);
 }
 
+double input_key_timestamp(uint32_t virtual_key, bool down)
+{
+    if (g_key_route.timestamp >= 0 && g_key_route.virtual_key == virtual_key && g_key_route.down == down)
+        return g_key_route.timestamp;
+    return monotonic_seconds();
+}
+
 namespace
 {
 
@@ -952,7 +968,7 @@ void on_key(Window *window, muxi::KeyRoutedEventArgs const &args, bool down)
     auto status = args.KeyStatus();
     WSUKeyEvent event{};
     std::string characters, unmodified;
-    fill_key_event(event, key, status.ScanCode, down && status.WasKeyDown, characters, unmodified);
+    fill_key_event(event, key, status.ScanCode, down, down && status.WasKeyDown, characters, unmodified);
     for (Element *element = target.get(); element; element = element->parent)
     {
         if (!deliverable(element)) continue;
@@ -972,14 +988,20 @@ void on_key(Window *window, muxi::KeyRoutedEventArgs const &args, bool down)
 
 void on_preview_key(Window *window, muxi::KeyRoutedEventArgs const &args, bool down)
 {
-    // A new key event starts its route here.
+    // A new key event starts its route here: every key in the window, a
+    // popover's and a sheet's too, passes the root's preview first. Each
+    // handler on the route reports the press at the time it began, so that
+    // it is one event wherever the shim hears of it (the key preview, a
+    // field's `command`, `key_down`), and the shim knows a key it has had:
+    // a command key a field offered and then left unhandled.
     g_fields_key = nullptr;
+    g_key_route = {static_cast<uint32_t>(args.Key()), down, monotonic_seconds()};
     if (!window->key_preview && !(down && window_has_menu_shortcuts(window))) return;
     auto status = args.KeyStatus();
     WSUKeyEvent event{};
     std::string characters, unmodified;
-    fill_key_event(event, static_cast<uint32_t>(args.Key()), status.ScanCode, down && status.WasKeyDown, characters,
-                   unmodified);
+    fill_key_event(event, static_cast<uint32_t>(args.Key()), status.ScanCode, down, down && status.WasKeyDown,
+                   characters, unmodified);
     if (window_preview_key(window, &event, down)) args.Handled(true);
     // Then the menu bar's shortcuts, before the focused control's own handling.
     else if (down && menu_bar_perform_shortcut(window, &event)) args.Handled(true);

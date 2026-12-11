@@ -176,6 +176,20 @@ final class ControlTests: XCTestCase {
         XCTAssertTrue(field.isFocused, "the consumed Tab did not move focus")
     }
 
+    func testHomeEndAndThePageKeysGoToCommandFirst() {
+        let f = Fixture()
+        let field = f.field()
+        logHandlers(field, f.log, consumes: [VirtualKey.end])
+        let log = f.log
+        f.root.input.keyDown = { log.add("root.key(\($0.virtualKey))"); return false }
+        for key in [VirtualKey.home, VirtualKey.end, VirtualKey.pageUp, VirtualKey.pageDown] {
+            field.userPressesKey(key)
+        }
+        XCTAssertEqual(f.log.entries, ["command(36)", "root.key(36)", "command(35)", "command(33)", "root.key(33)",
+                                       "command(34)", "root.key(34)"],
+                       "the field leaves the ones not consumed to its ancestors")
+    }
+
     func testAnUnconsumedTabLeavesTheFieldForTheNextFocusableElement() {
         let f = Fixture()
         let first = f.field()

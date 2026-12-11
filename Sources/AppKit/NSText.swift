@@ -1137,14 +1137,16 @@ extension NSTextDelegate {
     // MARK: Keys and commands
     //
     // The platform's editor offers its view the keys that edit or move
-    // before it acts on them (Return, Escape, Tab and the arrows). They go
-    // to `keyDown(with:)`, which interprets them into commands, which go to
-    // `doCommand(by:)`: the delegate first, then the view's method for the
-    // command. A command the editor itself carries out (moving the
-    // insertion point, or ending a field's editing) hands the key back to
-    // the editor; every other is done here, and the editor does not see
-    // the key. Keys that type text are typed by the editor and do not come
-    // through `keyDown(with:)`.
+    // before it acts on them (Return, Escape, Tab, the arrows, Home, End,
+    // Page Up and Page Down). They go to `keyDown(with:)`, which interprets
+    // them into commands, which go to `doCommand(by:)`: the delegate first,
+    // then the view's method for the command. A command the editor itself
+    // carries out (moving the insertion point, scrolling, or ending a
+    // field's editing) hands the key back to the editor, and if the editor
+    // has nothing to do with it the window does not deliver it again; every
+    // other is done here, and the editor does not see the key. Keys that
+    // type text, and Backspace, are the editor's and do not come through
+    // `keyDown(with:)`.
 
     /// Delivers a key from the editor. True when AppKit took it.
     func _platformCommand(_ key: KeyEvent) -> Bool {

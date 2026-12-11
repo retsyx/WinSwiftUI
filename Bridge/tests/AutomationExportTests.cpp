@@ -5,6 +5,8 @@
 // activated; the keyboard, the pointer and other processes are not touched.
 #include "TestSupport.h"
 
+#include <algorithm>
+
 namespace bridge_tests {
 
 namespace {
@@ -202,6 +204,68 @@ Task scenario_automation_exports()
         std::string keys;
         for (size_t i = heard; i < g_heard.keys.size(); ++i) keys += std::to_string(g_heard.keys[i].virtual_key) + ",";
         check(g_heard.keys.size() == heard, "and no element's key_down hears them (%s)", keys.c_str());
+    }
+    // Home, End, Page Up and Page Down go to the field's `command` first, as
+    // the arrows do, and every handler one press reaches is given one event:
+    // a key the field offered, and then left unhandled, is known as the same
+    // press when it reaches key_down (AppKit delivered it again, and LAD's
+    // text view halted on Home with the insertion point at the start).
+    {
+        static std::vector<WSUKeyEvent> previewed, offered;
+        previewed.clear();
+        offered.clear();
+        wsu_window_set_key_preview(
+            window,
+            [](void *, const WSUKeyEvent *e, bool down) {
+                if (down) previewed.push_back(*e);
+                return false;
+            },
+            nullptr);
+        field_callbacks.command = [](void *, const WSUKeyEvent *e) {
+            offered.push_back(*e);
+            return false;
+        };
+        wsu_control_set_callbacks(field, &field_callbacks);
+        wsu_field_set_text(field, "abc");
+        wsu_field_set_selection(field, 3, 0);
+        const size_t heard = g_heard.keys.size();
+        hold(0);
+        key(window, VK_HOME, 2);
+        hold(-1);
+        co_await Delay{100};
+        int32_t location = -1, length = -1;
+        wsu_field_selection(field, &location, &length);
+        check(location == 0 && length == 0, "Home, offered and not taken, is the field's to carry out (%d, %d)", location,
+              length);
+        hold(0);
+        key(window, VK_HOME, 2);
+        key(window, VK_END, 2);
+        key(window, VK_PRIOR, 2);
+        key(window, VK_NEXT, 2);
+        hold(-1);
+        co_await Delay{300};
+        std::string order;
+        for (auto const &e : offered) order += std::to_string(e.virtual_key) + ",";
+        check(order == "36,36,35,33,34,", "Home, End, Page Up and Page Down go to command first (%s)", order.c_str());
+        // The second Home, with the insertion point at the start already, is
+        // one the field has nothing to do with: it goes on to key_down.
+        size_t matched = 0, others = 0;
+        for (size_t i = heard; i < g_heard.keys.size(); ++i)
+        {
+            auto const &e = g_heard.keys[i];
+            auto same = [&](WSUKeyEvent const &o) { return o.virtual_key == e.virtual_key && o.timestamp == e.timestamp; };
+            if (std::any_of(offered.begin(), offered.end(), same) && std::any_of(previewed.begin(), previewed.end(), same))
+                ++matched;
+            else
+                ++others;
+        }
+        check(matched >= 1 && others == 0,
+              "a press key_down hears is the event its preview and command were given (%zu the same, %zu not)", matched,
+              others);
+        check(offered.size() >= 2 && offered[0].timestamp != offered[1].timestamp, "and two presses are two events");
+        wsu_window_set_key_preview(window, nullptr, nullptr);
+        field_callbacks.command = nullptr;
+        wsu_control_set_callbacks(field, &field_callbacks);
     }
 
     // A slider's press by point: the value under it, one edit.

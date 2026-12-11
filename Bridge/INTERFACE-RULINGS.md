@@ -381,6 +381,16 @@ LAD copies an agent's reply as plain text, markdown (`net.daringfireball.markdow
 | C1 `public.html` | "HTML Format" (CF_HTML) | Written as Version 0.9 with StartHTML, EndHTML, StartFragment and EndFragment as ten-digit UTF-8 byte offsets from the start of the data; the fragment is the body's contents, marked with `<!--StartFragment-->` and `<!--EndFragment-->`, and HTML without a body is wrapped in one. Read back (another app's too, and a drag's), the type is the HTML from StartHTML to EndHTML, or the fragment when StartHTML is absent, without the header. |
 | C2 `public.rtf` | "Rich Text Format" | The RTF, ended by a NUL. |
 | C3 any other type | the registered format of its own name | The exact bytes; no bytes are one NUL, which reads as none, since the clipboard holds no empty block. Was "WSUBridge:<type>" with the length first, which no other program reads; a type on a Mac's pasteboard is there under its own name for every app, and Windows' registered formats are its names. The transient and concealed markers are formats of their names too, and still not types. |
+
+# Version 8: keys in fields
+
+LAD's request field went back two characters on Backspace, and the app quit on Home, Page Up, Page Down, Up or Down where the editor had nothing to do with the key. No function changes; what a key press reaches does.
+
+| Item | Rule in brief |
+| --- | --- |
+| K1 one press, one event | Every handler one key press reaches (the window's key preview, a field's `command`, `key_down` up the elements) is given the same event, with the time the press's route began at the root's preview, which every key in the window passes first. Each handler used to stamp its own time, so the shim never knew a press it had had: AppKit delivered again a command key a field offered, handed back and then left unhandled, and its text view, outside the editor's key press, halted. *Headless:* already so. |
+| K2 command keys | Home, End, Page Up and Page Down go to a field's `command` first, as Enter, Escape, Tab and the arrows do. AppKit's bindings for them are its text view's commands, which hand the key back to the editor. *Headless:* the same keys. |
+| K3 Backspace | In an editable field Backspace is the field's and reaches no `key_down`, as a key that types is. WinUI's text box leaves it unhandled, and AppKit's text view deleted a second character. *Headless:* already so. |
 ## Not in this revision
 
 - **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it. *Superseded by the second amendment above (3.19), which adds full screen through WinUI's full-screen presenter.*

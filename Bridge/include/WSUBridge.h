@@ -70,6 +70,12 @@
 // format of its own name holding the exact bytes, no longer
 // "WSUBridge:<type>".
 //
+// Version 8 changes keys in fields (Bridge/INTERFACE-RULINGS.md, "Version
+// 8"): every handler one key press reaches is given the same event, with
+// the time its route began; Home, End, Page Up and Page Down go to a
+// field's `command` first, as the arrows do; and Backspace in an editable
+// field is the field's, as a key that types is, and reaches no `key_down`.
+//
 // Versions. The bridge is not a public interface: the DLL and the shim that
 // loads it are built from this one header and shipped together. So there is
 // no compatibility between versions, in either direction. Every change to
@@ -132,7 +138,7 @@ extern "C" {
 // MARK: Basic types
 
 /// The version of this header. See "Versions" above for when it changes.
-#define WSU_BRIDGE_VERSION 7
+#define WSU_BRIDGE_VERSION 8
 
 typedef int32_t WSUStatus;
 
@@ -998,7 +1004,8 @@ typedef struct WSUKeyEvent {
 /// the focused element and up its ancestors. With nothing focused, a key
 /// goes to the window's root element. A key a field types or deletes with (a
 /// printable character, or Backspace, in an editable field) is the field's
-/// and reaches no `key_down`.
+/// and reaches no `key_down`. Every stage is given the same event, with the
+/// time the press's route began: the shim knows a press it has had already.
 /// What nothing handles then: a Tab moves focus to another focusable
 /// element (the order is the platform's); the context-menu key, or Shift+F10,
 /// shows the context menu of the focused element or of its nearest ancestor
@@ -1507,7 +1514,7 @@ typedef struct WSUControlCallbacks {
     /// A colour well's colour changed.
     void (*color_changed)(void *context, WSUColor color);
     /// A field received a key the shim may want first (Enter, Escape, Tab,
-    /// arrows). Return true to consume it. Those keys go to `command`, then
+    /// the arrows, Home, End, Page Up, Page Down). Return true to consume it. Those keys go to `command`, then
     /// to the field's own editing, and only then to the element's `key_down`
     /// and its ancestors'. Other keys skip `command`.
     bool (*command)(void *context, const WSUKeyEvent *event);

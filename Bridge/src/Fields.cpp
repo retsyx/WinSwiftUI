@@ -121,7 +121,11 @@ bool is_command_key(VK key)
     case VK::Left:
     case VK::Up:
     case VK::Right:
-    case VK::Down: return true;
+    case VK::Down:
+    case VK::Home:
+    case VK::End:
+    case VK::PageUp:
+    case VK::PageDown: return true;
     default: return false;
     }
 }
@@ -136,7 +140,7 @@ void fill_key_event(WSUKeyEvent &event, muxi::KeyRoutedEventArgs const &args, st
     event.scan_code = status.ScanCode;
     event.modifiers = modifiers_now();
     event.is_repeat = status.WasKeyDown;
-    event.timestamp = monotonic_seconds();
+    event.timestamp = input_key_timestamp(key, true);
     BYTE state[256] = {};
     keyboard_state_now(state);
     HKL layout = GetKeyboardLayout(0);
