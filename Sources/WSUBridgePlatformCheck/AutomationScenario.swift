@@ -278,6 +278,54 @@ func automationScenario(_ h: Harness, _ runner: Runner) async {
     h.check(activations == 1, "a stock button is pressed by a click on it, not by a press dragged off it "
             + "(\(activations); \(replies))")
 
+    // Another app's drops, on a target that takes text and decides by reading
+    // it, as an AppKit destination may: the data is there when the drag comes
+    // in, and the session is one object from `entered` to the drop.
+    let target = h.platform.makeContainer()
+    target.frame = CGRect(x: 0, y: 110, width: 120, height: 70)
+    window.root.insertChild(target, at: nil)
+    var sessions: [ObjectIdentifier] = []
+    var readOnEntry: [String?] = []
+    var dropped: [String] = []
+    func text(_ session: any PlatformDragSession) -> String? {
+        session.data(forType: "public.utf8-plain-text").map { String(decoding: $0, as: UTF8.self) }
+    }
+    var drops = DropHandlers()
+    drops.entered = { session, _, _ in
+        sessions.append(ObjectIdentifier(session))
+        readOnEntry.append(text(session))
+        return text(session) == nil ? [] : .copy
+    }
+    drops.updated = { session, _, _ in
+        sessions.append(ObjectIdentifier(session))
+        return text(session) == nil ? [] : .copy
+    }
+    drops.dropped = { session, _, _ in
+        sessions.append(ObjectIdentifier(session))
+        dropped.append(text(session) ?? "nothing")
+        return true
+    }
+    target.dropHandlers = drops
+    replies = await automationRequests(name, [
+        #"{"cmd":"drop","window":\#(id),"x":60,"y":140,"from":[250,170],"text":"dropped words"}"#,
+        #"{"cmd":"idle","timeout":5000}"#,
+    ])
+    h.check((replyFields(replies[0])["operation"] as? [String]) == ["copy"],
+            "another app's drag of text over the target: copy (\(replies[0]))")
+    h.check(readOnEntry == ["dropped words"], "its data is read before the target hears `entered` (\(readOnEntry))")
+    h.check(dropped == ["dropped words"], "it is dropped on the target, which reads it then (\(dropped))")
+    h.check(sessions.count >= 3 && Set(sessions).count == 1,
+            "one session object from `entered` to the drop (\(sessions.count) calls, \(Set(sessions).count) objects)")
+    readOnEntry.removeAll()
+    replies = await automationRequests(name, [
+        #"{"cmd":"drop","window":\#(id),"x":60,"y":140,"files":["C:/none/x.txt"]}"#,
+        #"{"cmd":"idle","timeout":5000}"#,
+    ])
+    h.check((replyFields(replies[0])["operation"] as? [String]) == [] && readOnEntry == [nil],
+            "a drag of files, which the target refuses (\(replies[0]))")
+    h.check(dropped == ["dropped words"], "drops nothing there, as the system's drag does not (\(dropped))")
+    target.removeFromParent()
+
     // Idle, waiting, and what is refused.
     replies = await automationRequests(name, [
         #"{"cmd":"idle","timeout":5000}"#,

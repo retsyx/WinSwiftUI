@@ -13,7 +13,9 @@
 //
 // A drag from another app offers its data through WinUI's DataPackageView,
 // which reads asynchronously: types are known at once, and the data is read
-// in full when it is dropped, before `dropped` is called. A drag the app
+// in full when the drag comes in, under a deferral of WinUI's drag event,
+// before any target hears `entered`, so that targets decide by the data as
+// AppKit's do (version 10). A drag the app
 // starts (wsu_drag_begin) is an OLE drag of a shell data object holding the
 // items in the formats the clipboard uses (Clipboard.cpp); over the app's
 // own windows its items are read straight from memory. Its file promises
@@ -54,8 +56,17 @@ struct DragSession : Object
     /// The data read so far, by type. A drag the app started has all of it.
     std::map<std::string, std::vector<uint8_t>> data;
     uint32_t allowed = 0;
-    /// Another app's data, read when it is dropped.
+    /// Another app's data, read when the drag comes in.
     wadt::DataPackageView view{nullptr};
+    /// That data is being read, or has been read in full.
+    bool loading = false;
+    bool loaded = false;
+    /// Where the drag is while its data is read: its first target hears
+    /// `entered` there once the data is in.
+    Ref<Window> pending_window;
+    WSUPoint pending_point{};
+    /// The drag left the window it was over and has come into none since.
+    bool outside = false;
 
     // Where it is.
     Ref<Window> window;
@@ -325,6 +336,47 @@ wf::IAsyncAction load_view(Ref<DragSession> session)
     }
 }
 
+/// Another app's drag has come in: its data is read in full, then the drag
+/// moves to where it is by then, and `done` hears the operation. A drag that
+/// has left or ended meanwhile moves nowhere.
+fire_and_forget load_then_move(Ref<DragSession> session, std::function<void(uint32_t)> done)
+{
+    session->loading = true;
+    try
+    {
+        co_await load_view(session);
+    }
+    catch (...)
+    {
+        report_exception("reading dragged data");
+    }
+    session->loading = false;
+    session->loaded = true;
+    uint32_t operation = 0;
+    Ref<Window> window = session->pending_window;
+    if (!session->finished && !session->outside && window && !window->closed)
+        operation = drag_move(session.get(), window.get(), session->pending_point);
+    try
+    {
+        if (done) done(operation);
+    }
+    catch (...)
+    {
+        report_exception("drag over");
+    }
+}
+
+/// Whether another app's drag must have its data read before it moves: then
+/// it is noted to be at `point` and false is returned, and while the data is
+/// read, its targets hear nothing.
+bool moves_now(DragSession *session, Window *window, WSUPoint point)
+{
+    if (!session->view || session->loaded) return true;
+    session->pending_window = Ref<Window>(window);
+    session->pending_point = point;
+    return false;
+}
+
 // MARK: Sessions
 
 /// The drag the app started, while it lasts.
@@ -399,9 +451,24 @@ void drop_install(Window *window)
         guarded_void("drag over", [&] {
             DragSession *session = session_for(args.DataView());
             session->allowed = from_package_operation(args.AllowedOperations());
-            const uint32_t operation = drag_move(session, w, position(w, args));
-            args.AcceptedOperation(to_package_operation(operation));
+            session->outside = false;
             args.Handled(true);
+            const WSUPoint point = position(w, args);
+            if (!moves_now(session, w, point))
+            {
+                if (session->loading)
+                {
+                    args.AcceptedOperation(to_package_operation(session->operation));
+                    return;
+                }
+                // WinUI waits for the answer while the data is read.
+                load_then_move(Ref<DragSession>(session), [args, deferral = args.GetDeferral()](uint32_t operation) {
+                    args.AcceptedOperation(to_package_operation(operation));
+                    deferral.Complete();
+                });
+                return;
+            }
+            args.AcceptedOperation(to_package_operation(drag_move(session, w, point)));
         });
     };
     root.DragEnter(over);
@@ -410,13 +477,17 @@ void drop_install(Window *window)
         Window *w = window_of_root(self);
         guarded_void("drag leave", [&] {
             DragSession *session = g_outgoing && !g_outgoing->virtual_drag ? g_outgoing.get() : g_incoming.get();
-            if (!session || session->window.get() != w) return;
+            if (!session) return;
+            // A drag whose data is still being read is over no window yet.
+            Window *current = session->window ? session->window.get() : session->pending_window.get();
+            if (current != w) return;
+            session->outside = true;
             exit_target(session);
             if (session != g_incoming.get()) return;
             // Another app's drag left: unless it comes into another of the
             // app's windows at once, it is over as far as the app knows.
-            post_to_ui([leaving = Ref<DragSession>(session), w] {
-                if (!leaving->finished && leaving->window.get() == w && !leaving->target) drag_finish(leaving.get(), 0);
+            post_to_ui([leaving = Ref<DragSession>(session)] {
+                if (!leaving->finished && leaving->outside && !leaving->target) drag_finish(leaving.get(), 0);
             });
         });
     });
@@ -773,7 +844,7 @@ extern "C" WSU_API WSUStatus wsu_drag_read(WSUDragSession handle, const char *ty
         }
         if (std::find(session->types.begin(), session->types.end(), type) != session->types.end())
         {
-            set_error(E_NOT_VALID_STATE, "wsu_drag_read: another app's %s data can be read only once it is dropped", type);
+            set_error(E_NOT_VALID_STATE, "wsu_drag_read: another app's %s data could not be read", type);
             return E_NOT_VALID_STATE;
         }
         receive(context, nullptr, 0);
@@ -888,10 +959,13 @@ extern "C" WSU_API WSUStatus wsu_drag_begin(WSUElement source_handle, const WSUD
 /// Not part of the interface. Drags as a user would, over the app's own
 /// windows, without the system's drag loop (which follows the real pointer):
 ///   0  another app's drag of `items` comes into `window` at `point`; its
-///      data is offered through a WinRT DataPackage, as WinUI offers it
+///      data is offered through a WinRT DataPackage, as WinUI offers it, and
+///      read in full first, so its target hears `entered` on a later turn
 ///   1  the drag moves to `point` in `window`; returns the operation
-///   2  it is dropped at `point` (another app's data is read first, so the
-///      drop completes on a later turn)
+///   2  it moves to `point` and is dropped there (another app's data is read
+///      first, so the drop completes on a later turn); as the system's drag
+///      does, it drops only where its target's last answer was an operation,
+///      and elsewhere the target is exited and nothing is dropped
 ///   3  it is cancelled (Escape)
 ///   4  the next wsu_drag_begin starts a drag this function moves
 /// Returns a negative HRESULT on failure, otherwise the operation.
@@ -935,7 +1009,9 @@ extern "C" __declspec(dllexport) int32_t wsu_testing_drag(WSUWindow window_handl
             g_incoming = Ref<DragSession>();
             session = session_for(package.GetView());
             session->allowed = allowed;
-            return static_cast<int32_t>(drag_move(session, window, point));
+            moves_now(session, window, point);
+            load_then_move(Ref<DragSession>(session), nullptr);
+            return 0;
         }
         if (!session || session->finished)
         {
@@ -946,8 +1022,17 @@ extern "C" __declspec(dllexport) int32_t wsu_testing_drag(WSUWindow window_handl
         switch (action)
         {
         case 1:
+            if (!moves_now(session, window, point)) return static_cast<int32_t>(session->operation);
             return static_cast<int32_t>(drag_move(session, window, point));
         case 2: {
+            if (moves_now(session, window, point)) drag_move(session, window, point);
+            if (!session->operation)
+            {
+                if (session->target) exit_target(session);
+                if (g_outgoing.get() == session) g_outgoing = Ref<DragSession>();
+                drag_finish(session, 0);
+                return 0;
+            }
             if (session->view)
             {
                 // Read first, as a drop from WinUI does, then drop.

@@ -4,7 +4,8 @@
 // A real drag follows the real pointer, so these move drags through
 // `wsu_testing_drag`, which enters the bridge's drag handling where WinUI's
 // drag events do. Another app's data comes through a WinRT DataPackage, as
-// WinUI delivers it. The system's own drag loop is left to a person.
+// WinUI delivers it, and is read when the drag comes in. The system's own
+// drag loop is left to a person.
 #include "TestSupport.h"
 
 namespace bridge_tests {
@@ -131,9 +132,12 @@ WSUDataItem text_item(const char *text)
     return {"public.utf8-plain-text", reinterpret_cast<const uint8_t *>(text), std::strlen(text)};
 }
 
-int32_t begin(WSUPoint p, const WSUDataItem *items, int32_t count, uint32_t allowed = WSUDragOperationCopy)
+/// Another app's drag comes in. Its data is read first, so its target hears
+/// `entered` a turn or two later.
+Task begin(WSUPoint p, const WSUDataItem *items, int32_t count, uint32_t allowed = WSUDragOperationCopy)
 {
-    return testing_drag()(g_window, 0, p, items, count, allowed);
+    testing_drag()(g_window, 0, p, items, count, allowed);
+    co_await Delay{150};
 }
 int32_t move(WSUPoint p) { return testing_drag()(g_window, 1, p, nullptr, 0, 0); }
 int32_t drop(WSUPoint p) { return testing_drag()(g_window, 2, p, nullptr, 0, 0); }
@@ -162,43 +166,49 @@ Task scenario_drag_and_drop()
 
     // Entered, updated, dropped, ended, in order; the data is read at the drop.
     Target *t = drop_target("t", {100, 100, 100, 100});
-    check(begin({10, 10}, &hello, 1, WSUDragOperationCopy | WSUDragOperationMove) == 0, "a drag outside any target: none");
+    co_await begin({10, 10}, &hello, 1, WSUDragOperationCopy | WSUDragOperationMove);
+    check(g_log.empty(), "a drag outside any target reaches none");
     check(move({150, 150}) == WSUDragOperationCopy, "over the target: its operation");
     co_await dropped({160, 160});
-    check(take_log() == "t.entered(50, 50),t.updated(60, 60),t.dropped(60, 60) 1 hello,t.ended",
-          "entered, updated, dropped with the data, ended");
-    check(t->read_in_entered != 0, "another app's data is read at the drop, not before");
+    check(take_log() == "t.entered(50, 50),t.updated(60, 60),t.updated(60, 60),t.dropped(60, 60) 1 hello,t.ended",
+          "entered, updated at the last move and at the drop, dropped with the data, ended");
+    check(t->read_in_entered == 0, "another app's data can be read when the drag comes in");
     clear_targets();
 
     // Between targets: one is exited, the other entered.
     drop_target("a", {0, 0, 100, 100});
     drop_target("b", {200, 0, 100, 100});
-    begin({10, 10}, &hello, 1);
+    co_await begin({10, 10}, &hello, 1);
     move({210, 10});
     move({300, 290});
     co_await dropped({220, 20});
-    check(take_log() == "a.entered(10, 10),a.exited,b.entered(10, 10),b.exited,b.entered(20, 20),b.dropped(20, 20) 1 hello,"
-                        "a.ended,b.ended",
+    check(take_log() == "a.entered(10, 10),a.exited,b.entered(10, 10),b.exited,b.entered(20, 20),b.updated(20, 20),"
+                        "b.dropped(20, 20) 1 hello,a.ended,b.ended",
           "moving between targets exits one and enters the other; every target entered hears ended");
     clear_targets();
 
-    // A target that refuses is exited; one that declines the drop performs nothing.
+    // A target that refuses gets no drop, as the system's drag gives it none:
+    // it is exited. One that declines the drop performs nothing.
     drop_target("none", {0, 0, 100, 100}, nullptr, WSUDragOperationNone);
-    begin({10, 10}, &hello, 1);
+    co_await begin({10, 10}, &hello, 1);
     co_await dropped({10, 10});
-    check(take_log() == "none.entered(10, 10),none.updated(10, 10),none.exited,none.ended", "a refusing target is exited");
+    check(take_log() == "none.entered(10, 10),none.updated(10, 10),none.exited,none.ended",
+          "a refusing target is exited, with no drop");
     drop_target("declines", {200, 0, 100, 100}, nullptr, WSUDragOperationCopy, false);
-    begin({210, 10}, &hello, 1);
+    co_await begin({210, 10}, &hello, 1);
     co_await dropped({210, 10});
-    check(take_log() == "declines.entered(10, 10),declines.updated(10, 10),declines.dropped(10, 10) 1 hello,declines.ended",
+    check(take_log() == "declines.entered(10, 10),declines.updated(10, 10),declines.updated(10, 10),"
+                        "declines.dropped(10, 10) 1 hello,declines.ended",
           "a declined drop still ends");
     clear_targets();
 
     // The operation is limited to the allowed ones; cancelling exits and ends.
     drop_target("t", {0, 0, 100, 100}, nullptr, WSUDragOperationCopy | WSUDragOperationMove);
-    check(begin({10, 10}, &hello, 1, WSUDragOperationMove) == WSUDragOperationMove, "limited to the allowed operations");
+    co_await begin({10, 10}, &hello, 1, WSUDragOperationMove);
+    check(move({10, 10}) == WSUDragOperationMove, "limited to the allowed operations");
     cancel();
-    check(take_log() == "t.entered(10, 10),t.exited,t.ended", "cancelling exits the target and ends the drag");
+    check(take_log() == "t.entered(10, 10),t.updated(10, 10),t.exited,t.ended",
+          "cancelling exits the target and ends the drag");
     clear_targets();
 
     // Targets are found by hit testing among elements with drop callbacks.
@@ -211,7 +221,7 @@ Task scenario_drag_and_drop()
     pointer.pointer_down = [](void *, const WSUPointerEvent *) { return true; };
     wsu_element_set_input_callbacks(clicks, &pointer);
     wsu_element_insert_child(wsu_window_root(g_window), clicks, -1);
-    begin({60, 60}, &hello, 1);
+    co_await begin({60, 60}, &hello, 1);
     move({10, 10});
     cancel();
     check(take_log() == "inner.entered(10, 10),inner.exited,outer.entered(10, 10),outer.exited,inner.ended,outer.ended",
@@ -247,7 +257,7 @@ Task scenario_drag_and_drop()
     };
     wsu_element_set_drop_callbacks(reader, &reading);
     wsu_element_insert_child(wsu_window_root(g_window), reader, -1);
-    begin({10, 10}, items, 3);
+    co_await begin({10, 10}, items, 3);
     co_await dropped({10, 10});
     check(types.size() >= 3 && std::find(types.begin(), types.end(), "public.utf8-plain-text") != types.end() &&
               std::find(types.begin(), types.end(), "public.png") != types.end() &&
@@ -300,7 +310,8 @@ Task scenario_drag_and_drop()
     check(target->read_in_entered == 0, "the app's own data can be read before the drop");
     drop({260, 50});
     testing_pointer()(g_window, 2, {260, 50}, WSUPointerButtonPrimary);
-    check(take_log() == "t.entered(50, 50),t.updated(60, 50),t.dropped(60, 50) 1 hello,t.ended,completed(1)",
+    check(take_log() == "t.entered(50, 50),t.updated(60, 50),t.updated(60, 50),t.dropped(60, 50) 1 hello,t.ended,"
+                        "completed(1)",
           "dropped, ended, then the source's completion; no pointer_up reaches the source");
     WSUElement detached = container({0, 0, 10, 10}, red);
     check(wsu_drag_begin(detached, &item, 1, nullptr, nullptr, WSUDragOperationCopy, nullptr, nullptr) != 0,

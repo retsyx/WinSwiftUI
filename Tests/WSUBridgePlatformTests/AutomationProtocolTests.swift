@@ -31,6 +31,9 @@ final class AutomationProtocolTests: XCTestCase {
         XCTAssertEqual(command(#"{"cmd":"drag","from":[1,2],"to":[30,40]}"#),
                        .drag(window: nil, from: CGPoint(x: 1, y: 2), to: CGPoint(x: 30, y: 40), steps: 10, interval: 0.016,
                              button: .primary, modifiers: []))
+        XCTAssertEqual(command(#"{"cmd":"drop","x":5,"y":6,"text":"hello"}"#),
+                       .drop(window: nil, from: CGPoint(x: 5, y: 6), to: CGPoint(x: 5, y: 6), steps: 4, text: "hello",
+                             files: []))
         XCTAssertEqual(command(#"{"cmd":"scroll","x":5,"y":6,"dy":-48}"#),
                        .scroll(window: nil, point: CGPoint(x: 5, y: 6), delta: CGSize(width: 0, height: -48),
                                isPrecise: false, modifiers: []))
@@ -57,6 +60,10 @@ final class AutomationProtocolTests: XCTestCase {
         XCTAssertEqual(command(#"{"cmd":"key","key":"s","phase":"down","modifiers":["control"]}"#),
                        .key(window: nil, key: .virtualKey(0x53), phase: .down, modifiers: .control))
         XCTAssertEqual(command(#"{"cmd":"idle","timeout":500,"quiet":0}"#), .idle(timeout: 0.5, quiet: 0))
+        XCTAssertEqual(command(#"{"cmd":"drop","window":2,"x":5,"y":6,"from":[0,1],"steps":2,"text":"","#
+                               + #""files":["C:\\a b.txt","D:\\c.png"]}"#),
+                       .drop(window: 2, from: CGPoint(x: 0, y: 1), to: CGPoint(x: 5, y: 6), steps: 2, text: "",
+                             files: [#"C:\a b.txt"#, #"D:\c.png"#]))
         XCTAssertEqual(command(#"{"cmd":"magnify","x":0,"y":0,"scale":0.5,"steps":5,"modifiers":[]}"#),
                        .magnify(window: nil, point: .zero, scale: 0.5, steps: 5, modifiers: []))
     }
@@ -98,6 +105,12 @@ final class AutomationProtocolTests: XCTestCase {
         XCTAssertNotNil(error(#"{"cmd":"drag","from":[1],"to":[2,3]}"#))
         XCTAssertNotNil(error(#"{"cmd":"drag","from":[1,2],"to":[2,3],"steps":0}"#))
         XCTAssertNotNil(error(#"{"cmd":"drag","from":[1,2],"to":[2,3],"steps":100000}"#))
+        XCTAssertNotNil(error(#"{"cmd":"drop","x":1,"y":2}"#), "a drop offers something")
+        XCTAssertNotNil(error(#"{"cmd":"drop","x":1,"y":2,"files":[]}"#))
+        XCTAssertNotNil(error(#"{"cmd":"drop","x":1,"y":2,"files":"C:\\a.txt"}"#), "files are a list")
+        XCTAssertNotNil(error(#"{"cmd":"drop","x":1,"y":2,"files":[""]}"#))
+        XCTAssertNotNil(error(#"{"cmd":"drop","x":1,"y":2,"text":3}"#))
+        XCTAssertNotNil(error(#"{"cmd":"drop","x":1,"y":2,"text":"a","steps":0}"#))
         XCTAssertNotNil(error(#"{"cmd":"scroll","x":1,"y":2,"precise":1}"#), "a number is not a Boolean")
         XCTAssertNotNil(error(#"{"cmd":"magnify","x":1,"y":2,"scale":0}"#))
         XCTAssertNotNil(error(#"{"cmd":"key","key":"a","phase":"tap"}"#))

@@ -44,6 +44,8 @@
 # opens by giving the app WSU_AUTOMATION, a random pipe name of this run's:
 #   press:<point>[+button][+modifier...][+<count>]   a click (a count of 2 is a double click)
 #   drag:<point>><point>[,<steps>][+button][+modifier...]   press, <steps> moves (10), release
+#   drop:<point>>text:<text>   another app's drag of text, dropped on the point
+#   drop:<point>>files:<path>[|<path>...]   another app's drag of files (as Explorer's), dropped there
 #   wheel:<point>,<dy>[+modifier...]   a wheel turned over the point: <dy> in points,
 #                         48 a notch away from you (3 lines of 16), negative towards you
 #   key:<name>[+modifier...]   a key pressed: a letter, digit or character, or
@@ -478,6 +480,18 @@ function Invoke-ChannelAction([Diagnostics.Process]$process, [string]$verb, [str
             if ($options.button) { $request.button = $options.button }
             $reply = Invoke-Channel $process $request
             return "from ($($start.X), $($start.Y)) on $(Format-Element $reply.target) to ($($end.X), $($end.Y)) in $steps steps"
+        }
+        'drop' {
+            $spec, $payload = $rest -split '>', 2
+            $point = Resolve-Point $process $spec
+            $request = @{ cmd = 'drop'; x = $point.X; y = $point.Y }
+            if ($point.Window) { $request.window = $point.Window }
+            if ($payload -match '(?s)^text:(.*)$') { $request.text = $Matches[1] }
+            elseif ($payload -match '^files:(.+)$') { $request.files = @($Matches[1] -split '\|') }
+            else { throw 'drop:<point>>text:<text> or drop:<point>>files:<path>[|<path>...]' }
+            $reply = Invoke-Channel $process $request
+            $operation = if ($reply.operation) { $reply.operation -join ', ' } else { 'none' }
+            return "at ($($point.X), $($point.Y)) on $(Format-Element $reply.target), the drag offering $operation"
         }
         'wheel' {
             $spec, $words = $rest -split '\+'

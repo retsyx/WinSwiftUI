@@ -81,6 +81,10 @@
 // `wsu_drag_begin`, offers files that are written only when another app
 // takes the drop.
 //
+// Version 10 changes drops (Bridge/INTERFACE-RULINGS.md, "Version 10"):
+// another app's dragged data is read when the drag comes in, before any
+// target hears `entered`, and can be read from then on.
+//
 // Versions. The bridge is not a public interface: the DLL and the shim that
 // loads it are built from this one header and shipped together. So there is
 // no compatibility between versions, in either direction. Every change to
@@ -143,7 +147,7 @@ extern "C" {
 // MARK: Basic types
 
 /// The version of this header. See "Versions" above for when it changes.
-#define WSU_BRIDGE_VERSION 9
+#define WSU_BRIDGE_VERSION 10
 
 typedef int32_t WSUStatus;
 
@@ -1979,8 +1983,9 @@ typedef struct WSUDragSessionRef *WSUDragSession;
 WSU_API int32_t wsu_drag_type_count(WSUDragSession session);
 WSU_API const char *wsu_drag_type(WSUDragSession session, int32_t index);
 /// As `wsu_clipboard_read`, for the dragged data, in the clipboard's types.
-/// Another app's data can be read only in `dropped`, and fails with a
-/// message before; the app's own drags can be read at any time (note 132).
+/// Another app's data is read in full when its drag comes in, before any
+/// target hears `entered`, so it can be read in every callback, as the app's
+/// own drags can (version 10, which revises note 132).
 WSU_API WSUStatus wsu_drag_read(WSUDragSession session, const char *type,
                                 void (*receive)(void *context, const uint8_t *bytes, size_t length),
                                 void *context);

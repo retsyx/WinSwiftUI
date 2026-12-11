@@ -35,6 +35,10 @@ public enum AutomationCommand: Equatable, Sendable {
     /// A press at `from`, `steps` moves to `to`, `interval` seconds apart, and the release there.
     case drag(window: Int?, from: CGPoint, to: CGPoint, steps: Int, interval: Double, button: PointerButtons,
               modifiers: Modifiers)
+    /// Another app's drag of `text` and of the files at `files` (paths): it
+    /// comes into the window at `from`, makes `steps` moves to `to` and is
+    /// dropped there.
+    case drop(window: Int?, from: CGPoint, to: CGPoint, steps: Int, text: String?, files: [String])
     case scroll(window: Int?, point: CGPoint, delta: CGSize, isPrecise: Bool, modifiers: Modifiers)
     /// A pinch to `scale` in `steps` equal factors, then its end.
     case magnify(window: Int?, point: CGPoint, scale: Double, steps: Int, modifiers: Modifiers)
@@ -150,6 +154,35 @@ public enum AutomationProtocol {
             }
             return .drag(window: window, from: try pair(f, "from"), to: try pair(f, "to"), steps: steps,
                          interval: interval / 1000, button: try button(f), modifiers: try modifiers(f))
+        case "drop":
+            let steps = try integer(f, "steps") ?? 4
+            guard (1...maximumSteps).contains(steps) else {
+                throw AutomationProtocolError("\"steps\" must be 1 to \(maximumSteps)")
+            }
+            var text: String?
+            switch f["text"] {
+            case nil, .null?: break
+            case .string(let value)?: text = value
+            default: throw AutomationProtocolError("\"text\" must be a string")
+            }
+            var files: [String] = []
+            switch f["files"] {
+            case nil, .null?: break
+            case .array(let list)?:
+                files = try list.map {
+                    guard case .string(let path) = $0, !path.isEmpty else {
+                        throw AutomationProtocolError("\"files\" must be a list of paths")
+                    }
+                    return path
+                }
+            default: throw AutomationProtocolError("\"files\" must be a list of paths")
+            }
+            guard text != nil || !files.isEmpty else {
+                throw AutomationProtocolError("a drop needs \"text\" or \"files\"")
+            }
+            let to = try point(f)
+            let from = f["from"] == nil ? to : try pair(f, "from")
+            return .drop(window: window, from: from, to: to, steps: steps, text: text, files: files)
         case "scroll":
             let dx = try number(f, "dx") ?? 0
             let dy = try number(f, "dy") ?? 0
@@ -194,7 +227,7 @@ public enum AutomationProtocol {
             }
             return .wait(seconds: ms / 1000)
         default:
-            throw AutomationProtocolError("unknown command \"\(name)\"; the commands are windows, pointer, click, drag, "
+            throw AutomationProtocolError("unknown command \"\(name)\"; the commands are windows, pointer, click, drag, drop, "
                 + "scroll, magnify, key, type, at, idle and wait")
         }
     }

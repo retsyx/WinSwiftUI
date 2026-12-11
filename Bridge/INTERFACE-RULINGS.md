@@ -408,6 +408,15 @@ AppKit's `NSFilePromiseProvider`, which LAD's library drags out: a file the sour
 - **Headless.** `HeadlessDragSession.dropOutside(into:operation:)` writes the promises in a folder of the drag's own, then copies (or moves) what was written into the folder given, removes its own and ends the drag, on a later turn.
 - **Tests.** `wsu_testing_drop_outside` (ruling 59) releases a drag of `wsu_testing_drag`'s over a target the test gives, or over the shell's own drop target of a folder, with the data object a real drag gives the system. The system's drag loop over a real File Explorer window follows the real pointer and is left to a person (`ManualInput.exe`).
 
+# Version 10: drops
+
+LAD refused files dragged from File Explorer onto its request field. Its destinations decide by the dragged file URLs while the drag hovers, as AppKit lets them, and the bridge gave another app's data only at the drop; Windows drops nothing on a target that refused. No function changes; what `wsu_drag_read` returns does.
+
+| Item | Rule in brief |
+| --- | --- |
+| D1 read when it comes in | Another app's data is read in full when its drag comes into a window, under a deferral of WinUI's drag event, and only then does a target hear `entered`; `wsu_drag_read` returns it in every callback after, as it does the app's own drags. Revises note 132. *Headless:* already so. |
+| D2 testing drops | `wsu_testing_drag` reads another app's data the same way, so its target hears `entered` a turn or two after the drag comes in. As the system's drag does, it moves to the drop's point first and drops only where the target's last answer there was an operation; elsewhere the target is exited. |
+
 ## Not in this revision
 
 - **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it. *Superseded by the second amendment above (3.19), which adds full screen through WinUI's full-screen presenter.*

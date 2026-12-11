@@ -525,24 +525,32 @@ private final class PromiseCompletion: @unchecked Sendable {
 
 // MARK: Drop callbacks
 
-/// A drag over an element, valid while the callback that reported it runs.
+/// A drag over the app's elements: one object from the drag's first
+/// callback to its end, as the platform's interface has it, so that a
+/// destination knows a drag it has already seen. It holds the bridge's
+/// session until then.
 @MainActor
 final class BridgeDragSession: PlatformDragSession {
+    let handle: OpaquePointer
     private var session: OpaquePointer?
 
-    init(_ session: OpaquePointer?) {
+    init(_ session: OpaquePointer) {
+        handle = session
         self.session = session
+        bridge.wsu_retain(UnsafeMutableRawPointer(session))
     }
 
-    /// The bridge's session ends with the callback that gave it.
+    /// The drag is over: the bridge's session is let go.
     func invalidate() {
-        session = nil
+        guard let session else { return }
+        self.session = nil
+        bridge.wsu_release(UnsafeMutableRawPointer(session))
     }
 
     private func live(_ member: String) -> OpaquePointer {
         guard let session else {
-            preconditionFailure("WinSwiftUI: PlatformDragSession.\(member) was used after the drop handler that was "
-                + "given the session returned; read the data inside the handler")
+            preconditionFailure("WinSwiftUI: PlatformDragSession.\(member) was used after the drag ended; read the "
+                + "data while it is over or dropped on the element")
         }
         return session
     }
@@ -584,11 +592,19 @@ enum DropDispatch {
         CallbackBox<BridgeElement>.owner(context)
     }
 
-    /// Runs `body` with a session wrapper that stops working when it returns.
+    /// The drag in progress. The bridge has one drag at a time; a callback
+    /// with another session is a new drag.
+    @MainActor private static var current: BridgeDragSession?
+
+    /// Runs `body` with the drag's session object, the same through the drag.
     @MainActor
     static func withSession<R>(_ session: OpaquePointer?, _ body: (BridgeDragSession) -> R) -> R {
+        if let current, current.handle == session { return body(current) }
+        current?.invalidate()
+        current = nil
+        guard let session else { preconditionFailure("WinSwiftUI: the bridge gave a drop callback no drag session") }
         let wrapper = BridgeDragSession(session)
-        defer { wrapper.invalidate() }
+        current = wrapper
         return body(wrapper)
     }
 
@@ -620,8 +636,14 @@ enum DropDispatch {
         }
     }
 
+    /// Every element the drag entered hears this; the drag's session ends
+    /// once the first has.
     static func ended(_ context: UnsafeMutableRawPointer?) {
         MainActor.assumeIsolated {
+            defer {
+                current?.invalidate()
+                current = nil
+            }
             guard let element = element(context), let handle = element.dropHandlers?.ended else { return }
             handle()
         }

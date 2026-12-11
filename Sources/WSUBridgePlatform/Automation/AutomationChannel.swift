@@ -10,7 +10,8 @@ import WSUPlatform
 // Every command acts through the bridge's own handling of windows of this
 // process, found in the platform's list of them (`openWindows`): its pointer,
 // wheel, pinch and key paths, entered through its test-only exports, which
-// feed them as WinUI's events would. Nothing moves the real pointer, sends
+// feed them as WinUI's events would, and its drag-and-drop path, which a
+// drop enters as another app's drag. Nothing moves the real pointer, sends
 // real keys, takes the foreground or touches another process. Commands run
 // on the main actor, between the app's own events; waiting (`idle`, `wait`,
 // the pauses of a drag) happens on the pipe's thread, so the app runs on
@@ -213,6 +214,18 @@ public final class AutomationChannel {
             }
             fields["end"] = end["target"]
             return fields
+        case let .drop(window, from, to, steps, text, files):
+            _ = try onMain { try $0.dragIn(window: window, at: from, text: text, files: files) }
+            var fields: [String: Any] = [:]
+            for step in 1...steps {
+                Thread.sleep(forTimeInterval: 0.016)
+                let t = Double(step) / Double(steps)
+                let point = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
+                fields = try onMain { try $0.dragOver(window: window, at: point) }
+            }
+            Thread.sleep(forTimeInterval: 0.016)
+            _ = try onMain { try $0.dragOver(window: window, at: to, drops: true) }
+            return fields
         case let .magnify(window, point, scale, steps, modifiers):
             let factor = pow(scale, 1 / Double(steps))
             var fields: [String: Any] = [:]
@@ -281,7 +294,7 @@ public final class AutomationChannel {
         case let .elementAt(window, point):
             let w = try self.window(window)
             return ["element": describe(w.element(at: point), in: w)]
-        case .drag, .magnify, .idle, .wait:
+        case .drag, .drop, .magnify, .idle, .wait:
             throw AutomationProtocolError("internal: \(command) runs on the pipe's thread")
         }
     }
@@ -456,6 +469,64 @@ public final class AutomationChannel {
         return ["target": describe(w.element(at: point), in: w)]
     }
 
+    // MARK: Drops
+
+    /// What another app's drag allows, as Explorer's drag of a file does:
+    /// copy, link and move.
+    private static let droppedOperations: DragOperations = [.copy, .link, .move]
+
+    /// Another app's drag of `text` and the files at `files` comes into the
+    /// window at `point`: the text as text, the files as the bridge reads a
+    /// drag of them from Explorer, file URLs one a line.
+    private func dragIn(window id: Int?, at point: CGPoint, text: String?, files: [String]) throws -> [String: Any] {
+        let w = try window(id)
+        let send = try Testing.drag()
+        var items: [(type: String, bytes: [UInt8])] = []
+        if let text { items.append(("public.utf8-plain-text", Array(text.utf8))) }
+        if !files.isEmpty {
+            let urls = files.map { URL(fileURLWithPath: $0).absoluteString }
+            items.append(("public.file-url", Array(urls.joined(separator: "\n").utf8)))
+        }
+        var types: [ContiguousArray<CChar>] = items.map { $0.type.utf8CString }
+        var datas = items.map(\.bytes)
+        let result: Int32 = types.withUnsafeMutableBufferPointer { types in
+            datas.withUnsafeMutableBufferPointer { datas in
+                var list: [WSUDataItem] = []
+                for index in types.indices {
+                    let type = types[index].withUnsafeBufferPointer { $0.baseAddress }
+                    let bytes = datas[index].withUnsafeBufferPointer { $0.baseAddress }
+                    list.append(WSUDataItem(type: type, bytes: bytes, length: datas[index].count))
+                }
+                return list.withUnsafeBufferPointer {
+                    send(w.handle, 0, WSUPoint(point), $0.baseAddress, Int32($0.count), Self.droppedOperations.rawValue)
+                }
+            }
+        }
+        return try dragReply(result, at: point, in: w)
+    }
+
+    /// The drag moves to `point`, or is dropped there. A drop of another
+    /// app's data completes once the bridge has read it, a turn or two later.
+    private func dragOver(window id: Int?, at point: CGPoint, drops: Bool = false) throws -> [String: Any] {
+        let w = try window(id)
+        let result = try Testing.drag()(w.handle, drops ? 2 : 1, WSUPoint(point), nil, 0, 0)
+        return try dragReply(result, at: point, in: w)
+    }
+
+    private func dragReply(_ result: Int32, at point: CGPoint, in w: BridgeWindow) throws -> [String: Any] {
+        guard result >= 0 else {
+            let detail = bridgeLastError()
+            throw AutomationProtocolError("wsu_testing_drag failed (0x\(String(UInt32(bitPattern: result), radix: 16)))"
+                + (detail.isEmpty ? "" : ": \(detail)"))
+        }
+        let operation = DragOperations(rawValue: UInt32(result))
+        var names: [String] = []
+        if operation.contains(.copy) { names.append("copy") }
+        if operation.contains(.link) { names.append("link") }
+        if operation.contains(.move) { names.append("move") }
+        return ["operation": names, "target": describe(w.element(at: point), in: w)]
+    }
+
     // MARK: Keys
 
     /// The key that types `character` on this thread's keyboard layout, with
@@ -518,6 +589,7 @@ private enum Testing {
     typealias TypeText = @convention(c) (OpaquePointer?, UnsafePointer<CChar>?) -> Int32
     typealias Control = @convention(c) (OpaquePointer?, Int32, Double) -> Int32
     typealias Modifiers = @convention(c) (Int32) -> Void
+    typealias Drag = @convention(c) (OpaquePointer?, Int32, WSUPoint, UnsafePointer<WSUDataItem>?, Int32, UInt32) -> Int32
 
     private static func function<F>(_ name: String, as type: F.Type) throws -> F {
         guard let address = try BridgeLoader.shared().testingFunction(named: name) else {
@@ -534,6 +606,7 @@ private enum Testing {
     static func type() throws -> TypeText { try function("wsu_testing_type", as: TypeText.self) }
     static func control() throws -> Control { try function("wsu_testing_control", as: Control.self) }
     static func modifiers() throws -> Modifiers { try function("wsu_testing_modifiers", as: Modifiers.self) }
+    static func drag() throws -> Drag { try function("wsu_testing_drag", as: Drag.self) }
 
     /// Throws when an export reports a failure.
     static func check(_ name: String, _ status: Int32) throws {
