@@ -43,6 +43,13 @@ public typealias ino_t = UInt64
 public typealias nlink_t = UInt16
 /// A count of 512-byte blocks.
 public typealias blkcnt_t = Int64
+/// A processor architecture, as in <mach/machine.h>.
+public typealias cpu_type_t = Int32
+
+/// Any architecture.
+public let CPU_TYPE_ANY: cpu_type_t = -1
+public let CPU_TYPE_X86_64: cpu_type_t = 0x0100_0007
+public let CPU_TYPE_ARM64: cpu_type_t = 0x0100_000C
 /// A preferred I/O block size.
 public typealias blksize_t = Int32
 /// The number of entries passed to `poll`.

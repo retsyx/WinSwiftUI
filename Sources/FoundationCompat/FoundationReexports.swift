@@ -10,3 +10,7 @@
 // Mac source that imports only Foundation can name `withObservationTracking`
 // and the `@Observable` macro without importing Observation.
 @_exported import Observation
+
+// Apple's Foundation holds `XMLParser`, `XMLDocument` and the rest of its XML
+// support. On Windows they live in a module of their own.
+@_exported import FoundationXML

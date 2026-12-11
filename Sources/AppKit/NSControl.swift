@@ -851,6 +851,20 @@ extension NSControlTextEditingDelegate {
     /// neither bezel nor border.
     override func _pushState(to element: any PlatformElement) {
         super._pushState(to: element)
+        // The system's colours are those of the field's own appearance, as
+        // when a view draws: a label in a dark view of a light application
+        // shows the dark appearance's text colour.
+        effectiveAppearance.performAsCurrentDrawingAppearance { _pushText(to: element) }
+    }
+
+    /// The colours a label or a field was shown in were those of the
+    /// appearance it had.
+    override func _effectiveAppearanceDidChange() {
+        super._effectiveAppearanceDidChange()
+        if let element = _shownElement { _pushState(to: element) }
+    }
+
+    private func _pushText(to element: any PlatformElement) {
         if let label = element as? any PlatformTextElement {
             let layout = _labelLayout(coloured: true)
             label.setText(layout.runs, options: layout.options)
@@ -873,6 +887,17 @@ extension NSControlTextEditingDelegate {
         }
     }
 
+    /// What the field is shown on, which a table's cell view says: on the
+    /// emphasized background of a selected row, a label whose colour is one
+    /// of the system's text colours shows in the colour for text on
+    /// selected content, as AppKit's text cell does.
+    var _backgroundStyle: NSView.BackgroundStyle = .normal {
+        didSet {
+            guard _backgroundStyle != oldValue, let element = _shownElement else { return }
+            _pushState(to: element)
+        }
+    }
+
     /// The label's text as the platform lays it out. An attributed value
     /// keeps its attributes; a plain one takes the field's font and colour.
     /// Measuring needs no colour, which is then left out, not resolved.
@@ -881,8 +906,9 @@ extension NSControlTextEditingDelegate {
         if let attributed = objectValue as? NSAttributedString {
             text = NSMutableAttributedString(attributedString: attributed)
         } else {
+            let color = textColor ?? NSColor.labelColor
             text = NSMutableAttributedString(string: stringValue, attributes: [
-                .font: _shownFont, .foregroundColor: textColor ?? NSColor.labelColor,
+                .font: _shownFont, .foregroundColor: _backgroundStyle == .emphasized ? color._onEmphasizedBackground : color,
             ])
         }
         if !coloured { text.removeAttribute(.foregroundColor, range: NSRange(location: 0, length: text.length)) }

@@ -67,6 +67,7 @@ let scenarios: [Scenario] = [
     Scenario(name: "automation", run: automationScenario),
     Scenario(name: "transparency", run: transparencyScenario),
     Scenario(name: "pointer-hiding", run: pointerHidingScenario),
+    Scenario(name: "file-promises", run: filePromiseScenario),
     Scenario(name: "controls", isPending: true, run: controlsScenario),
     Scenario(name: "fields", isPending: true, run: fieldsScenario),
     Scenario(name: "scroll", isPending: true, run: scrollScenario),

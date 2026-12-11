@@ -291,10 +291,13 @@ public final class HeadlessColorPanel {
 /// is exited. Then every element entered during the drag gets `ended`, in the
 /// order first entered, and the source's completion gets the operation
 /// performed: the drop's operation if `dropped` returned true, else none.
+/// `dropOutside` drops it on another application instead, which is when its
+/// file promises are written.
 @MainActor
 public final class HeadlessDragSession: PlatformDragSession {
     public unowned let platform: HeadlessPlatform
     public let items: [DataItem]
+    public let promises: [FilePromise]
     public let allowed: DragOperations
     public let preview: (any PlatformImage)?
     /// The element that began the drag, if one did.
@@ -312,12 +315,21 @@ public final class HeadlessDragSession: PlatformDragSession {
     public private(set) var result: DragOperations?
     public var isFinished: Bool { result != nil }
     private var hasMoved = false
+    /// The folder of the drag's own where its promises are written, once
+    /// another application has taken the drop. It is removed once the
+    /// target has the files.
+    public private(set) var promiseFolder: URL?
+    /// Where each promise was asked to be written, in order.
+    public private(set) var promiseURLs: [URL] = []
+    /// Another application took the drop and the promises are being written.
+    public private(set) var isWritingPromises = false
 
-    init(platform: HeadlessPlatform, items: [DataItem], allowed: DragOperations, preview: (any PlatformImage)?,
-         source: HeadlessElement?, completion: (@MainActor (DragOperations) -> Void)?, window: HeadlessWindow,
-         location: CGPoint) {
+    init(platform: HeadlessPlatform, items: [DataItem], promises: [FilePromise] = [], allowed: DragOperations,
+         preview: (any PlatformImage)?, source: HeadlessElement?, completion: (@MainActor (DragOperations) -> Void)?,
+         window: HeadlessWindow, location: CGPoint) {
         self.platform = platform
         self.items = items
+        self.promises = promises
         self.allowed = allowed
         self.preview = preview
         self.source = source
@@ -341,7 +353,7 @@ public final class HeadlessDragSession: PlatformDragSession {
     /// and returns the target's operation.
     @discardableResult
     public func move(to point: CGPoint, in window: HeadlessWindow? = nil) -> DragOperations {
-        precondition(!isFinished, "HeadlessDragSession.move: the drag is over")
+        precondition(!isFinished && !isWritingPromises, "HeadlessDragSession.move: the drag is over")
         hasMoved = true
         if let window, window !== self.window {
             if let target { target.dropHandlers?.exited?(self) }
@@ -371,7 +383,7 @@ public final class HeadlessDragSession: PlatformDragSession {
     /// start, if it never moved). Returns the operation performed.
     @discardableResult
     public func drop(at point: CGPoint? = nil, in window: HeadlessWindow? = nil) -> DragOperations {
-        precondition(!isFinished, "HeadlessDragSession.drop: the drag is over")
+        precondition(!isFinished && !isWritingPromises, "HeadlessDragSession.drop: the drag is over")
         if let point {
             move(to: point, in: window)
         } else if !hasMoved {
@@ -390,11 +402,66 @@ public final class HeadlessDragSession: PlatformDragSession {
         return performed
     }
 
-    /// Ends the drag without a drop: the target is exited.
+    /// Ends the drag without a drop: the target is exited. While promises
+    /// are being written for another application, the drop is called off:
+    /// nothing is given to it, and the folder goes once the writers complete.
     public func cancel() {
         precondition(!isFinished, "HeadlessDragSession.cancel: the drag is over")
         if let target { target.dropHandlers?.exited?(self) }
         finish([])
+    }
+
+    /// The drag leaves the application's windows and another application
+    /// takes the drop with `operation`, which the drag must allow: the
+    /// promises are written, as `FilePromise` says, each in a folder of its
+    /// own in `promiseFolder`. Once every writer has completed, what was
+    /// written is moved (for a move) or copied into `destination`, as File
+    /// Explorer does with files dropped on a folder, the folder of the
+    /// drag's own is removed, and the drag ends with `operation`, or with
+    /// none when nothing was written. That is on a later turn of the main
+    /// queue; without promises, the drag ends at once with `operation`.
+    public func dropOutside(into destination: URL, operation: DragOperations = .copy) {
+        precondition(!isFinished && !isWritingPromises, "HeadlessDragSession.dropOutside: the drag is over")
+        precondition(!operation.isEmpty && allowed.isSuperset(of: operation),
+                     "HeadlessDragSession.dropOutside: the drag does not allow \(operation)")
+        if let target { target.dropHandlers?.exited?(self) }
+        target = nil
+        self.operation = []
+        guard !promises.isEmpty else { return finish(operation) }
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(
+            "WSUPromisedFiles-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)", isDirectory: true)
+        promiseFolder = folder
+        isWritingPromises = true
+        let progress = PromiseProgress(count: promises.count)
+        for (index, promise) in promises.enumerated() {
+            let own = folder.appendingPathComponent(String(index), isDirectory: true)
+            try? manager.createDirectory(at: own, withIntermediateDirectories: true)
+            let url = own.appendingPathComponent(promise.name)
+            promiseURLs.append(url)
+            promise.write(url) { [platform] error in
+                guard progress.complete(index, written: error == nil) else { return }
+                platform.post { self.promisesWritten(progress, into: destination, operation: operation) }
+            }
+        }
+    }
+
+    /// Every writer has completed: the target takes what was written.
+    private func promisesWritten(_ progress: PromiseProgress, into destination: URL, operation: DragOperations) {
+        isWritingPromises = false
+        let manager = FileManager.default
+        var performed: DragOperations = []
+        if !isFinished {
+            for (index, url) in promiseURLs.enumerated() where progress.written(index) {
+                let target = destination.appendingPathComponent(url.lastPathComponent)
+                do {
+                    if operation == .move { try manager.moveItem(at: url, to: target) } else { try manager.copyItem(at: url, to: target) }
+                    performed = operation
+                } catch {}
+            }
+        }
+        if let promiseFolder { try? manager.removeItem(at: promiseFolder) }
+        if !isFinished { finish(performed) }
     }
 
     private func finish(_ performed: DragOperations) {
@@ -406,4 +473,30 @@ public final class HeadlessDragSession: PlatformDragSession {
         completion?(performed)
         if window.isVisible && !window.isClosed { window.endCapture() }
     }
+}
+
+/// Which of a drag's promises have completed, and which were written. The
+/// writers complete on any thread.
+private final class PromiseProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed: [Bool]
+    private var results: [Bool]
+
+    init(count: Int) {
+        completed = Array(repeating: false, count: count)
+        results = Array(repeating: false, count: count)
+    }
+
+    /// Records a writer's first completion. True when it was the last one
+    /// outstanding.
+    func complete(_ index: Int, written: Bool) -> Bool {
+        lock.withLock {
+            guard !completed[index] else { return false }
+            completed[index] = true
+            results[index] = written
+            return !completed.contains(false)
+        }
+    }
+
+    func written(_ index: Int) -> Bool { lock.withLock { results[index] } }
 }

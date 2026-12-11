@@ -16,6 +16,17 @@
 // its folder passes on. A call that carries no mode goes to Foundation
 // unchanged: on a Mac it would follow the process's umask, which here is
 // "inherit".
+//
+// A mode with bits for the group or for others cannot be read back from a
+// list: the item keeps its folder's, which says who may reach the folder,
+// not what was asked (`0o444` in a private folder reads as `0o600`, and
+// `0o644` in a folder others may write as `0o666`). Mac code sets such a
+// mode and expects to read it again. So a mode set through `FileManager` is
+// remembered on the item when the lists say otherwise, in an extended
+// attribute of this layer's, with the mode the lists gave at that moment;
+// `attributesOfItem` reports the mode that was asked for as long as the
+// lists still give that same mode, and what they give once they do not.
+// `lstat` and `fstat` report what the lists give, always.
 
 extension FileManager {
     /// `createDirectory(atPath:withIntermediateDirectories:attributes:)`.
@@ -69,6 +80,7 @@ extension FileManager {
             throw Self.failure(reason, path: directory)
         }
 
+        for directory in created { rememberMode(mode, ofItemAtPath: directory) }
         // Whatever else was asked for (dates, say) is Foundation's to set.
         let rest = Self.withoutMode(attributes)
         if !rest.isEmpty {
@@ -124,6 +136,7 @@ extension FileManager {
             unlinkat(AT_FDCWD, temporary, 0)
             return false
         }
+        rememberMode(mode, ofItemAtPath: path)
         let rest = Self.withoutMode(attributes)
         if !rest.isEmpty {
             do { try setAttributes(rest, ofItemAtPath: path) } catch { return false }
@@ -144,12 +157,15 @@ extension FileManager {
         guard _wsuChangeMode(ofItemAtPath: path, to: mode) == 0 else {
             throw Self.failure(WSUDarwin.errno, path: path, reading: WSUDarwin.errno == WSUDarwin.ENOENT)
         }
+        rememberMode(mode, ofItemAtPath: path)
     }
 
     /// `attributesOfItem(atPath:)`.
     ///
     /// The permissions, the owner and the group are the ones `lstat` reports:
-    /// computed from the item's security descriptor, never assumed. The file
+    /// computed from the item's security descriptor, never assumed; but a
+    /// mode set through `FileManager` that the lists could not say is the
+    /// one reported, while the lists give what they gave then (above). The file
     /// number and the link count are `lstat`'s too, so that an identity taken
     /// from here agrees with one taken from `stat`. Foundation's own file
     /// number keeps only the low half of the system's. Everything else is
@@ -160,7 +176,8 @@ extension FileManager {
         var result = try attributesOfItem(atPath: path)
         var info = WSUDarwin.stat()
         if lstat(path, &info) == 0 {
-            result[.posixPermissions] = NSNumber(value: info.st_mode & 0o7777)
+            let computed = info.st_mode & 0o7777
+            result[.posixPermissions] = NSNumber(value: Self.modeRecord(ofItemAtPath: path).flatMap { $0.computed == computed ? $0.asked : nil } ?? computed)
             result[.ownerAccountID] = NSNumber(value: info.st_uid)
             result[.groupOwnerAccountID] = NSNumber(value: info.st_gid)
             result[.systemFileNumber] = NSNumber(value: info.st_ino)
@@ -172,6 +189,44 @@ extension FileManager {
             result[.groupOwnerAccountID] = nil
         }
         return result
+    }
+
+    // MARK: A mode the lists cannot say
+
+    /// The extended attribute that remembers a mode: the mode asked for and
+    /// the mode the lists gave then, in octal.
+    private static let modeAttribute = "wsu.mode"
+
+    private static func modeRecord(ofItemAtPath path: String) -> (asked: mode_t, computed: mode_t)? {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let length = bytes.withUnsafeMutableBytes { getxattr(path, modeAttribute, $0.baseAddress, $0.count, 0, XATTR_NOFOLLOW) }
+        guard length > 0 else { return nil }
+        let fields = String(decoding: bytes.prefix(length), as: UTF8.self).split(separator: " ")
+        guard fields.count == 2, let asked = mode_t(fields[0], radix: 8), let computed = mode_t(fields[1], radix: 8) else { return nil }
+        return (asked, computed)
+    }
+
+    /// Remembers the mode an item was just given, when it has bits for the
+    /// group or for others and the lists give another; forgets an earlier
+    /// one otherwise.
+    private func rememberMode(_ mode: mode_t, ofItemAtPath path: String) {
+        var info = WSUDarwin.stat()
+        guard lstat(path, &info) == 0 else { return }
+        let computed = info.st_mode & 0o7777
+        let wanted = mode & 0o077 != 0 && computed != mode ? (asked: mode, computed: computed) : nil
+        let earlier = Self.modeRecord(ofItemAtPath: path)
+        guard earlier?.asked != wanted?.asked || earlier?.computed != wanted?.computed else { return }
+        // A file that may not be written takes no attribute either: it is
+        // the owner's to write for the moment.
+        let locked = info.st_mode & S_IFMT == S_IFREG && mode & 0o200 == 0
+        if locked, _wsuChangeMode(ofItemAtPath: path, to: mode | 0o200) != 0 { return }
+        if let wanted {
+            let text = Array("\(String(wanted.asked, radix: 8)) \(String(wanted.computed, radix: 8))".utf8)
+            setxattr(path, Self.modeAttribute, text, text.count, 0, XATTR_NOFOLLOW)
+        } else {
+            removexattr(path, Self.modeAttribute, XATTR_NOFOLLOW)
+        }
+        if locked { _ = _wsuChangeMode(ofItemAtPath: path, to: mode) }
     }
 
     // MARK: Helpers

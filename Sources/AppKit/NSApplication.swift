@@ -1,6 +1,7 @@
 import FoundationCompat
 import ShimSupport
 import WSUPlatform
+import WSUUniformTypeIdentifiers
 
 /// The shared application object. Nil until `NSApplication.shared` is first read.
 @preconcurrency @MainActor public var NSApp: NSApplication!
@@ -641,13 +642,18 @@ open class NSWorkspace: NSObject {
     }
 
     /// The icon the system shows for a file, at the 32 points of an AppKit
-    /// file icon.
+    /// file icon. An application's is the program's own.
     open func icon(forFile fullPath: String) -> NSImage {
+        if let icon = _applicationIcon(forFile: fullPath) { return icon }
         guard let icon = _onMain({ Platform.current.makeFileIcon(forPath: _wsuWin32Path(fullPath), pointSize: 32) }) else {
             unimplemented("an icon for a file the platform has none for")
         }
         return NSImage(_platformImage: icon)
     }
+
+    /// The icon the system shows for files of a type, at the 32 points of
+    /// an AppKit file icon.
+    open func icon(for contentType: UTType) -> NSImage { _icon(for: contentType) }
 
     /// Gives a file or folder a custom icon, or removes it when `image` is nil.
     @discardableResult
@@ -655,8 +661,70 @@ open class NSWorkspace: NSObject {
         unimplemented()
     }
 
-    open func urlForApplication(withBundleIdentifier bundleIdentifier: String) -> URL? { unimplemented() }
-    open func urlForApplication(toOpen url: URL) -> URL? { unimplemented() }
+    // Applications: NSWorkspaceApplications.swift, Docs/applications.md.
+
+    /// The application with a bundle identifier, or nil when none has it.
+    open func urlForApplication(withBundleIdentifier bundleIdentifier: String) -> URL? {
+        _urlsForApplications(withBundleIdentifier: bundleIdentifier).first
+    }
+
+    /// Every application with a bundle identifier.
+    open func urlsForApplications(withBundleIdentifier bundleIdentifier: String) -> [URL] {
+        _urlsForApplications(withBundleIdentifier: bundleIdentifier)
+    }
+
+    /// The application the system opens a URL with: for a file, the user's
+    /// default for files of its extension. Nil when there is none.
+    open func urlForApplication(toOpen url: URL) -> URL? { _applications(toOpen: url).default }
+
+    /// The applications that can open a URL, the default first.
+    open func urlsForApplications(toOpen url: URL) -> [URL] { _applications(toOpen: url).all }
+
+    /// The application the system opens files of a type with.
+    open func urlForApplication(toOpen contentType: UTType) -> URL? { _applications(toOpen: contentType).default }
+
+    /// The applications that can open files of a type, the default first.
+    open func urlsForApplications(toOpen contentType: UTType) -> [URL] { _applications(toOpen: contentType).all }
+
+    /// Opens URLs with an application. The handler, when there is one, is
+    /// called on a concurrent queue with the application or the error.
+    open func open(_ urls: [URL], withApplicationAt applicationURL: URL, configuration: OpenConfiguration,
+                   completionHandler: ((NSRunningApplication?, (any Error)?) -> Void)? = nil) {
+        _complete(_onMain { _open(urls, withApplicationAt: applicationURL, configuration: configuration) }, completionHandler)
+    }
+
+    /// Opens URLs with an application, and returns the application.
+    @MainActor @discardableResult
+    open func open(_ urls: [URL], withApplicationAt applicationURL: URL, configuration: OpenConfiguration) async throws
+        -> NSRunningApplication {
+        try _open(urls, withApplicationAt: applicationURL, configuration: configuration).get()
+    }
+
+    /// Opens a URL with the application the system opens it with.
+    open func open(_ url: URL, configuration: OpenConfiguration,
+                   completionHandler: ((NSRunningApplication?, (any Error)?) -> Void)? = nil) {
+        _complete(_onMain { _open(url, configuration: configuration) }, completionHandler)
+    }
+
+    /// Opens a URL with the application the system opens it with, and
+    /// returns the application.
+    @MainActor @discardableResult
+    open func open(_ url: URL, configuration: OpenConfiguration) async throws -> NSRunningApplication {
+        try _open(url, configuration: configuration).get()
+    }
+
+    /// Starts an application, or brings it forward when it is running.
+    open func openApplication(at applicationURL: URL, configuration: OpenConfiguration,
+                              completionHandler: ((NSRunningApplication?, (any Error)?) -> Void)? = nil) {
+        _complete(_onMain { _open([], withApplicationAt: applicationURL, configuration: configuration) }, completionHandler)
+    }
+
+    /// Starts an application, or brings it forward when it is running, and
+    /// returns it.
+    @MainActor @discardableResult
+    open func openApplication(at applicationURL: URL, configuration: OpenConfiguration) async throws -> NSRunningApplication {
+        try _open([], withApplicationAt: applicationURL, configuration: configuration).get()
+    }
 
     open var accessibilityDisplayShouldReduceMotion: Bool { _onMain { Platform.current.appearance.reducesMotion } }
     open var accessibilityDisplayShouldReduceTransparency: Bool { unimplemented() }

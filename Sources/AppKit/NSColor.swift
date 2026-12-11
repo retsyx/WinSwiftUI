@@ -297,6 +297,14 @@ open class NSColor: NSObject, NSCopying, @unchecked Sendable {
     public static let separatorColor = NSColor(.catalog("separatorColor"))
     public static let gridColor = NSColor(.catalog("gridColor"))
     public static let selectedContentBackgroundColor = NSColor(.catalog("selectedContentBackgroundColor"))
+    /// The colour of text on selected content that has the keyboard's
+    /// attention, such as a table's selected row.
+    public static let alternateSelectedControlTextColor = NSColor(.catalog("alternateSelectedControlTextColor"))
+    /// The background colours of the rows of a table that alternates
+    /// them: the even rows' first.
+    public static let alternatingContentBackgroundColors: [NSColor] = [
+        NSColor(.catalog("alternatingEvenContentBackgroundColor")), NSColor(.catalog("alternatingOddContentBackgroundColor")),
+    ]
     public static let unemphasizedSelectedContentBackgroundColor = NSColor(.catalog("unemphasizedSelectedContentBackgroundColor"))
     public static let windowBackgroundColor = NSColor(.catalog("windowBackgroundColor"))
     public static let underPageBackgroundColor = NSColor(.catalog("underPageBackgroundColor"))
@@ -753,6 +761,9 @@ enum _NSSystemColors {
         "separatorColor": (gray(0, 0.1), gray(255, 0.1)),
         "gridColor": (gray(230), gray(26)),
         "unemphasizedSelectedContentBackgroundColor": (gray(220), gray(70)),
+        "alternateSelectedControlTextColor": (gray(255), gray(255)),
+        "alternatingEvenContentBackgroundColor": (gray(255), gray(30)),
+        "alternatingOddContentBackgroundColor": (gray(244), gray(255, 0.05)),
         "windowBackgroundColor": (gray(236), gray(50)),
         "underPageBackgroundColor": (gray(150), gray(40)),
         "controlBackgroundColor": (gray(255), gray(30)),

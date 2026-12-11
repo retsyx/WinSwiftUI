@@ -20,6 +20,10 @@ public final class HeadlessImage: PlatformImage {
         case encoded(type: String)
         case symbol(name: String, weight: Int)
         case fileIcon(path: String)
+        /// The icon of a program, by `PlatformApplication.identifier`.
+        case applicationIcon(identifier: String)
+        /// The icon of a kind of file, by its extension with the dot, or of a folder.
+        case typeIcon(fileExtension: String, isDirectory: Bool)
         case canvasSnapshot(commandCount: Int)
         /// `renderImage` of an element of the kind ("container", "control.button").
         case elementRender(kind: String)
@@ -69,6 +73,8 @@ public final class HeadlessImage: PlatformImage {
         case .encoded(let type): kind = "encoded(\(type))"
         case .symbol(let name, _): kind = "symbol(\(name))"
         case .fileIcon(let path): kind = "file-icon(\(path))"
+        case .applicationIcon(let identifier): kind = "application-icon(\(identifier))"
+        case .typeIcon(let fileExtension, let isDirectory): kind = isDirectory ? "folder-icon" : "type-icon(\(fileExtension))"
         case .canvasSnapshot: kind = "snapshot"
         case .elementRender(let elementKind): kind = "render(\(elementKind))"
         }

@@ -16,7 +16,9 @@
 // in full when it is dropped, before `dropped` is called. A drag the app
 // starts (wsu_drag_begin) is an OLE drag of a shell data object holding the
 // items in the formats the clipboard uses (Clipboard.cpp); over the app's
-// own windows its items are read straight from memory.
+// own windows its items are read straight from memory. Its file promises
+// are written when it is released over another app's target, before the
+// drop is made (FilePromises.cpp).
 #include "pch.h"
 #include "Internal.h"
 
@@ -68,6 +70,9 @@ struct DragSession : Object
     void *context = nullptr;
     /// Moved and dropped by `wsu_testing_drag` instead of the system.
     bool virtual_drag = false;
+    /// The paths of the items' file URLs, and the file promises.
+    std::vector<std::wstring> item_files;
+    std::shared_ptr<FilePromises> promises;
 };
 
 namespace {
@@ -144,6 +149,7 @@ void drag_finish(DragSession *session, uint32_t performed)
     auto visited = std::move(session->visited);
     for (auto const &element : visited)
         if (element->has_drop && element->drop.ended) element->drop.ended(element->drop.context);
+    if (session->promises) promises_drag_ended(session->promises);
     if (session->completed) session->completed(session->context, performed);
 }
 
@@ -429,22 +435,63 @@ namespace {
 
 // MARK: Dragging out
 
+/// The paths of newline-separated file URLs.
+std::vector<std::wstring> paths_of_file_urls(std::vector<uint8_t> const &bytes)
+{
+    std::vector<std::wstring> paths;
+    std::string urls(bytes.begin(), bytes.end());
+    size_t start = 0;
+    while (start <= urls.size())
+    {
+        size_t end = urls.find('\n', start);
+        if (end == std::string::npos) end = urls.size();
+        std::string url = urls.substr(start, end - start);
+        while (!url.empty() && (url.back() == '\r' || url.back() == ' ')) url.pop_back();
+        wchar_t path[MAX_PATH * 4];
+        DWORD length = static_cast<DWORD>(std::size(path));
+        if (!url.empty() && SUCCEEDED(PathCreateFromUrlW(widen(url.c_str()).c_str(), path, &length, 0))) paths.push_back(path);
+        start = end + 1;
+    }
+    return paths;
+}
+
+/// Puts a copy of the bytes in the data object as `format`, replacing what
+/// it held in that format.
+void put_data(IDataObject *object, CLIPFORMAT format, const void *bytes, size_t length)
+{
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, std::max<size_t>(length, 1));
+    if (!memory) throw std::bad_alloc();
+    if (length) std::memcpy(GlobalLock(memory), bytes, length), GlobalUnlock(memory);
+    FORMATETC format_etc{format, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM medium{};
+    medium.tymed = TYMED_HGLOBAL;
+    medium.hGlobal = memory;
+    if (FAILED(object->SetData(&format_etc, &medium, TRUE))) GlobalFree(memory);
+}
+
+/// The files as a file drop list (CF_HDROP).
+void put_files(IDataObject *object, std::vector<std::wstring> const &paths)
+{
+    std::wstring list;
+    for (auto const &path : paths) list.append(path).push_back(L'\0');
+    list.push_back(L'\0');
+    std::vector<uint8_t> drop(sizeof(DROPFILES) + list.size() * sizeof(wchar_t));
+    auto header = reinterpret_cast<DROPFILES *>(drop.data());
+    header->pFiles = sizeof(DROPFILES);
+    header->fWide = TRUE;
+    std::memcpy(drop.data() + sizeof(DROPFILES), list.data(), list.size() * sizeof(wchar_t));
+    put_data(object, CF_HDROP, drop.data(), drop.size());
+}
+
 /// The data object of a drag the app starts: a shell data object, so that
-/// the system's drag image helper can store its image in it too.
+/// the system's drag image helper can store its image in it too. Its file
+/// drop list holds the items' files and the promised ones, which are not
+/// written yet.
 com_ptr<IDataObject> make_data_object(DragSession const &session)
 {
     com_ptr<IDataObject> object;
     check_hresult(SHCreateDataObject(nullptr, 0, nullptr, nullptr, IID_PPV_ARGS(object.put())));
-    auto put = [&](CLIPFORMAT format, const void *bytes, size_t length) {
-        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, std::max<size_t>(length, 1));
-        if (!memory) throw std::bad_alloc();
-        if (length) std::memcpy(GlobalLock(memory), bytes, length), GlobalUnlock(memory);
-        FORMATETC format_etc{format, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-        STGMEDIUM medium{};
-        medium.tymed = TYMED_HGLOBAL;
-        medium.hGlobal = memory;
-        if (FAILED(object->SetData(&format_etc, &medium, TRUE))) GlobalFree(memory);
-    };
+    auto put = [&](CLIPFORMAT format, const void *bytes, size_t length) { put_data(object.get(), format, bytes, length); };
     for (auto const &[type, bytes] : session.data)
     {
         if (type == text_type)
@@ -454,28 +501,7 @@ com_ptr<IDataObject> make_data_object(DragSession const &session)
         }
         else if (type == file_url_type)
         {
-            std::wstring list;
-            std::string urls(bytes.begin(), bytes.end());
-            size_t start = 0;
-            while (start <= urls.size())
-            {
-                size_t end = urls.find('\n', start);
-                if (end == std::string::npos) end = urls.size();
-                std::string url = urls.substr(start, end - start);
-                while (!url.empty() && (url.back() == '\r' || url.back() == ' ')) url.pop_back();
-                wchar_t path[MAX_PATH * 4];
-                DWORD length = static_cast<DWORD>(std::size(path));
-                if (!url.empty() && SUCCEEDED(PathCreateFromUrlW(widen(url.c_str()).c_str(), path, &length, 0)))
-                    list.append(path).push_back(L'\0');
-                start = end + 1;
-            }
-            list.push_back(L'\0');
-            std::vector<uint8_t> drop(sizeof(DROPFILES) + list.size() * sizeof(wchar_t));
-            auto header = reinterpret_cast<DROPFILES *>(drop.data());
-            header->pFiles = sizeof(DROPFILES);
-            header->fWide = TRUE;
-            std::memcpy(drop.data() + sizeof(DROPFILES), list.data(), list.size() * sizeof(wchar_t));
-            put(CF_HDROP, drop.data(), drop.size());
+            // Below, with the promised files.
         }
         else if (type == png_type)
         {
@@ -495,19 +521,101 @@ com_ptr<IDataObject> make_data_object(DragSession const &session)
             put(static_cast<CLIPFORMAT>(RegisterClipboardFormatW(widen(type.c_str()).c_str())), bytes.data(), bytes.size());
         }
     }
+    auto files = session.item_files;
+    if (session.promises)
+    {
+        auto const &promised = promises_paths(*session.promises);
+        files.insert(files.end(), promised.begin(), promised.end());
+        // File Explorer copies unless the user asks for a move.
+        const DWORD copy = DROPEFFECT_COPY;
+        put(static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT)), &copy, sizeof copy);
+    }
+    if (!files.empty() || session.data.count(file_url_type)) put_files(object.get(), files);
     return object;
+}
+
+/// The button was released, over another app's target that takes the drag
+/// (`foreign`) or not. Over such a target the promised files are written
+/// first: until every promise is done the drag goes on (S_OK); then the
+/// drop is made, with the files written in the file drop list, or the drag
+/// is cancelled when none was. Otherwise the drop is made at once.
+HRESULT release_drag(DragSession *session, IDataObject *object, bool foreign)
+{
+    auto const &promises = session->promises;
+    if (!promises || (!foreign && !promises_started(*promises))) return DRAGDROP_S_DROP;
+    std::vector<std::wstring> written;
+    switch (promises_release(promises, written))
+    {
+    case PromisesState::Waiting:
+        return S_OK;
+    case PromisesState::NothingWritten:
+        return DRAGDROP_S_CANCEL;
+    case PromisesState::Written:
+        break;
+    }
+    auto files = session->item_files;
+    files.insert(files.end(), written.begin(), written.end());
+    put_files(object, files);
+    return DRAGDROP_S_DROP;
+}
+
+/// Whether the pointer is over one of the app's own windows.
+bool pointer_over_app()
+{
+    POINT point;
+    if (!GetCursorPos(&point)) return false;
+    HWND window = WindowFromPoint(point);
+    DWORD process = 0;
+    if (window) GetWindowThreadProcessId(window, &process);
+    return process == GetCurrentProcessId();
 }
 
 struct DropSource : implements<DropSource, ::IDropSource>
 {
+    DropSource(Ref<DragSession> session, com_ptr<IDataObject> object) : session(std::move(session)), object(std::move(object)) {}
+
     HRESULT __stdcall QueryContinueDrag(BOOL escape, DWORD keys) override
     {
         if (escape) return DRAGDROP_S_CANCEL;
-        if (!(keys & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) return DRAGDROP_S_DROP;
-        return S_OK;
+        // Once released, the drag waits for the promised files, whatever
+        // the buttons do meanwhile.
+        if (!released && (keys & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) return S_OK;
+        released = true;
+        return guarded("releasing a drag", HRESULT(DRAGDROP_S_CANCEL), [&] {
+            const bool foreign = (effect & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)) && !pointer_over_app();
+            return release_drag(session.get(), object.get(), foreign);
+        });
     }
-    HRESULT __stdcall GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+    HRESULT __stdcall GiveFeedback(DWORD feedback) override
+    {
+        effect = feedback;
+        return DRAGDROP_S_USEDEFAULTCURSORS;
+    }
+
+    Ref<DragSession> session;
+    com_ptr<IDataObject> object;
+    /// What the target under the pointer would do.
+    DWORD effect = DROPEFFECT_NONE;
+    bool released = false;
 };
+
+DWORD effects_of(uint32_t operations)
+{
+    DWORD effects = DROPEFFECT_NONE;
+    if (operations & WSUDragOperationCopy) effects |= DROPEFFECT_COPY;
+    if (operations & WSUDragOperationMove) effects |= DROPEFFECT_MOVE;
+    if (operations & WSUDragOperationLink) effects |= DROPEFFECT_LINK;
+    return effects;
+}
+
+/// The operation a target performed, by the effect it reported.
+uint32_t operation_of(DWORD effect)
+{
+    if (effect & DROPEFFECT_MOVE) return WSUDragOperationMove;
+    if (effect & DROPEFFECT_COPY) return WSUDragOperationCopy;
+    if (effect & DROPEFFECT_LINK) return WSUDragOperationLink;
+    return 0;
+}
 
 /// The drag image, from the preview: premultiplied BGRA at the system's scale.
 void set_drag_image(IDataObject *object, Image *preview)
@@ -554,19 +662,11 @@ void run_system_drag(Ref<DragSession> session, Ref<Image> preview)
             OleInitialize(nullptr);
             auto object = make_data_object(*session.get());
             set_drag_image(object.get(), preview.get());
-            DWORD effects = 0;
-            if (session->allowed & WSUDragOperationCopy) effects |= DROPEFFECT_COPY;
-            if (session->allowed & WSUDragOperationMove) effects |= DROPEFFECT_MOVE;
-            if (session->allowed & WSUDragOperationLink) effects |= DROPEFFECT_LINK;
             DWORD effect = DROPEFFECT_NONE;
             // The system's drag loop; it runs the app's messages meanwhile.
-            const HRESULT result = DoDragDrop(object.get(), make<DropSource>().as<::IDropSource>().get(), effects, &effect);
-            if (result == DRAGDROP_S_DROP)
-            {
-                if (effect & DROPEFFECT_MOVE) performed = WSUDragOperationMove;
-                else if (effect & DROPEFFECT_COPY) performed = WSUDragOperationCopy;
-                else if (effect & DROPEFFECT_LINK) performed = WSUDragOperationLink;
-            }
+            const HRESULT result = DoDragDrop(object.get(), make<DropSource>(session, object).as<::IDropSource>().get(),
+                                              effects_of(session->allowed), &effect);
+            if (result == DRAGDROP_S_DROP) performed = operation_of(effect);
         }
     }
     catch (...)
@@ -594,6 +694,39 @@ wss::IRandomAccessStream memory_stream(const uint8_t *bytes, size_t length)
 DragSession *checked_session(WSUDragSession handle, const char *function)
 {
     return from_handle<DragSession>(handle, function);
+}
+
+/// What a released drag over another app's target does next, as the
+/// system's drag loop would: wait for the promised files, then drop or leave.
+void drop_outside_released(Ref<DragSession> session, com_ptr<IDataObject> object, com_ptr<IDropTarget> target,
+                           DWORD effect)
+{
+    if (session->finished)
+    {
+        // Cancelled while the files were written.
+        target->DragLeave();
+        return;
+    }
+    const HRESULT released = release_drag(session.get(), object.get(), effect != DROPEFFECT_NONE);
+    if (released == S_OK)
+    {
+        promises_on_written(*session->promises, [session, object, target, effect] {
+            guarded_void("wsu_testing_drop_outside", [&] { drop_outside_released(session, object, target, effect); });
+        });
+        return;
+    }
+    DWORD performed = DROPEFFECT_NONE;
+    if (released == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE)
+    {
+        performed = effects_of(session->allowed);
+        if (FAILED(target->Drop(object.get(), 0, POINTL{}, &performed))) performed = DROPEFFECT_NONE;
+    }
+    else
+    {
+        target->DragLeave();
+    }
+    if (g_outgoing.get() == session.get()) g_outgoing = Ref<DragSession>();
+    drag_finish(session.get(), operation_of(performed) & session->allowed);
 }
 
 } // namespace
@@ -658,7 +791,7 @@ extern "C" WSU_API void wsu_element_set_drop_callbacks(WSUElement handle, const 
 }
 
 extern "C" WSU_API WSUStatus wsu_drag_begin(WSUElement source_handle, const WSUDataItem *items, int32_t count,
-                                            WSUImage preview_handle, uint32_t allowed,
+                                            const WSUFilePromises *promises, WSUImage preview_handle, uint32_t allowed,
                                             void (*completed)(void *context, uint32_t operation), void *context)
 {
     WSU_UI_THREAD();
@@ -670,9 +803,11 @@ extern "C" WSU_API WSUStatus wsu_drag_begin(WSUElement source_handle, const WSUD
         preview = from_handle<Image>(preview_handle, __func__);
         if (!preview) return E_INVALIDARG;
     }
-    if (count <= 0 || !items || !(allowed & (WSUDragOperationCopy | WSUDragOperationMove | WSUDragOperationLink)))
+    const bool promising = promises && promises->count > 0;
+    if ((count > 0 && !items) || (count <= 0 && !promising) ||
+        !(allowed & (WSUDragOperationCopy | WSUDragOperationMove | WSUDragOperationLink)))
     {
-        set_error(E_INVALIDARG, "wsu_drag_begin: a drag needs items and an allowed operation");
+        set_error(E_INVALIDARG, "wsu_drag_begin: a drag needs items or promises, and an allowed operation");
         return E_INVALIDARG;
     }
     for (int32_t i = 0; i < count; ++i)
@@ -681,6 +816,22 @@ extern "C" WSU_API WSUStatus wsu_drag_begin(WSUElement source_handle, const WSUD
         {
             set_error(E_INVALIDARG, "wsu_drag_begin: item %d has no type or no bytes", i);
             return E_INVALIDARG;
+        }
+    }
+    if (promising)
+    {
+        if (!promises->names || !promises->write)
+        {
+            set_error(E_INVALIDARG, "wsu_drag_begin: the promises have no names or no write");
+            return E_INVALIDARG;
+        }
+        for (int32_t i = 0; i < promises->count; ++i)
+        {
+            if (!promises->names[i])
+            {
+                set_error(E_INVALIDARG, "wsu_drag_begin: promise %d has no name", i);
+                return E_INVALIDARG;
+            }
         }
     }
     Window *window = element_window(source);
@@ -714,6 +865,9 @@ extern "C" WSU_API WSUStatus wsu_drag_begin(WSUElement source_handle, const WSUD
             session->types.push_back(type);
             session->data[type] = std::vector<uint8_t>(items[i].bytes, items[i].bytes + items[i].length);
         }
+        if (auto files = session->data.find(file_url_type); files != session->data.end())
+            session->item_files = paths_of_file_urls(files->second);
+        if (promising) session->promises = promises_make(*promises);
         session->allowed = allowed & (WSUDragOperationCopy | WSUDragOperationMove | WSUDragOperationLink);
         session->source = Ref<Element>(source);
         session->completed = completed;
@@ -819,5 +973,56 @@ extern "C" __declspec(dllexport) int32_t wsu_testing_drag(WSUWindow window_handl
         default:
             return E_INVALIDARG;
         }
+    });
+}
+
+/// Not part of the interface. The drag in progress, one that
+/// wsu_testing_drag's action 4 made, leaves the app's windows and is
+/// released over another app's drop target, as a user would drop it there:
+/// `target`, or when it is NULL the shell's own drop target of the folder
+/// at the UTF-8 path `folder`, which File Explorer's folder windows and the
+/// desktop use. The target is given the data object a real drag gives the
+/// system; it is entered and moved over with the left button held, then the
+/// release writes the promised files as over any app's target, and the drop
+/// follows once they are, on a later turn. The drag's `completed` reports
+/// what the target did. The drag's folder is removed `linger_milliseconds`
+/// after it ends, in place of a minute. Returns 0 or a failure HRESULT.
+extern "C" __declspec(dllexport) int32_t wsu_testing_drop_outside(const char *folder, IDropTarget *target_object,
+                                                                  uint32_t linger_milliseconds)
+{
+    WSU_UI_THREAD();
+    return guarded(__func__, int32_t(E_FAIL), [&]() -> int32_t {
+        Ref<DragSession> session = g_outgoing;
+        if (!session || !session->virtual_drag || session->finished)
+        {
+            set_error(E_NOT_VALID_STATE, "wsu_testing_drop_outside: no drag of wsu_testing_drag's is in progress");
+            return E_NOT_VALID_STATE;
+        }
+        com_ptr<IDropTarget> target;
+        if (target_object)
+        {
+            target.copy_from(target_object);
+        }
+        else
+        {
+            if (!folder || !*folder)
+            {
+                set_error(E_INVALIDARG, "wsu_testing_drop_outside: no target and no folder");
+                return E_INVALIDARG;
+            }
+            com_ptr<IShellItem> item;
+            check_hresult(SHCreateItemFromParsingName(widen(folder).c_str(), nullptr, IID_PPV_ARGS(item.put())));
+            check_hresult(item->BindToHandler(nullptr, BHID_SFUIObject, IID_PPV_ARGS(target.put())));
+        }
+        if (session->promises) promises_set_linger(*session->promises, linger_milliseconds);
+        auto object = make_data_object(*session.get());
+        // It leaves the app's windows.
+        if (session->target) exit_target(session.get());
+        DWORD effect = effects_of(session->allowed);
+        check_hresult(target->DragEnter(object.get(), MK_LBUTTON, POINTL{}, &effect));
+        effect = effects_of(session->allowed);
+        check_hresult(target->DragOver(MK_LBUTTON, POINTL{}, &effect));
+        drop_outside_released(session, object, target, effect & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK));
+        return 0;
     });
 }

@@ -266,6 +266,40 @@ Chosen where nothing documents Apple's output: a soft break is `" "` and a hard 
 
 Tests: `FoundationCompatTests.MarkdownTests`, `FoundationCompatTests.ListFormatterTests`.
 
+## What a file is
+
+Mac code asks `URL.resourceValues(forKeys:)` what an item is before it trusts it. LAD opens a library document only if it is a regular file, not executable, neither an application nor a package, whose `contentType` is the type of its extension; and it marks its copy as received from elsewhere. Measured, Windows Foundation alone: no `contentTypeKey` or `contentType`; `isExecutable` false for every file, an `.exe` included; `isApplication` false for an `.app` folder; `isPackage` true for every folder with a dot in its name; `quarantineProperties` set without error and without effect, and read as nil; `displayName(atPath:)` of an application with its `.app`; `Data.write(to:options: .withoutOverwriting)` over a file throws `NSFileWriteFileExistsError`, as a Mac's.
+
+**Built** (`Sources/FoundationCompat/FileFacts.swift`, `Quarantine.swift`), in the pinned `resourceValues(forKeys:)` and `setResourceValues(_:)`:
+
+- **`contentType`**: a symbolic link is `public.symlink`; a directory is `public.folder`, or the declared package or bundle type of its extension (`.app`, `.rtfd`, the app's own document packages); a file is `UTType(filenameExtension:)` of its extension, the type made up for it when nothing declares it; a file without an extension is `public.data`, or `public.unix-executable` when it may be executed.
+- **`isExecutable`**: as access(2) decides from the mode `lstat` reports (Docs/darwin-descriptors.md): the owner's execute bit for the owner. So a file is executable once `0o755` was set on it, and a new file or a `0o444` one is not.
+- **`isPackage`** and **`isApplication`**: a directory whose extension is a declared package type's, and one whose type is an application's. A file is neither, whatever it is named.
+- **`displayName(atPath:)`** of a directory named `.app` is without the extension.
+
+**Where the answers travel.** Foundation's `URLResourceValues` cannot be made with values of one's own, and `isExecutable` and `isApplication` have no setter. A type of the layer's own under Foundation's name does not work either: a pin of `resourceValues(forKeys:)` that returns another type does not take Foundation's place (the return type is part of the signature), and every call is ambiguous. The one place the struct lets a caller put anything is its quarantine dictionary, which Windows Foundation never fills; the answers travel there under a private key, and the standard overlay pins the members that read them: `isExecutable`, `isApplication`, `quarantineProperties`, `allValues`. `isPackage` has a setter and is simply set. Code in `Sources/` reads `_wsuIsExecutable` and the like.
+
+### Quarantine
+
+Setting `quarantineProperties` marks the file as Windows marks a download, so that **Windows' own checks apply** (the shell's warning, SmartScreen, Office's protected view), and as a Mac does. Both marks are extended attributes, that is, named streams:
+
+- `Zone.Identifier`: `[ZoneTransfer]`, `ZoneId=3` (the Internet zone), `ReferrerUrl` for `kLSQuarantineOriginURLKey` and `HostUrl` for `kLSQuarantineDataURLKey`.
+- `com.apple.quarantine`: a Mac's text, `0081;<time, hexadecimal seconds>;<agent name>;<UUID>`, which Mac code looks for with `getxattr`.
+
+Reading gives the agent's name and time from the second and the URLs from the first; the type is a web download when a URL is recorded, another download otherwise (a Mac keeps the type and the agent's bundle identifier in a database, not on the file). A file Windows itself marked (zone 3 or 4) reads as quarantined too, though `getxattr` finds no Mac attribute on it. Setting nil removes both. A read-only file cannot be marked (`NSFileWriteNoPermissionError`), as its streams cannot be written: LAD marks first and sets `0o444` after. On a volume without named streams marking succeeds and leaves nothing, as Windows' own downloads there carry no mark.
+
+### A mode with group or other bits
+
+`setAttributes([.posixPermissions: 0o444])` then `attributesOfItem` gave `0o600` in a private folder and `0o666` in the temporary folder: such a mode leaves the item its folder's list (Docs/darwin-descriptors.md), and the list says who may reach the folder, not what was asked. LAD reuses a staged copy only if it reads `0o444`, and its tests read `0o444` and `0o644` back. So a mode with group or other bits set through `FileManager` (`setAttributes`, `createFile`, `createDirectory`) is remembered when the lists give another: the extended attribute `wsu.mode` holds the mode asked for and the mode the lists gave at that moment, and `attributesOfItem` reports the first while the lists still give the second. `lstat`, `fstat` and `isExecutable` report what the lists give, always, so no check of privacy made through them changes. What an app can notice: `attributesOfItem` may say others cannot write a file (`0o644`) that the folder's list lets them write; it never says a private mode that is not one. The attribute goes with the file through a rename or a copy, and is lost when the file's streams are (below).
+
+**Not covered:** `isAliasFile` (nil, as before; a shortcut is not reported as an alias), `typeIdentifier` and `localizedTypeDescription` (nil), `localizedName` of an application (with `.app`). `Data.write(to:)` over an existing file removes the file's streams on Windows, so a rewritten file loses its quarantine and its remembered mode, where a Mac keeps both.
+
+Tests: `FoundationCompatTests.FileFactsTests`, `StandardOverlayTests.FileFactsPinsTests`.
+
+## XML
+
+`XMLParser` is Foundation's on a Mac; on Windows it is in `FoundationXML`, which `FoundationCompat` re-exports. Apple's parser stops at the first fatal error: the delegate hears of the error and of nothing after it, and `parse()` returns false. Windows Foundation's recovers and goes on (measured with Windows Foundation alone: `<svg><rect>`, `<svg><rect></svg>` and `<svg>` each report an error, then the rest of the document and its end, and `parse()` returns true), so a check of untrusted XML that refuses what does not parse, as LAD's of a library SVG, accepted it. The standard overlay pins `parse()` to `_wsuParse()` (`Sources/FoundationCompat/XMLParsing.swift`): while it runs, the parser's delegate is a relay that passes each event on until the first parse or validation error, that error included, and none after it, and the parse returns false. Not covered: `parserError` is Windows Foundation's, the last error rather than the first; and a delegate that reads the parser's `delegate` during the parse sees the relay. Tests: `StandardOverlayTests.XMLParserPinsTests`.
+
 ## The test environment
 
 `Scripts/run-app-tests.ps1`:

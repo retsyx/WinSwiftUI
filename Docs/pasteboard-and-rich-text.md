@@ -17,6 +17,8 @@ The clipboard holds one flat list of types, given to the platform by uniform typ
 
 Another program's registered format is read as the type of its name.
 
+A drag's file promises (`NSFilePromiseProvider`) are paths in the file drop list, in a folder of the drag's own in the temporary folder, which the delegate writes when the drag is released over another program; inside the app the drag carries the provider's pasteboard types only (Bridge/INTERFACE-RULINGS.md, version 9).
+
 ## Rich text
 
 `NSAttributedString.data(from:documentAttributes:)` and `rtf(from:documentAttributes:)` write plain text, RTF and HTML from the shim's own attributes (`Sources/AppKit/DocumentText.swift`, `RTFWriter.swift`, `HTMLWriter.swift`). The system font is written as Segoe UI and the monospaced one as Cascadia Mono with Consolas after it, the families the platform shows them in. RTF is 7-bit, with `\uN?` for everything beyond ASCII; HTML is one `p` per paragraph and one `span` per run, in inline CSS, sizes in pixels a point each. Reading RTF, RTFD and HTML, and writing RTFD and word processor formats, trap.

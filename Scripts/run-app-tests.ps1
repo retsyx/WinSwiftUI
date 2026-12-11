@@ -243,7 +243,24 @@ for ($index = 0; $index -lt $Jobs; $index++) {
 function Remove-Tree([string]$path) {
     if (-not $path -or -not $path.StartsWith($runRoot, [StringComparison]::OrdinalIgnoreCase)) { return }
     if (-not (Test-Path -LiteralPath $path)) { return }
+    try { [IO.Directory]::Delete('\\?\' + $path, $true); return } catch { }
+    # A read-only file (an app's read-only copy of a document) stops the
+    # deletion: make the folder's own files writable and try again.
+    Clear-ReadOnly ('\\?\' + $path)
     try { [IO.Directory]::Delete('\\?\' + $path, $true) } catch { }
+}
+
+# Clears the read-only attribute of everything in a folder, following no
+# link or junction: what a junction leads to is not the run's.
+function Clear-ReadOnly([string]$folder) {
+    $readOnly = [IO.FileAttributes]::ReadOnly
+    foreach ($entry in (New-Object IO.DirectoryInfo $folder).EnumerateFileSystemInfos()) {
+        $isLink = ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0
+        if (($entry.Attributes -band $readOnly) -ne 0) {
+            try { $entry.Attributes = [IO.FileAttributes]($entry.Attributes -band -bnot $readOnly) } catch { }
+        }
+        if (-not $isLink -and ($entry.Attributes -band [IO.FileAttributes]::Directory) -ne 0) { Clear-ReadOnly $entry.FullName }
+    }
 }
 
 function Start-Test($worker, [string]$name, [int]$number) {

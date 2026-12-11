@@ -15,6 +15,7 @@ import WSUPlatform
             guard documentView !== oldValue else { return }
             if let oldValue { _releaseDocumentView(oldValue) }
             if let documentView { _adoptDocumentView(documentView) }
+            enclosingScrollView?._documentHeaderDidChange()
         }
     }
 
@@ -87,6 +88,7 @@ import WSUPlatform
         guard frame.size != oldSize else { return }
         _fitTextDocument()
         _keepBoundsInDocument()
+        documentView?._clipViewGeometryDidChange()
     }
 
     /// The document view's frame changed: the bounds are kept inside the
@@ -264,10 +266,44 @@ import WSUPlatform
         reflectScrolledClipView(clip)
     }
 
-    /// Lays out the clip view: it fills the scroll view inside the border.
-    /// The scroll bars are the platform's and need no place.
+    /// Lays out the clip view: it fills the scroll view inside the border,
+    /// below the header of a table document, which is as wide as the clip
+    /// view and as high as the table made it. The scroll bars are the
+    /// platform's and need no place.
     open func tile() {
-        contentView.frame = _contentRect
+        var content = _contentRect
+        if let header = _documentHeaderView {
+            let height = header.frame.height
+            let top = isFlipped ? content.minY : content.maxY - height
+            let frame = NSRect(x: content.minX, y: top, width: content.width, height: height)
+            if header.frame != frame { header.frame = frame }
+            if isFlipped { content.origin.y += height }
+            content.size.height = max(0, content.height - height)
+        }
+        if contentView.frame != content { contentView.frame = content }
+    }
+
+    /// The header view of a table that is the document view, which the
+    /// scroll view shows above the clip view, as AppKit's does.
+    var _documentHeaderView: NSTableHeaderView?
+
+    /// The document view, or the header of the table that is the document
+    /// view, changed: the scroll view shows the header there is now.
+    func _documentHeaderDidChange() {
+        let wanted = (documentView as? NSTableView)?.headerView
+        if _documentHeaderView !== wanted {
+            if let old = _documentHeaderView, old.superview === self { old.removeFromSuperview() }
+            _documentHeaderView = wanted
+            if let wanted { addSubview(wanted) }
+        }
+        tile()
+    }
+
+    /// A scroll view that changes size lays its clip view and header out
+    /// again; its other subviews autoresize as in any view.
+    open override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        tile()
     }
 
     /// The scroll view's bounds less its border.

@@ -59,7 +59,16 @@ extension NSSavePanel {
             guard let answer else { return .cancel }
             _applyOptionStates(answer.optionStates, to: boxes)
             if let open = self as? NSOpenPanel {
-                let urls = answer.paths.map { URL(fileURLWithPath: $0) }
+                // A panel that chooses applications shows programs, and
+                // gives the bundle that stands for the program chosen
+                // (Runtime/ApplicationBundles.swift), which is how Mac code
+                // knows an application.
+                let choosesApplications = allowedContentTypes.contains { $0.conforms(to: .application) }
+                let urls = answer.paths.map { path -> URL in
+                    let url = URL(fileURLWithPath: path)
+                    guard choosesApplications, let program = Platform.current.application(atPath: url.path) else { return url }
+                    return _ApplicationBundle.url(for: program) ?? url
+                }
                 guard _validate(urls) else { continue }
                 open._urls = urls
                 return .OK
@@ -154,6 +163,8 @@ extension NSSavePanel {
     /// The filename extensions of a type: its own, or for a type that has
     /// none, the common extensions whose types conform to it.
     private func _extensions(of type: UTType) -> [String] {
+        // An application here is a program's file.
+        if type.conforms(to: .application) { return ["exe"] }
         let own = type.tags[.filenameExtension] ?? []
         if !own.isEmpty { return own }
         return NSSavePanel._commonExtensions.filter { ext in
@@ -180,7 +191,7 @@ extension NSSavePanel {
     /// extension alone conforms to `.data`). None is while the panel treats
     /// packages as directories.
     private func _isPackageType(_ type: UTType) -> Bool {
-        guard !treatsFilePackagesAsDirectories else { return false }
+        guard !treatsFilePackagesAsDirectories, !type.conforms(to: .application) else { return false }
         if type.conforms(to: .package) { return true }
         guard let ext = type.preferredFilenameExtension,
               let declared = UTType(filenameExtension: ext, conformingTo: .package) else { return false }

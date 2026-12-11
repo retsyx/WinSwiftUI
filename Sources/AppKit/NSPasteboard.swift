@@ -173,6 +173,12 @@ open class NSPasteboard: NSObject {
                 } else if cls is NSPasteboardItem.Type {
                     objects.append(item)
                     break
+                } else if cls is NSFilePromiseReceiver.Type {
+                    // An item with a file promise would be read as a receiver.
+                    let promiseTypes = NSFilePromiseReceiver.readableDraggedTypes.map { PasteboardType($0) }
+                    if item.availableType(from: promiseTypes) != nil {
+                        unimplemented("NSPasteboard.readObjects(forClasses:options:) reading NSFilePromiseReceiver")
+                    }
                 }
             }
         }

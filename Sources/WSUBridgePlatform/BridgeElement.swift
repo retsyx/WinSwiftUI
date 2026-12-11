@@ -332,28 +332,72 @@ public class BridgeElement: PlatformElement {
 
     private final class DragCompletion {
         let completion: @MainActor (DragOperations) -> Void
-        init(_ completion: @escaping @MainActor (DragOperations) -> Void) { self.completion = completion }
+        /// The promises' context, which the bridge uses until the drag is over.
+        let promises: UnsafeMutableRawPointer?
+        init(_ completion: @escaping @MainActor (DragOperations) -> Void, promises: UnsafeMutableRawPointer?) {
+            self.completion = completion
+            self.promises = promises
+        }
     }
 
-    public func beginDrag(items: [DataItem], preview: (any PlatformImage)?, allowed: DragOperations,
-                          completion: @escaping @MainActor (DragOperations) -> Void) -> Bool {
+    private final class DragPromises {
+        let promises: [FilePromise]
+        init(_ promises: [FilePromise]) { self.promises = promises }
+    }
+
+    public func beginDrag(items: [DataItem], promises: [FilePromise], preview: (any PlatformImage)?,
+                          allowed: DragOperations, completion: @escaping @MainActor (DragOperations) -> Void) -> Bool {
         let previewImage = preview.map { BridgePlatform.image($0, "BridgeElement.beginDrag") }
-        let context = PendingCallbacks.register(DragCompletion(completion))
+        let promisesContext = promises.isEmpty ? nil : PendingCallbacks.register(DragPromises(promises))
+        let context = PendingCallbacks.register(DragCompletion(completion, promises: promisesContext))
         let arena = CallArena()
+        var promised = WSUFilePromises()
+        promised.names = UnsafePointer(arena.strings(promises.map(\.name)))
+        promised.count = Int32(promises.count)
+        promised.context = promisesContext
+        promised.write = { context, index, path, done, doneContext in
+            BridgeElement.writePromise(context, index, path, done, doneContext)
+        }
         let status = withExtendedLifetime(arena) {
-            bridge.wsu_drag_begin(handle, arena.dataItems(items), Int32(items.count), previewImage?.handle,
-                                  allowed.rawValue, { context, operation in
-                guard let entry = PendingCallbacks.take(context, as: DragCompletion.self) else { return }
-                MainActor.assumeIsolated { entry.completion(DragOperations(rawValue: operation)) }
-            }, context)
+            withUnsafePointer(to: &promised) { promised in
+                bridge.wsu_drag_begin(handle, arena.dataItems(items), Int32(items.count), promises.isEmpty ? nil : promised,
+                                      previewImage?.handle, allowed.rawValue, { context, operation in
+                    guard let entry = PendingCallbacks.take(context, as: DragCompletion.self) else { return }
+                    if let promises = entry.promises { PendingCallbacks.withdraw(promises) }
+                    MainActor.assumeIsolated { entry.completion(DragOperations(rawValue: operation)) }
+                }, context)
+            }
         }
         checkImplemented("wsu_drag_begin")
         if status != 0 {
             // The drag did not start, so `completed` will not be called.
             PendingCallbacks.withdraw(context)
+            if let promisesContext { PendingCallbacks.withdraw(promisesContext) }
             return false
         }
         return true
+    }
+
+    /// The bridge asks for a promise to be written at `path`, on the UI
+    /// thread; `done` is called once, from whatever thread the writer
+    /// completes on.
+    private static func writePromise(_ context: UnsafeMutableRawPointer?, _ index: Int32, _ path: UnsafePointer<CChar>?,
+                                     _ done: (@convention(c) (UnsafeMutableRawPointer?, Bool) -> Void)?,
+                                     _ doneContext: UnsafeMutableRawPointer?) {
+        guard let done else { return }
+        guard let entry = PendingCallbacks.peek(context, as: DragPromises.self), let path,
+              entry.promises.indices.contains(Int(index)) else {
+            return done(doneContext, false)
+        }
+        let ticket = UInt(bitPattern: doneContext)
+        let once = PromiseCompletion()
+        let url = URL(fileURLWithPath: String(cString: path))
+        MainActor.assumeIsolated {
+            entry.promises[Int(index)].write(url) { error in
+                guard once.first() else { return }
+                done(UnsafeMutableRawPointer(bitPattern: ticket), error == nil)
+            }
+        }
     }
 
     // MARK: Verification
@@ -462,6 +506,19 @@ enum InputDispatch {
         MainActor.assumeIsolated {
             guard let element = element(context), let handle = element.input.accessibilityAction else { return }
             handle(Int(index))
+        }
+    }
+}
+
+/// A promise's writer may complete more than once; the bridge hears the first.
+private final class PromiseCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed = false
+
+    func first() -> Bool {
+        lock.withLock {
+            defer { completed = true }
+            return !completed
         }
     }
 }

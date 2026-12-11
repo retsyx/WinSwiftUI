@@ -1,17 +1,46 @@
 import ShimSupport
+import WSUPlatform
 
 /// One running instance of an application, which need not be this one.
 ///
 /// What is known about the current process without asking the system is
 /// answered here. Finding and controlling other applications needs the
 /// platform layer.
-open class NSRunningApplication: NSObject {
+open class NSRunningApplication: NSObject, @unchecked Sendable {
     private let _processIdentifier: pid_t
     private let _isCurrent: Bool
+    /// What is known of an application this one started or opened something
+    /// with (NSWorkspaceApplications.swift): its bundle, and the program
+    /// the bundle stands for.
+    private let _bundleURL: URL?
+    private let _application: PlatformApplication?
 
     private init(_current: Void) {
         _processIdentifier = pid_t(ProcessInfo.processInfo.processIdentifier)
         _isCurrent = true
+        _bundleURL = nil
+        _application = nil
+        super.init()
+    }
+
+    /// An application that was asked to open something. The system does not
+    /// always say which process took the request (a running instance may
+    /// have); the identifier is then -1, as Apple's is for an application
+    /// without a process.
+    init(_application application: PlatformApplication, bundleURL: URL?, processIdentifier: Int32?) {
+        _processIdentifier = processIdentifier.map { pid_t($0) } ?? -1
+        _isCurrent = false
+        _bundleURL = bundleURL
+        _application = application
+        super.init()
+    }
+
+    /// An application the system opened something with and did not name.
+    init(_unknown: Void) {
+        _processIdentifier = -1
+        _isCurrent = false
+        _bundleURL = nil
+        _application = nil
         super.init()
     }
 
@@ -31,22 +60,23 @@ open class NSRunningApplication: NSObject {
     open var processIdentifier: pid_t { _processIdentifier }
 
     open var bundleIdentifier: String? {
-        guard _isCurrent else { unimplemented() }
-        return Bundle.main.bundleIdentifier
+        _isCurrent ? Bundle.main.bundleIdentifier : _application?.identifier
     }
 
     /// Where the application's bundle is.
     open var bundleURL: URL? {
-        guard _isCurrent else { unimplemented() }
-        return Bundle.main.bundleURL
+        _isCurrent ? Bundle.main.bundleURL : _bundleURL
     }
 
     open var executableURL: URL? {
-        guard _isCurrent else { unimplemented() }
-        return Bundle.main.executableURL
+        _isCurrent ? Bundle.main.executableURL : _application?.executablePath.map { URL(fileURLWithPath: $0) }
     }
 
-    open var localizedName: String? { unimplemented() }
+    open var localizedName: String? {
+        guard !_isCurrent else { unimplemented() }
+        return _application?.name
+    }
+
     open var icon: NSImage? { unimplemented() }
     open var launchDate: Date? { unimplemented() }
 

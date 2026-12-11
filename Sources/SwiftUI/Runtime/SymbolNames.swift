@@ -20,6 +20,7 @@ internal enum _SymbolNames {
         "arrow.turn.up.right": 0xE7A6,  // Redo
         "arrow.up": 0xE74A,  // Up
         "arrow.up.right.square": 0xE8A7,  // OpenInNewWindow
+        "books.vertical": 0xE8F1,  // Library
         "checkmark": 0xE73E,  // CheckMark
         "checkmark.circle": 0xE930,  // Completed
         "checkmark.circle.fill": 0xEC61,  // CompletedSolid

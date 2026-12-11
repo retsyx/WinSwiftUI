@@ -486,6 +486,31 @@ public struct DragOperations: OptionSet, Hashable, Sendable {
     public static let move = DragOperations(rawValue: 1 << 2)
 }
 
+/// A file or folder a drag offers other applications that is made only when
+/// one of them takes the drop, as AppKit's file promises are.
+///
+/// When the drag is released over another application's target that takes
+/// it, the platform calls `write` once, on the main thread, with `url`: a
+/// path where nothing is yet, named `name`, in a folder of the drag's own in
+/// the application's temporary folder. The writer makes the file or folder
+/// there, on whatever queue it likes, and calls `completion` once, from any
+/// thread: nil when it is written, or the error that stopped it. The drop is
+/// made when every promise has completed, and the target is given what was
+/// written; when nothing was, the drag ends with no operation. The platform
+/// removes the folder once the target has had the files. A drop inside the
+/// application writes nothing: its targets read the drag's items.
+public struct FilePromise {
+    /// The file's or folder's name, without a folder. The platform replaces
+    /// characters its file system does not allow in a name.
+    public var name: String
+    public var write: @MainActor (_ url: URL, _ completion: @escaping @Sendable (Error?) -> Void) -> Void
+
+    public init(name: String, write: @escaping @MainActor (_ url: URL, _ completion: @escaping @Sendable (Error?) -> Void) -> Void) {
+        self.name = name
+        self.write = write
+    }
+}
+
 // MARK: Images
 
 /// Pixels read back from the platform: 8 bits per channel, BGRA order,

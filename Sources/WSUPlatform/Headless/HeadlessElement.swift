@@ -313,18 +313,22 @@ public class HeadlessElement: PlatformElement {
     /// session (`platform.activeDrag`), or through the window's pointer
     /// methods. Fails when the element is in no visible window, no pointer
     /// button is held, another drag is in progress, or there is nothing to
-    /// drag. The drag owns the
-    /// pointer: the press is cancelled, so the element that handled it, the
+    /// drag. The promises are written only when the test drops the drag on
+    /// another application (`HeadlessDragSession.dropOutside`). The drag owns
+    /// the pointer: the press is cancelled, so the element that handled it, the
     /// capturing element and this element each get `pointerCanceled` once
     /// (after the pointer handler that started the drag returns), and none
     /// gets a `pointerUp`.
-    public func beginDrag(items: [DataItem], preview: (any PlatformImage)?, allowed: DragOperations,
-                          completion: @escaping @MainActor (DragOperations) -> Void) -> Bool {
+    public func beginDrag(items: [DataItem], promises: [FilePromise], preview: (any PlatformImage)?,
+                          allowed: DragOperations, completion: @escaping @MainActor (DragOperations) -> Void) -> Bool {
         guard let window = headlessWindow, window.isVisible, !window.isMinimized, platform.activeDrag == nil,
-              !platform.currentPointerButtons.isEmpty, !items.isEmpty, !allowed.isEmpty else { return false }
+              !platform.currentPointerButtons.isEmpty, !(items.isEmpty && promises.isEmpty), !allowed.isEmpty else {
+            return false
+        }
         let start = window.pointerLocation ?? convertToWindow(.zero)
-        let session = HeadlessDragSession(platform: platform, items: items, allowed: allowed, preview: preview,
-                                          source: self, completion: completion, window: window, location: start)
+        let session = HeadlessDragSession(platform: platform, items: items, promises: promises, allowed: allowed,
+                                          preview: preview, source: self, completion: completion, window: window,
+                                          location: start)
         platform.activeDrag = session
         window.pointerTakenByDrag(from: self)
         return true

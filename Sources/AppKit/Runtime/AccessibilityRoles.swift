@@ -6,7 +6,7 @@ enum _NSAccessibilityRoles {
     static func platformRole(_ role: NSAccessibility.Role?) -> AccessibilityRole {
         guard let role else { return .group }
         switch role {
-        case .button, .popUpButton, .menuButton: return .button
+        case .button, .popUpButton, .menuButton, .disclosureTriangle: return .button
         case .checkBox, .radioButton: return .toggle
         case .slider: return .slider
         case .staticText, .textField, .textArea: return .text

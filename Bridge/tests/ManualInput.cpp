@@ -26,7 +26,9 @@
 // outside it and by Escape, drop files, text and images from File Explorer
 // or a browser, drag the orange box out to another app and onto the blue
 // box, and check that will_open comes before each menu opens and that what
-// is printed matches.
+// is printed matches. Dropped on a File Explorer window or the desktop, the
+// orange box's drag also leaves a promised file (version 9), written half a
+// second after the release; the drop waits for it.
 //
 // Version 2 (work package 3.16A): the first window prints its activation, the
 // app's, live resizes, and which press activated it (click it from another
@@ -53,6 +55,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "WSUBridge.h"
@@ -444,7 +447,24 @@ void show_menus_and_drags()
         static const char text[] = "Hello from the WSU bridge";
         WSUDataItem item{"public.utf8-plain-text", reinterpret_cast<const uint8_t *>(text), sizeof text - 1};
         WSUImage preview = wsu_image_create_symbol("Document", 32, 400);
-        const WSUStatus status = wsu_drag_begin(static_cast<WSUElement>(c), &item, 1, preview,
+        static const char *const names[] = {"Promised by the WSU bridge.txt"};
+        WSUFilePromises promises{names, 1, nullptr,
+                                 [](void *, int32_t, const char *path, void (*done)(void *, bool), void *done_context) {
+                                     say("drag     writing the promised file at %s", path);
+                                     wchar_t wide[MAX_PATH * 4];
+                                     const bool named = MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, MAX_PATH * 4) > 0;
+                                     std::thread([file = std::wstring(named ? wide : L""), done, done_context] {
+                                         Sleep(500);
+                                         static const char text[] = "Hello from the WSU bridge, promised.\r\n";
+                                         HANDLE handle = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+                                         DWORD written = 0;
+                                         const bool ok = handle != INVALID_HANDLE_VALUE &&
+                                                         WriteFile(handle, text, sizeof text - 1, &written, nullptr);
+                                         if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+                                         done(done_context, ok);
+                                     }).detach();
+                                 }};
+        const WSUStatus status = wsu_drag_begin(static_cast<WSUElement>(c), &item, 1, &promises, preview,
                                                 WSUDragOperationCopy | WSUDragOperationMove,
                                                 [](void *, uint32_t operation) { say("drag     completed, operation %u", operation); },
                                                 nullptr);

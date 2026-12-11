@@ -91,6 +91,24 @@ final class LoweringTests: XCTestCase {
         XCTAssertEqual(module.diagnostics[0].line, 4)
     }
 
+    func testASubclassAndItsSuperclassRegisterThroughMethodsOfTheirOwn() {
+        let (text, module) = lowerOne("""
+            class Panel: NSObject {
+                @objc func closed() {}
+                final class Inner: NSObject { @objc func tapped() {} }
+            }
+            final class LibraryPanel: Panel {
+                @objc func revealed() {}
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertTrue(text.contains("fileprivate nonisolated static func __objcLowered_Panel()"), text)
+        XCTAssertTrue(text.contains("fileprivate nonisolated static func __objcLowered_LibraryPanel()"), text)
+        XCTAssertTrue(text.contains("fileprivate nonisolated static func __objcLowered_Panel_Inner()"), text)
+        XCTAssertTrue(text.contains("    LibraryPanel.__objcLowered_LibraryPanel()\n"), text)
+        XCTAssertTrue(text.contains("    Panel.Inner.__objcLowered_Panel_Inner()\n"), text)
+    }
+
     func testUnknownUnlabelledSelectorIsAnError() {
         let (_, module) = lowerOne("final class C { func f() { _ = #selector(mystery) } }")
         XCTAssertEqual(module.diagnostics.count, 1)
@@ -117,7 +135,7 @@ final class LoweringTests: XCTestCase {
         XCTAssertTrue(text.contains(#"_objcRegisterClassMethod(Session.self, "make") { c, a in c.make() }"#), text)
         XCTAssertFalse(text.contains("notExposed()\") "))
         XCTAssertTrue(text.contains("extension Session {"))
-        XCTAssertTrue(text.contains("fileprivate nonisolated static func __objcLowered()"))
+        XCTAssertTrue(text.contains("fileprivate nonisolated static func __objcLowered_Session()"))
         XCTAssertNotNil(module.sources[0].registrationFunction)
         XCTAssertTrue(module.bootstrapSource.contains(module.sources[0].registrationFunction! + "()"))
         XCTAssertTrue(module.bootstrapSource.contains("let __objcLoweredModule: Void"))
@@ -378,7 +396,7 @@ final class LoweringTests: XCTestCase {
             }
             """]).sources[0].text
         XCTAssertEqual(both.components(separatedBy: "#sourceLocation()").count - 1, 1, both)
-        XCTAssertTrue(both.contains("__objcLowered()"), both)
+        XCTAssertTrue(both.contains("__objcLowered_Info()"), both)
         XCTAssertTrue(both.contains("__xctestMethods()"), both)
         let testsOnly = lowerTests(["T.swift": "final class TTests: XCTestCase { func testA() {} }"]).sources[0].text
         XCTAssertEqual(testsOnly.components(separatedBy: "#sourceLocation()").count - 1, 1, testsOnly)

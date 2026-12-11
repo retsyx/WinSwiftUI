@@ -5,7 +5,10 @@ import WSUPlatform
 // `beginDrag`.
 //
 // The items are written to the drag pasteboard as `writeObjects` writes them,
-// and the platform is given each type once. The platform's drag has one set of
+// and the platform is given each type once. An `NSFilePromiseProvider` among
+// them is also a file promise for the platform, which its delegate names as
+// the drag begins and writes only if another application takes the drop
+// (FilePromises.swift). The platform's drag has one set of
 // allowed operations for its whole life, where AppKit asks the source for one
 // inside the application and one outside it; the set is both answers
 // together. `generic` and `private` alone stand for copy, which is what the
@@ -110,6 +113,7 @@ extension NSView {
         pasteboard.clearContents()
         pasteboard.writeObjects(items.compactMap { $0.item as? NSPasteboardWriting })
         let dataItems = pasteboard._platformItems
+        let promises = items.compactMap { ($0.item as? NSFilePromiseProvider)?._platformPromise() }
         let application = NSApplication.shared
         application._dragSequenceNumber += 1
         let session = NSDraggingSession(_pasteboard: pasteboard, source: source, sequenceNumber: application._dragSequenceNumber)
@@ -126,7 +130,7 @@ extension NSView {
             return session
         }
         _NSDraggingSessions.active = session
-        let started = element.beginDrag(items: dataItems, preview: preview, allowed: allowed) { performed in
+        let started = element.beginDrag(items: dataItems, promises: promises, preview: preview, allowed: allowed) { performed in
             _NSDraggingSessions.end(box.value, performed: performed)
         }
         if started {

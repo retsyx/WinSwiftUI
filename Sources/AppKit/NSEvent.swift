@@ -326,7 +326,9 @@ open class NSEvent: NSObject {
         }
     }
 
-    open class var doubleClickInterval: TimeInterval { unimplemented() }
+    /// The longest time between two clicks that still makes them a double
+    /// click: the user's setting.
+    open class var doubleClickInterval: TimeInterval { _onMain { Platform.current.doubleClickInterval } }
     open class var keyRepeatDelay: TimeInterval { unimplemented() }
     open class var keyRepeatInterval: TimeInterval { unimplemented() }
 

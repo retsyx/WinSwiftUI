@@ -80,6 +80,33 @@ std::string cf_html_from_html(std::string_view html);
 /// the fragment when there is no document.
 std::string html_from_cf_html(std::string_view cf_html);
 
+// MARK: File promises (FilePromises.cpp)
+
+/// A drag's file promises (WSUFilePromises) and the folder of the drag's own
+/// they are written in, shared with the writes in flight.
+struct FilePromises;
+/// Makes the drag's folder in the user's temporary folder, and a folder for
+/// each promise in it. Throws when it cannot.
+std::shared_ptr<FilePromises> promises_make(WSUFilePromises const &promises);
+/// Where each promise is to be written, in order.
+std::vector<std::wstring> const &promises_paths(FilePromises const &promises);
+enum class PromisesState { Waiting, Written, NothingWritten };
+/// The drag was released over another app's target. The first call asks
+/// for every promise to be written; until each is done the answer is
+/// Waiting, then the paths written are put in `written`.
+PromisesState promises_release(std::shared_ptr<FilePromises> const &promises, std::vector<std::wstring> &written);
+bool promises_started(FilePromises const &promises);
+/// Runs `function` on the UI thread once every promise asked for is done.
+void promises_on_written(FilePromises &promises, std::function<void()> function);
+/// The drag is over. Its folder is removed once every promise asked for is
+/// done and the linger (a minute) has passed; at once when none was asked for.
+void promises_drag_ended(std::shared_ptr<FilePromises> const &promises);
+void promises_set_linger(FilePromises &promises, DWORD milliseconds);
+/// Removes what is left of every drag's folder. As the application ends.
+void promise_folders_remove_all() noexcept;
+/// `name` as Windows allows a file's name.
+std::wstring safe_file_name(std::wstring name);
+
 // MARK: Handles
 
 enum class ObjectType : uint32_t { Window = 1, Element, Path, Font, Image, Menu, DragSession, AlertSession };

@@ -831,6 +831,16 @@ import WSUPlatform
     /// `NSTextField`) with it, to keep `@FocusState` in step.
     open func _firstResponderDidChange() {}
 
+    /// Called before a view that a table kept for reuse is handed out
+    /// again by `makeView(withIdentifier:owner:)`, to put it back in the
+    /// state of a new one. Nothing by default.
+    open func prepareForReuse() {}
+
+    /// Called on a clip view's document view when the clip view scrolled or
+    /// changed size: what is in view changed. A table gives the rows now in
+    /// view their views.
+    func _clipViewGeometryDidChange() {}
+
     /// Called when the view's element has been made and shows the view's
     /// own state, before the subviews get theirs. A view that shows a
     /// platform control, field or scroll element makes it here.

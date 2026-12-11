@@ -277,6 +277,19 @@ public final class HeadlessPlatform: PlatformServices {
     public private(set) var beepCount = 0
     public private(set) var openedURLs: [URL] = []
     public private(set) var revealedPaths: [String] = []
+    /// The programs of the machine the platform stands for, which open
+    /// documents (HeadlessApplications.swift): a Mac's own unless a test
+    /// says otherwise.
+    public var applications = HeadlessApplication.stock
+    /// The filename extensions, with their dots, of files that run when opened.
+    public var programExtensions: Set<String> = [".command", ".sh", ".tool", ".scpt", ".exe", ".com", ".bat", ".cmd"]
+    /// Every request to open files with a program, in order.
+    public internal(set) var openings: [HeadlessOpening] = []
+    /// Where the bundles that stand for `applications` are kept: a folder of
+    /// this platform's own in the temporary directory, made by whoever
+    /// writes the first. A test that looks at them gives a folder of its own.
+    public var applicationBundlesFolder = FileManager.default.temporaryDirectory
+        .appendingPathComponent("WSUHeadlessApplications-\(UUID().uuidString)", isDirectory: true)
     public let headlessClipboard = HeadlessClipboard()
     public var clipboard: any PlatformClipboard { headlessClipboard }
 

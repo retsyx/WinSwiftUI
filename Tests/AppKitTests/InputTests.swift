@@ -89,6 +89,10 @@ final class InputTests: XCTestCase {
             NSEvent.removeMonitor(monitor!)
             XCTAssertEqual(clickCounts, [2, 3])
             XCTAssertNil(NSApp.currentEvent)
+            // The interval that makes them one is the platform's setting.
+            XCTAssertEqual(NSEvent.doubleClickInterval, 0.5)
+            platform.doubleClickInterval = 0.25
+            XCTAssertEqual(NSEvent.doubleClickInterval, 0.25)
 
             // The secondary button.
             view.log = []

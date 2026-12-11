@@ -209,11 +209,12 @@ public protocol PlatformElement: AnyObject {
     /// Set to make the element a drop target.
     var dropHandlers: DropHandlers? { get set }
     /// Starts dragging data out of the element, from within a pointer
-    /// handler. `completion` reports the operation the target performed.
-    /// Returns false when the drag could not start. Once it has started the
-    /// drag owns the pointer: the element gets `pointerCanceled` and no
-    /// `pointerUp`.
-    func beginDrag(items: [DataItem], preview: (any PlatformImage)?, allowed: DragOperations,
+    /// handler: `items`, and `promises`, files made only when another
+    /// application takes the drop (see `FilePromise`). `completion` reports
+    /// the operation the target performed. Returns false when the drag could
+    /// not start, or has nothing to drag. Once it has started the drag owns
+    /// the pointer: the element gets `pointerCanceled` and no `pointerUp`.
+    func beginDrag(items: [DataItem], promises: [FilePromise], preview: (any PlatformImage)?, allowed: DragOperations,
                    completion: @escaping @MainActor (DragOperations) -> Void) -> Bool
 
     // MARK: Verification
@@ -229,6 +230,14 @@ public protocol PlatformElement: AnyObject {
     /// content, and may draw a stock control in a simplified form (see
     /// `wsu_element_render_image`). Nil on failure.
     func renderImage(scale: Double) -> (any PlatformImage)?
+}
+
+extension PlatformElement {
+    /// Starts dragging `items` out of the element, with no file promises.
+    public func beginDrag(items: [DataItem], preview: (any PlatformImage)?, allowed: DragOperations,
+                          completion: @escaping @MainActor (DragOperations) -> Void) -> Bool {
+        beginDrag(items: items, promises: [], preview: preview, allowed: allowed, completion: completion)
+    }
 }
 
 /// Text drawn in place.

@@ -626,6 +626,9 @@ public protocol PlatformServices: AnyObject {
     var currentPointerButtons: PointerButtons { get }
     /// In screen coordinates, in points.
     var pointerLocation: CGPoint { get }
+    /// The longest time from one press to the next that still counts toward
+    /// a multiple click, in seconds: the user's setting.
+    var doubleClickInterval: Double { get }
     /// Hides the pointer over the app's windows while `hidden` is true, and
     /// shows it again when it is false unless `setPointerHiddenUntilMoved`
     /// still hides it (`NSCursor.hide()`, `unhide()`).
@@ -642,6 +645,37 @@ public protocol PlatformServices: AnyObject {
     /// Shows a file or folder selected in File Explorer.
     func revealInFileManager(_ path: String) -> Bool
     var clipboard: any PlatformClipboard { get }
+
+    // MARK: Applications (Applications.swift; not part of the C interface)
+
+    /// The programs the system offers to open a kind of item with, and the
+    /// one that opens such items when the user does not choose. `kind` is a
+    /// filename extension with its dot (".pdf") or a URL scheme ("https").
+    /// A kind nothing is registered for has no programs and no default.
+    func applications(opening kind: String) -> PlatformApplicationChoice
+    /// The program in a file, for one the user chose from the file system
+    /// and not from a list; nil when the file is not a program.
+    func application(atPath path: String) -> PlatformApplication?
+    /// The program with an identifier (`PlatformApplication.identifier`,
+    /// compared without regard to case), when the system can find it by one.
+    func application(withIdentifier identifier: String) -> PlatformApplication?
+    /// Whether the system counts files of an extension (with its dot) as
+    /// programs: opening one runs it.
+    func isProgramExtension(_ fileExtension: String) -> Bool
+    /// Opens files or folders with a program, as choosing it under "Open
+    /// with" does. `arguments` are for a program started by its path, and
+    /// come before the files. Nil when the program could not be asked.
+    func open(_ paths: [String], with application: PlatformApplication, arguments: [String]) -> PlatformLaunch?
+    /// The icon the system shows for a program.
+    func makeApplicationIcon(_ application: PlatformApplication, pointSize: Double) -> (any PlatformImage)?
+    /// The icon the system shows for files of an extension (with its dot;
+    /// empty for a file of no known kind), or for a folder, without there
+    /// being such an item.
+    func makeFileIcon(forExtension fileExtension: String, isDirectory: Bool, pointSize: Double) -> (any PlatformImage)?
+    /// Where the bundles that stand for this platform's programs are kept
+    /// (Docs/applications.md): the user's own cache, or for a platform
+    /// whose programs are made up, a folder of its own.
+    var applicationBundlesFolder: URL { get }
 
     // MARK: Making things
 

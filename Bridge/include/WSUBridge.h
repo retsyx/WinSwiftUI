@@ -76,6 +76,11 @@
 // field's `command` first, as the arrows do; and Backspace in an editable
 // field is the field's, as a key that types is, and reaches no `key_down`.
 //
+// Version 9 adds file promises to the drags the app starts
+// (Bridge/INTERFACE-RULINGS.md, "Version 9"): `WSUFilePromises`, given to
+// `wsu_drag_begin`, offers files that are written only when another app
+// takes the drop.
+//
 // Versions. The bridge is not a public interface: the DLL and the shim that
 // loads it are built from this one header and shipped together. So there is
 // no compatibility between versions, in either direction. Every change to
@@ -138,7 +143,7 @@ extern "C" {
 // MARK: Basic types
 
 /// The version of this header. See "Versions" above for when it changes.
-#define WSU_BRIDGE_VERSION 8
+#define WSU_BRIDGE_VERSION 9
 
 typedef int32_t WSUStatus;
 
@@ -2001,16 +2006,53 @@ typedef struct WSUDropCallbacks {
 /// with drop callbacks (note 131).
 WSU_API void wsu_element_set_drop_callbacks(WSUElement element, const WSUDropCallbacks *callbacks);
 
+/// Since version 9. Files or folders a drag offers other apps that are
+/// written only when one of them takes the drop: AppKit's file promises.
+///
+/// When the pointer's button is released over another app's drop target
+/// that takes the drag, `write` is called on the UI thread, once for each
+/// promise, with `path`: where nothing is yet, named `names[index]`, in a
+/// folder of the promise's own inside a folder of the drag's own in the
+/// user's temporary folder. The app writes the file or folder there, on any
+/// thread, and calls `done(done_context, written)` exactly once, from any
+/// thread. Meanwhile the drag goes on, and the app's loop runs; Escape
+/// cancels it. Once every promise is done the drop is made where the
+/// pointer then is, and the target is given the files written, after the
+/// items' file URLs, as a file drop list (CF_HDROP); when nothing was
+/// written, the drag is cancelled. During the drag the list already names
+/// the promised paths, since Windows' targets read it before the drop. A
+/// drop on the app's own windows writes nothing. The drag prefers a copy
+/// (CFSTR_PREFERREDDROPEFFECT), so that File Explorer copies the files
+/// unless the user asks for a move.
+///
+/// The bridge removes the drag's folder a minute after the drag has ended
+/// and every `done` has been called, so that a target that reads the files
+/// after the drop (a window that takes WM_DROPFILES) finds them, and what is
+/// left when the application terminates. `context` must stay valid until
+/// the drag's `completed`; `write` is not called after it.
+typedef struct WSUFilePromises {
+    /// Each promise's file or folder name, without a folder. Characters
+    /// Windows does not allow in a name become "_", and a name Windows
+    /// reserves (such as "NUL") gains a leading "_".
+    const char *const *names;
+    int32_t count;
+    void *context;
+    void (*write)(void *context, int32_t index, const char *path, void (*done)(void *done_context, bool written),
+                  void *done_context);
+} WSUFilePromises;
+
 /// Starts dragging data out of the element, from within a pointer-down or
 /// pointer-move callback, while a pointer button is held: without one it
 /// fails (note 133). The drag starts once that callback has returned.
-/// `preview` is shown under the pointer (`wsu_element_render_image` makes
-/// one there and then). `completed` reports the operation the target
-/// performed. Once the drag has started it owns the pointer: the element
-/// gets `pointer_canceled` and no `pointer_up`.
-WSU_API WSUStatus wsu_drag_begin(WSUElement source, const WSUDataItem *items, int32_t count, WSUImage preview,
-                                 uint32_t allowed, void (*completed)(void *context, uint32_t operation),
-                                 void *context);
+/// `items` and `promises` (NULL for none; see `WSUFilePromises`) are what
+/// is dragged; there must be one of either. `preview` is shown under the
+/// pointer (`wsu_element_render_image` makes one there and then).
+/// `completed` reports the operation the target performed. Once the drag
+/// has started it owns the pointer: the element gets `pointer_canceled` and
+/// no `pointer_up`.
+WSU_API WSUStatus wsu_drag_begin(WSUElement source, const WSUDataItem *items, int32_t count,
+                                 const WSUFilePromises *promises, WSUImage preview, uint32_t allowed,
+                                 void (*completed)(void *context, uint32_t operation), void *context);
 
 // MARK: Verification
 

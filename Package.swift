@@ -33,6 +33,8 @@ let shims: [Shim] = [
     Shim(apple: "simd"),
     Shim(apple: "CoreGraphics", dependencies: ["ShimSupport"]),
     Shim(apple: "UniformTypeIdentifiers", dependencies: ["ShimSupport"]),
+    // Launch Services' quarantine keys.
+    Shim(apple: "CoreServices", dependencies: [shim("CoreFoundation")]),
     Shim(apple: "Network", dependencies: ["ShimSupport"]),
     Shim(apple: "zlib", dependencies: ["CWSUZlib"]),
     Shim(apple: "Combine", dependencies: [

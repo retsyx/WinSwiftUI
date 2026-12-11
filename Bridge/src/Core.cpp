@@ -457,6 +457,8 @@ void send_will_terminate()
 {
     if (g_will_terminate_sent) return;
     g_will_terminate_sent = true;
+    // Before the app's callback, which may end the process.
+    promise_folders_remove_all();
     if (app().callbacks.will_terminate) app().callbacks.will_terminate(app().callbacks.context);
 }
 

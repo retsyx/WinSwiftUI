@@ -271,7 +271,7 @@ Task scenario_drag_and_drop()
     source_callbacks.pointer_down = [](void *, const WSUPointerEvent *) {
         g_log.push_back("source.down");
         WSUDataItem item = text_item("hello");
-        started = wsu_drag_begin(source, &item, 1, nullptr, WSUDragOperationCopy,
+        started = wsu_drag_begin(source, &item, 1, nullptr, nullptr, WSUDragOperationCopy,
                                  [](void *, uint32_t operation) {
                                      completions.push_back(operation);
                                      g_log.push_back("completed(" + std::to_string(operation) + ")");
@@ -294,7 +294,7 @@ Task scenario_drag_and_drop()
     testing_pointer()(g_window, 0, {10, 10}, WSUPointerButtonPrimary);
     check(started == 0, "wsu_drag_begin succeeds in a pointer callback");
     check(take_log() == "source.down,source.canceled", "the drag cancels the press once the callback returns");
-    check(wsu_drag_begin(source, &item, 1, nullptr, WSUDragOperationCopy, nullptr, nullptr) != 0,
+    check(wsu_drag_begin(source, &item, 1, nullptr, nullptr, WSUDragOperationCopy, nullptr, nullptr) != 0,
           "no second drag while one is in progress");
     move({250, 50});
     check(target->read_in_entered == 0, "the app's own data can be read before the drop");
@@ -303,9 +303,9 @@ Task scenario_drag_and_drop()
     check(take_log() == "t.entered(50, 50),t.updated(60, 50),t.dropped(60, 50) 1 hello,t.ended,completed(1)",
           "dropped, ended, then the source's completion; no pointer_up reaches the source");
     WSUElement detached = container({0, 0, 10, 10}, red);
-    check(wsu_drag_begin(detached, &item, 1, nullptr, WSUDragOperationCopy, nullptr, nullptr) != 0,
+    check(wsu_drag_begin(detached, &item, 1, nullptr, nullptr, WSUDragOperationCopy, nullptr, nullptr) != 0,
           "an element in no window starts no drag");
-    check(wsu_drag_begin(source, nullptr, 0, nullptr, WSUDragOperationCopy, nullptr, nullptr) != 0,
+    check(wsu_drag_begin(source, nullptr, 0, nullptr, nullptr, WSUDragOperationCopy, nullptr, nullptr) != 0,
           "there must be something to drag");
     wsu_release(detached);
     clear_targets();

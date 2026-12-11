@@ -390,6 +390,40 @@ extension URL {
 
     /// Whether the item the URL names can be reached.
     func checkResourceIsReachable() throws -> Bool { try _wsuCheckResourceIsReachable() }
+
+    /// Sets resource values of the item the URL names; quarantine properties
+    /// mark it as received from elsewhere.
+    mutating func setResourceValues(_ values: URLResourceValues) throws {
+        try _wsuSetResourceValues(values)
+    }
+}
+
+// What a file is, as a Mac says it. Windows Foundation says no file is
+// executable and no folder an application, and keeps no quarantine
+// properties; `resourceValues(forKeys:)` above answers those itself, and
+// these read its answers. See Docs/mac-file-semantics.md, "What a file is",
+// and FoundationCompat/FileFacts.swift.
+
+extension URLResourceValues {
+    /// Whether the user may execute the file, or search the directory.
+    var isExecutable: Bool? { _wsuIsExecutable }
+
+    /// Whether the item is an application.
+    var isApplication: Bool? { _wsuIsApplication }
+
+    /// What marks the item as received from elsewhere.
+    var quarantineProperties: [String: Any]? {
+        get { _wsuQuarantineProperties }
+        set { _wsuQuarantineProperties = newValue }
+    }
+
+    /// Every value, by key.
+    var allValues: [URLResourceKey: Any] { _wsuAllValues }
+}
+
+extension FileManager {
+    /// The name to show for an item; an application's is without `.app`.
+    func displayName(atPath path: String) -> String { _wsuDisplayName(atPath: path) }
 }
 
 // Replacing an item safely, as Mac code saves a document. Windows Foundation
@@ -419,8 +453,10 @@ extension RunLoop {
     /// The mode the loop is running in, or nil when it is not running.
     var currentMode: RunLoop.Mode? { _wsuCurrentMode }
 
-    /// Runs the loop once in a mode, waiting until the date at most.
+    /// Runs the loop once in a mode, waiting until the date at most. Its
+    /// result may be ignored, as a Mac imports it from Objective-C.
     @available(*, noasync)
+    @discardableResult
     func run(mode: RunLoop.Mode, before limitDate: Date) -> Bool { _wsuRun(mode: mode, before: limitDate) }
 
     /// Runs the loop once in a mode, accepting input until the date at most.
@@ -529,4 +565,19 @@ extension UserDefaults {
     func removeObject(forKey defaultName: String) {
         _wsuRemoveObject(forKey: defaultName)
     }
+}
+
+
+// MARK: XML
+
+// Apple's `XMLParser.parse()` stops at the first fatal error and returns
+// false; Windows Foundation's goes on and returns true. See
+// Docs/mac-file-semantics.md, "XML", and FoundationCompat/XMLParsing.swift.
+
+extension XMLParser {
+    /// Parses the document; false after a fatal error, which ends what the
+    /// delegate hears. Its result may be ignored, as a Mac imports it from
+    /// Objective-C.
+    @discardableResult
+    func parse() -> Bool { _wsuParse() }
 }

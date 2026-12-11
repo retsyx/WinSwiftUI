@@ -114,6 +114,7 @@ extension NSClipView {
 
     func _boundsDidChange() {
         _pushOffset()
+        documentView?._clipViewGeometryDidChange()
     }
 
     /// The document view's frame changed (NSView's frame setter calls this).

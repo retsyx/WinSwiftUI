@@ -1928,6 +1928,8 @@ Task scenario_slider_size();
 Task scenario_transparency();
 // PointerVisibilityTests.cpp: hiding the pointer.
 Task scenario_pointer_hiding();
+// FilePromiseTests.cpp: file promises in drags the app starts.
+Task scenario_file_promises();
 } // namespace bridge_tests
 
 namespace {
@@ -1976,6 +1978,7 @@ const Scenario scenarios[] = {
     {"dialog-popovers", scenario_dialog_popovers},
     {"file-icons", scenario_file_icons},
     {"drag-and-drop", scenario_drag_and_drop},
+    {"file-promises", scenario_file_promises},
     {"hit-tests", scenario_hit_tests},
     {"window-geometry", scenario_window_geometry},
     {"live-resize", scenario_live_resize},

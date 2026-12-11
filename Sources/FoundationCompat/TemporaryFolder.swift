@@ -158,13 +158,8 @@ extension FileManager {
 // open: FileHandleOpening.swift.
 
 extension URL {
-    /// `resourceValues(forKeys:)`, for a URL in a Mac's `/tmp` too, and past
-    /// MAX_PATH (LongPaths.swift).
-    ///
-    /// Not Apple API. The standard overlay pins `resourceValues(forKeys:)` to this.
-    public func _wsuResourceValues(forKeys keys: Set<URLResourceKey>) throws -> URLResourceValues {
-        try _wsuFileSystemURL(self)._wsuLongResourceValues(forKeys: keys)
-    }
+    // `resourceValues(forKeys:)`, for a URL in a Mac's `/tmp` too, is in
+    // FileFacts.swift, with what a Mac says a file is.
 
     /// `checkResourceIsReachable()`, for a URL in a Mac's `/tmp` too.
     ///
