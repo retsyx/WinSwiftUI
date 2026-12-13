@@ -107,6 +107,33 @@ private struct DocumentsApp: App {
     }
 }
 
+/// A recent list in a submenu, and a submenu of a submenu after it.
+private struct LibraryCommands: Commands {
+    @ObservedObject var model: CommandsModel
+
+    var body: some Commands {
+        CommandMenu("Library") {
+            Menu("Open Recent") {
+                ForEach(model.recent, id: \.self) { name in
+                    Button(name) { model.log.append("open \(name)") }
+                }
+                Divider()
+                Button("Clear Menu") { model.recent = [] }
+            }
+            Menu("More") {
+                Menu("Deeper") { Button("Deep") { model.log.append("deep") } }
+            }
+        }
+    }
+}
+
+private struct LibraryApp: App {
+    var body: some Scene {
+        WindowGroup("Library") { Text("library") }
+            .commands { LibraryCommands(model: model) }
+    }
+}
+
 private struct PlainApp: App {
     var body: some Scene {
         WindowGroup { Text("plain") }
@@ -425,6 +452,43 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(runtime.windows[1].window.title, "Inspector")
         let inspectorFile = try menu("File", of: runtime.windows[1])
         XCTAssertEqual(outline(inspectorFile).first, "Close", "a window scene opens no new windows")
+    }
+
+    func testAMenuBuiltAgainKeepsItsSubmenusWhileTheyAreOpen() throws {
+        let platform = install()
+        model.recent = ["one", "two"]
+        let runtime = launch(LibraryApp(), platform)
+        let window = try XCTUnwrap(runtime.windows.first)
+        let bar = try bar(of: window)
+        let library = try menu("Library", of: window)
+        func submenu(_ title: String, in menu: any PlatformMenu) throws -> HeadlessMenu {
+            try XCTUnwrap(item(title, in: menu)?.submenu as? HeadlessMenu, "no submenu \(title)")
+        }
+        let recent = try submenu("Open Recent", in: library)
+        let more = try submenu("More", in: library)
+        let deeper = try submenu("Deeper", in: more)
+
+        // Opening the menu builds it again; the user then opens the submenu.
+        library.userOpens()
+        recent.userOpens()
+        XCTAssertTrue(try submenu("Open Recent", in: library) === recent, "opening the menu keeps its submenus")
+
+        // The commands are evaluated again while the submenu is open, with an
+        // item added to the list: the submenus are the same menus, given their
+        // new items, though the tags after the list have moved.
+        model.recent = ["three", "one", "two"]
+        settle(runtime, platform)
+        XCTAssertTrue(try submenu("Open Recent", in: library) === recent)
+        XCTAssertTrue(try submenu("More", in: library) === more)
+        XCTAssertTrue(try submenu("Deeper", in: more) === deeper)
+        XCTAssertEqual(outline(recent), ["three", "one", "two", "---", "Clear Menu"])
+        XCTAssertTrue(recent.isOpen)
+
+        // Choosing in them runs the actions built last.
+        XCTAssertTrue(bar.userChooses(tag: try tag("one", in: library)))
+        XCTAssertEqual(model.take(), ["open one"])
+        XCTAssertTrue(bar.userChooses(tag: try tag("Deep", in: library)))
+        XCTAssertEqual(model.take(), ["deep"])
     }
 
     func testEachWindowsBarFollowsItsOwnWindowsFocusedValue() throws {

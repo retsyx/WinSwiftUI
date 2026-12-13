@@ -137,8 +137,12 @@ final class MenuTests: XCTestCase {
         title.binding?.wrappedValue = "Duplicate"
         stage.update()
         XCTAssertEqual(menu.items.first?.title, "Copy", "nothing is built until the menu opens")
+        let more = try XCTUnwrap(menu.items[4].submenu)
+        let modes = try XCTUnwrap(menu.items[5].submenu)
         menu.userOpens()
         XCTAssertEqual(menu.items.first?.title, "Duplicate")
+        XCTAssertTrue(menu.items[4].submenu === more && menu.items[5].submenu === modes,
+                      "the submenus are kept, a picker's too")
         menu.userChooses(tag: try XCTUnwrap(tag(of: "Duplicate", in: menu)))
         XCTAssertEqual(log.take(), ["copy"])
     }

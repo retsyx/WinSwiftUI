@@ -90,6 +90,12 @@ internal final class _MenuActions {
 
 /// Builds menu items from nodes. Tags are given in the order the items are
 /// met, from 1, so a menu rebuilt from the same structure keeps its tags.
+///
+/// A menu built again keeps its submenus: the n-th submenu built is the
+/// platform menu of the menu's n-th submenu before, given its new items, so
+/// that a submenu the user has open stays the one on screen and its items
+/// can still be chosen. A new platform menu would replace it, as the
+/// bridge replaces a menu's items when the submenus they show change.
 @MainActor
 internal struct _MenuBuilder {
     let platform: any PlatformServices
@@ -97,10 +103,15 @@ internal struct _MenuBuilder {
     private var entries: [MenuItem] = []
     /// The help text of the nearest `help` around the items being built.
     private var tooltip: String?
+    /// The submenus of the menu being built, as it was, in order, and how
+    /// many of them have been used again.
+    private let keptSubmenus: [any PlatformMenu]
+    private var submenusBuilt = 0
 
-    private init(platform: any PlatformServices, actions: _MenuActions) {
+    private init(platform: any PlatformServices, actions: _MenuActions, rebuilding menu: (any PlatformMenu)?) {
         self.platform = platform
         self.actions = actions
+        keptSubmenus = menu?.items.compactMap { $0.isSeparator ? nil : $0.submenu } ?? []
     }
 
     /// Replaces `menu`'s items with those built from the views at and under
@@ -117,7 +128,7 @@ internal struct _MenuBuilder {
     static func fill(_ menu: any PlatformMenu, platform: any PlatformServices, firstTag: UInt64,
                      build: (inout _MenuBuilder) -> Void) {
         let actions = _MenuActions(firstTag: firstTag)
-        var builder = _MenuBuilder(platform: platform, actions: actions)
+        var builder = _MenuBuilder(platform: platform, actions: actions, rebuilding: menu)
         build(&builder)
         menu.items = builder.items
         menu.chosen = { tag in actions.perform(tag) }
@@ -196,9 +207,12 @@ internal struct _MenuBuilder {
     mutating func submenu(title: String, image: (any PlatformImage)?, isEnabled: Bool,
                           build: (inout _MenuBuilder) -> Void) {
         let tag = actions.nextTag()
-        var inner = _MenuBuilder(platform: platform, actions: actions)
+        let kept = submenusBuilt < keptSubmenus.count ? keptSubmenus[submenusBuilt] : nil
+        submenusBuilt += 1
+        var inner = _MenuBuilder(platform: platform, actions: actions, rebuilding: kept)
         build(&inner)
-        let menu = platform.makeMenu(title: title)
+        let menu = kept ?? platform.makeMenu(title: title)
+        if menu.title != title { menu.title = title }
         menu.items = inner.items
         let actions = actions
         menu.chosen = { tag in actions.perform(tag) }
