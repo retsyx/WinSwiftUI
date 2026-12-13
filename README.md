@@ -37,7 +37,7 @@ A recipe needs one key, the app's source; the rest only as needed. [LAD](https:/
 ```powershell
 @{
     Source = 'https://github.com/retsyx/LAD'
-    Commit = '42d43fef44c3b3ecc717206bdb2d4e1e5e90dc93'   # the commit built
+    Commit = 'eb42a6872648f274cfcd0a6f2c9606ee1c534346'   # the commit built
     Exclude = @('Platform.swift')                         # files not compiled on Windows
 }
 ```

@@ -69,6 +69,18 @@ final class CoreTextTests: XCTestCase {
         XCTAssertEqual(CTLineGetBoundsWithOptions(line(""), []).width, 0)
     }
 
+    func testTypographicBoundsAreTheLinesBounds() {
+        let hello = line("Hello", size: 18)
+        let bounds = CTLineGetBoundsWithOptions(hello, [])
+        var ascent: CGFloat = -1, descent: CGFloat = -1, leading: CGFloat = -1
+        let width = CTLineGetTypographicBounds(hello, &ascent, &descent, &leading)
+        XCTAssertEqual(width, Double(bounds.width))
+        XCTAssertEqual(ascent, bounds.maxY)
+        XCTAssertEqual(descent, -bounds.minY)
+        XCTAssertEqual(leading, 0)
+        XCTAssertEqual(CTLineGetTypographicBounds(hello, nil, nil, nil), width, "every measure is optional")
+    }
+
     func testALineTooLongIsTruncatedToTheWidth() throws {
         let full = line("A line that is far too long for its place")
         let width = CTLineGetBoundsWithOptions(full, []).width

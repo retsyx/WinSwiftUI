@@ -7,6 +7,8 @@
 // loop (AppKit's Runtime/LayerTree.swift). Nothing is animated: a change is
 // shown, whole, at that commit (see CATransaction.swift).
 
+import ShimSupport
+
 /// How a layer's contents are placed in its bounds.
 public struct CALayerContentsGravity: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
@@ -240,4 +242,8 @@ open class CALayer: NSObject {
         parent.children.removeAll { $0 === self }
         superlayer = nil
     }
+
+    /// Draws the layer and its sublayers into a context. A layer does not
+    /// draw itself here: the platform shows a view's layer.
+    open func render(in ctx: CGContext) { unimplemented() }
 }

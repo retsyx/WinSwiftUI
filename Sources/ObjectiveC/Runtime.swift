@@ -149,8 +149,33 @@ public func _objcLookup(_ cls: AnyClass, _ selector: Selector) -> _ObjCIMP? {
     }
 }
 
-/// The class-method implementation `cls` or its nearest superclass registered.
+/// A class whose class methods are registered when one is first looked for
+/// and not found, as an Objective-C class can add a method when it is first
+/// sent (`+resolveClassMethod:`). A framework's classes adopt it so that a
+/// class method sent by name, before anything else of the framework has run,
+/// finds its registration.
+public protocol _ObjCResolvesClassMethods: AnyObject {
+    /// Registers the class's class methods, if `selector` may be one of
+    /// them. Returns whether the lookup should be tried again.
+    static func _objcResolveClassMethod(_ selector: Selector) -> Bool
+}
+
+/// The class-method implementation `cls` or its nearest superclass
+/// registered. When there is none, the first class in that line that
+/// resolves class methods (`_ObjCResolvesClassMethods`) may register it.
 public func _objcLookupClassMethod(_ cls: AnyClass, _ selector: Selector) -> _ObjCClassIMP? {
+    if let found = _objcRegisteredClassMethod(cls, selector) { return found }
+    var current: AnyClass? = cls
+    while let candidate = current {
+        if let resolver = candidate as? any _ObjCResolvesClassMethods.Type {
+            return resolver._objcResolveClassMethod(selector) ? _objcRegisteredClassMethod(cls, selector) : nil
+        }
+        current = _getSuperclass(candidate)
+    }
+    return nil
+}
+
+private func _objcRegisteredClassMethod(_ cls: AnyClass, _ selector: Selector) -> _ObjCClassIMP? {
     runtime.withLock { state in
         let key = ObjectIdentifier(cls)
         if let cached = state.classCache[key]?[selector] { return cached }

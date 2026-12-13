@@ -76,4 +76,31 @@ extension NSObject {
         guard let aSelector else { return false }
         return _objcInstancesRespond(self, to: aSelector)
     }
+
+    /// Sends a message with no arguments to the class, which runs the class
+    /// method of that name, and returns its result, if it is an object.
+    @discardableResult
+    public class func perform(_ aSelector: Selector!) -> Unmanaged<AnyObject>! {
+        unmanaged(_sendToClass(aSelector, []))
+    }
+
+    /// Sends a message with one argument to the class.
+    @discardableResult
+    public class func perform(_ aSelector: Selector!, with object: Any!) -> Unmanaged<AnyObject>! {
+        unmanaged(_sendToClass(aSelector, [object]))
+    }
+
+    /// Sends a message with two arguments to the class.
+    @discardableResult
+    public class func perform(_ aSelector: Selector!, with object1: Any!, with object2: Any!) -> Unmanaged<AnyObject>! {
+        unmanaged(_sendToClass(aSelector, [object1, object2]))
+    }
+
+    private class func _sendToClass(_ selector: Selector, _ arguments: [Any?]) -> Any? {
+        let result = _objcSendClass(self, selector, arguments)
+        guard result.wasHandled else {
+            fatalError("+[\(self) \(selector)]: unrecognized selector sent to class")
+        }
+        return result.value
+    }
 }

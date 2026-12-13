@@ -45,6 +45,59 @@ final class TextKitLayoutTests: XCTestCase {
         (storage.string as NSString).range(of: substring).location
     }
 
+    func testAFontsMetricsAreItsLinesInTextKit() {
+        for font in [NSFont.systemFont(ofSize: 13), .boldSystemFont(ofSize: 24), .monospacedSystemFont(ofSize: 11, weight: .regular)] {
+            let (_, manager, _) = lay(text("Hg", font: font), width: 300)
+            var range = NSRange()
+            let fragment = manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &range)
+            XCTAssertEqual(fragment.height, font.ascender - font.descender + font.leading, accuracy: 1e-6, "\(font)")
+            XCTAssertEqual(manager.location(forGlyphAt: 0).y, font.ascender, accuracy: 1e-6, "the baseline, \(font)")
+            XCTAssertLessThan(font.descender, 0)
+        }
+    }
+
+    func testTheTextIsLaidOutWholeWhenFirstAskedAbout() {
+        let storage = NSTextStorage(attributedString: text("Some words\nand more"))
+        let manager = NSLayoutManager()
+        manager.addTextContainer(NSTextContainer(size: NSSize(width: 200, height: CGFloat.greatestFiniteMagnitude)))
+        storage.addLayoutManager(manager)
+        kept.append(storage)
+        XCTAssertEqual(manager.firstUnlaidCharacterIndex(), 0)
+        manager.ensureLayout(forCharacterRange: NSRange(location: 0, length: 1))
+        XCTAssertEqual(manager.firstUnlaidCharacterIndex(), storage.length)
+        XCTAssertEqual(manager.firstUnlaidGlyphIndex(), storage.length)
+        storage.append(text(" and an edit"))
+        XCTAssertEqual(manager.firstUnlaidCharacterIndex(), 0, "an edit lays the text out again")
+    }
+
+    func testAContainersLayoutManagerIsReplacedWithItsTextSystem() throws {
+        try onMainActor {
+            installHeadlessPlatform()
+            let view = NSTextView(frame: rect(0, 0, 200, 100))
+            view.string = "Some text"
+            let old = try XCTUnwrap(view.layoutManager)
+            let container = try XCTUnwrap(view.textContainer)
+            let second = NSTextContainer(size: NSSize(width: 100, height: 100))
+            old.addTextContainer(second)
+            let replacement = NSLayoutManager()
+            container.replaceLayoutManager(replacement)
+            XCTAssertTrue(view.layoutManager === replacement)
+            XCTAssertEqual(replacement.textContainers.count, 2)
+            XCTAssertTrue(replacement.textContainers[0] === container && replacement.textContainers[1] === second, "in their order")
+            XCTAssertTrue(old.textContainers.isEmpty)
+            XCTAssertTrue(replacement.textStorage === view.textStorage)
+            XCTAssertEqual(view.textStorage?.layoutManagers.map(ObjectIdentifier.init), [ObjectIdentifier(replacement)])
+            XCTAssertNil(old.textStorage)
+            XCTAssertGreaterThan(replacement.usedRect(for: container).width, 0, "the new one lays the text out")
+
+            // A container with no layout manager is added to the new one.
+            let alone = NSTextContainer(size: NSSize(width: 50, height: 50))
+            let other = NSLayoutManager()
+            alone.replaceLayoutManager(other)
+            XCTAssertTrue(alone.layoutManager === other)
+        }
+    }
+
     func testPlainTextTakesTheSizeCoreGraphicsMeasures() {
         onMainActor {
             installHeadlessPlatform()

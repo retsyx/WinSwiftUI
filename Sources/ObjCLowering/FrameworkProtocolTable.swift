@@ -257,6 +257,17 @@ let frameworkProtocolRequirements: [String: [String]] = [
         "controlTextDidChange(_:)",
         "controlTextDidEndEditing(_:)",
     ],
+    "NSTextFinderClient": [
+        "contentView(at:effectiveCharacterRange:)",
+        "didReplaceCharacters()",
+        "drawCharacters(in:forContentView:)",
+        "rects(forCharacterRange:)",
+        "replaceCharacters(in:with:)",
+        "scrollRangeToVisible(_:)",
+        "shouldReplaceCharacters(inRanges:with:)",
+        "string(at:effectiveRange:endsWithSearchBoundary:)",
+        "stringLength()",
+    ],
     "NSTextStorageDelegate": [
         "textStorage(_:didProcessEditing:range:changeInLength:)",
         "textStorage(_:willProcessEditing:range:changeInLength:)",

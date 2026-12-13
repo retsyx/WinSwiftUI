@@ -58,6 +58,18 @@ final class EventQueueTests: XCTestCase {
 
     // MARK: The queue
 
+    func testAWindowPostsToTheApplicationsQueue() {
+        onMainActor {
+            let (_, window, view) = makeScene()
+            let application = NSApplication.shared
+            let last = mouse(.leftMouseUp, in: view), first = applicationDefined(1)
+            window.postEvent(last, atStart: false)
+            window.postEvent(first, atStart: true)
+            XCTAssertTrue(application.nextEvent(matching: .any, until: nil, inMode: .default, dequeue: true) === first)
+            XCTAssertTrue(application.nextEvent(matching: .any, until: nil, inMode: .default, dequeue: true) === last)
+        }
+    }
+
     func testPostedEventsComeBackInOrderAndByType() {
         onMainActor {
             let (_, _, view) = makeScene()

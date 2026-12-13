@@ -1095,6 +1095,11 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     open var currentEvent: NSEvent? { NSApplication.shared.currentEvent }
 
+    /// Puts an event in the application's event queue, at its front or its end.
+    open func postEvent(_ event: NSEvent, atStart flag: Bool) {
+        NSApplication.shared.postEvent(event, atStart: flag)
+    }
+
     /// Dispatches an event to the view it belongs to or to the first responder.
     open func sendEvent(_ event: NSEvent) {
         _dispatch(event)

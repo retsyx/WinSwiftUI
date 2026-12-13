@@ -242,7 +242,38 @@ import WSUPlatform
     open var contentInsets: NSEdgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
     open var scrollerInsets: NSEdgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
     open var automaticallyAdjustsContentInsets: Bool = true
-    open var findBarPosition: FindBarPosition = .aboveContent
+    /// Where the find bar lies: above the content, which here is also above
+    /// the horizontal ruler, there being none, or below it.
+    open var findBarPosition: FindBarPosition = .aboveContent {
+        didSet { if findBarPosition != oldValue { tile() } }
+    }
+
+    /// The find bar a text finder gave the scroll view (TextKit/TextFinder.swift).
+    /// It shows while `isFindBarVisible`, as wide as the content and as high
+    /// as the bar's frame.
+    open var findBarView: NSView? {
+        didSet {
+            guard findBarView !== oldValue else { return }
+            if let oldValue, oldValue.superview === self { oldValue.removeFromSuperview() }
+            _showFindBar()
+        }
+    }
+
+    open var isFindBarVisible: Bool = false {
+        didSet {
+            guard isFindBarVisible != oldValue else { return }
+            if !isFindBarVisible, let bar = findBarView, bar.superview === self { bar.removeFromSuperview() }
+            _showFindBar()
+        }
+    }
+
+    /// The find bar's height changed: the content makes room for it.
+    open func findBarViewDidChangeHeight() { tile() }
+
+    private func _showFindBar() {
+        if isFindBarVisible, let bar = findBarView, bar.superview !== self { addSubview(bar) }
+        tile()
+    }
 
     /// Scrolls by a scroll-wheel event an app sends through AppKit: by its
     /// deltas in points when they are precise, else by lines of
@@ -267,11 +298,20 @@ import WSUPlatform
     }
 
     /// Lays out the clip view: it fills the scroll view inside the border,
-    /// below the header of a table document, which is as wide as the clip
-    /// view and as high as the table made it. The scroll bars are the
-    /// platform's and need no place.
+    /// beside the find bar while it shows, and below the header of a table
+    /// document, which is as wide as the clip view and as high as the table
+    /// made it. The scroll bars are the platform's and need no place.
     open func tile() {
         var content = _contentRect
+        if isFindBarVisible, let bar = findBarView, bar.superview === self {
+            let height = bar.frame.height
+            // The bar's edge of the content: its top or its bottom.
+            let atMinY = (findBarPosition == .belowContent) != isFlipped
+            let frame = NSRect(x: content.minX, y: atMinY ? content.minY : content.maxY - height, width: content.width, height: height)
+            if bar.frame != frame { bar.frame = frame }
+            if atMinY { content.origin.y += height }
+            content.size.height = max(0, content.height - height)
+        }
         if let header = _documentHeaderView {
             let height = header.frame.height
             let top = isFlipped ? content.minY : content.maxY - height

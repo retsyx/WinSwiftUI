@@ -247,6 +247,19 @@ open class NSBitmapImageRep: NSImageRep {
         _snapshot = nil
     }
 
+    /// A copy of the bitmap whose samples are said to be in `newSpace`: they
+    /// are copied, not converted. Nil when `newSpace`'s model is not the
+    /// bitmap's.
+    open func retagging(with newSpace: NSColorSpace) -> NSBitmapImageRep? {
+        guard newSpace.colorSpaceModel == _colorSpace.colorSpaceModel else { return nil }
+        _ensureMemory()
+        let copy = NSBitmapImageRep(_layout: _layout, colorSpace: newSpace)
+        copy.size = size
+        copy._allocate()
+        for (plane, bytes) in zip(copy._planes, _planes) { plane.update(from: bytes, count: _layout.bytesPerPlane) }
+        return copy
+    }
+
     /// The first plane of the memory. Writes into it show in every later read.
     open var bitmapData: UnsafeMutablePointer<UInt8>? {
         _exposeMemory()

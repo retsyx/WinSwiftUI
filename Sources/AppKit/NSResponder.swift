@@ -144,6 +144,10 @@ import ShimSupport
     open func insertTabIgnoringFieldEditor(_ sender: Any?) { nextResponder?.insertTabIgnoringFieldEditor(sender) }
     open func insertBacktab(_ sender: Any?) { nextResponder?.insertBacktab(sender) }
     open func cancelOperation(_ sender: Any?) { nextResponder?.cancelOperation(sender) }
+    /// Performs the text finder action the sender's tag names
+    /// (`NSTextFinder.Action`). A text view that uses the find bar performs
+    /// it (TextKit/TextFinder.swift).
+    open func performTextFinderAction(_ sender: Any?) { nextResponder?.performTextFinderAction(sender) }
     open func complete(_ sender: Any?) { nextResponder?.complete(sender) }
     open func selectAll(_ sender: Any?) { nextResponder?.selectAll(sender) }
     open func selectLine(_ sender: Any?) { nextResponder?.selectLine(sender) }

@@ -498,6 +498,21 @@ open class NSTextContainer: NSObject {
 
     open var layoutManager: NSLayoutManager? { _layoutManager }
 
+    /// Puts `newLayoutManager` in the place of the container's layout
+    /// manager: it takes that layout manager's text containers, in their
+    /// order, and its text storage, so that the text views of those
+    /// containers lay their text out through it. A container with no layout
+    /// manager is added to `newLayoutManager`.
+    open func replaceLayoutManager(_ newLayoutManager: NSLayoutManager) {
+        guard let old = _layoutManager else { return newLayoutManager.addTextContainer(self) }
+        guard old !== newLayoutManager else { return }
+        for container in old.textContainers { newLayoutManager.addTextContainer(container) }
+        if let storage = old.textStorage {
+            storage.addLayoutManager(newLayoutManager)
+            storage.removeLayoutManager(old)
+        }
+    }
+
     /// The text view that displays the container.
     @preconcurrency @MainActor open var textView: NSTextView? { _textView }
 

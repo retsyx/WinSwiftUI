@@ -1,5 +1,6 @@
 // Standard actions: the action methods AppKit's own classes declare, such as
-// `paste(_:)` and `performClose(_:)`.
+// `paste(_:)` and `performClose(_:)`, and the class methods Swift shows as
+// initializers, such as `+[NSOpenPanel openPanel]`.
 //
 // Mac code refers to them by selector (`item.action == #selector(paste(_:))`,
 // `NSApp.sendAction(#selector(NSWindow.performClose(_:)), to: nil, from: nil)`).
@@ -16,6 +17,15 @@
 /// actions are registered before any responder exists.
 public func _NSRegisterStandardActions() {
     _ = standardActionsRegistered
+}
+
+/// A class method sent by name to one of AppKit's classes before any
+/// responder exists finds its registration.
+extension NSResponder: _ObjCResolvesClassMethods {
+    public nonisolated static func _objcResolveClassMethod(_ selector: Selector) -> Bool {
+        _NSRegisterStandardActions()
+        return true
+    }
 }
 
 private let standardActionsRegistered: Void = {
@@ -45,6 +55,7 @@ private func registerResponderActions() {
     action(r, "insertTabIgnoringFieldEditor:") { $0.insertTabIgnoringFieldEditor($1) }
     action(r, "insertBacktab:") { $0.insertBacktab($1) }
     action(r, "cancelOperation:") { $0.cancelOperation($1) }
+    action(r, "performTextFinderAction:") { $0.performTextFinderAction($1) }
     action(r, "complete:") { $0.complete($1) }
     action(r, "selectAll:") { $0.selectAll($1) }
     action(r, "selectLine:") { $0.selectLine($1) }
@@ -163,6 +174,10 @@ private func registerWindowActions() {
     let p = NSSavePanel.self
     action(p, "ok:") { $0.ok($1) }
     action(p, "cancel:") { $0.cancel($1) }
+    // Swift shows these as `NSSavePanel()` and `NSOpenPanel()`; Mac code can
+    // still send them by name (`NSOpenPanel.perform(NSSelectorFromString("openPanel"))`).
+    _objcRegisterClassMethod(p, "savePanel") { _, _ in NSSavePanel() }
+    _objcRegisterClassMethod(NSOpenPanel.self, "openPanel") { _, _ in NSOpenPanel() }
 }
 
 private func registerApplicationActions() {

@@ -412,6 +412,17 @@ final class AlertAndPanelTests: XCTestCase {
         }
     }
 
+    func testThePanelsFactoriesAnswerByName() {
+        onMainActor {
+            _ = setUpPlatform()
+            let open = NSOpenPanel.perform(NSSelectorFromString("openPanel"))?.takeUnretainedValue()
+            XCTAssertTrue(open is NSOpenPanel)
+            let save = NSSavePanel.perform(NSSelectorFromString("savePanel"))?.takeUnretainedValue()
+            XCTAssertTrue(save is NSSavePanel && !(save is NSOpenPanel))
+            XCTAssertFalse(open === NSOpenPanel.perform(NSSelectorFromString("openPanel"))?.takeUnretainedValue(), "a new panel each time")
+        }
+    }
+
     func testOpenPanelChoosesSeveralFiles() {
         onMainActor {
             let platform = setUpPlatform()

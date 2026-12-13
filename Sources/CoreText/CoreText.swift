@@ -120,6 +120,21 @@ public func CTLineGetBoundsWithOptions(_ line: CTLine, _ options: CTLineBoundsOp
     return CGRect(x: 0, y: -metrics.descent, width: metrics.width, height: metrics.ascent + metrics.descent)
 }
 
+/// The line's width, and through the pointers that are not nil how far it
+/// reaches above its baseline and below, as `CTLineGetBoundsWithOptions`
+/// measures it. The descent is the platform's, which takes in the font's
+/// line gap, so the leading is zero.
+public func CTLineGetTypographicBounds(
+    _ line: CTLine, _ ascent: UnsafeMutablePointer<CGFloat>?, _ descent: UnsafeMutablePointer<CGFloat>?,
+    _ leading: UnsafeMutablePointer<CGFloat>?
+) -> Double {
+    let metrics = line.metrics
+    ascent?.pointee = metrics.ascent
+    descent?.pointee = metrics.descent
+    leading?.pointee = 0
+    return Double(metrics.width)
+}
+
 /// Draws the line in the context, its baseline starting at the text position,
 /// through the text matrix and the context's transform, clip and alpha.
 public func CTLineDraw(_ line: CTLine, _ context: CGContext) {

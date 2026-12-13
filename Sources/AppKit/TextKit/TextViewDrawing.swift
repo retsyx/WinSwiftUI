@@ -7,7 +7,8 @@ import WSUPlatform
 // platform editor (NSText.swift): it draws its text in its own drawing, as
 // a custom view does, through its layout manager — the blocks' backgrounds,
 // the background colours and the selection with `drawBackground(forGlyphRange:at:)`,
-// then the glyphs with `drawGlyphs(forGlyphRange:at:)`, the text container's
+// its find bar's incremental matches (TextFinder.swift), then the glyphs
+// with `drawGlyphs(forGlyphRange:at:)`, the text container's
 // origin at `textContainerOrigin` — and it handles the mouse and the keys
 // that select and copy itself:
 //
@@ -56,6 +57,7 @@ extension NSTextView {
         layoutManager._drawingTextView = self
         defer { layoutManager._drawingTextView = nil }
         layoutManager.drawBackground(forGlyphRange: glyphs, at: origin)
+        _drawIncrementalMatches(at: origin, in: dirtyRect)
         layoutManager.drawGlyphs(forGlyphRange: glyphs, at: origin)
     }
 

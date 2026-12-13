@@ -86,14 +86,20 @@ open class NSLayoutManager: NSObject {
         return width < CGFloat.greatestFiniteMagnitude / 2 ? max(0, width) : .infinity
     }
 
+    /// The layout of the text as it is now in the first container, if it
+    /// has been laid out since it changed.
+    private var _currentLayout: _NSLaidOutText? {
+        guard let container = _textContainers.first, let storage = _textStorage, let laidOut = _laidOut,
+              _laidOutWidth == _layoutWidth(of: container), _laidOutPadding == container.lineFragmentPadding,
+              laidOut.paragraphs.last.map({ NSMaxRange($0.range) }) ?? 0 == storage.length else { return nil }
+        return laidOut
+    }
+
     /// The text laid out in the first container, laid out now if it is not.
     func _layout() -> _NSLaidOutText? {
         guard let container = _textContainers.first, let storage = _textStorage else { return nil }
+        if let laidOut = _currentLayout { return laidOut }
         let width = _layoutWidth(of: container), padding = container.lineFragmentPadding
-        if let laidOut = _laidOut, _laidOutWidth == width, _laidOutPadding == padding,
-           laidOut.paragraphs.last.map({ NSMaxRange($0.range) }) ?? 0 == storage.length {
-            return laidOut
-        }
         _columnWidthCache = [:]
         var builder = _NSTextLayoutBuilder(storage: storage, container: container, width: width, padding: padding,
                                            defaultFont: NSLayoutManager._defaultFont)
@@ -127,6 +133,11 @@ open class NSLayoutManager: NSObject {
         }
         if Thread.isMainThread { mark() } else { DispatchQueue.main.async(execute: mark) }
     }
+
+    /// The first character that is not laid out. The text is laid out
+    /// whole, so this is its end once it is laid out, and 0 until then.
+    open func firstUnlaidCharacterIndex() -> Int { _currentLayout == nil ? 0 : numberOfGlyphs }
+    open func firstUnlaidGlyphIndex() -> Int { firstUnlaidCharacterIndex() }
 
     open func ensureLayout(for container: NSTextContainer) { _ = _layout() }
     open func ensureLayout(forCharacterRange charRange: NSRange) { _ = _layout() }

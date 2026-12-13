@@ -47,6 +47,20 @@ private func expectedSample(_ index: Int, alpha: [Int]? = nil) -> [Int] {
 }
 
 final class BitmapTests: XCTestCase {
+    func testRetaggingKeepsThePixelsInAnotherColourSpace() throws {
+        let rep = try sampleBitmap()
+        let retagged = try XCTUnwrap(rep.retagging(with: .sRGB))
+        XCTAssertEqual(retagged.colorSpace, .sRGB)
+        XCTAssertEqual(retagged.pixelsWide, 4)
+        XCTAssertEqual(retagged.size, rep.size)
+        let bytes = try XCTUnwrap(retagged.bitmapData), original = try XCTUnwrap(rep.bitmapData)
+        XCTAssertEqual(Array(UnsafeBufferPointer(start: bytes, count: 3 * retagged.bytesPerRow)),
+                       Array(UnsafeBufferPointer(start: original, count: 3 * rep.bytesPerRow)), "the samples are not converted")
+        bytes[0] = 1
+        XCTAssertNotEqual(original[0], 1, "a copy")
+        XCTAssertNil(rep.retagging(with: .genericGray), "another model")
+    }
+
     // MARK: Encodings
 
     func testLosslessEncodingsRoundTripEveryPixelExactly() throws {

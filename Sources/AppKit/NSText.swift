@@ -503,6 +503,24 @@ extension NSTextDelegate {
 
     open func performFindPanelAction(_ sender: Any?) { unimplemented() }
 
+    /// The text finder of the view's find bar, made when it is first used
+    /// (TextKit/TextFinder.swift).
+    var _textFinder: NSTextFinder?
+
+    /// Performs the text finder action the sender's tag names in the find
+    /// bar of the scroll view that shows the view, when the view uses the
+    /// find bar. The find panel is not there on Windows. A view that uses
+    /// neither passes the action on.
+    open override func performTextFinderAction(_ sender: Any?) {
+        if usesFindBar {
+            _performTextFinderAction(sender)
+        } else if usesFindPanel {
+            unimplemented("the find panel")
+        } else {
+            super.performTextFinderAction(sender)
+        }
+    }
+
     // MARK: Pasteboard
 
     /// The types the view can read from a pasteboard, most preferred first.
@@ -748,6 +766,7 @@ extension NSTextDelegate {
             let available = NSPasteboard.general.types ?? []
             return preferredPasteboardType(from: available, restrictedToTypesFrom: nil) != nil
         case Selector("selectAll:"): return isSelectable
+        case Selector("performTextFinderAction:"): return _validateTextFinderAction(item.tag)
         default: return _objcResponds(self, to: action)
         }
     }
