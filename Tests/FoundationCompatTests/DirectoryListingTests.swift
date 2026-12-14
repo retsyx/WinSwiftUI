@@ -157,4 +157,47 @@ final class DirectoryListingTests: XCTestCase {
         XCTAssertEqual(reported, 0, "an entry that went was reported as an error")
         XCTAssertGreaterThan(writer.rounds, 50, "nothing changed the folder meanwhile")
     }
+
+    /// An entry that went is no error though a file of its name is back by
+    /// the time the error is looked at, as the temporary file of
+    /// Foundation's atomic writes, which has one name, comes back.
+    func testAnEntryThatGoesAndComesBackUnderItsNameIsNoFailure() throws {
+        final class Writer: @unchecked Sendable {
+            private let lock = NSLock()
+            private var stopping = false
+            private var finished = false
+            private var count = 0
+            func stop() { lock.lock(); stopping = true; lock.unlock() }
+            var isStopping: Bool { lock.lock(); defer { lock.unlock() }; return stopping }
+            func finish() { lock.lock(); finished = true; lock.unlock() }
+            var isFinished: Bool { lock.lock(); defer { lock.unlock() }; return finished }
+            func round() { lock.lock(); count += 1; lock.unlock() }
+            var rounds: Int { lock.lock(); defer { lock.unlock() }; return count }
+        }
+        let same = folder.appendingPathComponent("same.tmp")
+        let writer = Writer()
+        Thread.detachNewThread {
+            while !writer.isStopping {
+                try? Data("x".utf8).write(to: same)
+                try? FileManager.default.removeItem(at: same)
+                writer.round()
+            }
+            writer.finish()
+        }
+        defer {
+            writer.stop()
+            while !writer.isFinished { Thread.sleep(forTimeInterval: 0.01) }
+        }
+        var reported: [String] = []
+        let end = Date().addingTimeInterval(1)
+        while Date() < end {
+            let entries = try XCTUnwrap(manager._wsuEnumerator(at: folder, includingPropertiesForKeys: nil, options: [], errorHandler: { item, error in
+                reported.append("\(item.lastPathComponent): \(error)")
+                return true
+            }))
+            for case _ as URL in entries {}
+        }
+        XCTAssertEqual(reported.count, 0, "an entry that went was reported as an error: \(reported.prefix(3))")
+        XCTAssertGreaterThan(writer.rounds, 50, "nothing changed the folder meanwhile")
+    }
 }

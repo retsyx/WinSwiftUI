@@ -56,6 +56,14 @@ extension FileManager {
     /// which goes on past an item that went after it was listed, without
     /// telling the handler: on a Mac there is no error to tell. Without a
     /// handler it goes on past every error, as Apple documents for nil.
+    ///
+    /// Foundation reports an item other than the folder only when it looks
+    /// for an item it listed and finds none, `fileExists(atPath:)` saying no:
+    /// the item went, or was going (a file being deleted cannot be looked
+    /// at). It is not looked for again, which could only find a file of its
+    /// name come back: Foundation's atomic writes make every temporary file
+    /// of a thread under one name, so in a folder written to that way a name
+    /// goes and comes back all the time.
     internal func _wsuSteadyEnumerator(
         at folder: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: DirectoryEnumerationOptions,
         errorHandler handler: ((URL, any Error) -> Bool)?
@@ -68,7 +76,7 @@ extension FileManager {
         let root = spelled(folder)
         return enumerator(at: folder, includingPropertiesForKeys: keys, options: mask) { item, error in
             // The folder asked for is not an item that went: its failure is the caller's to hear.
-            if spelled(item) != root, !FileManager.default.fileExists(atPath: item.path) { return true }
+            if spelled(item) != root { return true }
             return handler?(item, error) ?? true
         }
     }
