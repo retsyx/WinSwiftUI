@@ -402,8 +402,15 @@ final class ConnectionTests: XCTestCase {
         for _ in 0..<1000 { round() }
         XCTAssertTrue(server.accepted.wait(count: 1020))
         server.accepted.removeAllForTesting()
-        Thread.sleep(forTimeInterval: 0.5)
-        let after = Raw.handleCount
+        // Dispatch's worker threads can hold more handles after the rounds,
+        // more of them on a loaded machine (`swift test --parallel`), and let
+        // them go when they end, idle a few seconds. A connection's would stay.
+        let deadline = Date().addingTimeInterval(15)
+        var after = Raw.handleCount
+        while after - before >= 20, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.25)
+            after = Raw.handleCount
+        }
         print("Process handles before 1000 connections: \(before), after: \(after)")
         XCTAssertLessThan(after - before, 20, "Handles before: \(before), after: \(after).")
         server.cancelAndWait()
