@@ -214,6 +214,11 @@ extension FileManager {
 }
 
 extension Bundle {
+    // A bundle by a path in a Mac's `/tmp`, or a Mac application's, which
+    // names the bundle that stands for the application here.
+    convenience init?(path: String) { self.init(_wsuPath: path) }
+    convenience init?(url: URL) { self.init(_wsuURL: url) }
+
     // A bundle's paths, each in a Mac app's form.
     var bundlePath: String { _wsuBundlePath }
     var resourcePath: String? { _wsuResourcePath }

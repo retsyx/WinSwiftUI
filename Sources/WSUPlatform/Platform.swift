@@ -39,6 +39,11 @@ public enum Platform {
         return platform
     }
 
+    /// Whether `current` has a platform or can make one, without making it.
+    public static var isAvailable: Bool {
+        installed != nil || makeDefault != nil || ProcessInfo.processInfo.environment[environmentVariable] == "headless"
+    }
+
     /// Replaces the platform. For tests.
     public static func install(_ platform: (any PlatformServices)?) {
         installed = platform

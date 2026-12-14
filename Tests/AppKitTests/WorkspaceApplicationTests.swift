@@ -32,9 +32,10 @@ final class WorkspaceApplicationTests: XCTestCase {
     }
 
     /// The roles under which a bundle lists a document, as Mac code reads
-    /// them from `CFBundleDocumentTypes` (LAD's check of an app, in short).
+    /// them from `CFBundleDocumentTypes` (LAD's check of an app, in short),
+    /// through `Bundle(url:)` as an app module has it.
     private func roles(of application: URL, opening type: UTType, extension ext: String) -> [String] {
-        let documentTypes = Bundle(url: application)?.infoDictionary?["CFBundleDocumentTypes"] as? [[String: Any]] ?? []
+        let documentTypes = Bundle(_wsuURL: application)?.infoDictionary?["CFBundleDocumentTypes"] as? [[String: Any]] ?? []
         return documentTypes.compactMap { entry in
             let types = entry["LSItemContentTypes"] as? [String] ?? []
             let extensions = (entry["CFBundleTypeExtensions"] as? [String] ?? []).map { $0.lowercased() }
@@ -304,7 +305,7 @@ final class WorkspaceApplicationTests: XCTestCase {
             XCTFail("a missing document throws")
         } catch { XCTAssertEqual((error as? CocoaError)?.code, .fileReadNoSuchFile) }
         do {
-            try await NSWorkspace.shared.open([notes], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+            try await NSWorkspace.shared.open([notes], withApplicationAt: URL(fileURLWithPath: "/Applications/Nothing Here.app"),
                                               configuration: NSWorkspace.OpenConfiguration())
             XCTFail("an application that is not there throws")
         } catch { XCTAssertEqual((error as? CocoaError)?.code, .fileReadNoSuchFile) }
@@ -411,6 +412,60 @@ final class WorkspaceApplicationTests: XCTestCase {
             let folder = root.appendingPathComponent("Plain.app", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             XCTAssertEqual(source(NSWorkspace.shared.icon(forFile: folder.path)), .fileIcon(path: folder.path))
+        }
+    }
+
+    /// A Mac's own applications by the paths Mac code names them by, as
+    /// LAD's tests open a document with TextEdit's.
+    func testAMacsApplicationIsTheProgramThatPlaysItsPart() throws {
+        try onMainActor {
+            let platform = install()
+            @MainActor func source(_ image: NSImage) -> HeadlessImage.Source? { (image._platformImage() as? HeadlessImage)?.source }
+            let textEdit = URL(fileURLWithPath: "/System/Applications/TextEdit.app", isDirectory: true)
+            let markdown = try XCTUnwrap(UTType(filenameExtension: "md"))
+
+            // The headless platform's own TextEdit, known by Apple's identifier.
+            let bundle = try XCTUnwrap(Bundle(_wsuURL: textEdit))
+            XCTAssertEqual(bundle.bundleIdentifier, "com.apple.TextEdit")
+            XCTAssertTrue(_wsuWin32Path(textEdit.path).hasPrefix(platform.applicationBundlesFolder.path), "the bundle that stands for it")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: _wsuWin32Path(textEdit.path + "/Contents/Info.plist")))
+            XCTAssertEqual(roles(of: textEdit, opening: markdown, extension: "md"), ["Editor"])
+            XCTAssertEqual(FileManager.default._wsuDisplayName(atPath: textEdit.path), "TextEdit")
+            XCTAssertEqual(FileManager.default._wsuDisplayName(atPath: "/Applications/Utilities/Terminal.app"), "Terminal")
+            let values = try textEdit._wsuResourceValues(forKeys: [.isApplicationKey])
+            XCTAssertEqual(values._wsuIsApplication, true)
+
+            // Opening with it opens with the program, and its icon is the program's.
+            NSWorkspace.shared.open([try document("Notes.md")], withApplicationAt: textEdit, configuration: NSWorkspace.OpenConfiguration())
+            XCTAssertEqual(platform.openings.map(\.application.identifier), ["com.apple.TextEdit"])
+            XCTAssertEqual(source(NSWorkspace.shared.icon(forFile: textEdit.path)), .applicationIcon(identifier: "com.apple.TextEdit"))
+
+            // An application no program plays names nothing.
+            XCTAssertNil(Bundle(_wsuURL: URL(fileURLWithPath: "/Applications/Nothing Here.app")))
+            XCTAssertEqual(_wsuWin32Path("/Applications/Nothing Here.app"), "/Applications/Nothing Here.app")
+
+            // On Windows no program has Apple's identifier: the program that
+            // opens the application's documents plays its part, the default
+            // first, and is known by its own name.
+            let notepad = PlatformApplication(identifier: "Microsoft.WindowsNotepad-8wekyb3d8bbwe-App", name: "Notepad",
+                                              appUserModelID: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", extensions: ["txt"])
+            let editor = PlatformApplication(identifier: "Code.exe", name: "Visual Studio Code",
+                                             executablePath: root.appendingPathComponent("Code.exe").path, extensions: ["txt", "md"])
+            let browser = PlatformApplication(identifier: "msedge.exe", name: "Microsoft Edge",
+                                              executablePath: root.appendingPathComponent("msedge.exe").path)
+            platform.applications = [HeadlessApplication(editor), HeadlessApplication(notepad, defaults: [".txt"]),
+                                     HeadlessApplication(browser, schemes: ["https", "http"], defaults: ["https"])]
+            XCTAssertEqual(Bundle(_wsuURL: textEdit)?.bundleIdentifier, notepad.identifier)
+            XCTAssertEqual(FileManager.default._wsuDisplayName(atPath: textEdit.path), "Notepad")
+            XCTAssertEqual(roles(of: textEdit, opening: .plainText, extension: "txt"), ["Editor"])
+            XCTAssertEqual(roles(of: textEdit, opening: markdown, extension: "md"), [], "it lists what Windows says it opens")
+            XCTAssertEqual(Bundle(_wsuPath: "/Applications/Safari.app")?.bundleIdentifier, "msedge.exe")
+            XCTAssertNil(Bundle(_wsuURL: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")),
+                         "no program plays Terminal's part")
+            XCTAssertNil(Bundle(_wsuURL: URL(fileURLWithPath: "/System/Applications/Preview.app")),
+                         "nor Preview's, when nothing opens its documents")
+            platform.applications = [HeadlessApplication(editor)]
+            XCTAssertEqual(Bundle(_wsuURL: textEdit)?.bundleIdentifier, "Code.exe", "with no default, the first that opens them")
         }
     }
 

@@ -63,6 +63,8 @@ let shims: [Shim] = [
         // Bitmaps decode and encode through ImageIO.
         shim("ImageIO"), shim("CoreText"),
         shim("QuartzCore"), shim("UniformTypeIdentifiers"), "WSUPlatform", "ShimSupport",
+        // Linked, it sets up the resolver of a Mac's applications' paths.
+        "CWSUAppKitSupport",
     ]),
     Shim(apple: "SceneKit", dependencies: [
         shim("AppKit"), shim("Metal"), shim("QuartzCore"), shim("CoreGraphics"), shim("simd"), "ShimSupport",
@@ -107,6 +109,9 @@ let support: [Target] = [
     .target(name: "WSUBridgePlatform", dependencies: ["WSUPlatform", "CWSUBridge", "ShimSupport"]),
     // The bridge header's types, and the generated table of its functions.
     .target(name: "CWSUBridge"),
+    // WSUAppKit's set-up before `main`: the resolver of a Mac's applications'
+    // paths, which the path conversions below AppKit ask (Install.c).
+    .target(name: "CWSUAppKitSupport"),
     // Metal Shading Language to HLSL, for the Metal shim. Pure Swift.
     .target(name: "WSUShaderTranslator", path: "Sources/ShaderTranslator"),
     // zlib 1.3.1, vendored unmodified. `WSUzlib` re-exports it, so that an

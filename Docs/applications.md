@@ -44,6 +44,16 @@ An `NSOpenPanel` whose allowed types include an application's shows programs (`*
 
 `icon(forFile:)` of a bundle is the program's: the shell's picture of the executable or of the packaged app's entry (`IShellItemImageFactory`). `icon(for: UTType)` is the icon Windows shows for the type's preferred extension, asked for by name alone (`SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`), at the system's large size; a type of directory, packages included, gets the folder's.
 
+## A Mac's applications
+
+Mac code also names a Mac's own applications by their paths (`/System/Applications/TextEdit.app`; LAD's tests open documents with it). Such a path names the bundle of the Windows program that plays the application's part, in the same way and at the same places as a Mac's `/tmp` names the user's temporary folder (Docs/path-form.md): it keeps its spelling, and is converted where it reaches the file system (`_wsuWin32Path`, and the pinned Foundation members through `_wsuFileSystemPath`, `Bundle(path:)` and `Bundle(url:)` among them) and in `NSWorkspace`. A path inside the bundle (`.../TextEdit.app/Contents/Info.plist`) is the same path in the bundle that stands for it.
+
+- **Which paths**: an application's bundle, a name ending in `.app` compared without regard to case, directly in `/Applications`, `/Applications/Utilities`, `/System/Applications`, `/System/Applications/Utilities`, `/System/Library/CoreServices` or `/System/Library/CoreServices/Applications`.
+- **Which program** (`Sources/AppKit/Runtime/MacApplications.swift`): only applications a Mac comes with are known, each with its bundle identifier and the kinds of item it is for. The program is the one the platform knows by the identifier (the headless platform's Mac applications), or else the one that opens the first of those kinds any program opens, the user's default first: TextEdit is whatever opens `.txt` (Notepad on most machines), Safari the default browser, Mail the default for `mailto`, Preview whatever opens `.pdf`. Script Editor and Terminal run what they open and nothing plays their part on Windows. Any other application, or one no program plays, names nothing.
+- **Who answers**: the conversions are below AppKit and the answer needs the platform's programs, so WSUDarwin asks a resolver (`_wsuMacApplicationResolver`) that AppKit sets before `main`, from a C initializer that runs when a program links it (`Sources/CWSUAppKitSupport`), as the bridge platform makes itself the default. Without AppKit, or with no platform to ask, such a path names nothing. The resolver runs on the main thread; another thread waits for it.
+
+The bundle is the program's, as `NSWorkspace` gives it: its identifier, name and document types are the Windows program's (`FileManager.displayName(atPath:)` of TextEdit's path is "Notepad"), and `bundleURL` of `Bundle(url:)` is the stand-in's, where a Mac's would be the path asked for.
+
 ## Tests
 
 The headless platform's programs are a fixed list a test can replace; by default a few every Mac has (TextEdit, Preview, Safari, QuickTime Player, Script Editor, Terminal) with Apple's identifiers, because the tests of a Mac app expect them. It records opens and starts nothing, and keeps its bundles in a folder of its own in the temporary directory. `WSUBridgePlatformTests.WindowsApplicationsTests` reads this machine's real associations for `.txt` and prepares an open as far as the handler, without invoking it.
@@ -52,7 +62,7 @@ The headless platform's programs are a fixed list a test can replace; by default
 
 ## Not covered
 
-- Mac paths of Mac apps (`/System/Applications/TextEdit.app`) name nothing.
+- Mac paths of applications a Mac does not come with, and Apple's bundle identifiers on Windows (`urlForApplication(withBundleIdentifier: "com.apple.TextEdit")`), name nothing.
 - `NSRunningApplication` of another program: only what the open returned; no activation, termination or lookup.
 - A program registered for a type only through `OpenWithProgids` is known to open it once the system has been asked about that type.
 - The panel for applications opens where the dialog last was: a Mac's `/Applications` names nothing.

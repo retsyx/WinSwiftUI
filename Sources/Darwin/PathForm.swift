@@ -18,18 +18,22 @@
 // a path inside the user's temporary folder here (Docs/path-form.md, "A
 // Mac's /tmp"). It is converted where a path reaches the file system or
 // another program, and nowhere else, as a symbolic link is followed there on
-// a Mac and not before.
+// a Mac and not before. A path in one of a Mac's own applications,
+// `/System/Applications/TextEdit.app`, names the bundle of the Windows
+// program that plays its part, converted at the same places
+// (Docs/applications.md, "A Mac's applications").
 
 import WinSDK
 
 /// The path in the form Win32 and a Windows program take.
 ///
 /// A path in a Mac app's form loses its first slash (`_wsuWin32DrivePath`),
-/// and a path in a Mac's shared temporary folder, `/tmp/x`, is the same path
-/// in the user's temporary folder (`_wsuTemporaryFolderPath(forMacPath:)`).
-/// Nothing else is changed.
+/// a path in a Mac's shared temporary folder, `/tmp/x`, is the same path in
+/// the user's temporary folder (`_wsuTemporaryFolderPath(forMacPath:)`), and
+/// a path in one of a Mac's applications is in the bundle that stands for it
+/// (`_wsuMacApplicationPath(forMacPath:)`). Nothing else is changed.
 public func _wsuWin32Path(_ path: String) -> String {
-    _wsuTemporaryFolderPath(forMacPath: path) ?? _wsuWin32DrivePath(path)
+    _wsuTemporaryFolderPath(forMacPath: path) ?? _wsuMacApplicationPath(forMacPath: path) ?? _wsuWin32DrivePath(path)
 }
 
 /// A path in a Mac app's form without its first slash, and any other path as
@@ -281,6 +285,74 @@ public func _wsuTemporaryFolderPath(forMacPath path: String) -> String? {
         return folder + String(decoding: units[position...], as: UTF8.self)
     }
     return nil
+}
+
+// MARK: A Mac's applications
+
+/// Answers which bundle stands for one of a Mac's applications here: given
+/// the path of an application's bundle in a folder a Mac keeps applications
+/// in (`/System/Applications/TextEdit.app`), the path of the bundle that
+/// stands for the Windows program playing its part, or nil when none does.
+/// AppKit sets it when it is linked (WSUAppKit's
+/// Runtime/MacApplications.swift); without AppKit no such path names
+/// anything.
+///
+/// Not Apple API.
+nonisolated(unsafe) public var _wsuMacApplicationResolver: (@Sendable (String) -> String?)?
+
+/// The folders a Mac keeps applications in.
+private let macApplicationFolders: [[[UInt8]]] = [
+    [Array("Applications".utf8)],
+    [Array("Applications".utf8), Array("Utilities".utf8)],
+    [Array("System".utf8), Array("Applications".utf8)],
+    [Array("System".utf8), Array("Applications".utf8), Array("Utilities".utf8)],
+    [Array("System".utf8), Array("Library".utf8), Array("CoreServices".utf8)],
+    [Array("System".utf8), Array("Library".utf8), Array("CoreServices".utf8), Array("Applications".utf8)],
+]
+
+private let appExtension = Array(".app".utf8)
+
+/// The path `path` names when it is in an application's bundle in one of
+/// the folders a Mac keeps applications in: the bundle,
+/// `/System/Applications/TextEdit.app`, alone or followed by a separator and
+/// the rest, is the bundle `_wsuMacApplicationResolver` gives for it, and the
+/// rest is kept. Nil for any other path, for an application nothing stands
+/// for, and without a resolver. Either separator is taken, and names compare
+/// without regard to case, as a Mac's disk compares them.
+///
+/// Not Apple API.
+public func _wsuMacApplicationPath(forMacPath path: String) -> String? {
+    guard let resolve = _wsuMacApplicationResolver else { return nil }
+    let units = Array(path.utf8)
+    guard units.count > 6, isPathSeparator(units[0]), asciiLowercase(units[1]) == UInt8(ascii: "a")
+            || asciiLowercase(units[1]) == UInt8(ascii: "s") else { return nil }
+    for folder in macApplicationFolders {
+        var position = 0
+        var matched = true
+        for component in folder {
+            guard position + component.count < units.count, isPathSeparator(units[position]),
+                  zip(units[(position + 1)...], component).allSatisfy({ asciiLowercase($0) == asciiLowercase($1) }) else {
+                matched = false
+                break
+            }
+            position += 1 + component.count
+        }
+        guard matched, position < units.count, isPathSeparator(units[position]) else { continue }
+        // The application is the next component, whose name ends in `.app`.
+        var end = position + 1
+        while end < units.count, !isPathSeparator(units[end]) { end += 1 }
+        let name = units[(position + 1)..<end]
+        guard name.count > appExtension.count, name.suffix(appExtension.count).map(asciiLowercase) == appExtension else { continue }
+        let bundle = "/" + folder.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/") + "/"
+            + String(decoding: name, as: UTF8.self)
+        guard let standIn = resolve(bundle) else { return nil }
+        return standIn + String(decoding: units[end...], as: UTF8.self)
+    }
+    return nil
+}
+
+private func asciiLowercase(_ unit: UInt8) -> UInt8 {
+    unit >= UInt8(ascii: "A") && unit <= UInt8(ascii: "Z") ? unit + 32 : unit
 }
 
 /// The user's temporary folder, which a Mac's shared temporary folder names

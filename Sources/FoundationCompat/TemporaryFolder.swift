@@ -27,21 +27,47 @@
 
 /// The URL a file URL names on this machine: one whose path is in a Mac's
 /// shared temporary folder (`file:///tmp/x`) is the same path in the user's
-/// temporary folder; every other URL is returned as it is.
+/// temporary folder, and one in a Mac's application
+/// (`file:///System/Applications/TextEdit.app`) is in the bundle that stands
+/// for it (Docs/applications.md, "A Mac's applications"); every other URL is
+/// returned as it is.
 ///
 /// Not Apple API.
 public func _wsuFileSystemURL(_ url: URL) -> URL {
-    guard url.isFileURL, let path = _wsuTemporaryFolderPath(forMacPath: url.path) else { return url }
+    guard url.isFileURL, let path = _wsuTemporaryFolderPath(forMacPath: url.path) ?? _wsuMacApplicationPath(forMacPath: url.path) else {
+        return url
+    }
     return URL(fileURLWithPath: path, isDirectory: url.hasDirectoryPath)
 }
 
 /// The path a path names on this machine: one in a Mac's shared temporary
-/// folder (`/tmp/x`) is the same path in the user's temporary folder; every
+/// folder (`/tmp/x`) is the same path in the user's temporary folder, and
+/// one in a Mac's application is in the bundle that stands for it; every
 /// other path is returned as it is.
 ///
 /// Not Apple API.
 public func _wsuFileSystemPath(_ path: String) -> String {
-    _wsuTemporaryFolderPath(forMacPath: path) ?? path
+    _wsuTemporaryFolderPath(forMacPath: path) ?? _wsuMacApplicationPath(forMacPath: path) ?? path
+}
+
+extension Bundle {
+    /// `init?(path:)`, for a path in a Mac's `/tmp` too, and a Mac
+    /// application's path, which gives the bundle that stands for the
+    /// application here.
+    ///
+    /// Not Apple API. The standard overlay pins `init?(path:)` to this.
+    public convenience init?(_wsuPath path: String) {
+        self.init(path: _wsuFileSystemPath(path))
+    }
+
+    /// `init?(url:)`, for a URL in a Mac's `/tmp` too, and a Mac
+    /// application's URL, which gives the bundle that stands for the
+    /// application here.
+    ///
+    /// Not Apple API. The standard overlay pins `init?(url:)` to this.
+    public convenience init?(_wsuURL url: URL) {
+        self.init(url: _wsuFileSystemURL(url))
+    }
 }
 
 extension Data {

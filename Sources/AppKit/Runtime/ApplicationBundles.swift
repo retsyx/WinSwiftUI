@@ -95,13 +95,15 @@ enum _ApplicationBundle {
     }
 
     /// The program a bundle of this layer's stands for, or the program in a
-    /// file that is one itself. Nil for anything else, a Mac's own
-    /// application bundle included: nothing here can start it. A bundle
-    /// counts only where the layer keeps its own, so that a folder from
-    /// elsewhere cannot name a program to start. What starts the program is
-    /// what is known of it now, which an older bundle may not say.
+    /// file that is one itself. A Mac application's path names the bundle
+    /// that stands for it (MacApplications.swift). Nil for anything else, a
+    /// Mac's own application bundle included: nothing here can start it. A
+    /// bundle counts only where the layer keeps its own, so that a folder
+    /// from elsewhere cannot name a program to start. What starts the program
+    /// is what is known of it now, which an older bundle may not say.
     static func application(at url: URL) -> PlatformApplication? {
         guard url.isFileURL else { return nil }
+        let url = url.pathExtension.lowercased() == "app" ? _wsuFileSystemURL(url) : url
         guard url.pathExtension.lowercased() == "app" else { return Platform.current.application(atPath: url.path) }
         let home = Platform.current.applicationBundlesFolder.standardizedFileURL.path.lowercased()
         guard url.standardizedFileURL.path.lowercased().hasPrefix(home.hasSuffix("/") ? home : home + "/") else { return nil }

@@ -115,6 +115,41 @@ final class PathFormTests: DarwinTestCase {
         XCTAssertEqual(_wsuWin32DrivePath("/C:/x"), "C:/x")
     }
 
+    func testAPathInAMacsApplicationIsInTheBundleThatStandsForIt() {
+        let saved = _wsuMacApplicationResolver
+        defer { _wsuMacApplicationResolver = saved }
+        XCTAssertNil(saved, "without AppKit nothing answers for a Mac's applications")
+        XCTAssertEqual(_wsuWin32Path("/System/Applications/TextEdit.app"), "/System/Applications/TextEdit.app")
+
+        // A resolver that puts each application under a folder of its own,
+        // except one that nothing plays.
+        _wsuMacApplicationResolver = { bundle in bundle.hasSuffix("Nothing.app") ? nil : "C:/Stand-ins" + bundle }
+        XCTAssertEqual(_wsuWin32Path("/System/Applications/TextEdit.app"), "C:/Stand-ins/System/Applications/TextEdit.app")
+        XCTAssertEqual(_wsuWin32Path("/System/Applications/TextEdit.app/Contents/Info.plist"),
+                       "C:/Stand-ins/System/Applications/TextEdit.app/Contents/Info.plist")
+        XCTAssertEqual(_wsuWin32Path("/Applications/Safari.app/"), "C:/Stand-ins/Applications/Safari.app/")
+        XCTAssertEqual(_wsuWin32Path("/Applications/Utilities/Terminal.app"), "C:/Stand-ins/Applications/Utilities/Terminal.app")
+        XCTAssertEqual(_wsuWin32Path("/System/Applications/Utilities/Terminal.app"),
+                       "C:/Stand-ins/System/Applications/Utilities/Terminal.app")
+        XCTAssertEqual(_wsuWin32Path("/System/Library/CoreServices/Applications/Archive Utility.app"),
+                       "C:/Stand-ins/System/Library/CoreServices/Applications/Archive Utility.app")
+        // A Mac's disk compares names without regard to case; the system's spelling is read alike.
+        XCTAssertEqual(_wsuWin32Path("/applications/TEXTEDIT.APP"), "C:/Stand-ins/Applications/TEXTEDIT.APP")
+        XCTAssertEqual(_wsuWin32Path(#"\System\Applications\TextEdit.app\Contents"#),
+                       "C:/Stand-ins/System/Applications/TextEdit.app" + #"\Contents"#)
+        XCTAssertEqual(_wsuMacApplicationPath(forMacPath: "/Applications/Safari.app"), "C:/Stand-ins/Applications/Safari.app")
+        for unchanged in [
+            "/Applications/Nothing.app", "/Applications", "/Applications/", "/Applications/TextEdit", "/Applications/x.apps",
+            "/Applications/.app", "/Applications/Folder/TextEdit.app", "/Users/me/Applications/TextEdit.app",
+            "Applications/TextEdit.app", "/System/TextEdit.app", "/Library/TextEdit.app", "/C:/Applications/TextEdit.app",
+            "/tmp/TextEdit.app", "",
+        ] {
+            XCTAssertNil(_wsuMacApplicationPath(forMacPath: unchanged), unchanged)
+        }
+        XCTAssertEqual(_wsuWin32Path("/Applications/Nothing.app"), "/Applications/Nothing.app")
+        XCTAssertEqual(_wsuWin32Path("/C:/Applications/TextEdit.app"), "C:/Applications/TextEdit.app")
+    }
+
     func testAPathInAMacsTemporaryFolderInAChildsTextIsInTheUsersTemporaryFolder() {
         let folder = _wsuMacTemporaryFolder(forText: true)
         func child(_ text: String) -> String { _wsuWin32Text(text, includingTemporaryFolder: true) }

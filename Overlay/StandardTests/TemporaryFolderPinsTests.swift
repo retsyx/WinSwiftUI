@@ -110,4 +110,15 @@ final class TemporaryFolderPinsTests: XCTestCase {
         XCTAssertEqual(try manager.contentsOfDirectory(atPath: real).sorted(),
                        ["lad-agent-arbitrary-camera-roll.png", "lad-parts-sidebar-native.txt"])
     }
+
+    func testABundleInTmpIsReadByItsPath() throws {
+        let bundle = mac + "/Thing.bundle"
+        try manager.createDirectory(atPath: bundle + "/Contents", withIntermediateDirectories: true)
+        let info: [String: Any] = ["CFBundleIdentifier": "com.example.thing", "CFBundlePackageType": "BNDL"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: bundle + "/Contents/Info.plist"))
+        XCTAssertEqual(Bundle(path: bundle)?.bundleIdentifier, "com.example.thing")
+        XCTAssertEqual(Bundle(url: URL(fileURLWithPath: bundle, isDirectory: true))?.bundleIdentifier, "com.example.thing")
+        XCTAssertNil(Bundle(path: mac + "/Missing.bundle"))
+    }
 }
