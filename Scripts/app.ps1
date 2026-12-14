@@ -432,17 +432,32 @@ function Get-AdapterBin($App, [string]$ScratchPath) {
     Join-Path $scratch 'x86_64-unknown-windows-msvc\debug'
 }
 
-# Builds the native bridge (incremental) into Bridge\build\Release, fetching
-# its dependencies the first time. The bridge's build takes over PATH with the
-# compiler's environment; env.ps1 is read again after it.
-function Invoke-BridgeBuild {
-    $bridge = Join-Path $script:WinSwiftUIRoot 'Bridge'
-    try { & (Join-Path $bridge 'build.ps1') -NoTests | Select-Object -Last 1 }
-    catch {
-        if ("$_" -notmatch 'fetch-dependencies') { throw }
-        'fetching the bridge''s dependencies (once)'
-        & (Join-Path $bridge 'fetch-dependencies.ps1') | Select-Object -Last 1
-        & (Join-Path $bridge 'build.ps1') -NoTests | Select-Object -Last 1
+# Starts the native bridge's build (incremental) into Bridge\build\Release,
+# fetching its dependencies the first time, in a background job, so that it
+# runs while Swift builds. The job is a process of its own, so the compiler's
+# environment, which the bridge's build takes over PATH with, stays in it.
+# Wait-BridgeBuild waits for it.
+function Start-BridgeBuild {
+    Start-Job -ArgumentList (Join-Path $script:WinSwiftUIRoot 'Bridge') -ScriptBlock {
+        param([string]$Bridge)
+        $ErrorActionPreference = 'Stop'
+        try { & (Join-Path $Bridge 'build.ps1') -NoTests | Select-Object -Last 1 }
+        catch {
+            if ("$_" -notmatch 'fetch-dependencies') { throw }
+            'fetching the bridge''s dependencies (once)'
+            & (Join-Path $Bridge 'fetch-dependencies.ps1') | Select-Object -Last 1
+            & (Join-Path $Bridge 'build.ps1') -NoTests | Select-Object -Last 1
+        }
     }
-    . (Join-Path $script:WinSwiftUIRoot 'Scripts\env.ps1')
+}
+
+# Waits for the bridge's build that Start-BridgeBuild started, prints what it
+# printed (its compiler errors among them) and removes its job. Throws if the
+# build failed.
+function Wait-BridgeBuild($Job) {
+    $null = Wait-Job $Job
+    Receive-Job $Job -ErrorAction SilentlyContinue
+    $failure = $Job.ChildJobs[0].JobStateInfo.Reason
+    Remove-Job $Job
+    if ($failure) { throw "the bridge did not build: $($failure.Message)" }
 }
