@@ -129,6 +129,109 @@ Task press_with_control(HWND input, UINT key, bool shift = false)
     SetKeyboardState(saved);
 }
 
+/// Opens File, then its submenu Recent, and holds Recent's item A as shown.
+Task open_recent(LoggedMenu *file, LoggedMenu *recent)
+{
+    check(testing_menu()(file->menu, 1, 0) == 0, "File opens: %s", wsu_last_error_message());
+    co_await wait_until([] { return !g_log.empty(); }, 2000);
+    co_await Delay{200};
+    check(testing_menu()(recent->menu, 1, 0) == 0, "Recent opens: %s", wsu_last_error_message());
+    co_await wait_until([] { return g_log.size() >= 2; }, 2000);
+    // Past its opening: WinUI makes every item of a menu again when its
+    // items change while it opens, closing and opening it and its submenus.
+    co_await Delay{1500};
+    const std::string opened = take_log();
+    check(opened == "File.open,Recent.open", "File, then Recent, open: %s", opened.c_str());
+    check(testing_menu()(recent->menu, 3, 11) == 0, "A is on screen to be clicked: %s", wsu_last_error_message());
+}
+
+/// A menu bar's File menu, holding Save, whose items change while it and
+/// a submenu are open; then the bar is replaced while File is open.
+Task changes_while_open(WSUWindow window, LoggedMenu *bar, LoggedMenu *file, WSUMenuItem save)
+{
+    // Items change while a submenu is open, after it and at its end, as a
+    // recent list's do: what the user sees stays on screen and can be
+    // chosen, the submenu stays open, and new items show at once and can be
+    // chosen.
+    LoggedMenu *recent = logged_menu("Recent");
+    WSUMenuItem recent_items[] = {item("A", 11), item("B", 12)};
+    wsu_menu_set_items(recent->menu, recent_items, 2);
+    WSUMenuItem recent_item = item("Recent", 7);
+    recent_item.submenu = recent->menu;
+    WSUMenuItem with_recent[] = {save, recent_item};
+    wsu_menu_set_items(file->menu, with_recent, 2);
+    co_await open_recent(file, recent);
+    WSUMenuItem file_grown[] = {save, recent_item, item("Revert", 9)};
+    wsu_menu_set_items(file->menu, file_grown, 3);
+    WSUMenuItem recent_grown[] = {item("A", 11), item("B", 12), item("C", 13)};
+    wsu_menu_set_items(recent->menu, recent_grown, 3);
+    co_await Delay{300};
+    std::string changed = take_log();
+    check(changed.empty(), "no menu closes as the items change: %s", changed.c_str());
+    check(testing_menu()(file->menu, 5, 9) == 0, "File's new item is on screen at once");
+    check(testing_menu()(recent->menu, 5, 13) == 0, "and so is Recent's, in the submenu still open");
+    check(testing_menu()(nullptr, 6, 0) == 0, "the A the user saw is still on screen");
+    check(testing_menu()(nullptr, 4, 0) == 0, "and is clicked: %s", wsu_last_error_message());
+    co_await wait_until([] { return g_log.size() >= 3; }, 2000);
+    std::string chose = take_log();
+    check(chose == "Recent.chosen(11),Recent.closed,File.closed", "it chooses A: %s", chose.c_str());
+    co_await open_recent(file, recent);
+    check(testing_menu()(recent->menu, 0, 13) == 0, "the new item is clicked: %s", wsu_last_error_message());
+    co_await wait_until([] { return g_log.size() >= 3; }, 2000);
+    chose = take_log();
+    check(chose == "Recent.chosen(13),Recent.closed,File.closed", "it chooses C: %s", chose.c_str());
+
+    // A change before an open submenu leaves it open. A submenu open in an
+    // item that is replaced closes, on screen and with `closed`, on a later
+    // turn, and its menu stays open. WinUI would leave the submenu on screen,
+    // cut off: nothing in it could be chosen, and it would stay when File
+    // closed.
+    co_await open_recent(file, recent);
+    WSUMenuItem file_moved[] = {item("New", 4), save, recent_item, item("Revert", 9)};
+    wsu_menu_set_items(file->menu, file_moved, 4);
+    co_await Delay{300};
+    changed = take_log();
+    check(changed.empty(), "a change before the open submenu closes nothing: %s", changed.c_str());
+    check(testing_menu()(file->menu, 5, 4) == 0, "File's new item is on screen");
+    check(testing_menu()(nullptr, 6, 0) == 0, "and the submenu is still open");
+    LoggedMenu *other = logged_menu("Other");
+    WSUMenuItem other_items[] = {item("X", 21)};
+    wsu_menu_set_items(other->menu, other_items, 1);
+    WSUMenuItem other_item = item("Other", 8);
+    other_item.submenu = other->menu;
+    WSUMenuItem swapped[] = {item("New", 4), save, other_item, item("Revert", 9)};
+    wsu_menu_set_items(file->menu, swapped, 4);
+    check(take_log().empty(), "the replaced submenu does not hear closed inside wsu_menu_set_items");
+    co_await wait_until([] { return !g_log.empty(); }, 2000);
+    co_await Delay{300};
+    changed = take_log();
+    check(changed == "Recent.closed", "a replaced submenu closes: %s", changed.c_str());
+    check(testing_menu()(nullptr, 6, 0) == S_FALSE, "and it is no longer on screen");
+    check(testing_menu()(file->menu, 5, 4) == 0, "File stays open");
+    testing_menu()(nullptr, 2, 0);
+    co_await wait_until([] { return !g_log.empty(); }, 2000);
+    const std::string escaped = take_log();
+    check(escaped == "File.closed", "then File closes alone: %s", escaped.c_str());
+
+    // A bar replaced while one of its menus is open closes that menu.
+    LoggedMenu *other_bar = logged_menu("OtherBar");
+    WSUMenuItem other_bar_item = item("Other", 101);
+    other_bar_item.submenu = other->menu;
+    wsu_menu_set_items(other_bar->menu, &other_bar_item, 1);
+    check(testing_menu()(file->menu, 1, 0) == 0, "File opens: %s", wsu_last_error_message());
+    co_await wait_until([] { return !g_log.empty(); }, 2000);
+    co_await Delay{200};
+    take_log();
+    wsu_window_set_menu_bar(window, other_bar->menu);
+    co_await wait_until([] { return !g_log.empty(); }, 2000);
+    co_await Delay{300};
+    const std::string bar_log = take_log();
+    check(bar_log == "File.closed", "the open menu of the bar replaced hears closed: %s", bar_log.c_str());
+    check(testing_menu()(file->menu, 5, 4) == S_FALSE, "and is no longer on screen");
+    wsu_window_set_menu_bar(window, bar->menu);
+    co_await Delay{300};
+}
+
 } // namespace
 
 Task scenario_menus()
@@ -451,6 +554,8 @@ Task scenario_menus()
     co_await wait_until([] { return g_log.size() >= 3; }, 2000);
     const std::string clicked = take_log();
     check(clicked == "File.open,File.chosen(5),File.closed", "and it chooses its item: %s", clicked.c_str());
+
+    co_await changes_while_open(window, bar, file, save);
     wsu_menu_set_items(file->menu, file_items, 2);
 
     // Taking the bar away gives the window its size back.

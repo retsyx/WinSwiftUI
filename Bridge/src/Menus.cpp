@@ -6,8 +6,15 @@
 // menu; or a window's MenuBar, which sits above the root element in a grid
 // that becomes the window's content once the window has a menu bar. Each
 // place shows a menu through a MenuView, which keeps the XAML items in step
-// with the record: wsu_menu_set_items rebuilds every view of the menu, and
-// wsu_menu_update_item changes the one item in each.
+// with the record: wsu_menu_set_items brings every view of the menu up to
+// date, and wsu_menu_update_item changes the one item in each. An open menu
+// shows changes to its items at once. A view keeps each XAML item that can
+// still show an item of the record, in order (`rebuild`), so that what the
+// user sees, points at or has open stays; it takes the others out, and a
+// submenu one of them has open closes with it (WinUI would leave it on
+// screen, cut off: a click in it would reach nothing, and it would stay when
+// its menu closed). WinUI makes every item of a menu again when its items
+// change while it opens, which closes and opens it and its submenus.
 //
 // Opening and closing are reported as the headless platform reports them
 // (Sources/WSUPlatform/Headless/HeadlessMenu.swift):
@@ -17,6 +24,8 @@
 //     into a menu on screen. Its first XAML item is a collapsed separator,
 //     the sentinel, whose Loaded and Unloaded say when.
 //   * When a flyout closes, its open submenus close first, innermost first.
+//   * A submenu open in an item that new items take away or replace closes,
+//     innermost first, on a later turn than the call that set them.
 //   * Choosing an item flips a toggle's state and calls `chosen`, before
 //     the menus close.
 // A separator with a title is a section header: WinUI has no such item, so
@@ -223,6 +232,62 @@ void view_close(MenuView *view)
     if (callbacks.closed) callbacks.closed(callbacks.context);
 }
 
+/// Marks the view and its open submenus closed, innermost first, gathering
+/// their menus in that order.
+void mark_closed(MenuView *view, std::vector<Ref<Menu>> &closing)
+{
+    if (!view->open) return;
+    for (auto const &entry : view->entries)
+        if (entry.sub) mark_closed(entry.sub.get(), closing);
+    view->open = false;
+    closing.emplace_back(view->menu.get());
+}
+
+/// As `view_close`, for a view dropped while its owner sets items: the
+/// menus hear `closed` on a later turn, so that no `closed` runs inside
+/// that call.
+void view_close_later(MenuView *view)
+{
+    std::vector<Ref<Menu>> closing;
+    mark_closed(view, closing);
+    if (closing.empty()) return;
+    post_to_ui([closing = std::move(closing)] {
+        for (auto const &menu : closing)
+        {
+            // Read now: the owner may have replaced or cleared them since.
+            auto &callbacks = menu->callbacks;
+            if (callbacks.closed) guarded_void("menu closed", [&] { callbacks.closed(callbacks.context); });
+        }
+    });
+}
+
+/// Closes what an item shows open, a submenu or a menu of the menu bar, as
+/// the user's Escape would: through the item's own automation peer, since
+/// neither item has a call for it.
+void collapse_item(mux::UIElement const &item)
+{
+    auto peer = muxap::FrameworkElementAutomationPeer::CreatePeerForElement(item);
+    if (auto pattern = peer ? peer.GetPattern(muxap::PatternInterface::ExpandCollapse) : nullptr)
+        pattern.as<muxapr::IExpandCollapseProvider>().Collapse();
+}
+
+/// Before an entry is dropped: closes the submenu or menu of the menu bar
+/// it shows open, on screen and for its owner. WinUI leaves the submenu of
+/// an item taken out of its menu on screen.
+void close_dropped(MenuView::Entry const &entry)
+{
+    if (!entry.sub || !entry.sub->open) return;
+    try
+    {
+        collapse_item(entry.bar_item ? mux::UIElement(entry.bar_item) : entry.item.as<mux::UIElement>());
+    }
+    catch (...)
+    {
+        // Its owner still hears it closed; the items go on being set.
+    }
+    view_close_later(entry.sub.get());
+}
+
 void item_chosen(std::shared_ptr<MenuView> const &view, mux::DependencyObject const &sender);
 
 std::shared_ptr<MenuView> make_view(Menu *menu, MenuHost *host, MenuView *parent,
@@ -367,54 +432,109 @@ MenuView::Entry make_entry(MenuView *view, size_t index)
     return entry;
 }
 
-/// Whether the view's XAML items can show its menu's record as it is now:
-/// the same kinds of item in the same order, each submenu the same menu.
-bool entries_fit(MenuView const *view)
+/// Whether an entry's XAML item can show an item's record: the same kind of
+/// item, holding the same submenu.
+bool entry_fits(MenuView::Entry const &entry, MenuItemSpec const &spec, bool in_bar)
 {
-    auto const &items = view->menu->items;
-    if (view->entries.size() != items.size()) return false;
-    const bool in_bar = static_cast<bool>(view->bar);
-    for (size_t i = 0; i < items.size(); ++i)
-    {
-        auto const &entry = view->entries[i];
-        if (entry.kind != kind_of(items[i], in_bar)) return false;
-        Menu *shown = entry.sub ? entry.sub->menu.get() : nullptr;
-        if (shown != (entry.kind == ItemKind::Skipped ? nullptr : submenu_of(items[i]))) return false;
-    }
-    return true;
+    const ItemKind kind = kind_of(spec, in_bar);
+    if (entry.kind != kind) return false;
+    Menu *shown = entry.sub ? entry.sub->menu.get() : nullptr;
+    return shown == (kind == ItemKind::Skipped ? nullptr : submenu_of(spec));
 }
 
-/// Shows the view's menu record: in the XAML items it has when they fit
-/// (`entries_fit`), or else in new ones. An open menu goes on showing the
-/// items it opened with, and a click on one that was replaced reaches no
-/// entry and chooses nothing; owners set a menu's items again as it opens.
+/// Shows the view's menu record. The entries that can still show an item
+/// stay, in their order, given that item's record; the others are taken out,
+/// closing what they have open (`close_dropped`), and new ones go in around
+/// those that stay. Of the ways to keep entries in order, the one that
+/// keeps an open menu, then a submenu, then the most entries, and of those
+/// the one that keeps the first entries for the first items, which puts what
+/// comes and goes towards the end.
 void rebuild(MenuView *view)
 {
-    if (entries_fit(view))
+    auto const &items = view->menu->items;
+    const bool dark = view->host->dark;
+    const bool in_bar = static_cast<bool>(view->bar);
+    const size_t old_count = view->entries.size(), new_count = items.size();
+    if (old_count == new_count)
     {
-        for (size_t i = 0; i < view->entries.size(); ++i)
-            apply_spec(view->entries[i], view->menu->items[i], view->host->dark);
-        return;
+        size_t fit = 0;
+        while (fit < old_count && entry_fits(view->entries[fit], items[fit], in_bar)) ++fit;
+        if (fit == old_count)
+        {
+            for (size_t i = 0; i < old_count; ++i) apply_spec(view->entries[i], items[i], dark);
+            return;
+        }
     }
-    for (auto &entry : view->entries)
-        if (entry.sub) entry.sub->entries.clear();
+    auto weight = [&](size_t i, size_t j) -> int64_t {
+        auto const &entry = view->entries[i];
+        if (!entry_fits(entry, items[j], in_bar)) return 0;
+        if (!entry.sub) return 1;
+        return entry.sub->open ? int64_t(1) << 40 : int64_t(1) << 20;
+    };
+    // best[i][j]: the heaviest common subsequence of entries i on and items j on.
+    std::vector<int64_t> best((old_count + 1) * (new_count + 1), 0);
+    auto cell = [&](size_t i, size_t j) -> int64_t & { return best[i * (new_count + 1) + j]; };
+    for (size_t i = old_count; i-- > 0;)
+    {
+        for (size_t j = new_count; j-- > 0;)
+        {
+            int64_t value = std::max(cell(i + 1, j), cell(i, j + 1));
+            if (const int64_t w = weight(i, j)) value = std::max(value, w + cell(i + 1, j + 1));
+            cell(i, j) = value;
+        }
+    }
+    std::vector<size_t> source(new_count, SIZE_MAX);
+    std::vector<bool> stays(old_count, false);
+    for (size_t i = 0, j = 0; i < old_count && j < new_count;)
+    {
+        const int64_t w = weight(i, j);
+        if (w && cell(i, j) == w + cell(i + 1, j + 1))
+        {
+            stays[i] = true;
+            source[j++] = i++;
+        }
+        else if (cell(i + 1, j) >= cell(i, j + 1))
+        {
+            ++i;
+        }
+        else
+        {
+            ++j;
+        }
+    }
+
+    auto old = std::move(view->entries);
     view->entries.clear();
-    if (view->bar)
+    for (size_t i = old_count; i-- > 0;)
     {
-        view->bar.Items().Clear();
+        if (stays[i]) continue;
+        auto &entry = old[i];
+        close_dropped(entry);
+        uint32_t at = 0;
+        if (entry.bar_item && view->bar.Items().IndexOf(entry.bar_item, at)) view->bar.Items().RemoveAt(at);
+        else if (entry.item && view->target && view->target.IndexOf(entry.item, at)) view->target.RemoveAt(at);
+        if (entry.sub) entry.sub->entries.clear();
     }
-    else
+    // What stays is in order after the sentinel, which always stays, so that
+    // an open menu does not close.
+    uint32_t position = !view->bar && view->sentinel ? 1u : 0u;
+    for (size_t j = 0; j < new_count; ++j)
     {
-        // The sentinel stays, so that rebuilding an open menu does not close it.
-        const uint32_t keep = view->sentinel ? 1u : 0u;
-        while (view->target.Size() > keep) view->target.RemoveAtEnd();
-    }
-    for (size_t i = 0; i < view->menu->items.size(); ++i)
-    {
-        auto entry = make_entry(view, i);
-        if (entry.bar_item) view->bar.Items().Append(entry.bar_item);
-        else if (entry.item) view->target.Append(entry.item);
-        if (entry.sub) rebuild(entry.sub.get());
+        const bool kept = source[j] != SIZE_MAX;
+        MenuView::Entry entry;
+        if (kept)
+        {
+            entry = std::move(old[source[j]]);
+            apply_spec(entry, items[j], dark);
+        }
+        else
+        {
+            entry = make_entry(view, j);
+            if (entry.bar_item) view->bar.Items().InsertAt(position, entry.bar_item);
+            else if (entry.item) view->target.InsertAt(position, entry.item);
+        }
+        if (entry.bar_item || entry.item) ++position;
+        if (!kept && entry.sub) rebuild(entry.sub.get());
         view->entries.push_back(std::move(entry));
     }
 }
@@ -583,10 +703,13 @@ void build_menu_bar(Window *window)
     auto &state = window->menu_bar_view;
     Menu *menu = as_menu(window->menu_bar.get());
     if (!state || !state->bar) return;
+    // The menus the bar shown so far has open close with it.
+    if (state->host && state->host->root)
+        for (auto const &entry : state->host->root->entries) close_dropped(entry);
+    state->bar.Items().Clear();
     if (!menu)
     {
         state->host.reset();
-        state->bar.Items().Clear();
         return;
     }
     auto host = std::make_shared<MenuHost>();
@@ -768,13 +891,10 @@ bool view_shows_open(MenuView *view, Menu *menu)
     return false;
 }
 
-/// Closes a menu of the menu bar, as the user's Escape would: through the
-/// item's own automation peer, since a MenuBarItem has no call for it.
+/// Closes a menu of the menu bar, as the user's Escape would.
 void collapse(muxc::MenuBarItem const &item)
 {
-    auto peer = muxap::FrameworkElementAutomationPeer::CreatePeerForElement(item);
-    if (auto pattern = peer ? peer.GetPattern(muxap::PatternInterface::ExpandCollapse) : nullptr)
-        pattern.as<muxapr::IExpandCollapseProvider>().Collapse();
+    collapse_item(item);
 }
 
 } // namespace
@@ -937,6 +1057,7 @@ extern "C" WSU_API void wsu_menu_update_item(WSUMenu handle, uint64_t tag, const
             }
             // Another kind of item: replace it where it stands.
             auto &entry = view->entries[index];
+            close_dropped(entry);
             auto fresh = make_entry(view, index);
             if (view->bar)
             {
@@ -1177,10 +1298,22 @@ HeldItem &g_held = *new HeldItem();
 /// closes every pop-up menu and the menu bars' open menus, as Escape would;
 /// 3 holds the XAML item that shows the item with `tag` now, and 4 chooses
 /// the item held, as a user's click on what the menu showed then would.
+/// Two ask what is on screen, which the bridge's record cannot say: 5
+/// returns 0 when the item with `tag` is in a menu on screen, and 6 returns
+/// 0 when the item held is, keeping it held; each returns S_FALSE when not.
 extern "C" __declspec(dllexport) WSUStatus wsu_testing_menu(WSUMenu handle, int32_t action, uint64_t tag)
 {
     WSU_UI_THREAD();
     return guarded(__func__, WSUStatus(E_FAIL), [&]() -> WSUStatus {
+        if (action == 6)
+        {
+            if (!g_held.element)
+            {
+                set_error(E_NOT_VALID_STATE, "wsu_testing_menu: no item is held");
+                return E_NOT_VALID_STATE;
+            }
+            return g_held.element.as<mux::FrameworkElement>().IsLoaded() ? 0 : S_FALSE;
+        }
         if (action == 4)
         {
             if (!g_held.element)
@@ -1212,6 +1345,11 @@ extern "C" __declspec(dllexport) WSUStatus wsu_testing_menu(WSUMenu handle, int3
         }
         auto menu = checked_menu(handle, __func__);
         if (!menu) return E_INVALIDARG;
+        if (action == 5)
+        {
+            auto element = find_item(menu, tag, false, nullptr);
+            return element && element.as<mux::FrameworkElement>().IsLoaded() ? 0 : S_FALSE;
+        }
         if (action == 0 || action == 3)
         {
             auto element = find_item(menu, tag, false, nullptr);
