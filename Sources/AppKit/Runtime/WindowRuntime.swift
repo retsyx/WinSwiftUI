@@ -436,6 +436,7 @@ extension NSWindow {
         guard _rootElement != nil, _isVisible else { return }
         _frameView.layoutSubtreeIfNeeded()
         _frameView._updateTrackingAreasInSubtreeIfNeeded()
+        _redrawMovedParts()
         if viewsNeedDisplay {
             viewsNeedDisplay = false
             _frameView._displayIfNeededInSubtree()
@@ -454,5 +455,22 @@ extension NSWindow {
     func _registerLayerBackedView(_ view: NSView) {
         guard !_layerBackedViews.contains(where: { $0.view === view }) else { return }
         _layerBackedViews.append(_WeakView(view))
+    }
+
+    func _notePartlyDrawnView(_ view: NSView) {
+        guard !_partlyDrawnViews.contains(where: { $0.view === view }) else { return }
+        _partlyDrawnViews.append(_WeakView(view))
+    }
+
+    /// Has each view drawn in part whose visible part left what it drew draw
+    /// again. Scrolling, and any change of a frame or bounds, schedule a
+    /// display pass; a window whose views all draw whole does nothing here.
+    func _redrawMovedParts() {
+        guard !_partlyDrawnViews.isEmpty else { return }
+        _partlyDrawnViews.removeAll { $0.view?._window !== self || $0.view?._canvasPart == nil }
+        for entry in _partlyDrawnViews {
+            guard let view = entry.view, !view._needsDisplay, view._canvasPartIsOutOfView else { continue }
+            view.needsDisplay = true
+        }
     }
 }

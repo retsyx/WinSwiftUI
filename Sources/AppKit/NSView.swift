@@ -658,7 +658,12 @@ import WSUPlatform
     }
 
     open func setNeedsDisplay(_ invalidRect: NSRect) {
-        if !invalidRect.intersection(_bounds).isEmpty { needsDisplay = true }
+        guard !invalidRect.intersection(_bounds).isEmpty else { return }
+        // A view drawn in part draws again for a change in that part only:
+        // the rest is drawn when it is scrolled into view.
+        if let part = _canvasPart, !_needsDisplay,
+           !_NSGeometry.elementRect(of: invalidRect, in: _elementSpace)._overlaps(part) { return }
+        needsDisplay = true
     }
 
     /// Draws the view's content. The base class draws nothing.
@@ -737,6 +742,9 @@ import WSUPlatform
     var _element: (any PlatformElement)?
     /// Shows what `draw(_:)` recorded. Exists only while that is something.
     var _canvas: (any PlatformCanvasElement)?
+    /// The part of the element the canvas covers, from its top-left corner,
+    /// when the view is too large to draw whole; nil when it covers it all.
+    var _canvasPart: CGRect?
     /// Shows the view's `CAMetalLayer`, when its layer is one.
     var _swapChain: (any PlatformSwapChainElement)?
     /// The Metal layer that element was given to, so that the same layer is

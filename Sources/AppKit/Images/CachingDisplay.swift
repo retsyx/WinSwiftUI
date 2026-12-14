@@ -34,6 +34,8 @@ extension NSView {
         guard let element = _element else {
             unimplemented("NSView.cacheDisplay of a view in no window: the platform renders what a window shows")
         }
+        // A view too large to draw whole shows only a part: the one asked for.
+        _drawPartsShowing(rect)
         // The rectangle in the element's coordinates, from its top-left.
         let space = _NSGeometry.ViewSpace(bounds: bounds, elementSize: frame.size, isFlipped: isFlipped)
         let t = _NSGeometry.drawingTransform(for: space)

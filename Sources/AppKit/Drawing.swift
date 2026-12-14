@@ -508,8 +508,8 @@ open class NSGraphicsContext: NSObject {
     }
 
     /// A context that records what is drawn in it. A view's drawing context
-    /// is given the view's bounds and backing scale, for its Core Graphics
-    /// context (`cgContext`).
+    /// is given the rectangle the view draws (its dirty rectangle) and the
+    /// backing scale, for its Core Graphics context (`cgContext`).
     init(_recorder recorder: _NSDrawingRecorder, flipped: Bool, viewBounds: NSRect? = nil, backingScale: CGFloat = 1) {
         _cgContext = nil
         _recorder = recorder
@@ -534,12 +534,13 @@ open class NSGraphicsContext: NSObject {
     /// The Core Graphics context this one draws through.
     ///
     /// In a view's `draw(_:)`, the first time it is asked for, it is a bitmap
-    /// as large as the view's bounds at the window's backing scale, in the
-    /// view's coordinates (turned over for a flipped view, as on a Mac), with
-    /// nothing in it. From then on everything drawn in the view goes into it,
-    /// the drawing classes' too, and it is shown over what was drawn before,
-    /// as a Mac shows a view's backing store (`_recordViewBitmap`). A
-    /// transform set before it was asked for does not carry into it.
+    /// as large as the view's dirty rectangle (its bounds, unless it draws a
+    /// part) at the window's backing scale, in the view's coordinates (turned
+    /// over for a flipped view, as on a Mac), with nothing in it. From then
+    /// on everything drawn in the view goes into it, the drawing classes'
+    /// too, and it is shown over what was drawn before, as a Mac shows a
+    /// view's backing store (`_recordViewBitmap`). A transform set before it
+    /// was asked for does not carry into it.
     public var cgContext: CGContext {
         if let _cgContext { return _cgContext }
         guard let bounds = _viewBounds, bounds.width > 0, bounds.height > 0,
@@ -562,7 +563,7 @@ open class NSGraphicsContext: NSObject {
     }
 
     /// Records the bitmap a view's drawing went into, if it asked for one,
-    /// over what it recorded before: one image in the view's bounds.
+    /// over what it recorded before: one image in the view's dirty rectangle.
     func _recordViewBitmap() {
         guard let bitmap = _viewBitmap, let bounds = _viewBounds, let recorder = _recorder,
               let picture = bitmap.makeImage(), let pixels = picture.dataProvider?.data else { return }

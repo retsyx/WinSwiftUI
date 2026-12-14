@@ -1279,6 +1279,9 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     var _input = _NSWindowInputState()
     /// Views with a backing layer, whose layers are read at each commit.
     var _layerBackedViews: [_WeakView] = []
+    /// Views drawn in part, which each display pass checks against what is
+    /// visible of them (Runtime/ViewElements.swift).
+    var _partlyDrawnViews: [_WeakView] = []
 }
 
 /// The root view of a window. Its coordinates are the window's, and its

@@ -6,7 +6,9 @@ import WSUPlatform
 //
 //   1. the shadow of the view's layer, when it has one (Runtime/LayerTree.swift);
 //   2. a swap chain, when the view's layer is a CAMetalLayer;
-//   3. a canvas, while `draw(_:)` or the layer's decoration records anything;
+//   3. a canvas, while `draw(_:)` or the layer's decoration records anything:
+//      over the whole element, or a part of it for a view too large to
+//      draw whole (see "Drawing a part" below);
 //   4. the sublayer host, while the layer has sublayers or a shape to draw
 //      (Runtime/LayerTree.swift);
 //   5. the hosted element, when a host (SwiftUI) gave the view one;
@@ -53,6 +55,7 @@ extension NSView {
         _hostedElement?.removeFromParent()
         _canvas?.removeFromParent()
         _canvas = nil
+        _canvasPart = nil
         _detachSwapChain()
         _layerElements?.removeAll()
         _layerElements = nil
@@ -91,6 +94,7 @@ extension NSView {
         for view in _subviews { view._element?.removeFromParent() }
         _canvas?.removeFromParent()
         _canvas = nil
+        _canvasPart = nil
         _element = nil
     }
 
@@ -140,7 +144,8 @@ extension NSView {
     // MARK: Geometry
 
     /// Pushes the view's frame to its element, and the element's size to
-    /// the canvas, swap chain and hosted element that fill it.
+    /// the canvas, swap chain and hosted element that fill it. A canvas
+    /// that covers a part keeps its frame until the view draws again.
     func _syncElementFrame() {
         guard let element = _element, !(self is _NSWindowFrameView) else { return }
         if _elementIsPlacedByHost {
@@ -153,7 +158,7 @@ extension NSView {
             if element.transform != placement.transform { element.transform = placement.transform }
         }
         let fill = CGRect(origin: .zero, size: _frame.size)
-        if let canvas = _canvas, canvas.frame != fill { canvas.frame = fill }
+        if let canvas = _canvas, _canvasPart == nil, canvas.frame != fill { canvas.frame = fill }
         if let swapChain = _swapChain, swapChain.frame != fill { swapChain.frame = fill }
         _syncHostedElementFrame()
     }
@@ -364,9 +369,10 @@ extension NSView {
     }
 
     /// Casts the shadow of the view's layer, behind everything the view
-    /// shows, from the canvas's `commands` and the sublayers: or, with a
-    /// shadow path, from the path. The subviews cast none of it.
-    private func _syncLayerShadow(canvasCommands commands: [DrawCommand]) {
+    /// shows, from the canvas's `commands`, in the element's coordinates and
+    /// drawing in `extent`, and the sublayers: or, with a shadow path, from
+    /// the path. The subviews cast none of it.
+    private func _syncLayerShadow(canvasCommands commands: [DrawCommand], extent: CGRect) {
         guard let element = _element, let elements = _layerElements else { return }
         guard let layer, !(self is _NSWindowFrameView), let state = _committedLayerState else {
             elements.removeShadow()
@@ -381,8 +387,7 @@ extension NSView {
         if let path = layer.shadowPath {
             caster = path.isEmpty ? nil : .path(_NSLayerPainter.platformPath(path, transform: place.transform))
         } else {
-            var drawing = _NSLayerDrawing(commands: commands,
-                                          extent: commands.isEmpty ? .null : CGRect(origin: .zero, size: state.size))
+            var drawing = _NSLayerDrawing(commands: commands, extent: commands.isEmpty ? .null : extent)
             drawing.append(elements.silhouette)
             caster = drawing.isEmpty ? nil : .drawing(drawing)
         }
@@ -409,17 +414,22 @@ extension NSView {
     }
 
     /// Calls `draw(_:)` with a recording graphics context current, and shows
-    /// what it recorded.
-    private func _drawIntoCanvas() {
+    /// what it recorded: for the whole view, or for `part` of its element
+    /// (`_canvasPartToShow(around:)`).
+    func _drawIntoCanvas(part: CGRect? = nil) {
+        let part = part ?? _canvasPartToShow()
+        _canvasPart = part
+        if part != nil { _window?._notePartlyDrawnView(self) }
+        let dirty = part.map { _NSGeometry.viewRect(of: $0, in: _elementSpace).intersection(_bounds) } ?? _bounds
         let recorder = _NSDrawingRecorder()
         // System colours resolve against the view's appearance while it draws.
-        if _bounds.width > 0, _bounds.height > 0 { effectiveAppearance.performAsCurrentDrawingAppearance {
+        if dirty.width > 0, dirty.height > 0 { effectiveAppearance.performAsCurrentDrawingAppearance {
             if wantsUpdateLayer, layer != nil {
                 updateLayer()
             } else {
-                let context = NSGraphicsContext(_recorder: recorder, flipped: isFlipped, viewBounds: _bounds,
+                let context = NSGraphicsContext(_recorder: recorder, flipped: isFlipped, viewBounds: dirty,
                                                 backingScale: _window?.backingScaleFactor ?? 1)
-                NSGraphicsContext._withCurrent(context) { draw(_bounds) }
+                NSGraphicsContext._withCurrent(context) { draw(dirty) }
                 // What went into the view's Core Graphics context, over what
                 // was recorded before it, with every state the drawing left
                 // saved closed first.
@@ -450,24 +460,128 @@ extension NSView {
                 commands += [.saveState, .concatenate(transform)] + _recordedDrawing + [.restoreState]
             }
         }
-        defer { _syncLayerShadow(canvasCommands: commands) }
+        if _canvasPart == nil, !commands.isEmpty, let part = _canvasPartToShow() {
+            // Too large to show whole, with nothing drawn for a part yet: a
+            // layer's decoration before the first drawing, or a drawing made
+            // before the view grew, which draws again.
+            _canvasPart = part
+            _window?._notePartlyDrawnView(self)
+        }
+        let frame = _canvasPart ?? CGRect(origin: .zero, size: space.elementSize)
+        if let part = _canvasPart, !commands.isEmpty {
+            // AppKit clips drawing to the rectangle it asked for.
+            commands = [.saveState, .clip(.rect(part), usesEvenOddRule: false)] + commands + [.restoreState]
+        }
+        let drawn = commands
+        defer { _syncLayerShadow(canvasCommands: drawn, extent: frame) }
         if commands.isEmpty {
             _canvas?.removeFromParent()
             _canvas = nil
             return
         }
         let canvas: any PlatformCanvasElement
-        let fill = CGRect(origin: .zero, size: space.elementSize)
         if let existing = _canvas {
             canvas = existing
-            if canvas.frame != fill { canvas.frame = fill }
+            if canvas.frame != frame { canvas.frame = frame }
         } else {
             canvas = Platform.current.makeCanvas()
-            canvas.frame = fill
+            canvas.frame = frame
             element.insertChild(canvas, at: _canvasIndex)
             _canvas = canvas
         }
-        canvas.draw(commands, size: space.elementSize)
+        // The canvas draws from its top-left corner, the part's.
+        if frame.origin != .zero {
+            let shift = PlatformTransform(a: 1, b: 0, c: 0, d: 1, tx: -Double(frame.minX), ty: -Double(frame.minY))
+            commands = [.saveState, .concatenate(shift)] + commands + [.restoreState]
+        }
+        canvas.draw(commands, size: frame.size)
+    }
+
+    // MARK: Drawing a part
+
+    // A canvas is drawn into a surface of its own size in device pixels, and
+    // the graphics device draws nothing larger than its largest bitmap. A
+    // view larger than `_canvasPixelBudget` on either axis, a long document
+    // in a scroll view, draws only a part of itself on that axis, as AppKit's
+    // views draw only what needs drawing: around what is visible of it, and
+    // again when what is visible leaves the part it drew. A view within the
+    // budget draws whole, once, and scrolling never draws it again.
+
+    /// The most device pixels a canvas spans on either axis. Direct2D draws
+    /// no bitmap larger than its device allows, 16384 pixels on Direct3D 11
+    /// hardware and on WARP; half of that stays clear of it with room to
+    /// spare, and still holds many screens of a long document.
+    static let _canvasPixelBudget: CGFloat = 8192
+
+    /// The part of the element the canvas is to show, from the element's
+    /// top-left corner: nil for all of it, when the element is within the
+    /// budget at the window's backing scale.
+    ///
+    /// On each axis on which it is larger, the part is what is visible of the
+    /// view (`visibleRect`, which the clip views above cut), or `area` when
+    /// given, with as much again on each side, so that scrolling by less than
+    /// that draws nothing; centred on it and cut to the budget; on a grid of
+    /// 4 points, so that its pixels line up with the element's at every scale
+    /// Windows uses. When nothing of the view is visible it is the start of
+    /// the view: its top, its left.
+    func _canvasPartToShow(around area: CGRect? = nil) -> CGRect? {
+        let space = _elementSpace
+        let size = space.elementSize
+        let budget = NSView._canvasPixelBudget / (_window?.backingScaleFactor ?? 1)
+        guard size.width > budget || size.height > budget else { return nil }
+        let wanted = (area ?? _NSGeometry.elementRect(of: visibleRect, in: space))
+            .intersection(CGRect(origin: .zero, size: size))
+        let seen = !wanted.isNull && wanted.width > 0 && wanted.height > 0
+        func span(_ low: CGFloat, _ high: CGFloat, in length: CGFloat) -> (CGFloat, CGFloat) {
+            guard length > budget else { return (0, length) }
+            let grid: CGFloat = 4
+            let most = (budget / grid).rounded(.down) * grid
+            guard seen else { return (0, most) }
+            var start = low - (high - low), end = high + (high - low)
+            if end - start > most {
+                start = (low + high - most) / 2
+                end = start + most
+            }
+            start = max(0, (start / grid).rounded(.down) * grid)
+            end = min(length, (end / grid).rounded(.up) * grid, start + most)
+            return (start, end)
+        }
+        let (minX, maxX) = span(wanted.minX, wanted.maxX, in: size.width)
+        let (minY, maxY) = span(wanted.minY, wanted.maxY, in: size.height)
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    /// Whether the view, drawn in part, is to draw again: what is visible of
+    /// it has left the part, or it is now within the budget. The display
+    /// pass asks (`NSWindow._redrawMovedParts()`).
+    var _canvasPartIsOutOfView: Bool {
+        guard let part = _canvasPart, _element != nil, !isHiddenOrHasHiddenAncestor else { return false }
+        let space = _elementSpace
+        let budget = NSView._canvasPixelBudget / (_window?.backingScaleFactor ?? 1)
+        guard space.elementSize.width > budget || space.elementSize.height > budget else { return true }
+        let visible = _NSGeometry.elementRect(of: visibleRect, in: space)
+            .intersection(CGRect(origin: .zero, size: space.elementSize))
+        guard !visible.isNull, visible.width > 0, visible.height > 0 else { return false }
+        return !part._holds(visible)
+    }
+
+    /// Has every view drawn in part in this one's subtree, this one too,
+    /// draw the part of it inside `rect`, in this view's coordinates, if its
+    /// canvas does not show that, for a rendering of the rectangle
+    /// (`cacheDisplay(in:to:)`). The next display pass draws each around
+    /// what is visible of it again.
+    func _drawPartsShowing(_ rect: NSRect) {
+        guard let window = _window else { return }
+        for entry in window._partlyDrawnViews {
+            guard let view = entry.view, view._window === window, let part = view._canvasPart, view._element != nil,
+                  !view.isHiddenOrHasHiddenAncestor, view === self || view.isDescendant(of: self) else { continue }
+            let space = view._elementSpace
+            let wanted = _NSGeometry.elementRect(of: view.convert(rect, from: self), in: space)
+                .intersection(CGRect(origin: .zero, size: space.elementSize))
+            guard !wanted.isNull, wanted.width > 0, wanted.height > 0, !part._holds(wanted) else { continue }
+            view._drawIntoCanvas(part: view._canvasPartToShow(around: wanted))
+            view.needsDisplay = true
+        }
     }
 
     // MARK: Tracking areas and cursor rectangles
@@ -565,5 +679,25 @@ struct _NSLayerState: Equatable {
                                      blue: Float(components[0]), alpha: Float(components[1]))
         default: return .clear
         }
+    }
+}
+
+// Edges compared one by one, as Core Graphics compares rectangles: Windows
+// Foundation's `contains` compares a union, which rounding moves far from
+// the origin, where the parts of a long view are.
+extension CGRect {
+    /// Whether the rectangle holds `other` whole, give or take a hundredth
+    /// of a point at each edge for the rounding of conversions.
+    func _holds(_ other: CGRect) -> Bool {
+        guard !isNull, !other.isNull else { return false }
+        let slack: CGFloat = 0.01
+        return minX - slack <= other.minX && minY - slack <= other.minY
+            && other.maxX <= maxX + slack && other.maxY <= maxY + slack
+    }
+
+    /// Whether the two rectangles share any area.
+    func _overlaps(_ other: CGRect) -> Bool {
+        guard !isNull, !other.isNull else { return false }
+        return minX < other.maxX && other.minX < maxX && minY < other.maxY && other.minY < maxY
     }
 }

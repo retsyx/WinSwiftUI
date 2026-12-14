@@ -103,6 +103,25 @@ enum _NSGeometry {
                                  tx: -Double(space.bounds.minX) * sx, ty: Double(space.bounds.maxY) * sy)
     }
 
+    /// A rectangle in a view's own coordinates, in its element's.
+    static func elementRect(of rect: NSRect, in space: ViewSpace) -> CGRect {
+        guard !rect.isNull else { return .null }
+        let t = drawingTransform(for: space)
+        let x0 = t.a * Double(rect.minX) + t.tx, x1 = t.a * Double(rect.maxX) + t.tx
+        let y0 = t.d * Double(rect.minY) + t.ty, y1 = t.d * Double(rect.maxY) + t.ty
+        return CGRect(x: min(x0, x1), y: min(y0, y1), width: abs(x1 - x0), height: abs(y1 - y0))
+    }
+
+    /// A rectangle of a view's element, in the view's own coordinates. The
+    /// bounds, for a view scaled to nothing on either axis.
+    static func viewRect(of rect: CGRect, in space: ViewSpace) -> NSRect {
+        let t = drawingTransform(for: space)
+        guard !rect.isNull, t.a != 0, t.d != 0 else { return space.bounds }
+        let x0 = (Double(rect.minX) - t.tx) / t.a, x1 = (Double(rect.maxX) - t.tx) / t.a
+        let y0 = (Double(rect.minY) - t.ty) / t.d, y1 = (Double(rect.maxY) - t.ty) / t.d
+        return NSRect(x: min(x0, x1), y: min(y0, y1), width: abs(x1 - x0), height: abs(y1 - y0))
+    }
+
     /// The transform that shows upright content in `rect` of a coordinate
     /// space whose y axis points up: it mirrors the space about the
     /// rectangle's horizontal midline. Text and images are stored top-down,
