@@ -167,6 +167,22 @@ open class NSLayoutManager: NSObject {
             }
         }
         _invalidateLayout()
+        _textViewsStorageWasEdited()
+    }
+
+    /// The text views of the containers show the edited text, whoever
+    /// edited the storage (`NSTextView._storageWasEdited()`).
+    private func _textViewsStorageWasEdited() {
+        let containers = _UncheckedBox(_textContainers)
+        let tell: @Sendable () -> Void = {
+            MainActor.assumeIsolated {
+                for container in containers.value {
+                    guard let view = container.textView, view.textContainer === container else { continue }
+                    view._storageWasEdited()
+                }
+            }
+        }
+        if Thread.isMainThread { tell() } else { DispatchQueue.main.async(execute: tell) }
     }
 
     // MARK: Glyphs and characters

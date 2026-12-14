@@ -15,21 +15,31 @@ import WSUPlatform
 // the document, as AppKit's clip view does.
 
 extension NSClipView {
-    /// A text view's editor scrolls its text itself.
-    var _documentScrollsItself: Bool { documentView is NSTextView }
+    /// A text view that shows the platform's editor scrolls its text in it
+    /// (`NSTextView._isScrollViewDocument`).
+    var _documentScrollsItself: Bool { (documentView as? NSTextView)?._isScrollViewDocument ?? false }
 
+    /// The scroll element holds the document view's element, unless the
+    /// document is a text view that shows the platform's editor. That is
+    /// settled before the view enters the window, since a text view
+    /// decides then whether to draw its text or show an editor
+    /// (`NSTextView._elementDidAttach`).
     func _adoptDocumentView(_ view: NSView) {
+        // Moving to a new superview forgets a host's placement.
+        if let old = view.superview, old !== self { view.removeFromSuperview() }
+        _placeDocument(view, inScrollElement: !((view as? NSTextView)?._showsEditor ?? false))
         addSubview(view)
-        if !(view is NSTextView) {
-            view._elementIsPlacedByHost = true
-            view._platformElementDidChange = { [weak self] in
-                MainActor.assumeIsolated { self?._placeDocumentElement() }
-            }
-        }
         _syncScrollElement()
         _fitTextDocument()
         _keepBoundsInDocument()
         _pushOffset()
+    }
+
+    private func _placeDocument(_ view: NSView, inScrollElement: Bool) {
+        view._elementIsPlacedByHost = inScrollElement
+        view._platformElementDidChange = inScrollElement ? { [weak self] in
+            MainActor.assumeIsolated { self?._placeDocumentElement() }
+        } : nil
     }
 
     func _releaseDocumentView(_ view: NSView) {
@@ -38,11 +48,28 @@ extension NSClipView {
         _syncScrollElement()
     }
 
+    /// The text view document started or stopped being one that shows the
+    /// platform's editor: it moves between the scroll element and the clip
+    /// view's own element, with new elements in its new place.
+    func _textDocumentEditingDidChange() {
+        guard let text = documentView as? NSTextView else { return }
+        let inScrollElement = !text._showsEditor
+        guard text._elementIsPlacedByHost != inScrollElement else { return }
+        let attached = text._element != nil
+        if attached { text._detachSubtreeFromPlatform() }
+        _placeDocument(text, inScrollElement: inScrollElement)
+        _syncScrollElement()
+        if attached { text._attachSubtreeToPlatform() }
+        _fitTextDocument()
+        _keepBoundsInDocument()
+        _pushOffset()
+    }
+
     /// Makes or releases the scroll element as the clip view's element and
     /// document view call for one, and shows the scroll bars the scroll
     /// view asks for.
     func _syncScrollElement() {
-        // A text view scrolls itself, with its editor's own scroll bars.
+        // A text view's editor scrolls itself, with its own scroll bars.
         (documentView as? NSTextView)?._pushEditorState()
         let wanted = _element != nil && documentView != nil && !_documentScrollsItself
         if wanted, _scrollElement == nil {
@@ -159,12 +186,12 @@ extension NSClipView {
 
     // MARK: A text document
 
-    /// A text view document is kept exactly as large as the clip view, at
-    /// the visible area: its editor scrolls the text inside it. On each axis
-    /// it resizes on, its least size is the clip view's (see
-    /// `NSTextView._isScrollViewDocument`).
+    /// A text view document that shows the platform's editor is kept
+    /// exactly as large as the clip view, at the visible area: its editor
+    /// scrolls the text inside it. On each axis it resizes on, its least
+    /// size is the clip view's (see `NSTextView._isScrollViewDocument`).
     func _fitTextDocument() {
-        guard let text = documentView as? NSTextView else { return }
+        guard let text = documentView as? NSTextView, text._isScrollViewDocument else { return }
         let frame = NSRect(origin: bounds.origin, size: bounds.size)
         let least = NSSize(width: text.isHorizontallyResizable ? bounds.width : text.minSize.width,
                            height: text.isVerticallyResizable ? bounds.height : text.minSize.height)

@@ -45,6 +45,16 @@ final class TextViewDrawingTests: XCTestCase {
         }
     }
 
+    /// Records the glyphs drawn.
+    private final class GlyphRecordingLayoutManager: NSLayoutManager {
+        var drawn: [NSRange] = []
+
+        override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+            drawn.append(glyphsToShow)
+            super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+        }
+    }
+
     private final class LinkDelegate: NSObject, NSTextViewDelegate {
         var clicked: [(link: Any, index: Int)] = []
 
@@ -70,6 +80,7 @@ final class TextViewDrawingTests: XCTestCase {
         let view = RecordingTextView(frame: .zero, textContainer: container)
         view.isEditable = false
         view.isSelectable = true
+        view.isVerticallyResizable = false
         view.drawsBackground = false
         view.textContainerInset = .zero
         storage.setAttributedString(text)
@@ -338,6 +349,153 @@ final class TextViewDrawingTests: XCTestCase {
             container.size = NSSize(width: 100, height: CGFloat.greatestFiniteMagnitude)
             XCTAssertTrue(view.needsDisplay)
             XCTAssertEqual(manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).width, 100)
+        }
+    }
+
+    // MARK: A scroll view's document
+
+    /// A scroll view as LAD's library viewer makes one: made with no size,
+    /// with a text view of no size as its document, which resizes with its
+    /// text and follows the clip view's width, the scroll view sized once it
+    /// is in the window.
+    @MainActor
+    private func makeDocument(in window: NSWindow, editable: Bool = false,
+                              manager: NSLayoutManager? = nil) -> (NSScrollView, NSTextView) {
+        let view = NSTextView(frame: .zero)
+        if let manager { view.textContainer?.replaceLayoutManager(manager) }
+        view.isEditable = editable
+        view.isVerticallyResizable = true
+        view.autoresizingMask = [.width]
+        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        view.textContainerInset = NSSize(width: 20, height: 16)
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.documentView = view
+        window.contentView?.addSubview(scroll)
+        scroll.frame = rect(0, 0, 300, 200)
+        return (scroll, view)
+    }
+
+    private func lines(_ count: Int) -> NSAttributedString {
+        text((1...count).map { "Line \($0)" }.joined(separator: "\n"))
+    }
+
+    func testAReadOnlyDocumentDrawsItsTextAndTheClipViewScrollsIt() throws {
+        try onMainActor {
+            let platform = installHeadlessPlatform()
+            let window = makeShownWindow()
+            let (scroll, view) = makeDocument(in: window)
+            // Through the storage, not the view.
+            view.textStorage?.setAttributedString(lines(40))
+            platform.runPostedWork()
+            let clip = scroll.contentView
+            XCTAssertTrue(view._drawsText)
+            XCTAssertNil(view._ownEditor, "no platform editor")
+            let element = try XCTUnwrap(clip.headless.children.first { $0 is HeadlessScrollElement } as? HeadlessScrollElement)
+            XCTAssertTrue(element.children.contains { $0 === view.headless }, "the scroll element holds the view")
+            XCTAssertEqual(view.frame.width, clip.bounds.width, "as wide as the clip view, by its autoresizing")
+            let container = try XCTUnwrap(view.textContainer)
+            let used = try XCTUnwrap(view.layoutManager?.usedRect(for: container))
+            XCTAssertEqual(view.frame.height, used.height + 32, accuracy: 0.5, "as tall as its text and the inset")
+            XCTAssertGreaterThan(view.frame.height, clip.bounds.height)
+            XCTAssertEqual(drawnText(view).count, 40)
+            XCTAssertEqual(drawnText(view).first, "Line 1")
+
+            // The end scrolls into view through the clip view.
+            view.scrollRangeToVisible((view.string as NSString).range(of: "Line 40"))
+            XCTAssertGreaterThan(clip.bounds.minY, 0)
+            XCTAssertEqual(element.offset.y, clip.bounds.minY, accuracy: 0.5)
+
+            // Narrower, a long line wraps again and the view grows with it.
+            view.textStorage?.setAttributedString(text(String(repeating: "Words that wrap again. ", count: 20)))
+            let wide = view.frame.height
+            scroll.frame = rect(0, 0, 150, 200)
+            XCTAssertEqual(view.frame.width, clip.bounds.width)
+            XCTAssertGreaterThan(view.frame.height, wide)
+
+            // Short text makes it short again.
+            view.textStorage?.setAttributedString(text("Short"))
+            XCTAssertLessThan(view.frame.height, clip.bounds.height)
+        }
+    }
+
+    func testAnEditorShowsItsStorageEditedDirectly() {
+        onMainActor {
+            let platform = installHeadlessPlatform()
+            let window = makeShownWindow()
+            let (_, view) = makeDocument(in: window, editable: true)
+            let editor = view._ownEditor as? HeadlessField
+            XCTAssertNotNil(editor)
+            view.textStorage?.setAttributedString(text("Set in the storage"))
+            platform.runPostedWork()
+            XCTAssertEqual(editor?.text, "Set in the storage")
+
+            // An edit through the view shows once.
+            view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+            view.insertText("!", replacementRange: NSRange(location: NSNotFound, length: 0))
+            platform.runPostedWork()
+            XCTAssertEqual(view.string, "Set in the storage!")
+            XCTAssertEqual(editor?.text, "Set in the storage!")
+        }
+    }
+
+    func testAReadOnlyDocumentMadeEditableMovesToAnEditor() throws {
+        try onMainActor {
+            let platform = installHeadlessPlatform()
+            let window = makeShownWindow()
+            let (scroll, view) = makeDocument(in: window)
+            view.textStorage?.setAttributedString(lines(40))
+            platform.runPostedWork()
+            XCTAssertTrue(view._drawsText)
+
+            view.isEditable = true
+            platform.runPostedWork()
+            XCTAssertFalse(view._drawsText)
+            let editor = try XCTUnwrap(view._ownEditor as? HeadlessField)
+            XCTAssertEqual(editor.text, view.string)
+            let clip = scroll.contentView
+            XCTAssertFalse(clip.headless.children.contains { $0 is HeadlessScrollElement }, "the editor scrolls")
+            XCTAssertTrue(clip.headless.children.contains { $0 === view.headless })
+            XCTAssertEqual(view.frame, clip.bounds, "the clip view's size")
+        }
+    }
+
+    func testALongDocumentDrawsTheLinesAroundWhatShows() throws {
+        try onMainActor {
+            let platform = installHeadlessPlatform()
+            let window = makeShownWindow()
+            let (_, view) = makeDocument(in: window)
+            view.textStorage?.setAttributedString(lines(2000))
+            platform.runPostedWork()
+            XCTAssertGreaterThan(view.frame.height, NSView._canvasPixelBudget, "too tall to draw whole")
+            let canvas = try XCTUnwrap(view.headlessCanvas)
+            XCTAssertLessThanOrEqual(canvas.frame.height, NSView._canvasPixelBudget)
+            XCTAssertEqual(drawnText(view).first, "Line 1")
+            XCTAssertFalse(drawnText(view).contains("Line 2000"))
+
+            view.scrollRangeToVisible((view.string as NSString).range(of: "Line 2000"))
+            platform.runPostedWork()
+            XCTAssertEqual(drawnText(view).last, "Line 2000")
+            XCTAssertFalse(drawnText(view).contains("Line 1"))
+        }
+    }
+
+    func testASmallerDirtyRectDrawsOnlyTheLinesItTouches() {
+        onMainActor {
+            let platform = installHeadlessPlatform()
+            let window = makeShownWindow()
+            let manager = GlyphRecordingLayoutManager()
+            let (_, view) = makeDocument(in: window, manager: manager)
+            XCTAssertTrue(view.layoutManager === manager)
+            view.textStorage?.setAttributedString(lines(40))
+            platform.runPostedWork()
+            XCTAssertEqual(manager.drawn.last, NSRange(location: 0, length: view.string.utf16.count), "the whole view, all the text")
+
+            let tenth = (view.string as NSString).range(of: "Line 10")
+            let line = manager.lineFragmentRect(forGlyphAt: tenth.location, effectiveRange: nil)
+            manager.drawn = []
+            view.draw(line.offsetBy(dx: 20, dy: 16).insetBy(dx: 0, dy: 1))
+            XCTAssertEqual(manager.drawn, [NSRange(location: tenth.location, length: "Line 10\n".utf16.count)])
         }
     }
 }

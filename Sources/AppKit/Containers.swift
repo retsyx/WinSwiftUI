@@ -6,9 +6,10 @@ import WSUPlatform
 ///
 /// In a window it shows the platform's scroll element, whose content is the
 /// document view's element, and its bounds follow the element's offset as
-/// the user scrolls. A text view's editor scrolls itself, so a clip view
-/// whose document view is a text view has no scroll element: the text view
-/// is kept the clip view's size instead.
+/// the user scrolls. A text view that shows the platform's editor scrolls
+/// in it, so a clip view whose document view is such a text view has no
+/// scroll element: the text view is kept the clip view's size instead. A
+/// text view that draws its text is a document view like any other.
 @preconcurrency @MainActor open class NSClipView: NSView {
     open var documentView: NSView? {
         didSet {

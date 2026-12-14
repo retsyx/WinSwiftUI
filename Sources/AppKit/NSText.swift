@@ -803,20 +803,29 @@ extension NSTextDelegate {
     var _passKeyToPlatform = false
     /// How the editing that is ending ended, when a command said.
     var _pendingMovement: Int?
+    /// The editor is given the storage's text at the end of the turn.
+    var _editorFollowsStorageSoon = false
 
     /// A text view that cannot be edited when it enters a window lays out
-    /// and draws its text itself (TextKit/TextViewDrawing.swift); any other
-    /// shows the platform's editor. A scroll view's document view keeps the
-    /// editor, which scrolls long text without drawing all of it.
+    /// and draws its text itself (TextKit/TextViewDrawing.swift), in a
+    /// scroll view or not; any other shows the platform's editor. A scroll
+    /// view's document view that the clip view placed as one that scrolls
+    /// in its editor keeps the editor (`NSClipView._adoptDocumentView`).
     override func _elementDidAttach() {
         super._elementDidAttach()
         if !isEditable, !isFieldEditor, !_isScrollViewDocument {
             _drawsText = true
             needsDisplay = true
+            // Laid out in-process now, where it was measured by the platform.
+            _textDidChangeSize()
             return
         }
         _attachEditor()
     }
+
+    /// Whether the view shows the platform's editor, or will once it is in
+    /// a window: it has one, or it can be edited.
+    var _showsEditor: Bool { _ownEditor != nil || isEditable || isFieldEditor }
 
     /// Shows the platform's editor in the view's element.
     func _attachEditor() {
@@ -913,6 +922,9 @@ extension NSTextDelegate {
     open override var isEditable: Bool {
         didSet {
             guard isEditable != oldValue else { return }
+            // A document view moves to where its new kind is shown, and
+            // starts again there.
+            if let clip = superview as? NSClipView, clip.documentView === self { clip._textDocumentEditingDidChange() }
             if isEditable, _drawsText {
                 _drawsText = false
                 needsDisplay = true
@@ -1504,18 +1516,20 @@ extension NSTextDelegate {
 
     // MARK: Size
 
-    /// Whether the view is a scroll view's document view, whose scrolling
+    /// Whether the view is a scroll view's document view whose scrolling
     /// is the platform's editor's own: such a view is always the size of
     /// the clip view.
     ///
     /// On a Mac the document view grows with its text, taller than the
-    /// clip view, and the clip view scrolls over it. Here the platform's
-    /// editor is the document view's element and scrolls its own text, so
-    /// the view stays the visible area's size: on the axes it resizes on,
-    /// its `minSize` is the clip view's size, which AppKit gives it too (an
-    /// empty text view fills its scroll view), and it never needs more.
+    /// clip view, and the clip view scrolls over it, as a text view that
+    /// draws its text does here (the clip view's scroll element holds it).
+    /// A text view that shows the platform's editor is the editor's
+    /// element, which scrolls its own text, so the view stays the visible
+    /// area's size: on the axes it resizes on, its `minSize` is the clip
+    /// view's size, which AppKit gives it too (an empty text view fills its
+    /// scroll view), and it never needs more.
     var _isScrollViewDocument: Bool {
-        guard !_drawsText, let clip = superview as? NSClipView else { return false }
+        guard !_elementIsPlacedByHost, let clip = superview as? NSClipView else { return false }
         return clip.documentView === self
     }
 
@@ -1539,8 +1553,8 @@ extension NSTextDelegate {
     /// Makes the view as large as its text, plus the inset on both sides,
     /// along the axes it may resize on, within `minSize` and `maxSize`; a
     /// view that resizes on neither axis keeps its size. A scroll view's
-    /// document view stays the size of its clip view, since the editor
-    /// scrolls its text itself (see `_isScrollViewDocument`).
+    /// document view that shows the editor stays the size of its clip view,
+    /// since the editor scrolls its text itself (see `_isScrollViewDocument`).
     open override func sizeToFit() {
         if _isScrollViewDocument, let clip = superview as? NSClipView {
             clip._fitTextDocument()
@@ -1552,10 +1566,40 @@ extension NSTextDelegate {
     /// The text changed. As AppKit lays a text view out, one that resizes
     /// on an axis grows and shrinks with its text on it, within `minSize`
     /// and `maxSize`, as `sizeToFit()` sizes it. Field editors take their
-    /// field's size, and a scroll view's document view the clip view's.
+    /// field's size, and a scroll view's document view that shows the
+    /// editor the clip view's.
     func _textDidChangeSize() {
         guard !_isScrollViewDocument, !isFieldEditor, isVerticallyResizable || isHorizontallyResizable else { return }
         _fitToText()
+    }
+
+    /// A view that draws its text wraps it again when it gets a new width
+    /// and its container tracks that width, and resizes with it.
+    open override func setFrameSize(_ newSize: NSSize) {
+        let oldWidth = frame.width
+        super.setFrameSize(newSize)
+        if frame.width != oldWidth, _drawsText, textContainer?.widthTracksTextView == true { _textDidChangeSize() }
+    }
+
+    /// The text storage was edited, through the view or not (a layout
+    /// manager of the storage tells the views of its containers). A view
+    /// without an editor resizes with its text at once; one with an editor
+    /// is given the text at the end of the turn, when it differs, since an
+    /// edit through the view has shown itself in the editor by then.
+    func _storageWasEdited() {
+        guard _ownEditor != nil else { return _textDidChangeSize() }
+        guard !_editorFollowsStorageSoon else { return }
+        _editorFollowsStorageSoon = true
+        let box = _UncheckedBox(_WeakView(self))
+        Platform.current.post { (box.value.view as? NSTextView)?._showStorageInEditor() }
+    }
+
+    private func _showStorageInEditor() {
+        _editorFollowsStorageSoon = false
+        guard let editor = _ownEditor, editor.text != _storage.string else { return }
+        editor.text = _storage.string
+        setSelectedRange(selectedRange())
+        _textDidChangeSize()
     }
 
     /// What `sizeToFit()` does for a view that is not a document view.

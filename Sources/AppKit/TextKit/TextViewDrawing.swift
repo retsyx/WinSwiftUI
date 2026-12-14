@@ -49,11 +49,14 @@ extension NSTextView {
         return (ranges, color)
     }
 
-    /// Draws the text through the layout manager.
+    /// Draws the text through the layout manager: all of it, or only the
+    /// lines a smaller dirty rectangle touches (a long document drawn a
+    /// part at a time).
     func _drawText(in dirtyRect: NSRect) {
         guard let layoutManager, let container = textContainer else { return }
         let origin = textContainerOrigin
-        let glyphs = layoutManager.glyphRange(for: container)
+        let glyphs = dirtyRect.contains(bounds) ? layoutManager.glyphRange(for: container)
+            : layoutManager.glyphRange(forBoundingRect: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
         layoutManager._drawingTextView = self
         defer { layoutManager._drawingTextView = nil }
         layoutManager.drawBackground(forGlyphRange: glyphs, at: origin)
