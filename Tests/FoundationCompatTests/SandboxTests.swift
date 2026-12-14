@@ -22,6 +22,7 @@ final class SandboxTests: XCTestCase {
     /// app names a program: without `.exe`.
     private var probe: URL!
     private var identity = ""
+    private var lock: TestLaunchNamesLock?
 
     private let profile = """
         (version 1)
@@ -35,6 +36,7 @@ final class SandboxTests: XCTestCase {
 
     override func setUpWithError() throws {
         guard Sandbox.isAvailable else { throw XCTSkip("this Windows has no AppContainers") }
+        lock = try TestLaunchNamesLock()
         let original = try Probe.location()
         identity = "WSU.Tests.\(UUID().uuidString.prefix(8))"
         Sandbox.identityName = identity
@@ -73,6 +75,8 @@ final class SandboxTests: XCTestCase {
         }
         XCTAssertEqual(left, [], "AppContainers of launches that are over are still registered")
         Sandbox.launchNamePrefix = "wsu.run."
+        lock?.release()
+        lock = nil
     }
 
     /// Six numbers for a launch, and the name of the AppContainer the launch

@@ -339,6 +339,7 @@ final class ViewTreeTests: XCTestCase {
 
     func testTextViewStringAndSelection() {
         onMain {
+            installHeadlessPlatform()
             let text = NSTextView(frame: rect(0, 0, 100, 100))
             text.string = "hello world"
             XCTAssertEqual(text.string, "hello world")

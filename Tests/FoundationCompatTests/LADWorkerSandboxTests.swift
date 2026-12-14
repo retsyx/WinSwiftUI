@@ -18,13 +18,17 @@ import XCTest
 /// LAD's would be; it should be a folder made for the test, and removed after.
 final class LADWorkerSandboxTests: XCTestCase {
     private var worker: LADWorker!
+    private var lock: TestLaunchNamesLock?
 
     override func setUpWithError() throws {
         worker = try LADWorker()
+        lock = try TestLaunchNamesLock()
     }
 
     override func tearDown() {
         worker?.tearDown()
+        lock?.release()
+        lock = nil
     }
 
     func testImportingCadQueryUnderLADsProfile() throws {

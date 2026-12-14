@@ -69,6 +69,43 @@ struct ProbeMissing: Error, CustomStringConvertible {
     var description: String
 }
 
+/// The lock a test holds while its launches' AppContainers are named
+/// `wsu.test.`.
+///
+/// Such a test registers AppContainers of that prefix, some on purpose as a
+/// dead launch's, and its launches and its tear-down remove every one of the
+/// prefix whose launch is over. Two such tests at once, in two processes
+/// (`swift test --parallel`, or two checkouts' runs), would remove each
+/// other's and find each other's left. The lock is the machine's, as the
+/// user's AppContainers are the same in every session.
+struct TestLaunchNamesLock {
+    struct NotTaken: Error, CustomStringConvertible {
+        var description: String
+    }
+
+    private let mutex: HANDLE
+
+    /// Takes the lock, waiting for the test that holds it.
+    init() throws {
+        guard let mutex = "Global\\WSUSandboxTests".withCString(encodedAs: UTF16.self, { CreateMutexW(nil, false, $0) }) else {
+            throw NotTaken(description: "the sandbox tests' lock could not be made (Windows error \(GetLastError()))")
+        }
+        // 0x80, WAIT_ABANDONED: a test ended holding it. What it left is a
+        // dead launch's, which the sweep removes.
+        let waited = WaitForSingleObject(mutex, 900_000)
+        guard waited == WAIT_OBJECT_0 || waited == 0x80 else {
+            CloseHandle(mutex)
+            throw NotTaken(description: "the sandbox tests' lock was not taken (wait result \(waited))")
+        }
+        self.mutex = mutex
+    }
+
+    func release() {
+        ReleaseMutex(mutex)
+        CloseHandle(mutex)
+    }
+}
+
 enum Probe {
     /// Where the build put `wsu-launch-probe.exe`: beside the tests.
     static func location() throws -> URL {
