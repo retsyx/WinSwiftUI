@@ -19,6 +19,7 @@ internal enum _SymbolNames {
         // MARK: Named by LAD
         "arrow.turn.up.right": 0xE7A6,  // Redo
         "arrow.up": 0xE74A,  // Up
+        "arrow.up.forward.app": 0xE8A7,  // OpenInNewWindow
         "arrow.up.right.square": 0xE8A7,  // OpenInNewWindow
         "books.vertical": 0xE8F1,  // Library
         "checkmark": 0xE73E,  // CheckMark
@@ -26,6 +27,7 @@ internal enum _SymbolNames {
         "checkmark.circle.fill": 0xEC61,  // CompletedSolid
         "chevron.down": 0xE70D,  // ChevronDown
         "chevron.up": 0xE70E,  // ChevronUp
+        "chevron.up.chevron.down": 0xEC8F,  // ScrollUpDown
         "circle": 0xEA3A,  // CircleRing
         "clock": 0xE917,  // Clock
         "cube": 0xF2AE,  // CubeWithDashedOutline

@@ -58,8 +58,8 @@ final class ImageElementTests: XCTestCase {
 
     func testEverySymbolLADNamesHasAGlyph() {
         let names = [
-            "arrow.turn.up.right", "arrow.up", "arrow.up.right.square", "checkmark", "checkmark.circle", "chevron.down",
-            "chevron.up", "circle", "clock", "cube", "cube.transparent", "doc.on.doc", "doc.text",
+            "arrow.turn.up.right", "arrow.up", "arrow.up.forward.app", "arrow.up.right.square", "checkmark",
+            "checkmark.circle", "chevron.down", "chevron.up", "chevron.up.chevron.down", "circle", "clock", "cube", "cube.transparent", "doc.on.doc", "doc.text",
             "exclamationmark.circle", "exclamationmark.triangle", "eye", "eye.slash", "grid", "line.3.horizontal",
             "list.bullet.rectangle", "magnifyingglass", "minus.circle", "minus.circle.fill", "paperclip", "pencil",
             "person.crop.circle", "photo", "play.fill", "scope", "sparkle", "square.and.arrow.down",
