@@ -4,8 +4,8 @@
 #   .\Scripts\test-bridge-platform.ps1 -NoBuild        # run what is built
 #   .\Scripts\test-bridge-platform.ps1 window input    # selected scenarios only
 #
-# Builds WSUBridge.dll (Bridge\build.ps1) and the scenario program
-# (WSUBridgePlatformCheck), puts the DLL, the Windows App Runtime's bootstrap
+# Builds WSUBridge.dll (Bridge\build.ps1) and, at the same time, the scenario
+# program (WSUBridgePlatformCheck), puts the DLL, the Windows App Runtime's bootstrap
 # DLL and an application manifest beside the program, and runs, in order:
 #
 #   1. the program with no DLL to be found: it must stop with the loader's message;
@@ -31,6 +31,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'env.ps1')
+. (Join-Path $PSScriptRoot 'app.ps1')
 
 $pending = @('controls', 'fields', 'scroll', 'menus', 'canvas', 'popover', 'swapchain', 'missing-export')
 
@@ -38,14 +39,17 @@ $pending = @('controls', 'fields', 'scroll', 'menus', 'canvas', 'popover', 'swap
 
 $bridgeOut = Join-Path $root 'Bridge\build\Release'
 if (-not $NoBuild) {
-    & (Join-Path $root 'Bridge\build.ps1') -NoTests | Select-Object -Last 1
-    # The bridge's build takes over PATH with the compiler's environment.
-    . (Join-Path $PSScriptRoot 'env.ps1')
-    $ErrorActionPreference = 'Continue'
-    $output = swift build --package-path $root --product WSUBridgePlatformCheck 2>&1 | ForEach-Object { "$_" }
-    $built = $LASTEXITCODE
-    $output | Where-Object { $_ -match 'error:|Build complete' }
-    $ErrorActionPreference = 'Stop'
+    # The bridge builds in the background while Swift does.
+    $bridgeBuild = Start-BridgeBuild
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = swift build --package-path $root --product WSUBridgePlatformCheck 2>&1 | ForEach-Object { "$_" }
+        $built = $LASTEXITCODE
+        $output | Where-Object { $_ -match 'error:|Build complete' }
+        $ErrorActionPreference = 'Stop'
+    } finally {
+        Wait-BridgeBuild $bridgeBuild
+    }
     if ($built -ne 0) { throw 'WSUBridgePlatformCheck did not build' }
 }
 $ErrorActionPreference = 'Continue'

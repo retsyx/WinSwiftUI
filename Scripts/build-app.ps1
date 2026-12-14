@@ -31,7 +31,7 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'app.ps1')
 
 $target = Resolve-App $App
-$bridgeBuild = if (-not $LowerOnly) { Start-BridgeBuild }
+$bridgeBuild = if (-not $LowerOnly) { Start-BridgeBuild -Fetch }
 try {
     Invoke-Lowering $target
     Write-AdapterManifest $target

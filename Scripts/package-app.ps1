@@ -104,21 +104,15 @@ $scratch = if ($ScratchPath) { [IO.Path]::GetFullPath($ScratchPath) } else { Joi
 $work = Join-Path $scratch 'package'
 New-Item -ItemType Directory -Force $work | Out-Null
 
-# MARK: Lowering and the bridge
+# MARK: Lowering
 
 'lowering'
 Invoke-Lowering $application | Select-Object -Last 1
 Write-AdapterManifest $application
 
-'building the bridge'
-& (Join-Path $root 'Bridge\build.ps1') -NoTests | Select-Object -Last 1
-# The bridge's build takes over PATH with the compiler's environment.
-. (Join-Path $PSScriptRoot 'env.ps1')
-$bridgeOut = Join-Path $root 'Bridge\build\Release'
-
 # MARK: The Windows App Runtime
 
-# The Windows App SDK package the bridge was built against, found as
+# The Windows App SDK package the bridge builds against, found as
 # Bridge\build.ps1 finds it: this checkout's, else the main checkout's.
 function Find-WindowsAppSdk {
     $candidates = @(Join-Path $root 'Bridge')
@@ -226,29 +220,39 @@ $utf8 = New-Object Text.UTF8Encoding($false)
 if ($declared.ContainsKey('Icon')) { 'making the icon' }
 $res = New-AppResources $application $work -Manifest
 
-# MARK: The release build
+# MARK: The release build, and the bridge's
 
-'building in release configuration'
-$common = @('--package-path', $adapter, '-c', 'release', '--build-system', 'native', '--scratch-path', $scratch)
-$saved = $ErrorActionPreference
-$ErrorActionPreference = 'Continue'
-$bin = (swift build @common --show-bin-path 2>$null | Select-Object -Last 1)
-$ErrorActionPreference = $saved
-$exeBuilt = Join-Path $bin "$product.exe"
-# The resources are not an input SwiftPM knows of: link every time.
-if (Test-Path $exeBuilt) { Remove-Item -Force $exeBuilt }
-# The native backend caches its build plan and misses new lowered files
-# (see Invoke-AdapterBuild in app.ps1).
-Get-ChildItem $scratch -Recurse -Filter description.json -ErrorAction SilentlyContinue | Remove-Item -Force
-$buildArgs = @('build') + $common + @('--product', $product,
-    # A windowed program: Windows gives it no console. Swift's entry point is
-    # main, which the C runtime's console start-up calls in either subsystem.
-    '-Xlinker', '/SUBSYSTEM:WINDOWS', '-Xlinker', '/ENTRY:mainCRTStartup',
-    '-Xlinker', $res)
-$quoted = $buildArgs | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }
-$log = Join-Path $work 'build.log'
-cmd /c "swift $($quoted -join ' ') > `"$log`" 2>&1"
-$status = $LASTEXITCODE
+# The bridge builds in the background while Swift does.
+'building the bridge, and the app in release configuration'
+$bridgeBuild = Start-BridgeBuild
+$bridgeOut = Join-Path $root 'Bridge\build\Release'
+try {
+    $common = @('--package-path', $adapter, '-c', 'release', '--build-system', 'native', '--scratch-path', $scratch)
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $bin = (swift build @common --show-bin-path 2>$null | Select-Object -Last 1)
+    $ErrorActionPreference = $saved
+    $exeBuilt = Join-Path $bin "$product.exe"
+    # The resources are not an input SwiftPM knows of: link every time.
+    if (Test-Path $exeBuilt) { Remove-Item -Force $exeBuilt }
+    # The native backend caches its build plan and misses new lowered files
+    # (see Invoke-AdapterBuild in app.ps1).
+    Get-ChildItem $scratch -Recurse -Filter description.json -ErrorAction SilentlyContinue | Remove-Item -Force
+    $buildArgs = @('build') + $common + @('--product', $product,
+        # A windowed program: Windows gives it no console. Swift's entry point
+        # is main, which the C runtime's console start-up calls in either
+        # subsystem.
+        '-Xlinker', '/SUBSYSTEM:WINDOWS', '-Xlinker', '/ENTRY:mainCRTStartup',
+        '-Xlinker', $res)
+    $quoted = $buildArgs | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }
+    $log = Join-Path $work 'build.log'
+    cmd /c "swift $($quoted -join ' ') > `"$log`" 2>&1"
+    $status = $LASTEXITCODE
+} finally {
+    # Also when the release build stopped: no build of the bridge is left
+    # running.
+    Wait-BridgeBuild $bridgeBuild
+}
 $diagnostics = @(Select-String -Path $log -Pattern '(error|warning):' | ForEach-Object { $_.Line } | Sort-Object -Unique)
 if ($diagnostics) { 'diagnostics of the release build:'; $diagnostics | Select-Object -First 40 | ForEach-Object { "  $_" } }
 if ($status -ne 0 -or -not (Test-Path $exeBuilt)) { throw "the release build failed (exit code $status); the log is $log" }

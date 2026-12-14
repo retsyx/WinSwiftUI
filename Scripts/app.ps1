@@ -432,18 +432,18 @@ function Get-AdapterBin($App, [string]$ScratchPath) {
     Join-Path $scratch 'x86_64-unknown-windows-msvc\debug'
 }
 
-# Starts the native bridge's build (incremental) into Bridge\build\Release,
-# fetching its dependencies the first time, in a background job, so that it
-# runs while Swift builds. The job is a process of its own, so the compiler's
-# environment, which the bridge's build takes over PATH with, stays in it.
-# Wait-BridgeBuild waits for it.
-function Start-BridgeBuild {
-    Start-Job -ArgumentList (Join-Path $script:WinSwiftUIRoot 'Bridge') -ScriptBlock {
-        param([string]$Bridge)
+# Starts the native bridge's build (incremental) into Bridge\build\Release in
+# a background job, so that it runs while Swift builds; with -Fetch, it
+# fetches the bridge's dependencies first if they are missing. The job is a
+# process of its own, so the compiler's environment, which the bridge's build
+# takes over PATH with, stays in it. Wait-BridgeBuild waits for it.
+function Start-BridgeBuild([switch]$Fetch) {
+    Start-Job -ArgumentList (Join-Path $script:WinSwiftUIRoot 'Bridge'), $Fetch.IsPresent -ScriptBlock {
+        param([string]$Bridge, [bool]$Fetch)
         $ErrorActionPreference = 'Stop'
         try { & (Join-Path $Bridge 'build.ps1') -NoTests | Select-Object -Last 1 }
         catch {
-            if ("$_" -notmatch 'fetch-dependencies') { throw }
+            if (-not $Fetch -or "$_" -notmatch 'fetch-dependencies') { throw }
             'fetching the bridge''s dependencies (once)'
             & (Join-Path $Bridge 'fetch-dependencies.ps1') | Select-Object -Last 1
             & (Join-Path $Bridge 'build.ps1') -NoTests | Select-Object -Last 1
