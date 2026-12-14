@@ -25,6 +25,8 @@ internal struct _WindowSceneDescription {
     /// The type of value the scene's windows present, for a `WindowGroup`
     /// made with `for:`.
     var valueType: Any.Type?
+    /// How those values are kept for the next launch.
+    var valueCoding: (any _AnyPresentedWindowContent.Type)?
     var defaultSize: CGSize?
     var defaultPosition: UnitPoint?
     var hidesTitleBar = false
@@ -121,17 +123,30 @@ extension _KeyboardShortcutSceneModifier: _SceneModifier {
 /// `PresentedWindowContent` seen without its content's type.
 internal protocol _AnyPresentedWindowContent {
     static var _valueType: Any.Type { get }
+    /// A value of the type as JSON, or nil for a value of another type.
+    static func _encodeValue(_ value: Any) -> Foundation.Data?
+    /// A value of the type from JSON, or nil if it is not one.
+    static func _decodeValue(_ data: Foundation.Data) -> (any Hashable)?
 }
 
 extension PresentedWindowContent: _AnyPresentedWindowContent {
     static var _valueType: Any.Type { Data.self }
+
+    static func _encodeValue(_ value: Any) -> Foundation.Data? {
+        (value as? Data).flatMap { try? JSONEncoder().encode($0) }
+    }
+
+    static func _decodeValue(_ data: Foundation.Data) -> (any Hashable)? {
+        try? JSONDecoder().decode(Data.self, from: data)
+    }
 }
 
 extension WindowGroup {
     @MainActor func _update(_ host: _SceneHost) {
+        let presented = Content.self as? any _AnyPresentedWindowContent.Type
         host.scenes.append(_WindowSceneDescription(
             kind: .windowGroup, id: _id, title: _title, content: _content,
-            valueType: (Content.self as? any _AnyPresentedWindowContent.Type)?._valueType))
+            valueType: presented?._valueType, valueCoding: presented))
     }
 }
 
@@ -153,7 +168,10 @@ extension Settings {
 /// writes it through the binding `PresentedWindowContent` hands it.
 @MainActor
 internal final class _WindowValueBox {
-    var value: (any Hashable)?
+    var value: (any Hashable)? {
+        didSet { didChange?() }
+    }
+    var didChange: (() -> Void)?
 }
 
 extension EnvironmentValues {
@@ -227,6 +245,19 @@ internal final class _AppRuntime {
     private var delegate: NSObject?
     private var observers: [any NSObjectProtocol] = []
 
+    /// Where the windows are kept for the next launch (SceneRestoration.swift),
+    /// or nil to keep nothing. Nil on the headless platform, where tests run
+    /// and write nothing outside their own folders.
+    var restorationURL: URL?
+    /// How long after a change the windows are written.
+    var restorationDelay: TimeInterval = 1
+    /// Windows that closed while the app may be quitting because of it.
+    private var closedWindows: [_RestorableWindow] = []
+    private var lastSavedWindows: [_RestorableWindow]?
+    private var hasLaunched = false
+    private var isTerminating = false
+    private var isSaveScheduled = false
+
     init<A: App>(_ app: A) {
         self.app = app
         let host = _SceneHost()
@@ -235,17 +266,24 @@ internal final class _AppRuntime {
         for child in Mirror(reflecting: app).children {
             if let adaptor = child.value as? any _AnyDelegateAdaptor { delegate = adaptor._anyDelegate }
         }
+        restorationURL = Platform.current is HeadlessPlatform ? nil : _SceneRestorationFile.standardURL
     }
 
-    /// Installs the app's delegate and arranges for the first window to open
-    /// when the application has launched. `run()` on the application follows.
+    /// Installs the app's delegate and arranges for the windows to open when
+    /// the application has launched, and to be kept as it terminates.
+    /// `run()` on the application follows.
     func start() {
         let application = NSApplication.shared
         if let delegate = delegate as? any NSApplicationDelegate { application.delegate = delegate }
         observers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didFinishLaunchingNotification, object: nil, queue: nil
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.openInitialWindow() }
+            MainActor.assumeIsolated { self?.openLaunchWindows() }
+        })
+        observers.append(NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applicationWillTerminate() }
         })
         NSApplication._sceneOpenURLs = { [weak self] urls in self?.open(urls) ?? urls }
         NSApplication._sceneReopen = { [weak self] hasVisibleWindows in
@@ -319,6 +357,96 @@ internal final class _AppRuntime {
         openWindow(ofSceneAt: index, value: nil)
     }
 
+    // MARK: Restoration
+
+    /// At launch, the windows kept from the last run open again, in the
+    /// order they were kept, which leaves the one that was key in front.
+    /// When none was kept, or only settings windows, which have no menu bar
+    /// on Windows, a window of the first scene opens first, as at any launch.
+    func openLaunchWindows() {
+        guard !hasLaunched else { return }
+        hasLaunched = true
+        let kept = restorationURL.map(_SceneRestorationFile.read) ?? []
+        let restorable = kept.compactMap { window in sceneIndex(restoring: window).map { (window, $0) } }
+        if !restorable.contains(where: { scenes[$0.1].kind != .settings }) { openInitialWindow() }
+        for (window, index) in restorable { restore(window, ofSceneAt: index) }
+        windowsDidChange()
+    }
+
+    /// The scene a kept window belongs to: the one with its identifier, or
+    /// for a scene without one, the scene in its place if that has none either.
+    private func sceneIndex(restoring window: _RestorableWindow) -> Int? {
+        if let id = window.sceneID { return scenes.firstIndex { $0.id == id } }
+        guard scenes.indices.contains(window.sceneIndex), scenes[window.sceneIndex].id == nil else { return nil }
+        return window.sceneIndex
+    }
+
+    /// Opens a kept window with its value, its scene storage and its frame.
+    /// A value that no longer decodes leaves the window without one.
+    private func restore(_ kept: _RestorableWindow, ofSceneAt index: Int) {
+        let scene = scenes[index]
+        if scene.kind != .windowGroup, windows.contains(where: { $0.sceneIndex == index }) { return }
+        let value = kept.value.flatMap { scene.valueCoding?._decodeValue($0) }
+        let window = openWindow(ofSceneAt: index, value: value, restoring: kept)
+        // The platform maximizes a window that is on screen.
+        if kept.isZoomed, !window.window.isZoomed { window.window.zoom(nil) }
+    }
+
+    /// The windows to keep now: those on screen or minimized, the key window
+    /// last; or, when there are none, the windows that closed while the app
+    /// may be quitting.
+    var restorableWindows: [_RestorableWindow] {
+        let application = NSApplication.shared
+        let front = application.keyWindow ?? application.mainWindow
+        let shown = windows.filter(\.isRestorable)
+        let open = (shown.filter { $0.window !== front } + shown.filter { $0.window === front })
+            .map { $0.restorableState() }
+        return open.isEmpty ? closedWindows : open
+    }
+
+    /// Something kept about the windows changed: they are written a moment
+    /// later, so that a burst of changes (a window dragged) is written once.
+    func windowsDidChange() {
+        guard restorationURL != nil, hasLaunched, !isTerminating, !isSaveScheduled else { return }
+        isSaveScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + restorationDelay) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.isSaveScheduled else { return }
+                self.saveWindows()
+            }
+        }
+    }
+
+    /// Writes the windows to keep, unless they are what was written last.
+    /// Nothing is written once the app is terminating.
+    func saveWindows() {
+        isSaveScheduled = false
+        guard let restorationURL, hasLaunched, !isTerminating else { return }
+        let windows = restorableWindows
+        guard windows != lastSavedWindows else { return }
+        _SceneRestorationFile.write(windows, to: restorationURL)
+        lastSavedWindows = windows
+    }
+
+    /// The windows are kept as they are now. What happens to them after this
+    /// (the platform closes them) is not the user closing them.
+    private func applicationWillTerminate() {
+        guard !isTerminating else { return }
+        saveWindows()
+        isTerminating = true
+    }
+
+    /// Windows that closed while another stays on screen do not come back:
+    /// the app goes on running. Asked on the turn after a close, as AppKit
+    /// decides there whether the last window has gone.
+    private func forgetClosedWindowsIfOthersRemain() {
+        guard !isTerminating, !closedWindows.isEmpty,
+              NSApplication.shared.windows.contains(where: { ($0.isVisible || $0.isMiniaturized) && !($0 is NSPanel) })
+        else { return }
+        closedWindows = []
+        windowsDidChange()
+    }
+
     // MARK: Opening and closing
 
     /// The scene `openWindow` means: by its identifier when one is given,
@@ -369,15 +497,31 @@ internal final class _AppRuntime {
     }
 
     @discardableResult
-    func openWindow(ofSceneAt index: Int, value: (any Hashable)?) -> _SceneWindow {
-        let window = _SceneWindow(runtime: self, scene: scenes[index], sceneIndex: index, value: value)
+    func openWindow(ofSceneAt index: Int, value: (any Hashable)?,
+                    restoring kept: _RestorableWindow? = nil) -> _SceneWindow {
+        let window = _SceneWindow(runtime: self, scene: scenes[index], sceneIndex: index, value: value,
+                                  restoring: kept)
         windows.append(window)
+        // A window that opens means the app goes on running.
+        closedWindows = []
         window.window.makeKeyAndOrderFront(nil)
+        windowsDidChange()
         return window
     }
 
-    func windowDidClose(_ window: _SceneWindow) {
+    /// A window closed; `kept` is what it was as it closed, if it was on
+    /// screen or minimized. The user closing a window means it does not come
+    /// back, except where the app quits with its last window (Windows): there
+    /// closing the last one is how the user quits, so a window that closes is
+    /// kept until another is seen on screen or opens.
+    func windowDidClose(_ window: _SceneWindow, kept: _RestorableWindow?) {
         windows.removeAll { $0 === window }
+        guard !isTerminating else { return }
+        if let kept, Platform.current.quitsWithLastWindow {
+            closedWindows.append(kept)
+            Platform.current.post { [weak self] in self?.forgetClosedWindowsIfOthersRemain() }
+        }
+        windowsDidChange()
     }
 }
 
@@ -428,7 +572,10 @@ internal final class _SceneWindow {
     private let hosting: NSHostingView<AnyView>
     private weak var runtime: _AppRuntime?
     private let scene: _WindowSceneDescription
-    private var closeObserver: (any NSObjectProtocol)?
+    private var observers: [any NSObjectProtocol] = []
+    /// The window's frame when it was last neither zoomed, minimized nor in
+    /// full screen: the frame it is kept with.
+    private var normalFrame = NSRect.zero
     /// The window's menu bar and the commands it is built from; nil for a
     /// settings window, and once the window has closed. See CommandsRuntime.swift.
     private(set) var commands: _WindowCommands?
@@ -436,7 +583,8 @@ internal final class _SceneWindow {
     /// window's theme, after which every change is.
     private var hasPushedTheme = false
 
-    init(runtime: _AppRuntime, scene: _WindowSceneDescription, sceneIndex: Int, value: (any Hashable)?) {
+    init(runtime: _AppRuntime, scene: _WindowSceneDescription, sceneIndex: Int, value: (any Hashable)?,
+         restoring kept: _RestorableWindow? = nil) {
         self.runtime = runtime
         self.scene = scene
         self.sceneIndex = sceneIndex
@@ -472,6 +620,13 @@ internal final class _SceneWindow {
             self?.commands?.contentFocusedValuesDidChange()
         }
 
+        // Scene storage kept from the last run, before the content first
+        // evaluates; and its changes, and the value's, are kept again.
+        let storage = hosting._core.host.dataFlow.sceneStorage
+        if let kept { storage.restore(kept.sceneStorage.mapValues(\.value)) }
+        storage.valuesDidChange = { [weak self] in self?.runtime?.windowsDidChange() }
+        valueBox.didChange = { [weak self] in self?.runtime?.windowsDidChange() }
+
         window.setContentSize(initialSize())
         window.contentView = hosting
         window.center()
@@ -488,18 +643,89 @@ internal final class _SceneWindow {
                                        content: hosting._core.host, context: context)
             window._menuBar = commands?.bar
         }
+        // A kept frame holds the menu bar, which grows the frame it is given
+        // to: so it is applied once the window has its menu bar.
+        if let frame = kept?.frameRect { restoreFrame(frame) }
+        normalFrame = window.frame
 
-        closeObserver = NotificationCenter.default.addObserver(
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: nil
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                // What the window was, while it still is.
+                let kept = self.isRestorable ? self.restorableState() : nil
                 // The commands' host goes with the window.
                 self.commands?.close()
                 self.commands = nil
                 self.window._menuBar = nil
-                self.runtime?.windowDidClose(self)
+                self.runtime?.windowDidClose(self, kept: kept)
             }
+        })
+        // Its frame, and which window is in front, are kept too.
+        for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification] {
+            observers.append(center.addObserver(forName: name, object: window, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.frameOrKeyDidChange() }
+            })
+        }
+    }
+
+    // MARK: Restoration
+
+    /// Whether the window is kept for the next launch: it is on screen or
+    /// minimized, and the app has not set its `isRestorable` to false.
+    var isRestorable: Bool {
+        window.isRestorable && (window.isVisible || window.isMiniaturized)
+    }
+
+    /// The window as it is kept for the next launch.
+    func restorableState() -> _RestorableWindow {
+        let frame = Self.hasNormalFrame(window) ? window.frame : normalFrame
+        var storage: [String: _RestorableSceneValue] = [:]
+        for (key, value) in hosting._core.host.dataFlow.sceneStorage.savedValues {
+            if let kept = _RestorableSceneValue(value) { storage[key] = kept }
+        }
+        return _RestorableWindow(
+            sceneID: scene.id, sceneIndex: sceneIndex,
+            value: valueBox.value.flatMap { scene.valueCoding?._encodeValue($0) },
+            sceneStorage: storage,
+            frame: [Double(frame.minX), Double(frame.minY), Double(frame.width), Double(frame.height)],
+            isZoomed: window.isZoomed)
+    }
+
+    /// Whether the window's frame is its own: not zoomed, minimized or in
+    /// full screen, and on a screen (a minimized window's frame may be far
+    /// off every screen).
+    private static func hasNormalFrame(_ window: NSWindow) -> Bool {
+        !window.isZoomed && !window.isMiniaturized && !window.styleMask.contains(.fullScreen)
+            && isOnScreen(window.frame)
+    }
+
+    private static func isOnScreen(_ frame: NSRect) -> Bool {
+        NSScreen.screens.contains { $0.frame.intersects(frame) }
+    }
+
+    private func frameOrKeyDidChange() {
+        if Self.hasNormalFrame(window) { normalFrame = window.frame }
+        runtime?.windowsDidChange()
+    }
+
+    /// Puts a window that comes back where it was. A window the user cannot
+    /// resize keeps the size its content gives it, at the same top-left
+    /// corner. A frame on no screen now (one that was disconnected) leaves
+    /// the window in the middle of the screen, at its kept size.
+    private func restoreFrame(_ kept: NSRect) {
+        var frame = kept
+        if !window.styleMask.contains(.resizable) {
+            frame = NSRect(x: kept.minX, y: kept.maxY - window.frame.height, width: window.frame.width,
+                           height: window.frame.height)
+        }
+        if Self.isOnScreen(frame) {
+            window.setFrame(frame, display: false)
+        } else {
+            window.setFrame(NSRect(origin: window.frame.origin, size: frame.size), display: false)
+            window.center()
         }
     }
 
