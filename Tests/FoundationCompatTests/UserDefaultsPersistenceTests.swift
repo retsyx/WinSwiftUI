@@ -91,10 +91,19 @@ final class UserDefaultsPersistenceTests: XCTestCase {
         wait(for: [waited], timeout: 5)
     }
 
+    /// Waits for a store's first save, which a loaded machine (`swift test
+    /// --parallel`) brings later than `settle()` waits, and then settles,
+    /// for a save that would follow it.
+    private func settle(afterSaveOf store: UserDefaults) {
+        let deadline = Date().addingTimeInterval(10)
+        while record.count(of: store) == 0, Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        settle()
+    }
+
     func testAWriteIsSavedMomentsLaterOffTheWritingThread() {
         suite._wsuSet("on", forKey: "wsu.flag")
         XCTAssertEqual(suite.string(forKey: "wsu.flag"), "on", "the value is set at once")
-        settle()
+        settle(afterSaveOf: suite)
         XCTAssertEqual(record.count(of: suite), 1, "the store was saved")
         XCTAssertFalse(record.anyOnMain, "not on the writing thread")
     }
@@ -125,7 +134,7 @@ final class UserDefaultsPersistenceTests: XCTestCase {
 
     func testABurstOfWritesIsSavedOnce() {
         for index in 0..<20 { suite._wsuSet(index, forKey: "wsu.count") }
-        settle()
+        settle(afterSaveOf: suite)
         XCTAssertEqual(record.count(of: suite), 1)
         XCTAssertEqual(suite.integer(forKey: "wsu.count"), 19)
     }
@@ -152,7 +161,7 @@ final class UserDefaultsPersistenceTests: XCTestCase {
     func testTurningSavingOnSavesTheStandardStore() {
         persistence.setEnabled(false)
         _wsuSaveDefaultsAsTheyChange()
-        settle()
+        settle(afterSaveOf: _wsuStandardDefaults)
         XCTAssertEqual(record.count(of: _wsuStandardDefaults), 1, "writes made before launch are saved")
     }
 }
