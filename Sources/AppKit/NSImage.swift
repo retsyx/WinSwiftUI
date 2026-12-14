@@ -303,6 +303,12 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
         return _onMain { platform.encoded(as: "public.tiff", quality: 1) }
     }
 
+    /// The image the platform made, when it is the picture: the image has
+    /// no representations or drawing handler. SwiftUI shows it as it is.
+    public var _platformPicture: (any PlatformImage)? {
+        _representations.isEmpty && _drawingHandler == nil ? _platformSource : nil
+    }
+
     /// The image as the platform draws it: the platform's own image, or a
     /// copy of the best bitmap made the first time. Pixels of 8 bits a
     /// channel with premultiplied alpha, in RGBA or BGRA order, are what the

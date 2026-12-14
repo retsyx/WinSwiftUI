@@ -498,6 +498,98 @@ final class TextViewDrawingTests: XCTestCase {
             XCTAssertEqual(manager.drawn, [NSRange(location: tenth.location, length: "Line 10\n".utf16.count)])
         }
     }
+
+    func testAReadOnlyTextViewInNoWindowLaysOutItsTextAndScrollsByPagesAndToTheEnds() throws {
+        try onMainActor {
+            installHeadlessPlatform()
+            // As LAD's tests of its Library viewer set one up: in a scroll
+            // view, in no window.
+            let view = NSTextView(frame: .zero)
+            view.isEditable = false
+            view.isVerticallyResizable = true
+            view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+            view.textContainerInset = NSSize(width: 20, height: 16)
+            let scroll = NSScrollView(frame: rect(0, 0, 300, 200))
+            scroll.documentView = view
+            view.frame = rect(0, 0, 300, 200)
+            view.textStorage?.setAttributedString(lines(200))
+            XCTAssertNil(view.window)
+            XCTAssertFalse(view._drawsText)
+            let manager = try XCTUnwrap(view.layoutManager)
+            let container = try XCTUnwrap(view.textContainer)
+            XCTAssertEqual(view.frame.height, manager.usedRect(for: container).height + 32, accuracy: 0.5,
+                           "as tall as the text its layout manager lays out")
+            let clip = scroll.contentView
+            let page = 200 - scroll.pageScroll
+
+            view.scrollToEndOfDocument(nil)
+            XCTAssertEqual(clip.bounds.maxY, view.frame.maxY, accuracy: 0.5)
+            let shown = manager.glyphRange(forBoundingRect: scroll.documentVisibleRect.offsetBy(dx: -20, dy: -16), in: container)
+            XCTAssertEqual(NSMaxRange(shown), view.string.utf16.count, "the last line shows")
+            view.scrollToBeginningOfDocument(nil)
+            XCTAssertEqual(clip.bounds.minY, 0)
+            view.scrollPageDown(nil)
+            XCTAssertEqual(clip.bounds.minY, page, accuracy: 0.5, "a page, less the page scroll")
+            view.scrollPageUp(nil)
+            XCTAssertEqual(clip.bounds.minY, 0)
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 0, length: 0), "scrolling leaves the selection")
+
+            // Moving by a page moves the insertion point as far as the text
+            // scrolls; moving by a line works in no window too.
+            let first = manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+            view.pageDown(nil)
+            XCTAssertEqual(clip.bounds.minY, page, accuracy: 0.5)
+            XCTAssertEqual(view.selectedRange().length, 0)
+            let paged = manager.lineFragmentRect(forGlyphAt: view.selectedRange().location, effectiveRange: nil)
+            XCTAssertEqual(paged.midY - first.midY, page, accuracy: first.height, "a page down")
+            view.moveDown(nil)
+            XCTAssertEqual(manager.lineFragmentRect(forGlyphAt: view.selectedRange().location, effectiveRange: nil).minY,
+                           paged.maxY, accuracy: 0.5, "and a line")
+            view.pageUp(nil)
+            XCTAssertEqual(clip.bounds.minY, 0)
+            view.pageUp(nil)
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 0, length: 0), "at the top, to the start")
+        }
+    }
+
+    func testALongDocumentLaidOutInPiecesDrawsWhatShowsAndScrollsToItsEnd() throws {
+        try onMainActor {
+            let platform = installHeadlessPlatform()
+            let window = makeShownWindow()
+            let manager = NSLayoutManager()
+            manager.allowsNonContiguousLayout = true
+            let (scroll, view) = makeDocument(in: window, manager: manager)
+            view.textStorage?.setAttributedString(lines(3000))
+            platform.runPostedWork()
+            let length = view.string.utf16.count
+            let container = try XCTUnwrap(view.textContainer)
+            XCTAssertEqual(drawnText(view).first, "Line 1")
+            XCTAssertLessThan(manager.firstUnlaidCharacterIndex(), length, "what lies between what shows and the end is not laid out")
+            XCTAssertEqual(view.frame.height, manager.usedRect(for: container).height + 32, accuracy: 0.5,
+                           "as tall as the text, estimated")
+
+            view.scrollToEndOfDocument(nil)
+            platform.runPostedWork()
+            let clip = scroll.contentView
+            XCTAssertEqual(clip.bounds.maxY, view.frame.maxY, accuracy: 0.5, "at the end")
+            XCTAssertEqual(drawnText(view).last, "Line 3000")
+            XCTAssertEqual(view.frame.height, manager.usedRect(for: container).height + 32, accuracy: 0.5)
+            XCTAssertLessThan(manager.firstUnlaidCharacterIndex(), length)
+
+            // All of it laid out, the lines are where the whole text puts them.
+            manager.ensureLayout(for: container)
+            let whole = NSLayoutManager()
+            let wholeContainer = NSTextContainer(size: container.size)
+            wholeContainer.widthTracksTextView = false
+            wholeContainer.size = NSSize(width: view.bounds.width - 40, height: CGFloat.greatestFiniteMagnitude)
+            whole.addTextContainer(wholeContainer)
+            let copy = NSTextStorage(attributedString: try XCTUnwrap(view.textStorage))
+            copy.addLayoutManager(whole)
+            let last = length - 1
+            XCTAssertEqual(manager.lineFragmentRect(forGlyphAt: last, effectiveRange: nil).minY,
+                           whole.lineFragmentRect(forGlyphAt: last, effectiveRange: nil).minY, accuracy: 1e-6)
+        }
+    }
 }
 
 private final class FlippedView: NSView {

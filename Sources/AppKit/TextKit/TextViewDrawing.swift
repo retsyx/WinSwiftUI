@@ -22,6 +22,9 @@ import WSUPlatform
 //   else the link opens with the system.
 // - Command-C (Control-C on Windows) copies and Command-A selects all; the
 //   arrow keys move the insertion point by characters, words and lines.
+//   `pageUp(_:)` and `pageDown(_:)` move it by pages; scrolling by pages and
+//   to either end of the text leaves it. These work in no window too, where
+//   the view's layout manager still lays its text out.
 // - The pointer is an I-beam over the view and the link cursor
 //   (`linkTextAttributes`' `.cursor`) over links.
 // - Its size, when it resizes with its text, is the layout manager's.
@@ -149,10 +152,13 @@ extension NSTextView {
         guard isSelectable else { return }
         let visible = visibleRect
         addCursorRect(visible, cursor: .iBeam)
-        guard let layoutManager, let laidOut = layoutManager._layout(), _storage.length > 0 else { return }
+        guard let layoutManager, let container = textContainer, _storage.length > 0 else { return }
         let cursor = linkTextAttributes?[.cursor] as? NSCursor ?? .pointingHand
         let origin = textContainerOrigin
-        _storage.enumerateAttribute(.link, in: NSRange(location: 0, length: _storage.length), options: []) { value, range, _ in
+        // The links on the lines that show.
+        let shown = layoutManager.glyphRange(forBoundingRect: visible.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
+        guard shown.length > 0, let laidOut = layoutManager._layout(for: shown) else { return }
+        _storage.enumerateAttribute(.link, in: shown, options: []) { value, range, _ in
             guard value != nil else { return }
             for rect in layoutManager._glyphRects(range, in: laidOut, wholeEmptyLines: false) {
                 let shown = rect.offsetBy(dx: origin.x, dy: origin.y).intersection(visible)
@@ -190,6 +196,9 @@ extension NSTextView {
         let caret = down ? NSMaxRange(range) : range.location
         guard length > 0 else { return }
         let glyph = min(caret, length - 1)
+        // The lines above and below laid out first, which can move this one.
+        let around = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        layoutManager.ensureLayout(forBoundingRect: around.insetBy(dx: 0, dy: -max(1, around.height)), in: container)
         let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
         let x = _verticalMoveX ?? line.minX + layoutManager.location(forGlyphAt: caret).x
         var target: Int
@@ -233,13 +242,12 @@ extension NSTextView {
 
     /// Scrolls the scroll view the view is in the least that shows the range.
     func _scrollTextRangeToVisible(_ range: NSRange) {
-        guard let layoutManager, let container = textContainer else { return }
-        var ancestor = superview
-        while let view = ancestor, !(view is NSClipView) { ancestor = view.superview }
-        guard let clip = ancestor as? NSClipView else { return }
+        guard let layoutManager, let container = textContainer, let clip = _enclosingClip else { return }
         let origin = textContainerOrigin
-        let rect = clip.convert(layoutManager.boundingRect(forGlyphRange: range, in: container)
-            .offsetBy(dx: origin.x, dy: origin.y), from: self)
+        let glyphs = layoutManager.boundingRect(forGlyphRange: range, in: container)
+        // Laid out only now, the range can make the text another height.
+        _textDidChangeSize()
+        let rect = clip.convert(glyphs.offsetBy(dx: origin.x, dy: origin.y), from: self)
         let visible = clip.bounds
         var target = visible.origin
         if rect.minX < visible.minX { target.x = rect.minX } else if rect.maxX > visible.maxX { target.x = rect.maxX - visible.width }
@@ -247,6 +255,92 @@ extension NSTextView {
         guard target != visible.origin else { return }
         clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: target, size: visible.size)).origin)
         clip.enclosingScrollView?.reflectScrolledClipView(clip)
+    }
+
+    // MARK: Scrolling by pages and to the ends
+
+    /// The clip view the view scrolls in.
+    var _enclosingClip: NSClipView? {
+        var ancestor = superview
+        while let view = ancestor, !(view is NSClipView) { ancestor = view.superview }
+        return ancestor as? NSClipView
+    }
+
+    /// What of the view its clip view shows, in the view's coordinates.
+    private func _shownRect(in clip: NSClipView) -> NSRect { convert(clip.bounds, from: clip) }
+
+    /// A page: what the clip view shows, less the scroll view's page scroll,
+    /// the part of the page before that stays in view.
+    private func _pageHeight(in clip: NSClipView) -> CGFloat {
+        let shown = _shownRect(in: clip).height
+        return max(shown / 2, shown - (clip.enclosingScrollView?.pageScroll ?? 0))
+    }
+
+    /// Scrolls the clip view so that the view shows from `y` down, or as far
+    /// down as it goes. What shows there is laid out first, and the view
+    /// resized with it: a layout manager that lays out only what it is asked
+    /// about estimates the height of the rest.
+    func _scrollText(toY y: CGFloat) {
+        guard let clip = _enclosingClip else { return }
+        func target() -> NSRect {
+            let shown = _shownRect(in: clip)
+            let top = min(max(y, bounds.minY), max(bounds.minY, bounds.maxY - shown.height))
+            return NSRect(x: shown.minX, y: top, width: shown.width, height: shown.height)
+        }
+        if let layoutManager, let container = textContainer {
+            let origin = textContainerOrigin
+            _textDidChangeSize()
+            for _ in 0..<8 {
+                let height = frame.height
+                layoutManager.ensureLayout(forBoundingRect: target().offsetBy(dx: -origin.x, dy: -origin.y), in: container)
+                _textDidChangeSize()
+                if frame.height == height { break }
+            }
+        }
+        let shown = clip.convert(target(), from: self)
+        let visible = clip.bounds
+        clip.scroll(to: clip.constrainBoundsRect(NSRect(x: visible.minX, y: shown.minY, width: visible.width,
+                                                        height: visible.height)).origin)
+        clip.enclosingScrollView?.reflectScrolledClipView(clip)
+    }
+
+    /// Scrolls the text a page, leaving the selection where it is.
+    func _scrollByPage(down: Bool) {
+        guard let clip = _enclosingClip else { return }
+        let shown = _shownRect(in: clip), page = _pageHeight(in: clip)
+        _scrollText(toY: down ? shown.minY + page : shown.minY - page)
+    }
+
+    /// Moves the insertion point a page, to where it shows after the text
+    /// scrolls a page: as far across as it was, and as far down what shows.
+    /// Where the text scrolls no further, it goes to the start or the end.
+    func _moveByPage(down: Bool) {
+        guard let layoutManager, let container = textContainer, let clip = _enclosingClip else { return }
+        let length = _storage.length
+        let caret = down ? NSMaxRange(selectedRange()) : selectedRange().location
+        let origin = textContainerOrigin
+        let before = _shownRect(in: clip)
+        var x: CGFloat = 0, offset: CGFloat = 0
+        if length > 0 {
+            let line = layoutManager.lineFragmentRect(forGlyphAt: min(caret, length - 1), effectiveRange: nil)
+            x = _verticalMoveX ?? line.minX + layoutManager.location(forGlyphAt: caret).x
+            offset = line.midY + origin.y - before.minY
+        }
+        _scrollByPage(down: down)
+        let after = _shownRect(in: clip)
+        var target: Int
+        if after.minY == before.minY {
+            target = down ? length : 0
+        } else {
+            var fraction: CGFloat = 0
+            target = layoutManager.characterIndex(for: NSPoint(x: x, y: after.minY + offset - origin.y), in: container,
+                                                  fractionOfDistanceBetweenInsertionPoints: &fraction)
+            if target < length, fraction > 0.5 {
+                target = NSMaxRange((_storage.string as NSString).rangeOfComposedCharacterSequence(at: target))
+            }
+        }
+        setSelectedRange(NSRange(location: target, length: 0))
+        _verticalMoveX = x
     }
 
     // MARK: The context menu

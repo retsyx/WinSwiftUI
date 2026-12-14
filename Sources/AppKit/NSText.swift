@@ -827,6 +827,12 @@ extension NSTextDelegate {
     /// a window: it has one, or it can be edited.
     var _showsEditor: Bool { _ownEditor != nil || isEditable || isFieldEditor }
 
+    /// Whether its layout manager lays its text out, in a window or not:
+    /// the view draws its text, or will once it is in a window. Its size,
+    /// and moving and scrolling by lines and pages, follow that layout, as
+    /// on a Mac.
+    var _laysOutText: Bool { !_showsEditor }
+
     /// Shows the platform's editor in the view's element.
     func _attachEditor() {
         let editor = Platform.current.makeField(.textEditor)
@@ -1310,42 +1316,42 @@ extension NSTextDelegate {
 
     open override func moveUp(_ sender: Any?) {
         _performNatively {
-            guard _drawsText else { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+            guard _laysOutText else { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
             _moveByLine(down: false, extending: false)
         }
     }
 
     open override func moveDown(_ sender: Any?) {
         _performNatively {
-            guard _drawsText else { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+            guard _laysOutText else { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
             _moveByLine(down: true, extending: false)
         }
     }
 
     open override func moveUpAndModifySelection(_ sender: Any?) {
         _performNatively {
-            guard _drawsText else { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+            guard _laysOutText else { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
             _moveByLine(down: false, extending: true)
         }
     }
 
     open override func moveDownAndModifySelection(_ sender: Any?) {
         _performNatively {
-            guard _drawsText else { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
+            guard _laysOutText else { unimplemented("moving by a line outside a key press, which needs the platform's line layout") }
             _moveByLine(down: true, extending: true)
         }
     }
 
     open override func moveWordLeft(_ sender: Any?) {
         _performNatively {
-            guard _drawsText else { unimplemented("moving by a word outside a key press") }
+            guard _laysOutText else { unimplemented("moving by a word outside a key press") }
             _moveByWord(forward: false)
         }
     }
 
     open override func moveWordRight(_ sender: Any?) {
         _performNatively {
-            guard _drawsText else { unimplemented("moving by a word outside a key press") }
+            guard _laysOutText else { unimplemented("moving by a word outside a key press") }
             _moveByWord(forward: true)
         }
     }
@@ -1379,45 +1385,51 @@ extension NSTextDelegate {
         }
     }
 
+    /// Moves the insertion point a page up, and scrolls the text as far.
     open override func pageUp(_ sender: Any?) {
         _performNatively {
-            guard _drawsText else { unimplemented("moving by a page outside a key press") }
-            super.pageUp(sender)
+            guard _laysOutText else { unimplemented("moving by a page outside a key press") }
+            _moveByPage(down: false)
         }
     }
 
+    /// Moves the insertion point a page down, and scrolls the text as far.
     open override func pageDown(_ sender: Any?) {
         _performNatively {
-            guard _drawsText else { unimplemented("moving by a page outside a key press") }
-            super.pageDown(sender)
+            guard _laysOutText else { unimplemented("moving by a page outside a key press") }
+            _moveByPage(down: true)
         }
     }
 
+    /// Scrolls the text a page up, leaving the selection where it is.
     open override func scrollPageUp(_ sender: Any?) {
         _performNatively {
-            guard _drawsText else { unimplemented("scrolling the editor outside a key press") }
-            super.scrollPageUp(sender)
+            guard _laysOutText else { unimplemented("scrolling the editor outside a key press") }
+            _scrollByPage(down: false)
         }
     }
 
+    /// Scrolls the text a page down, leaving the selection where it is.
     open override func scrollPageDown(_ sender: Any?) {
         _performNatively {
-            guard _drawsText else { unimplemented("scrolling the editor outside a key press") }
-            super.scrollPageDown(sender)
+            guard _laysOutText else { unimplemented("scrolling the editor outside a key press") }
+            _scrollByPage(down: true)
         }
     }
 
+    /// Scrolls to the start of the text, leaving the selection where it is.
     open override func scrollToBeginningOfDocument(_ sender: Any?) {
         _performNatively {
-            guard _drawsText else { unimplemented("scrolling the editor outside a key press") }
-            super.scrollToBeginningOfDocument(sender)
+            guard _laysOutText else { unimplemented("scrolling the editor outside a key press") }
+            _scrollText(toY: bounds.minY)
         }
     }
 
+    /// Scrolls to the end of the text, leaving the selection where it is.
     open override func scrollToEndOfDocument(_ sender: Any?) {
         _performNatively {
-            guard _drawsText else { unimplemented("scrolling the editor outside a key press") }
-            super.scrollToEndOfDocument(sender)
+            guard _laysOutText else { unimplemented("scrolling the editor outside a key press") }
+            _scrollText(toY: .greatestFiniteMagnitude)
         }
     }
 
@@ -1503,7 +1515,7 @@ extension NSTextDelegate {
             editor.scrollRangeToVisible(range)
             return
         }
-        if _drawsText {
+        if _laysOutText {
             _scrollTextRangeToVisible(range)
             return
         }
@@ -1538,14 +1550,14 @@ extension NSTextDelegate {
     /// view's font. Empty text is one line.
     func _contentHeight(forWidth width: CGFloat) -> CGFloat {
         if let field = _editorField { return CGFloat(field.contentHeight(forWidth: Double(width))) }
-        if _drawsText, let height = _laidOutTextSize(width: width)?.height { return height }
+        if _laysOutText, let height = _laidOutTextSize(width: width)?.height { return height }
         let run = TextRun(_storage.length > 0 ? _storage.string : " ", font: _shownFont._platformFont, color: .black)
         return Platform.current.measureText([run], options: TextLayoutOptions(), proposed: CGSize(width: width, height: .infinity)).height
     }
 
     /// The width the text takes on unwrapped lines.
     func _contentWidth() -> CGFloat {
-        if _drawsText, let width = _laidOutTextSize(width: .infinity)?.width { return width }
+        if _laysOutText, let width = _laidOutTextSize(width: .infinity)?.width { return width }
         let run = TextRun(_storage.string, font: _shownFont._platformFont, color: .black)
         return Platform.current.measureText([run], options: TextLayoutOptions(), proposed: CGSize(width: CGFloat.infinity, height: .infinity)).width
     }
@@ -1578,7 +1590,7 @@ extension NSTextDelegate {
     open override func setFrameSize(_ newSize: NSSize) {
         let oldWidth = frame.width
         super.setFrameSize(newSize)
-        if frame.width != oldWidth, _drawsText, textContainer?.widthTracksTextView == true { _textDidChangeSize() }
+        if frame.width != oldWidth, _laysOutText, textContainer?.widthTracksTextView == true { _textDidChangeSize() }
     }
 
     /// The text storage was edited, through the view or not (a layout

@@ -50,7 +50,12 @@ open class NSLayoutManager: NSObject {
         if container === _textContainers.first { _invalidateLayout() }
     }
 
-    open var allowsNonContiguousLayout: Bool = false
+    /// The text is laid out a piece at a time, as far as something asks
+    /// about it (NonContiguousLayout.swift), rather than all of it at once.
+    open var allowsNonContiguousLayout: Bool = false {
+        didSet { if allowsNonContiguousLayout != oldValue { _invalidateLayout() } }
+    }
+
     open var usesFontLeading: Bool = true
     open var showsInvisibleCharacters: Bool = false
     open var showsControlCharacters: Bool = false
@@ -95,8 +100,10 @@ open class NSLayoutManager: NSObject {
         return laidOut
     }
 
-    /// The text laid out in the first container, laid out now if it is not.
+    /// The whole text laid out in the first container, laid out now if it
+    /// is not.
     func _layout() -> _NSLaidOutText? {
+        if let pieces = _currentPieces() { return _laidOut(pieces, pieces.all) }
         guard let container = _textContainers.first, let storage = _textStorage else { return nil }
         if let laidOut = _currentLayout { return laidOut }
         let width = _layoutWidth(of: container), padding = container.lineFragmentPadding
@@ -110,6 +117,70 @@ open class NSLayoutManager: NSObject {
         return laidOut
     }
 
+    /// The text laid out as far as it holds the glyphs of a range (with an
+    /// empty range, the glyph at its location, or the end of the text): all
+    /// of it, or with non-contiguous layout the pieces laid out so far.
+    func _layout(for glyphs: NSRange) -> _NSLaidOutText? {
+        guard let pieces = _currentPieces() else { return _layout() }
+        return _laidOut(pieces, pieces.pieces(holding: _clamped(glyphs)))
+    }
+
+    /// The text laid out as far as it holds the lines a rectangle of the
+    /// container touches, as `_layout(for:)` is.
+    func _layout(in rect: NSRect) -> _NSLaidOutText? {
+        guard let pieces = _currentPieces() else { return _layout() }
+        if pieces.layOut(overlapping: rect).moved { _textHeightChanged() }
+        return pieces.assembled
+    }
+
+    private func _laidOut(_ pieces: _NSNonContiguousLayout, _ indices: ClosedRange<Int>) -> _NSLaidOutText {
+        if pieces.layOut(indices).moved { _textHeightChanged() }
+        return pieces.assembled
+    }
+
+    /// The text in pieces, as it is now, for a layout manager that allows
+    /// non-contiguous layout.
+    private var _pieces: _NSNonContiguousLayout?
+
+    private func _currentPieces() -> _NSNonContiguousLayout? {
+        guard allowsNonContiguousLayout, let container = _textContainers.first, let storage = _textStorage else { return nil }
+        let width = _layoutWidth(of: container), padding = container.lineFragmentPadding
+        if let pieces = _pieces, pieces.storage === storage, pieces.container === container, pieces.width == width,
+           pieces.padding == padding, pieces.length == storage.length {
+            return pieces
+        }
+        _columnWidthCache = [:]
+        let pieces = _NSNonContiguousLayout(storage: storage, container: container, width: width, padding: padding,
+                                            defaultFont: NSLayoutManager._defaultFont)
+        _pieces = pieces
+        return pieces
+    }
+
+    /// Pieces laid out changed the text's height, and moved the pieces
+    /// after them: at the end of the turn, the text views that lay out their
+    /// text resize with it and draw again.
+    private func _textHeightChanged() {
+        let manager = _UncheckedBox(self)
+        let schedule: @Sendable () -> Void = {
+            MainActor.assumeIsolated {
+                guard !manager.value._textViewsFollowSoon else { return }
+                manager.value._textViewsFollowSoon = true
+                Platform.current.post {
+                    let layoutManager = manager.value
+                    layoutManager._textViewsFollowSoon = false
+                    for container in layoutManager.textContainers {
+                        guard let view = container.textView, view.textContainer === container, view._laysOutText else { continue }
+                        view._textDidChangeSize()
+                        if view._drawsText { view.needsDisplay = true }
+                    }
+                }
+            }
+        }
+        if Thread.isMainThread { schedule() } else { DispatchQueue.main.async(execute: schedule) }
+    }
+
+    private var _textViewsFollowSoon = false
+
     /// AppKit's font for text with none, Helvetica 12, for which the system
     /// font stands in.
     static var _defaultFont: NSFont { .systemFont(ofSize: 12) }
@@ -117,6 +188,7 @@ open class NSLayoutManager: NSObject {
     /// Forgets the layout, and has the text views that draw it draw again.
     func _invalidateLayout() {
         _laidOut = nil
+        _pieces = nil
         _textViewsNeedDisplay()
     }
 
@@ -134,15 +206,20 @@ open class NSLayoutManager: NSObject {
         if Thread.isMainThread { mark() } else { DispatchQueue.main.async(execute: mark) }
     }
 
-    /// The first character that is not laid out. The text is laid out
-    /// whole, so this is its end once it is laid out, and 0 until then.
-    open func firstUnlaidCharacterIndex() -> Int { _currentLayout == nil ? 0 : numberOfGlyphs }
+    /// The first character that is not laid out. Without non-contiguous
+    /// layout the text is laid out whole, so this is its end once it is laid
+    /// out, and 0 until then; with it, the start of the first piece not
+    /// laid out.
+    open func firstUnlaidCharacterIndex() -> Int {
+        if let pieces = _currentPieces() { return pieces.firstUnlaidCharacterIndex }
+        return _currentLayout == nil ? 0 : numberOfGlyphs
+    }
     open func firstUnlaidGlyphIndex() -> Int { firstUnlaidCharacterIndex() }
 
     open func ensureLayout(for container: NSTextContainer) { _ = _layout() }
-    open func ensureLayout(forCharacterRange charRange: NSRange) { _ = _layout() }
-    open func ensureLayout(forGlyphRange glyphRange: NSRange) { _ = _layout() }
-    open func ensureLayout(forBoundingRect bounds: NSRect, in container: NSTextContainer) { _ = _layout() }
+    open func ensureLayout(forCharacterRange charRange: NSRange) { _ = _layout(for: charRange) }
+    open func ensureLayout(forGlyphRange glyphRange: NSRange) { _ = _layout(for: glyphRange) }
+    open func ensureLayout(forBoundingRect bounds: NSRect, in container: NSTextContainer) { _ = _layout(in: bounds) }
 
     /// The whole text is laid out again when next asked about.
     open func invalidateLayout(forCharacterRange charRange: NSRange, actualCharacterRange actualCharRange: NSRangePointer?) {
@@ -241,7 +318,7 @@ open class NSLayoutManager: NSObject {
             guard let textView = container.textView, textView.textContainer === container else { return false }
             return textView._editorField != nil
         }
-        guard hasEditor else { return _layout()?.usedRect ?? .zero }
+        guard hasEditor else { return _layout(for: NSRange(location: numberOfGlyphs, length: 0))?.usedRect ?? .zero }
         let padding = container.lineFragmentPadding
         let width = _lineWidth(in: container)
         let measured = _NSTextLayout(_uncoloured(storage)).size(proposed: CGSize(width: width, height: .infinity))
@@ -268,7 +345,8 @@ open class NSLayoutManager: NSObject {
     }
 
     private func _fragment(at glyphIndex: Int) -> (_NSLaidOutText, Int)? {
-        guard let laidOut = _layout(), let index = laidOut.fragmentIndex(containing: glyphIndex) else { return nil }
+        guard let laidOut = _layout(for: NSRange(location: glyphIndex, length: 0)),
+              let index = laidOut.fragmentIndex(containing: glyphIndex) else { return nil }
         return (laidOut, index)
     }
 
@@ -323,7 +401,7 @@ open class NSLayoutManager: NSObject {
     open func enumerateLineFragments(forGlyphRange glyphRange: NSRange,
                                      using block: (NSRect, NSRect, NSTextContainer, NSRange, UnsafeMutablePointer<ObjCBool>)
                                          -> Void) {
-        guard let container = _textContainers.first, let laidOut = _layout() else { return }
+        guard let container = _textContainers.first, let laidOut = _layout(for: glyphRange) else { return }
         let range = _clamped(glyphRange)
         guard let first = laidOut.fragmentIndex(containing: range.location) else { return }
         var stop = ObjCBool(false)
@@ -340,7 +418,7 @@ open class NSLayoutManager: NSObject {
     open func enumerateEnclosingRects(forGlyphRange glyphRange: NSRange, withinSelectedGlyphRange selectedRange: NSRange,
                                       in textContainer: NSTextContainer,
                                       using block: (NSRect, UnsafeMutablePointer<ObjCBool>) -> Void) {
-        guard textContainer === _textContainers.first, let laidOut = _layout() else { return }
+        guard textContainer === _textContainers.first, let laidOut = _layout(for: glyphRange) else { return }
         var stop = ObjCBool(false)
         for rect in _selectionRects(_clamped(glyphRange), in: laidOut) {
             block(rect, &stop)
@@ -358,17 +436,19 @@ open class NSLayoutManager: NSObject {
 
     /// The empty line after a final line break, or of empty text; zero when
     /// there is none.
-    open var extraLineFragmentRect: NSRect { _layout()?.extraFragment?.rect ?? .zero }
-    open var extraLineFragmentUsedRect: NSRect { _layout()?.extraFragment?.usedRect ?? .zero }
+    open var extraLineFragmentRect: NSRect { _layoutOfEnd()?.extraFragment?.rect ?? .zero }
+    open var extraLineFragmentUsedRect: NSRect { _layoutOfEnd()?.extraFragment?.usedRect ?? .zero }
     open var extraLineFragmentTextContainer: NSTextContainer? {
-        _layout()?.extraFragment == nil ? nil : _textContainers.first
+        _layoutOfEnd()?.extraFragment == nil ? nil : _textContainers.first
     }
+
+    private func _layoutOfEnd() -> _NSLaidOutText? { _layout(for: NSRange(location: numberOfGlyphs, length: 0)) }
 
     /// The rectangle around the glyphs of a range: on each of their lines,
     /// from the first glyph's leading edge to the last one's trailing edge,
     /// as high as the line.
     open func boundingRect(forGlyphRange glyphRange: NSRange, in container: NSTextContainer) -> NSRect {
-        guard container === _textContainers.first, let laidOut = _layout() else { return .zero }
+        guard container === _textContainers.first, let laidOut = _layout(for: glyphRange) else { return .zero }
         let range = _clamped(glyphRange)
         var result: NSRect?
         for rect in _glyphRects(range, in: laidOut, wholeEmptyLines: true) {
@@ -379,7 +459,7 @@ open class NSLayoutManager: NSObject {
 
     /// The glyphs of the line fragments a rectangle touches.
     open func glyphRange(forBoundingRect bounds: NSRect, in container: NSTextContainer) -> NSRange {
-        guard container === _textContainers.first, let laidOut = _layout() else { return NSRange(location: 0, length: 0) }
+        guard container === _textContainers.first, let laidOut = _layout(in: bounds) else { return NSRange(location: 0, length: 0) }
         let touched = laidOut.fragments.filter { $0.rect.intersects(bounds) || bounds.contains($0.rect.origin) }
         guard let first = touched.first, let last = touched.last else { return NSRange(location: 0, length: 0) }
         return NSRange(location: first.range.location, length: NSMaxRange(last.range) - first.range.location)
@@ -414,7 +494,7 @@ open class NSLayoutManager: NSObject {
     }
 
     private func _character(at point: NSPoint, in container: NSTextContainer) -> (Int, CGFloat) {
-        guard container === _textContainers.first, let laidOut = _layout(),
+        guard container === _textContainers.first, let laidOut = _layout(in: NSRect(origin: point, size: .zero)),
               let index = laidOut.fragmentIndex(nearest: point) else { return (0, 0) }
         if let extra = laidOut.extraFragment, point.y >= extra.rect.minY { return (numberOfGlyphs, 0) }
         let fragment = laidOut.fragments[index]
@@ -442,7 +522,7 @@ open class NSLayoutManager: NSObject {
     // MARK: Text blocks
 
     private func _blockFrame(_ block: NSTextBlock, _ glyphRange: NSRange) -> _NSLaidOutText.Block? {
-        _layout()?.blocks.first { frame in
+        _layout(for: glyphRange)?.blocks.first { frame in
             frame.block === block
                 && (NSIntersectionRange(frame.range, glyphRange).length > 0 || NSLocationInRange(glyphRange.location, frame.range))
         }
@@ -460,6 +540,7 @@ open class NSLayoutManager: NSObject {
 
     /// A table's last row, for the table around `location`.
     func _lastRow(of table: NSTextTable, at location: Int) -> Int? {
+        if allowsNonContiguousLayout, let pieces = _pieces ?? _currentPieces() { return pieces.lastRow(of: table, at: location) }
         let id = ObjectIdentifier(table)
         return (_laidOut ?? _layout())?.lastRows.first { $0.table == id && NSLocationInRange(location, $0.range) }?.row
     }
@@ -600,7 +681,7 @@ open class NSLayoutManager: NSObject {
     /// the text (temporary ones in place of the text's), and, when a text
     /// view draws, its selection.
     open func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
-        guard let laidOut = _layout(), let storage = _textStorage else { return }
+        guard let laidOut = _layout(for: glyphsToShow), let storage = _textStorage else { return }
         let range = _clamped(glyphsToShow)
         let view = _drawingTextView
         for frame in laidOut.blocks where NSIntersectionRange(frame.range, range).length > 0
@@ -647,7 +728,7 @@ open class NSLayoutManager: NSObject {
     /// the text's, links with the text view's link attributes, and the
     /// selection with its selected-text attributes.
     open func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
-        guard let laidOut = _layout(), let storage = _textStorage else { return }
+        guard let laidOut = _layout(for: glyphsToShow), let storage = _textStorage else { return }
         let range = _clamped(glyphsToShow)
         guard range.length > 0, let first = laidOut.fragmentIndex(containing: range.location) else { return }
         let style = _drawingStyle()

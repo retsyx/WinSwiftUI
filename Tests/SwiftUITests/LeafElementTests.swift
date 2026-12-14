@@ -156,6 +156,21 @@ final class ImageElementTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(empty.first(HeadlessImageElement.self)).image)
     }
 
+    func testAnAppKitImageThePlatformMadeIsShownAsItIs() throws {
+        Platform.install(HeadlessPlatform())
+        // A file's icon, as LAD's Open With menu shows applications'; the
+        // headless platform's icons have no pixels.
+        let icon = NSWorkspace.shared.icon(forFile: "C:\\Notes.md")
+        icon.size = NSSize(width: 16, height: 16)
+        let picture = try XCTUnwrap(icon._platformPicture)
+        let shown = elementsShow(Image(nsImage: icon))
+        let (element, image) = try self.image(in: shown)
+        XCTAssertTrue(image === picture, "the platform's own image")
+        XCTAssertFalse(image.isTemplate)
+        XCTAssertEqual(element.frame.size, CGSize(width: 16, height: 16), "at the image's size, which the platform stretches it to")
+        XCTAssertNil(NSImage(cgImage: try redThenBlue(), size: .zero)._platformPicture, "an image with bitmaps is not one")
+    }
+
     func testRenderingModeAndInterpolationReachTheElement() throws {
         let bitmap = try redThenBlue()
         let template = elementsShow(Image(decorative: bitmap, scale: 1).renderingMode(.template).foregroundStyle(Color.blue))

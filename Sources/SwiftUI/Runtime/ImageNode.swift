@@ -205,7 +205,7 @@ internal final class _ImageNode: _ViewNode, _AccessibleLeaf {
     /// kept while the source is the same.
     fileprivate func platformImage(_ services: any PlatformServices) -> (any PlatformImage)? {
         guard let image else { return nil }
-        let key = _ImageKey(image._source, environment: environment)
+        let key = _ImageKey(image._source, renderingMode: image._renderingMode, environment: environment)
         if let made, made.key == key { return made.image }
         var isTemplate = false
         let platformImage: (any PlatformImage)?
@@ -215,7 +215,8 @@ internal final class _ImageNode: _ViewNode, _AccessibleLeaf {
             // drawn whole.
             platformImage = _SymbolRequest(name: name, environment: environment).makeImage(with: services)
         case .platform(let box):
-            platformImage = _platformImage(of: box.object, services: services)
+            let asTemplate = image._renderingMode.map { $0 == .template } ?? box.object.isTemplate
+            platformImage = _platformImage(of: box.object, asTemplate: asTemplate, services: services)
         case .cgImage(let box, let scale, let orientation):
             platformImage = _platformImage(of: box.object, scale: scale, orientation: orientation, services: services)
         case .named(let name, let bundle):
@@ -309,15 +310,20 @@ extension _SymbolRequest {
 /// What a platform image was made from, so that a new view value with the
 /// same source keeps the image.
 internal enum _ImageKey: Equatable {
-    /// An `NSImage` or a `CGImage`, by identity.
+    /// A `CGImage`, by identity.
     case object(ObjectIdentifier, scale: CGFloat, orientation: Image.Orientation)
+    /// An `NSImage`, by identity, and whether it is drawn as a template,
+    /// which decides whether an image the platform made is shown as it is.
+    case nsImage(ObjectIdentifier, asTemplate: Bool)
     case named(String, bundle: ObjectIdentifier?)
     case symbol(_SymbolRequest)
 
     @MainActor
-    init(_ source: Image.Source, environment: EnvironmentValues) {
+    init(_ source: Image.Source, renderingMode: Image.TemplateRenderingMode?, environment: EnvironmentValues) {
         switch source {
-        case .platform(let box): self = .object(ObjectIdentifier(box.object), scale: 0, orientation: .up)
+        case .platform(let box):
+            self = .nsImage(ObjectIdentifier(box.object),
+                            asTemplate: renderingMode.map { $0 == .template } ?? box.object.isTemplate)
         case .cgImage(let box, let scale, let orientation):
             self = .object(ObjectIdentifier(box.object), scale: scale, orientation: orientation)
         case .named(let name, let bundle): self = .named(name, bundle: bundle.map { ObjectIdentifier($0.object) })
@@ -330,13 +336,19 @@ internal enum _ImageKey: Equatable {
 
 /// The platform image of an `NSImage`.
 ///
-/// WSUAppKit's `NSImage` gives a `CGImage` of its picture: its bitmap
-/// representations (an image made from a `CGImage`, or decoded), its drawing
-/// handler drawn, or the pixels of an image the platform made. So the image
-/// is shown at its size in points, and an empty image shows nothing.
+/// An image the platform made (a file's icon, an image the platform decoded)
+/// is shown as it is, as AppKit's controls show it, when it is drawn as it
+/// was made, a template or not: the platform image is the `NSImage`'s, and
+/// the node does not change it. Otherwise WSUAppKit's `NSImage` gives a
+/// `CGImage` of its picture: its bitmap representations (an image made from
+/// a `CGImage`, or decoded), its drawing handler drawn, or the pixels of an
+/// image the platform made. Either way the image is shown at its size in
+/// points (an image element stretches its image to its frame), and an empty
+/// image shows nothing.
 @MainActor
-internal func _platformImage(of nsImage: NSImage, services: any PlatformServices) -> (any PlatformImage)? {
+internal func _platformImage(of nsImage: NSImage, asTemplate: Bool, services: any PlatformServices) -> (any PlatformImage)? {
     guard nsImage.isValid else { return nil }
+    if let picture = nsImage._platformPicture, picture.isTemplate == asTemplate { return picture }
     guard let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
         unimplemented("Image(nsImage:) of an NSImage that gives no CGImage")
     }

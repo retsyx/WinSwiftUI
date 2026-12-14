@@ -487,13 +487,13 @@ open class NSTextContainer: NSObject {
     weak var _textView: NSTextView?
 
     /// The layout manager lays the text out again, and the text view shows
-    /// the change: a view that draws its text resizes with it.
+    /// the change: a view whose text it lays out resizes with it.
     private func _layoutDidChange() {
         _layoutManager?.textContainerChangedGeometry(self)
         _onMain { [weak self] in
             guard let self, let textView = _textView, textView.textContainer === self else { return }
             textView._pushEditorState()
-            if textView._drawsText { textView._textDidChangeSize() }
+            if textView._laysOutText { textView._textDidChangeSize() }
         }
     }
 

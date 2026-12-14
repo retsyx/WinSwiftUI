@@ -55,6 +55,8 @@ final class _NSLaidOutText {
     var blocks: [Block] = []
     var extraFragment: (rect: NSRect, usedRect: NSRect)?
     var usedRect = NSRect.zero
+    /// Where text after this text starts: below its last line or block.
+    var height: CGFloat = 0
     /// Each table's last row, by the table and the start of its text.
     var lastRows: [(table: ObjectIdentifier, range: NSRange, row: Int)] = []
 
@@ -90,12 +92,34 @@ final class _NSLaidOutText {
     }
 }
 
-/// Lays a text storage out in a container.
+/// Lays a text storage out in a container: all of it, or a run of its
+/// paragraphs by itself (NonContiguousLayout.swift), as if the text before
+/// them ended at the top of the container.
 struct _NSTextLayoutBuilder {
     struct Paragraph {
         var range: NSRange
         var style: NSParagraphStyle
         var blocks: [NSTextBlock]
+    }
+
+    /// A run of paragraphs laid out by itself. It starts after a paragraph
+    /// that is in no block it is in, or between two rows of a table at the
+    /// top level (`resuming`, the table, its text and the row); and it ends
+    /// before a paragraph in no block of its own, or between two rows of
+    /// its last table (`endsInTable`).
+    struct Part {
+        var paragraphs: Range<Int>
+        var resuming: (table: NSTextTable, range: NSRange, row: Int)?
+        var endsInTable = false
+    }
+
+    /// The text's paragraphs, each with its style and blocks.
+    static func paragraphs(of storage: NSAttributedString) -> [Paragraph] {
+        storage._paragraphRanges.map { range in
+            let style = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+                ?? .default
+            return Paragraph(range: range, style: style, blocks: style.textBlocks)
+        }
     }
 
     final class OpenBlock {
@@ -153,33 +177,50 @@ struct _NSTextLayoutBuilder {
     let defaultFont: NSFont
 
     private var result = _NSLaidOutText()
-    private var paragraphs: [Paragraph] = []
+    /// All of the text's paragraphs, whatever part of them is laid out.
+    private let paragraphs: [Paragraph]
     private var y: CGFloat = 0
     private var open: [OpenBlock] = []
     private var tables: [Int: TableRun] = [:]
 
-    init(storage: NSAttributedString, container: NSTextContainer, width: CGFloat, padding: CGFloat, defaultFont: NSFont) {
+    init(storage: NSAttributedString, container: NSTextContainer, width: CGFloat, padding: CGFloat, defaultFont: NSFont,
+         paragraphs: [Paragraph]? = nil) {
         self.storage = storage
         self.container = container
         self.width = width
         self.padding = padding
         self.defaultFont = defaultFont
+        self.paragraphs = paragraphs ?? Self.paragraphs(of: storage)
     }
 
+    /// The whole text laid out.
     mutating func build() -> _NSLaidOutText {
-        paragraphs = storage._paragraphRanges.map { range in
-            let style = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
-                ?? .default
-            return Paragraph(range: range, style: style, blocks: style.textBlocks)
+        build(Part(paragraphs: paragraphs.indices))
+    }
+
+    /// A part of the text laid out, its top at the container's: the extra
+    /// line fragment is the last part's.
+    mutating func build(_ part: Part) -> _NSLaidOutText {
+        if let resuming = part.resuming {
+            result.blocks.append(_NSLaidOutText.Block(block: resuming.table, range: resuming.range, layoutRect: .zero,
+                                                      boundsRect: .zero, depth: 0))
+            tables[0] = TableRun(table: resuming.table, range: resuming.range, enclosing: containerRect,
+                                 frame: result.blocks.count - 1, top: 0, row: resuming.row)
         }
-        for index in paragraphs.indices { place(index) }
+        for index in part.paragraphs { place(index) }
         while !open.isEmpty { closeBlock() }
+        if part.endsInTable, let run = tables.removeValue(forKey: 0) {
+            finishRows(of: run, through: max(run.row, run.lastRow))
+            frameTable(run)
+            y = run.rowTop
+        }
         for depth in tables.keys.sorted(by: >) { finishTable(at: depth) }
-        extraFragment()
+        if part.paragraphs.upperBound == paragraphs.count { extraFragment() }
         var used: NSRect?
         for fragment in result.fragments { used = used.map { $0.union(fragment.usedRect) } ?? fragment.usedRect }
         for block in result.blocks { used = used.map { $0.union(block.boundsRect) } ?? block.boundsRect }
         result.usedRect = used ?? .zero
+        result.height = y
         return result
     }
 
@@ -329,6 +370,15 @@ struct _NSTextLayoutBuilder {
     private mutating func finishTable(at depth: Int) {
         guard let run = tables.removeValue(forKey: depth) else { return }
         finishRows(of: run, through: max(run.row, run.lastRow))
+        let bounds = frameTable(run)
+        result.lastRows.append((ObjectIdentifier(run.table), run.range, run.lastRow))
+        y = bounds.maxY
+    }
+
+    /// Frames the table around its rows laid out so far, and returns its
+    /// bounds.
+    @discardableResult
+    private mutating func frameTable(_ run: TableRun) -> NSRect {
         let table = run.table
         var content = table.rectForLayout(at: NSPoint(x: run.enclosing.minX, y: run.top - table._inset(.minY, of: run.enclosing.width)),
                                           in: run.enclosing, textContainer: container, characterRange: run.range)
@@ -338,8 +388,7 @@ struct _NSTextLayoutBuilder {
                                       characterRange: run.range)
         result.blocks[run.frame].layoutRect = content
         result.blocks[run.frame].boundsRect = bounds
-        result.lastRows.append((ObjectIdentifier(table), run.range, run.lastRow))
-        y = bounds.maxY
+        return bounds
     }
 
     // MARK: Lines
