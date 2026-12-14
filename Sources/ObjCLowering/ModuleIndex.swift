@@ -28,6 +28,16 @@ struct TypeInfo {
     var isClassDeclaredHere = false
     /// The names in the inheritance clauses of its declaration and extensions.
     var inheritedNames: Set<String> = []
+
+    /// Adds what a later file says of the same type: the result is what
+    /// indexing this file and then that one gives.
+    mutating func merge(_ later: TypeInfo) {
+        if superclassName == nil { superclassName = later.superclassName }
+        methods += later.methods
+        hasExposedMembers = hasExposedMembers || later.hasExposedMembers
+        isClassDeclaredHere = isClassDeclaredHere || later.isClassDeclaredHere
+        inheritedNames.formUnion(later.inheritedNames)
+    }
 }
 
 struct ModuleIndex {
@@ -45,6 +55,16 @@ struct ModuleIndex {
 
     mutating func noteExposedMember(in type: String) {
         types[type, default: TypeInfo(name: type)].hasExposedMembers = true
+    }
+
+    /// Adds the index of a later file: the result is what indexing this
+    /// index's files and then that one gives.
+    mutating func merge(_ later: ModuleIndex) {
+        for (name, info) in later.types {
+            if types[name] == nil { types[name] = info } else { types[name]!.merge(info) }
+        }
+        typesOverridingCategoryMethods.formUnion(later.typesOverridingCategoryMethods)
+        propertyNames.formUnion(later.propertyNames)
     }
 
     mutating func noteType(_ type: String, superclass: String?) {

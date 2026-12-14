@@ -79,22 +79,30 @@ public struct LoweredModule: Sendable {
 
 /// Lowers all the sources of one module together. They are indexed as a whole
 /// first, because a `#selector` in one file may name a method declared in another.
+/// Each step works on the files at once (`concurrentMap`), and the result is
+/// the same as one file after another gives.
 public func lowerModule(_ inputs: [SourceInput], options: LoweringOptions = .init()) -> LoweredModule {
-    let parsed = inputs.map { ($0, Parser.parse(source: $0.text)) }
+    let trees = concurrentMap(inputs, cost: { $0.text.utf8.count }) { Parser.parse(source: $0.text) }
+    let parsed = Array(zip(inputs, trees))
 
-    let indexer = IndexVisitor()
-    for (_, tree) in parsed { indexer.walk(tree) }
-    var index = indexer.index
-    index.resolve()
+    // Each file indexed alone, the indexes merged in the files' order.
+    var merged = ModuleIndex()
+    let fileIndexes = concurrentMap(parsed, cost: { $0.0.text.utf8.count }) { _, tree in
+        let indexer = IndexVisitor()
+        indexer.walk(tree)
+        return indexer.index
+    }
+    for fileIndex in fileIndexes { merged.merge(fileIndex) }
+    merged.resolve()
+    let index = merged
 
-    var sources: [LoweredSource] = []
-    var diagnostics: [LoweringDiagnostic] = []
-    for (input, tree) in parsed {
+    let passes = concurrentMap(parsed, cost: { $0.0.text.utf8.count }) { input, tree in
         let pass = LoweringPass(input: input, tree: tree, index: index, options: options)
         pass.walk(tree)
-        sources.append(pass.result())
-        diagnostics += pass.diagnostics
+        return (source: pass.result(), diagnostics: pass.diagnostics)
     }
+    let sources = passes.map(\.source)
+    let diagnostics = passes.flatMap(\.diagnostics)
 
     let calls = sources.compactMap(\.registrationFunction).sorted()
     var bootstrap = """
@@ -116,19 +124,30 @@ public func lowerModule(_ inputs: [SourceInput], options: LoweringOptions = .ini
 /// Appends to each lowered file the list of the tests of the test cases it
 /// declares, and gives the module the file that gathers them.
 private func listTests(_ parsed: [(SourceInput, SourceFileSyntax)], in module: inout LoweredModule) {
-    var index = TestIndex()
-    for (position, (input, tree)) in parsed.enumerated() {
-        let visitor = TestIndexVisitor(file: position, displayPath: input.displayPath, tree: tree)
-        visitor.walk(tree)
-        index.classes.merge(visitor.index.classes) { first, _ in first }
-        for (type, methods) in visitor.index.methods { index.methods[type, default: []] += methods }
+    let files = Array(parsed.enumerated())
+    let fileIndexes = concurrentMap(files, cost: { $0.element.0.text.utf8.count }) { position, file in
+        let visitor = TestIndexVisitor(file: position, displayPath: file.0.displayPath, tree: file.1)
+        visitor.walk(file.1)
+        return visitor.index
+    }
+    var merged = TestIndex()
+    for fileIndex in fileIndexes {
+        merged.classes.merge(fileIndex.classes) { first, _ in first }
+        for (type, methods) in fileIndex.methods { merged.methods[type, default: []] += methods }
+    }
+    let index = merged
+    let registrations = concurrentMap(files, cost: { $0.element.0.text.utf8.count }) { position, file in
+        let function = "__xctestCases_" + loweredFileTag(file.0.relativePath)
+        var diagnostics: [LoweringDiagnostic] = []
+        let text = TestDiscovery.registration(forFile: position, functionName: function, index: index,
+                                              diagnostics: &diagnostics, displayPath: file.0.displayPath)
+        return (function: function, text: text, diagnostics: diagnostics)
     }
     var functions: [String] = []
-    for (position, (input, _)) in parsed.enumerated() {
-        let function = "__xctestCases_" + loweredFileTag(input.relativePath)
-        guard let registration = TestDiscovery.registration(
-            forFile: position, functionName: function, index: index, diagnostics: &module.diagnostics,
-            displayPath: input.displayPath) else { continue }
+    for (position, registered) in registrations.enumerated() {
+        module.diagnostics += registered.diagnostics
+        let function = registered.function
+        guard let registration = registered.text else { continue }
         if !module.sources[position].text.hasSuffix("\n") { module.sources[position].text += "\n" }
         // A file with Objective-C registrations has already left the
         // original's line numbering; leaving it twice is an error.
