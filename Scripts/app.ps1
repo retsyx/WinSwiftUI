@@ -278,16 +278,55 @@ function New-AppResources($App, [string]$Folder, [switch]$Manifest) {
     $res
 }
 
-# The lowering tool, built from this checkout. Returns its path.
+# What the lowering tool is built from, a line each: the compiler (its path
+# names the toolchain's version), the SDK, the manifest, the resolved
+# dependencies (swift-syntax's revision) and the tool's own sources, each file
+# by the hash of its contents.
+function Get-LowererInputs {
+    $root = $script:WinSwiftUIRoot
+    $compiler = Get-Item -LiteralPath (Get-Command swiftc).Source
+    "compiler $($compiler.FullName) $($compiler.LastWriteTimeUtc.Ticks)"
+    "sdk $env:SDKROOT"
+    $files = @(Get-Item -LiteralPath (Join-Path $root 'Package.swift'), (Join-Path $root 'Package.resolved')) +
+        @(Get-ChildItem -LiteralPath (Join-Path $root 'Sources\ObjCLowering'), (Join-Path $root 'Sources\objc-lower') -Recurse -File |
+            Sort-Object FullName)
+    foreach ($file in $files) {
+        "$($file.FullName.Substring($root.Length + 1)) $((Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash)"
+    }
+}
+
+# The lowering tool, built from this checkout. Returns its path. SwiftPM takes
+# as long to find it up to date as to plan the whole package, 15 s or more, so
+# the build is skipped while what the tool is built from (Get-LowererInputs)
+# is as it was at the last build here and the tool is still the file that
+# build left (the same write time: no other build has replaced it).
+# .build\objc-lower.stamp records the tool's path, its write time and the
+# inputs; a stamp that does not match in every line means a build.
 function Get-Lowerer {
+    $root = $script:WinSwiftUIRoot
+    $stamp = Join-Path $root '.build\objc-lower.stamp'
+    $inputs = @(Get-LowererInputs)
+    if (Test-Path -LiteralPath $stamp) {
+        $recorded = @(Get-Content -LiteralPath $stamp -Encoding UTF8)
+        if ($recorded.Count -gt 2 -and (Test-Path -LiteralPath $recorded[0] -PathType Leaf) -and
+            "$((Get-Item -LiteralPath $recorded[0]).LastWriteTimeUtc.Ticks)" -ceq $recorded[1] -and
+            ($recorded[2..($recorded.Count - 1)] -join "`n") -ceq ($inputs -join "`n")) {
+            return $recorded[0]
+        }
+    }
     $saved = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    swift build --package-path $script:WinSwiftUIRoot --product objc-lower 2>&1 | Out-Null
+    swift build --package-path $root --product objc-lower 2>&1 | Out-Null
     $status = $LASTEXITCODE
-    $bin = (swift build --package-path $script:WinSwiftUIRoot --show-bin-path 2>$null | Select-Object -Last 1)
+    $bin = (swift build --package-path $root --show-bin-path 2>$null | Select-Object -Last 1)
     $ErrorActionPreference = $saved
     if ($status -ne 0) { throw "objc-lower failed to build; run 'swift build --product objc-lower' to see why" }
-    Join-Path $bin 'objc-lower.exe'
+    $exe = Join-Path $bin 'objc-lower.exe'
+    if (Test-Path -LiteralPath $exe -PathType Leaf) {
+        $lines = @($exe, "$((Get-Item -LiteralPath $exe).LastWriteTimeUtc.Ticks)") + $inputs
+        [IO.File]::WriteAllLines($stamp, [string[]]$lines, (New-Object Text.UTF8Encoding($false)))
+    }
+    $exe
 }
 
 # Lowers the app's sources (and its overlays) into Generated\<Product>.
