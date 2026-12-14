@@ -23,15 +23,17 @@ The Swift toolchain is not on the default PATH of tool shells. Dot-source the en
 ```powershell
 . .\Scripts\env.ps1
 swift build                      # the general layer
-swift test                       # its tests
+swift test --parallel            # its tests, each in its own process, several at once
 .\Scripts\build-app.ps1 ..\WinSwiftUI-LAD   # lower LAD's sources, build it, print the error census
 ```
 
 Parallel builds must each pass their own `--scratch-path`.
 
+With `--parallel` a test runs in a process of its own, so it sets up everything it uses, and tests that use something of the whole machine take a lock for it (`Global\WSUBridgeTests`, `Global\WSUSandboxTests`). Only a failing test's output is shown; to read a passing test's, run it without `--parallel`.
+
 In PowerShell, .NET file calls (`[IO.File]::WriteAllText`, `[IO.Directory]`, `New-Object IO.StreamWriter`) resolve a relative path against the process's directory, which is the main checkout, not against `Set-Location`. In a worktree, give them absolute paths.
 
-`swift test --filter` turns the filter into a list of every matching test on the command line, and Windows refuses a command line that long (the run ends with "The file name is invalid", error 206, and no test output). Filter by one test class (`--filter SwiftUITests.HostingTests`), not by a whole large suite, or run `swift test` unfiltered.
+Without `--parallel`, `swift test --filter` turns the filter into a list of every matching test on the command line, and Windows refuses a command line that long (the run ends with "The file name is invalid", error 206, and no test output): filter by one test class (`--filter SwiftUITests.HostingTests`), not by a whole large suite. With `--parallel` any filter works (`--filter SwiftUITests`).
 
 ```powershell
 .\Scripts\build-app.ps1 Examples\Hello   # an app given by its package folder, git URL or recipe (Scripts\app.ps1)
