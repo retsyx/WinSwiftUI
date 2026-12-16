@@ -140,7 +140,9 @@ final class ViewElementTests: XCTestCase {
             let replacement = NSView(frame: .zero)
             window.contentView = replacement
             XCTAssertNil(content._platformElement)
-            XCTAssertTrue(window.headless.rootElement.children.elementsEqual([replacement.headless], by: ===))
+            // Beside the canvas the window's background is drawn on.
+            XCTAssertTrue(window.headless.rootElement.children.filter { !($0 is HeadlessCanvasElement) }
+                .elementsEqual([replacement.headless], by: ===))
             XCTAssertEqual(replacement.headless.frame, CGRect(x: 0, y: 0, width: 400, height: 300))
         }
     }

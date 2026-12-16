@@ -369,9 +369,13 @@ final class WindowRuntimeTests: XCTestCase {
             XCTAssertEqual((miniaturize?.frame.minX ?? 0) - (close?.frame.minX ?? 0), 20)
             close?.isHidden = true
             close?.setFrameOrigin(NSPoint(x: 40, y: 4))
-            // They own no elements: the platform draws the title bar.
+            // They own no elements: the platform draws the title bar. Beside
+            // the content view's element the root has only the canvas the
+            // window's background is drawn on, since the window was displayed
+            // as it was ordered in.
             XCTAssertNil(close?._platformElement)
-            XCTAssertEqual(window.headless.rootElement.children.count, 1, "only the content view's element")
+            XCTAssertEqual(window.headless.rootElement.children.filter { !($0 is HeadlessCanvasElement) }.count, 1,
+                           "only the content view's element")
 
             let borderless = NSWindow(contentRect: rect(0, 0, 50, 50), styleMask: [], backing: .buffered, defer: true)
             XCTAssertNil(borderless.standardWindowButton(.closeButton))

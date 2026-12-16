@@ -558,10 +558,10 @@ final class StandInTests: XCTestCase {
             XCTAssertFalse(standIn.postsFrameChangedNotifications)
         }
         // The platform's tree is what the content shows, and no more: the
-        // root, the hosting view's element, the content's container, a
-        // pressable and its text, a stock button and its label's container
-        // and text.
-        XCTAssertEqual(elements, 8, shown.platformWindow.describe())
+        // root and the canvas the window's background is drawn on, the
+        // hosting view's element, the content's container, a pressable and
+        // its text, a stock button and its label's container and text.
+        XCTAssertEqual(elements, 9, shown.platformWindow.describe())
         // A click on a stand-in leaves the first responder alone.
         let before = shown.window.firstResponder
         shown.click(at: shown.centre(of: try shown.standIn("Plain")))

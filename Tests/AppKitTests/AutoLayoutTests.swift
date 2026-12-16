@@ -695,4 +695,37 @@ final class AutoLayoutTests: XCTestCase {
             window.close()
         }
     }
+
+    /// AppKit displays a window it orders in before it shows, so its views
+    /// are laid out by the time the call returns, with no pass to wait for.
+    func testAWindowOrderedInIsLaidOutBeforeTheCallReturns() {
+        onMainActor {
+            _ = installHeadlessPlatform()
+            let window = NSWindow(contentRect: rect(100, 200, 400, 300), styleMask: [.titled, .resizable],
+                                  backing: .buffered, defer: false)
+            let content = window.contentView!
+            let child = placed(ALSizedView(intrinsic: NSSize(width: 120, height: 42)), in: content)
+            NSLayoutConstraint.activate([
+                child.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
+                child.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
+            ])
+            XCTAssertEqual(child.frame, .zero)
+            window.makeKeyAndOrderFront(nil)
+            XCTAssertEqual(child.frame, rect(8, 250, 120, 42))
+            XCTAssertEqual(child.headless.frame, CGRect(x: 8, y: 8, width: 120, height: 42))
+            XCTAssertFalse(content.needsLayout)
+
+            // Ordered out and in again, it is laid out again before it shows.
+            window.orderOut(nil)
+            child.removeFromSuperview()
+            let other = placed(ALSizedView(intrinsic: NSSize(width: 50, height: 20)), in: content)
+            NSLayoutConstraint.activate([
+                other.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+                other.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
+            ])
+            window.orderFront(nil)
+            XCTAssertEqual(other.frame, rect(340, 10, 50, 20))
+            window.close()
+        }
+    }
 }

@@ -120,6 +120,7 @@ As built (`Sources/SwiftUI/Scenes`):
 ## AppKit runtime
 
 - `NSApplication.run()` starts the bridge's loop and does not return. The bridge's callbacks become delegate calls.
+- A window's display pass (`Runtime/WindowRuntime.swift`) lays out, updates tracking areas, draws and commits layers, in AppKit's order. Views asking for layout or display schedule one on the main queue; a window ordered in is displayed before the call returns, as AppKit displays a window before it shows, so what a hosting view shows, its representables' views among it, exists by then.
 - Bridge input callbacks on a view's element are turned into `NSEvent` objects and delivered as AppKit does: `hitTest` from the window's content view finds the target for pointer events; key events go to the first responder; unhandled events travel the responder chain.
 - A view's element takes pointer input over its whole frame only if the view could respond; `hitTest` returning nil lets the event through to whatever is behind, which LAD's overlay views rely on.
 - Target and action, standard actions and notifications go through the Objective-C compatibility runtime (DESIGN.md section 6.7).

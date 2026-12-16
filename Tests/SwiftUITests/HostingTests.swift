@@ -516,4 +516,26 @@ final class HostingTests: XCTestCase {
         XCTAssertTrue(content.children.first === view._platformElement)
         XCTAssertEqual(content.children.first?.frame, CGRect(x: 150, y: 125, width: 100, height: 50))
     }
+
+    /// A window ordered in is displayed before the call returns, as AppKit
+    /// displays it: its hosting view's content, a representable's view among
+    /// it, is made by then, and what the app does next finds it.
+    func testARepresentableIsMadeByTheTimeItsWindowIsOrderedIn() throws {
+        _ = install()
+        let log = ProbeLog()
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 200, width: 400, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let hosting = NSHostingView(rootView: Probe(label: "a", log: log).frame(width: 100, height: 50))
+        hosting.frame = container.bounds
+        container.addSubview(hosting)
+        window.contentView = container
+        XCTAssertEqual(log.made, 0, "nothing is made before the window is shown")
+        window.makeKeyAndOrderFront(nil)
+        XCTAssertEqual(log.made, 1)
+        let view = try XCTUnwrap(log.view)
+        XCTAssertEqual(view.label, "a")
+        XCTAssertTrue(view.window === window)
+        XCTAssertEqual(view.frame, NSRect(x: 150, y: 125, width: 100, height: 50))
+    }
 }

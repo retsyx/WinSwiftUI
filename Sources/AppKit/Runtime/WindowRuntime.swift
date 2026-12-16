@@ -237,7 +237,10 @@ extension NSWindow {
 
     /// Shows the window. A window shown while the application is hidden
     /// unhides it first, without activating it (Apple does not say; on
-    /// Windows a window on screen would contradict "hidden").
+    /// Windows a window on screen would contradict "hidden"). A window that
+    /// comes on screen is displayed before this returns, its views laid out
+    /// first, as AppKit displays a window it orders in: what a hosting view
+    /// shows is made by then.
     func _show(activating: Bool) {
         let application = NSApplication.shared
         if application._isHidden {
@@ -249,9 +252,11 @@ extension NSWindow {
         // A click on a window that cannot become key leaves the key window
         // key, as on a Mac. Read now, since a subclass may decide it late.
         platformWindow.activatesOnClick = canBecomeKey
+        let wasVisible = _isVisible
         platformWindow.show(activating: activating)
         _syncVisibility()
         _platformDidChangeMinimized(platformWindow.isMinimized)
+        if !wasVisible, _isVisible { _runDisplayPass() }
     }
 
     /// Brings `isVisible`, the occlusion state and the application's hold on
