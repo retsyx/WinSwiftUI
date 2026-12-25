@@ -748,7 +748,7 @@ final class LADEngineSandboxTests: XCTestCase {
                 "fifo of its own": attempt(lambda: os.mkfifo(os.path.join(output, "mine"))),
                 "fifo of its own remove": attempt(lambda: os.remove(os.path.join(output, "mine"))),
                 "link": attempt(lambda: os.symlink(output, os.path.join(output, "link"), target_is_directory=True)),
-                "inside": attempt(lambda: (os.mkdir(os.path.join(output, "sub")), os.chmod(os.path.join(output, "sub"), 0o500), os.rmdir(os.path.join(output, "sub")))),
+                "inside": attempt(lambda: (os.mkdir(os.path.join(output, "sub")), os.chmod(os.path.join(output, "sub"), 0o500))),
             }
             with open(os.path.join(output, "tamper.json"), "w") as stream:
                 json.dump(outcomes, stream)
@@ -780,9 +780,11 @@ final class LADEngineSandboxTests: XCTestCase {
         XCTAssertEqual(status(build.folder.appendingPathComponent("mine")).map { $0.st_mode & S_IFMT }, S_IFIFO)
         XCTAssertEqual(worker.json(build, "result.json")?["solids"] as? Int, 1, log)
         try assertTheFolderIsTheAppsAsItWas(build)
-        // The folder is the app's to remove, with everything the program left in it.
+        // The folder is the app's to remove, with everything the program left
+        // in it: a folder it made read-only among it, which an ordinary removal refuses.
         build.close()
-        XCTAssertNoThrow(try FileManager.default.removeItem(at: build.folder))
+        XCTAssertTrue(LADWorker.remove(build.folder))
+        XCTAssertNil(status(build.folder))
     }
 }
 

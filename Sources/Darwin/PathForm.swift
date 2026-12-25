@@ -173,6 +173,18 @@ private func startsAPath(after unit: UInt8) -> Bool {
 /// path are returned as they are, and so is a path `GetFullPathNameW`
 /// refuses, for the call to fail on as it would have.
 ///
+/// **An item that is there under the very name given is the one named.**
+/// What Windows makes of a name is not always the name: it drops a dot or a
+/// space at a name's end, and takes `NUL` and its like for devices. The
+/// file system itself keeps such names, a program can make them (by this
+/// form, or the native API), and a Mac app that lists a folder and then
+/// removes what it found, name by name, must reach each. So where a path
+/// has a name Windows would rewrite, and an item of exactly that name
+/// exists, the path is that item's, unrewritten; where none does, it is
+/// what Windows makes of it, as before, which is also the file that
+/// Foundation, which goes through Win32, made under the name. LAD removes a
+/// build folder so, whatever the sandboxed program in it left.
+///
 /// Only for a call that opens, creates, renames or removes a file system
 /// item by its path. Not for what a program is given (an argument, an
 /// environment value, a working directory, a program's own path, a library
@@ -193,6 +205,7 @@ public func _wsuExtendedPath(_ path: String) -> String {
     }
     guard length > 0, length < buffer.count else { return text }
     let full = String(decoding: buffer[..<length], as: UTF16.self)
+    if let exact = exactPath(text, unlike: full) { return exact }
     let head = Array(full.utf16.prefix(4))
     let backslash16 = UInt16(backslash), colon16 = UInt16(colon)
     // A device (`\\.\`), or already extended.
@@ -207,6 +220,60 @@ public func _wsuExtendedPath(_ path: String) -> String {
         return #"\\?\"# + full
     }
     return full
+}
+
+/// The extended-length path of the item that is there under exactly the
+/// names `text` gives, where Windows would make another path of it (`full`)
+/// and such an item exists; nil otherwise. `text` is a path in Win32 form.
+///
+/// The names are taken as they stand; `.` and `..` are resolved as text, and
+/// a relative path is taken against the current directory. A path relative
+/// to a drive's own directory or root (`C:x`, `\x`) is left to Windows.
+private func exactPath(_ text: String, unlike full: String) -> String? {
+    var units = Array(text.utf16)
+    let backslash16 = UInt16(backslash), slash16 = UInt16(slash), colon16 = UInt16(colon), dot16 = UInt16(UInt8(ascii: "."))
+    func isSeparator(_ unit: UInt16) -> Bool { unit == backslash16 || unit == slash16 }
+    func hasDrive(_ units: [UInt16]) -> Bool {
+        units.count >= 3 && units[0] < 0x80 && isASCIILetter(UInt8(units[0])) && units[1] == colon16 && isSeparator(units[2])
+    }
+    let isShare = units.count >= 2 && isSeparator(units[0]) && isSeparator(units[1])
+    if !hasDrive(units), !isShare {
+        // Relative to the current directory, unless it is to a drive's.
+        guard let first = units.first, !isSeparator(first), !(units.count >= 2 && units[1] == colon16) else { return nil }
+        var buffer = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 1)
+        var length = Int(GetCurrentDirectoryW(DWORD(buffer.count), &buffer))
+        if length >= buffer.count {
+            buffer = [WCHAR](repeating: 0, count: length + 1)
+            length = Int(GetCurrentDirectoryW(DWORD(buffer.count), &buffer))
+        }
+        guard length > 0, length < buffer.count else { return nil }
+        units = Array(buffer[..<length]) + [backslash16] + units
+        guard hasDrive(units) || (units.count >= 2 && isSeparator(units[0]) && isSeparator(units[1])) else { return nil }
+    }
+    // The root, which is kept, and the names after it.
+    let share = !hasDrive(units)
+    var names = units.split(whereSeparator: isSeparator).map(Array.init)
+    let rootCount = share ? 2 : 1
+    guard names.count >= rootCount else { return nil }
+    var kept: [[UInt16]] = []
+    for name in names.dropFirst(rootCount) {
+        if name == [dot16] { continue }
+        if name == [dot16, dot16] {
+            if !kept.isEmpty { kept.removeLast() }
+            continue
+        }
+        kept.append(name)
+    }
+    names = Array(names.prefix(rootCount)) + kept
+    // A separator at the path's end stays, as Windows keeps it.
+    let ends = !kept.isEmpty && units.last.map(isSeparator) == true ? "\\" : ""
+    let joined = names.map { String(decoding: $0, as: UTF16.self) }.joined(separator: "\\") + ends
+    let plain = share ? "\\\\" + joined : (kept.isEmpty ? joined + "\\" : joined)
+    // What Windows made of it is the same path: there is nothing to tell apart.
+    guard plain != full else { return nil }
+    let exact = share ? #"\\?\UNC\"# + joined : #"\\?\"# + plain
+    let attributes = exact.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+    return attributes == INVALID_FILE_ATTRIBUTES ? nil : exact
 }
 
 /// The path in a Mac app's form, if it is an absolute drive or UNC path.
