@@ -94,10 +94,17 @@ import ShimSupport
     /// Whether this responder handled a key equivalent. The default does not.
     open func performKeyEquivalent(with event: NSEvent) -> Bool { false }
 
-    /// Hands key events to the key bindings, which call back with
-    /// `insertText(_:)` or `doCommand(by:)`. See Controls/KeyBindings.swift.
+    /// Hands key events to the view's input context (Controls/TextInput.swift)
+    /// or, for a responder without one, to the key bindings, which call back
+    /// with `insertText(_:)` or `doCommand(by:)`. See Controls/KeyBindings.swift.
     open func interpretKeyEvents(_ eventArray: [NSEvent]) {
-        for event in eventArray { _NSKeyBindings.interpret(event, for: self) }
+        for event in eventArray {
+            if let context = (self as? NSView)?.inputContext {
+                _ = context.handleEvent(event)
+            } else {
+                _NSKeyBindings.interpret(event, for: self)
+            }
+        }
     }
 
     open func flushBufferedKeyEvents() {}
