@@ -8,9 +8,10 @@ import WinSDK
 // What is provided is what Docs/darwin-descriptors.md asks for: a source on
 // a directory descriptor delivers `.write` when the directory's contents
 // change, which is when an entry is created, removed or renamed in it. The
-// system's directory change notifications do the watching. A source on a
-// file, or one that asks only for other events, has nothing behind it yet
-// and says so when it is started.
+// system's directory change notifications do the watching. And a source on a
+// file's descriptor delivers `.funlock` when a `flock` lock on the file is let
+// go (LockWatch.swift). Any other source has nothing behind it yet and says so
+// when it is started.
 
 extension DispatchSource {
     /// Creates a source that reports changes to the file or directory open
@@ -110,8 +111,8 @@ private final class FileSystemObjectSource: DispatchSourceFileSystemObject, @unc
     /// A source is created suspended; it is active when this reaches zero.
     private var suspendCount = 1
     private var cancelled = false
-    /// The directory watch, from the first time the source becomes active.
-    private var watch: DirectoryWatch?
+    /// The watch, from the first time the source becomes active.
+    private var watch: (any FileSystemWatch)?
     private var started = false
     /// Events seen and not yet handed to the event handler.
     private var pending: UInt = 0
@@ -192,7 +193,7 @@ private final class FileSystemObjectSource: DispatchSourceFileSystemObject, @unc
 
     /// Stops the watch, then runs the cancel handler once on the source's queue.
     func cancel() {
-        let (handler, watch): ((() -> Void)?, DirectoryWatch?) = lock.withLock {
+        let (handler, watch): ((() -> Void)?, (any FileSystemWatch)?) = lock.withLock {
             guard !cancelled else { return (nil, nil) }
             cancelled = true
             eventHandler = nil
@@ -214,18 +215,7 @@ private final class FileSystemObjectSource: DispatchSourceFileSystemObject, @unc
     }
 
     private func startWatching() {
-        guard events.contains(.write) else {
-            unimplemented("DispatchSource.makeFileSystemObjectSource for events other than .write")
-        }
-        guard let directory = _wsuOpenForChangeNotification(descriptor: descriptor) else {
-            if WSUDarwin.errno == WSUDarwin.ENOTDIR {
-                unimplemented("DispatchSource.makeFileSystemObjectSource on a descriptor that is not a directory")
-            }
-            // The descriptor is not open: there is nothing to watch, and as
-            // on Darwin the source simply never fires.
-            return
-        }
-        let watch = DirectoryWatch(directory: directory) { [weak self] in self?.noteChange() }
+        guard let watch = makeWatch() else { return }
         // `start` returns once the system is recording changes, so nothing
         // that happens after `resume()` returns is missed.
         watch.start()
@@ -240,11 +230,36 @@ private final class FileSystemObjectSource: DispatchSourceFileSystemObject, @unc
         if let run = registration.map(Block.init) { queue.async { run.call() } }
     }
 
-    /// The directory's contents changed. Called on the watch's thread.
-    private func noteChange() {
+    /// What waits for the events asked for, or nil if the descriptor is not
+    /// open: there is nothing to watch, and as on Darwin the source simply
+    /// never fires.
+    private func makeWatch() -> (any FileSystemWatch)? {
+        if events == .funlock {
+            guard let file = _wsuOpenForLockNotification(descriptor: descriptor) else {
+                if WSUDarwin.errno != WSUDarwin.EBADF {
+                    unimplemented("DispatchSource.makeFileSystemObjectSource for .funlock on a descriptor that is not a regular file open for reading or writing")
+                }
+                return nil
+            }
+            return LockWatch(file: file.handle, offset: file.offset) { [weak self] in self?.note(.funlock) }
+        }
+        guard events.contains(.write) else {
+            unimplemented("DispatchSource.makeFileSystemObjectSource for events other than .write and .funlock")
+        }
+        guard let directory = _wsuOpenForChangeNotification(descriptor: descriptor) else {
+            if WSUDarwin.errno == WSUDarwin.ENOTDIR {
+                unimplemented("DispatchSource.makeFileSystemObjectSource for .write on a descriptor that is not a directory")
+            }
+            return nil
+        }
+        return DirectoryWatch(directory: directory) { [weak self] in self?.note(.write) }
+    }
+
+    /// An event came. Called on the watch's thread.
+    private func note(_ event: DispatchSource.FileSystemEvent) {
         let schedule: Bool = lock.withLock {
             guard !cancelled else { return false }
-            pending |= DispatchSource.FileSystemEvent.write.rawValue
+            pending |= event.rawValue
             guard suspendCount == 0, !scheduled else { return false }
             scheduled = true
             return true
@@ -271,6 +286,15 @@ private struct Block: @unchecked Sendable {
     let call: () -> Void
 }
 
+/// What a source waits with, on a thread of its own.
+protocol FileSystemWatch: AnyObject, Sendable {
+    /// Starts watching. What happens after it returns is not missed.
+    func start()
+    /// Stops watching. `completion` runs on the watch's thread once it has
+    /// let go of what it watched.
+    func stop(then completion: (@Sendable () -> Void)?)
+}
+
 /// Watches one directory for entries being created, removed or renamed.
 ///
 /// It owns a handle of its own on the directory, opened for overlapped
@@ -278,7 +302,7 @@ private struct Block: @unchecked Sendable {
 /// A descriptor's own handle would not do: it is opened for one blocking call
 /// at a time, and a pending wait on it would hold up every other call on the
 /// descriptor.
-private final class DirectoryWatch: @unchecked Sendable {
+private final class DirectoryWatch: FileSystemWatch, @unchecked Sendable {
     private let directory: HANDLE
     private let stopEvent: HANDLE
     private let changed: @Sendable () -> Void

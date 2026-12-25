@@ -141,6 +141,46 @@ final class FileFlagTests: DarwinTestCase {
         assertFails(fchmodat(AT_FDCWD, path("file"), 0o600, 0x4000), EINVAL)
     }
 
+    // MARK: Asking
+
+    func testStatFollowsALinkAndAccessAsksTheSystem() throws {
+        try make("file", containing: "12345")
+        var information = stat(), byLstat = stat()
+        XCTAssertEqual(_wsuStat(path("file"), &information), 0)
+        XCTAssertEqual(lstat(path("file"), &byLstat), 0)
+        XCTAssertEqual(information.st_size, 5)
+        XCTAssertEqual(information.st_ino, byLstat.st_ino)
+        XCTAssertEqual(information.st_mode, byLstat.st_mode)
+        XCTAssertEqual(_wsuStat(path(""), &information), 0)
+        XCTAssertEqual(information.st_mode & S_IFMT, S_IFDIR)
+        assertFails(_wsuStat(path("missing"), &information), ENOENT)
+        assertFails(_wsuStat(path("file/below"), &information), ENOENT)
+
+        XCTAssertEqual(access(path("file"), F_OK), 0)
+        XCTAssertEqual(access(path("file"), R_OK | W_OK), 0)
+        assertFails(access(path("file"), X_OK), EACCES)
+        assertFails(access(path("missing"), F_OK), ENOENT)
+        assertFails(access(path("file"), 64), EINVAL)
+        XCTAssertEqual(chflags(path("file"), UInt32(UF_IMMUTABLE)), 0)
+        assertFails(access(path("file"), W_OK), EACCES)
+        XCTAssertEqual(chflags(path("file"), 0), 0)
+        XCTAssertEqual(chmod(path("file"), 0o500), 0)
+        XCTAssertEqual(access(path("file"), R_OK | X_OK), 0)
+        assertFails(access(path("file"), W_OK), EACCES)
+
+        XCTAssertEqual(mkdirat(AT_FDCWD, path("folder"), 0o700), 0)
+        XCTAssertEqual(access(path("folder"), R_OK | W_OK | X_OK), 0)
+        XCTAssertEqual(chflags(path("folder"), UInt32(UF_IMMUTABLE)), 0)
+        assertFails(access(path("folder"), W_OK), EACCES)
+        XCTAssertEqual(access(path("folder"), R_OK | X_OK), 0)
+        XCTAssertEqual(chflags(path("folder"), 0), 0)
+        XCTAssertEqual(chmod(path("folder"), 0), 0)
+        assertFails(access(path("folder"), R_OK), EACCES)
+        XCTAssertEqual(_wsuStat(path("folder"), &information), 0, "its owner may still ask")
+        XCTAssertEqual(information.st_mode & 0o777, 0)
+        XCTAssertEqual(chmod(path("folder"), 0o700), 0)
+    }
+
     // MARK: Length and clones
 
     func testTruncating() throws {

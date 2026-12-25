@@ -2,7 +2,60 @@ import CRT
 import WinSDK
 
 // Calls that change a file through a path or a descriptor: its permission
-// bits, its length, and the call that makes a clone of it.
+// bits, its length, and the call that makes a clone of it. And two that ask:
+// what `stat` and `access` report.
+
+// MARK: Asking
+
+/// What the function `stat(_:_:)` does: reports on a file, following a final
+/// symbolic link. Not Apple API by this name: Swift cannot declare a type and
+/// a function of one name in a module, so the structure is `stat` here, and
+/// the standard overlay gives apps the function.
+@discardableResult
+public func _wsuStat(_ path: UnsafePointer<CChar>!, _ buf: UnsafeMutablePointer<stat>!) -> Int32 {
+    // The owner and the list need the right to read them, which a file's list
+    // may withhold from everybody but its owner.
+    let attributes = DWORD(FILE_READ_ATTRIBUTES)
+    var handle = openItem(AT_FDCWD, path, access: attributes | DWORD(READ_CONTROL), followsLink: true)
+    if handle == nil, errno == EPERM { handle = openItem(AT_FDCWD, path, access: attributes, followsLink: true) }
+    guard let handle else { return errno == EPERM ? fail(EACCES) : -1 }
+    defer { CloseHandle(handle) }
+    return fileStatus(of: handle, into: buf)
+}
+
+/// Whether the user may do with a file what `mode` says: `F_OK`, or any of
+/// `R_OK`, `W_OK` and `X_OK` together. A final symbolic link is followed.
+///
+/// Windows is asked by opening the item with the rights in question, so the
+/// answer counts everything the system counts: the access control list, the
+/// read-only attribute, a volume that cannot be written. A folder may be
+/// written when an entry may be added to it. A file may be run when `stat`
+/// gives the user its execute bit (Docs/darwin-descriptors.md).
+@discardableResult
+public func access(_ path: UnsafePointer<CChar>!, _ mode: Int32) -> Int32 {
+    guard mode & ~(R_OK | W_OK | X_OK) == 0 else { return fail(EINVAL) }
+    var information = stat()
+    guard _wsuStat(path, &information) == 0 else { return -1 }
+    guard mode != F_OK else { return 0 }
+    var rights: DWORD = 0
+    if mode & R_OK != 0 { rights |= DWORD(FILE_READ_DATA) }
+    if mode & W_OK != 0 { rights |= DWORD(FILE_WRITE_DATA) }
+    if mode & X_OK != 0 {
+        if information.st_mode & S_IFMT == S_IFDIR {
+            rights |= DWORD(FILE_TRAVERSE)
+        } else {
+            guard information.st_mode & (information.st_uid == getuid() ? 0o100 : 0o001) != 0 else { return fail(EACCES) }
+        }
+    }
+    guard rights != 0 else { return 0 }
+    if let handle = openItem(AT_FDCWD, path, access: rights, followsLink: true) {
+        CloseHandle(handle)
+        return 0
+    }
+    // Held by somebody who shares nothing: the lists were passed.
+    if GetLastError() == DWORD(ERROR_SHARING_VIOLATION) { return 0 }
+    return errno == EPERM ? fail(EACCES) : -1
+}
 
 // MARK: Permission bits
 

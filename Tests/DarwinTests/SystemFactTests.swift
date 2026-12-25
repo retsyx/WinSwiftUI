@@ -105,6 +105,33 @@ final class SystemFactTests: DarwinTestCase {
         XCTAssertEqual(proc_listpids(UInt32(PROC_ALL_PIDS), 0, &children, 8), 8)
     }
 
+    /// The errors the C runtime does not know have numbers and messages of their own.
+    func testErrorsTheRuntimeLacks() {
+        var numbers: Set<Int32> = []
+        for (number, message) in [(ENOATTR, "Attribute not found"), (EDQUOT, "Disc quota exceeded"),
+                                  (ESTALE, "Stale NFS file handle"), (EHOSTDOWN, "Host is down")] {
+            XCTAssertTrue(numbers.insert(number).inserted)
+            XCTAssertEqual(String(cString: WSUDarwin.strerror(number)), message)
+        }
+        for number in Int32(1)...140 where !numbers.contains(number) {
+            XCTAssertFalse(["Disc quota exceeded", "Host is down"].contains(String(cString: WSUDarwin.strerror(number))))
+        }
+        let others: [Int32] = [
+            WSUDarwin.ENOSPC, WSUDarwin.EIO, WSUDarwin.ETIMEDOUT, WSUDarwin.EHOSTUNREACH, WSUDarwin.ENOTCONN, WSUDarwin.EROFS,
+        ]
+        XCTAssertTrue(numbers.isDisjoint(with: others))
+        XCTAssertEqual(errorNumber(forWindowsError: DWORD(ERROR_DISK_QUOTA_EXCEEDED)), EDQUOT)
+        XCTAssertEqual(errorNumber(forWindowsError: DWORD(ERROR_FILE_INVALID)), ESTALE)
+        XCTAssertEqual(errorNumber(forWindowsError: DWORD(ERROR_HOST_DOWN)), EHOSTDOWN)
+    }
+
+    func testTheProcessAndCopiesOfStrings() {
+        XCTAssertEqual(WSUDarwin.getpid(), ProcessInfo.processInfo.processIdentifier)
+        let copy = WSUDarwin.strdup("text")
+        XCTAssertEqual(copy.map { String(cString: $0) }, "text")
+        free(copy)
+    }
+
     func testSymbols() {
         let everywhere = UnsafeMutableRawPointer(bitPattern: -2)
         XCTAssertNil(dlsym(everywhere, "sandbox_check"))

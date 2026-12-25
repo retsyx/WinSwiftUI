@@ -34,8 +34,9 @@ same signature**. That has three consequences for anyone adding a pin:
   call finds the pin again. It forwards to a qualified name (`Darwin.close`) or
   to a `_wsu` function in FoundationCompat.
 - A module can hold a type and a function of one name only if they come from
-  C. `stat` is therefore the structure, and the function `stat(_:_:)` is not
-  available to apps; `lstat` and `fstat` are.
+  C. `stat` is a structure in `WSUDarwin`. The pins make both of its uses in an
+  expression functions, `stat()` and `stat(path, &information)`. As a type the
+  name is ambiguous with the C runtime's; write `Darwin.stat`.
 
 Files here use Apple's module names (`import Darwin`), as app code does.
 

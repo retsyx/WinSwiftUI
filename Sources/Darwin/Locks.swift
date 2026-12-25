@@ -85,6 +85,11 @@ internal enum LockMarker {
         }
     }
 
+    /// Whether either marker is there.
+    static func isPresent(_ names: Names) -> Bool {
+        [names.shared, names.exclusive].contains { if case .present = presence(of: $0) { true } else { false } }
+    }
+
     /// What taking a marker came to.
     enum Outcome {
         /// The lock may be held, and this is the handle that marks it.
