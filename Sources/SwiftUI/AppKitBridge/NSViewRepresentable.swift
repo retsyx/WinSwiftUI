@@ -205,6 +205,14 @@ open class NSHostingView<Content: View>: NSView {
         return _core.performKeyShortcut(key)
     }
 
+    /// A key the first responder is about to get goes to the `onKeyPress`
+    /// actions around the focused view first (Runtime/KeyPresses.swift).
+    open override func _takesKeyBeforeFirstResponder(_ event: NSEvent) -> Bool {
+        if super._takesKeyBeforeFirstResponder(event) { return true }
+        guard let press = KeyPress(event) else { return false }
+        return _core.performKeyPress(press, from: window?.firstResponder)
+    }
+
     /// Escape, interpreted by an AppKit view inside the content and sent up
     /// the responder chain: the exit command (`onExitCommand`) of the view
     /// that holds the first responder, or of the focused view, runs; with

@@ -267,6 +267,13 @@ internal final class _HostingCore {
         guard rootElement != nil else { return false }
         return host.routeKeyShortcut(key) == .performed
     }
+
+    /// Sends a key press to the content's focused view. Content that has
+    /// never been shown has no focus.
+    func performKeyPress(_ press: KeyPress, from responder: NSResponder?) -> Bool {
+        guard rootElement != nil else { return false }
+        return host.performKeyPress(press, from: responder)
+    }
 }
 
 /// Gives a window's platform window the theme of the window's appearance:
