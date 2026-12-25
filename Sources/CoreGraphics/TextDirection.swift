@@ -31,7 +31,7 @@ struct CGTextDirections {
 struct CGTextCluster {
     /// In the paragraph's text.
     var range: Range<Int>
-    /// From where the line's text starts, as its own `x` is not counted.
+    /// From the left edge of the line's text, `CGTextParagraph.Line.x`.
     var left: CGFloat
     var width: CGFloat
     var level: UInt8
