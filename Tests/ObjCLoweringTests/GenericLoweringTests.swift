@@ -115,6 +115,26 @@ final class GenericLoweringTests: XCTestCase {
         XCTAssertEqual(fileFunction(module), "func \(module.sources[0].registrationFunction!)() {\n    IntRow.__objcLowered_IntRow()\n}\n")
     }
 
+    func testASuperclassIsFoundWhateverArgumentsItIsGiven() {
+        let (text, module) = lowerOne("""
+            class Row<Item>: NSObject {
+                override func responds(to aSelector: Selector!) -> Bool { true }
+            }
+            final class Callbacks: Row<(Int) -> Void> {
+                override func responds(to aSelector: Selector!) -> Bool { super.responds(to: aSelector) }
+            }
+            final class Tables: Row<[String: Array<Int>]> {
+                override func responds(to aSelector: Selector!) -> Bool { super.responds(to: aSelector) }
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertTrue(text.contains("             func responds(to aSelector: Selector!) -> Bool { true }\n"), text)
+        for declaration in ["final class Callbacks: Row<(Int) -> Void>", "final class Tables: Row<[String: Array<Int>]>"] {
+            XCTAssertTrue(text.contains("\(declaration) { \(token)__objcLoweredModule);\n"
+                + "    override func responds(to aSelector: Selector!) -> Bool { super.responds(to: aSelector) }\n"), text)
+        }
+    }
+
     func testAGenericClassInsideAnotherTypeAndAClassInsideIt() {
         let (text, module) = lowerOne("""
             enum Space {

@@ -403,14 +403,17 @@ func isPrivate(_ modifiers: DeclModifierListSyntax) -> Bool {
 func withoutGenericArguments(_ name: String) -> String {
     var result = ""
     var depth = 0
+    var previous: Character?
     for character in name {
         if character == "<" {
             depth += 1
-        } else if character == ">" {
+        } else if character == ">", previous != "-", depth > 0 {
+            // Not the arrow of a function type among the arguments.
             depth -= 1
         } else if depth == 0 {
             result.append(character)
         }
+        previous = character
     }
     return result
 }

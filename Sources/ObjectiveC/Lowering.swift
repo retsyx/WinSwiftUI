@@ -77,10 +77,10 @@ private let registeredClasses = Mutex(Set<ObjectIdentifier>())
 ///
 /// The token of a class that is generic, nested in a generic type, or
 /// private in another type calls this as each instance is made, with the
-/// concrete class. `register` runs
-/// once for each class, also when the first instances are made on several
-/// threads at once: none of them returns before the class's members are
-/// registered. It must not make an instance of such a class itself.
+/// concrete class. `register` runs once for each class, also when the first
+/// instances are made on several threads at once: none of them returns
+/// before the class's members are registered. It must not make an instance
+/// of such a class itself.
 public func _objcEnsure(_ registrations: Void, _ cls: AnyClass, _ register: () -> Void) -> _ObjCToken? {
     registeredClasses.withLock { registered in
         if registered.insert(ObjectIdentifier(cls)).inserted { register() }
