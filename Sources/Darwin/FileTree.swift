@@ -121,7 +121,7 @@ public struct FTS {
 /// Begins a walk of the hierarchies at `paths`, which ends in nil.
 public func fts_open(
     _ paths: UnsafePointer<UnsafeMutablePointer<CChar>?>!, _ options: Int32,
-    _ compar: (@convention(c) (UnsafeMutablePointer<UnsafePointer<FTSENT>?>?, UnsafeMutablePointer<UnsafePointer<FTSENT>?>?) -> Int32)!
+    _ compar: ((UnsafeMutablePointer<UnsafePointer<FTSENT>?>?, UnsafeMutablePointer<UnsafePointer<FTSENT>?>?) -> Int32)!
 ) -> UnsafeMutablePointer<FTS>! {
     guard let paths else {
         errno = EINVAL
