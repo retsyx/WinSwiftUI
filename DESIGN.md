@@ -345,6 +345,7 @@ Windows has no Objective-C runtime, so the shim supplies a small one for the fea
 | A method that implements an optional requirement of a framework protocol | A registry entry, as for `@objc` | Yes |
 | `override func responds(to:)`, `forwardingTarget(for:)` | `override` removed unless a superclass in the module declares the method; a registry entry under the Objective-C selector; `super` in their calls becomes NSObject's answer | Yes |
 | `NSAttributedString()`, `NSMutableAttributedString()` | `(string: "")`: Windows Foundation's classes do not inherit `NSObject`'s `init()`, and an extension cannot add it | Yes |
+| `@Entry` in an extension of `EnvironmentValues` or `FocusedValues` | The property's accessors and its key, as Apple's macro writes them; the compiler infers a type that is not written from the key's default. Other extensions are a build error | Yes |
 | Anything it cannot lower | A build error naming the construct and its location | |
 
 Rules for the plugin:

@@ -410,6 +410,8 @@ private final class LoweringPass: SyntaxVisitor {
             report("@\(name) needs a runtime that the shim does not provide", at: node)
         } else if name.hasPrefix("NSApplicationDelegateAdaptor") {
             lower(delegateAdaptor: node)
+        } else if name == "Entry" || name == "SwiftUI.Entry" {
+            lower(entry: node)
         }
         return .skipChildren
     }
@@ -446,6 +448,69 @@ private final class LoweringPass: SyntaxVisitor {
             return
         }
         replace(node, with: "@NSApplicationDelegateAdaptor(\(typeName).self, _make: { \(typeName)() })")
+    }
+
+    /// `@Entry var name = value` in an extension of SwiftUI's
+    /// `EnvironmentValues` or `FocusedValues` becomes what Apple's macro makes
+    /// of it: a property that reads and writes the value under a key of its
+    /// own, and the key. The type of a value that names none is the key's
+    /// `Value`, which the compiler infers from the default.
+    private func lower(entry node: AttributeSyntax) {
+        let values = context.innermostType?.typeName.map { $0.hasPrefix("SwiftUI.") ? String($0.dropFirst(8)) : $0 }
+        guard let variable = node.parent?.parent?.as(VariableDeclSyntax.self), memberIsInType,
+              let values, ["EnvironmentValues", "FocusedValues"].contains(values) else {
+            report("@Entry is lowered only for a property in an extension of EnvironmentValues or FocusedValues", at: node)
+            return
+        }
+        guard variable.bindingSpecifier.text == "var", variable.bindings.count == 1, let binding = variable.bindings.first,
+              let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text, binding.accessorBlock == nil else {
+            report("@Entry needs one variable with a default value and no accessors", at: node)
+            return
+        }
+        let plain = ObjCNaming.plain(name), key = "__Key_\(plain)"
+        // The key is seen wherever the property is, whose type may name it.
+        let access = variable.modifiers.first {
+            ["private", "fileprivate", "package", "public"].contains($0.name.text) && $0.detail == nil
+        }.map { $0.name.text + " " } ?? ""
+        let property = "{ get { self[\(key).self] } set { self[\(key).self] = newValue } }; "
+        func insert(_ text: String, at position: AbsolutePosition) {
+            edits.append(Edit(start: position.utf8Offset, end: position.utf8Offset, replacement: text))
+        }
+        // On one line, since the original's lines keep their numbers.
+        func line(_ type: some SyntaxProtocol) -> String {
+            type.trimmedDescription.split(whereSeparator: \.isNewline).joined(separator: " ")
+        }
+
+        let type = binding.typeAnnotation?.type
+        if values == "FocusedValues" {
+            guard let wrapped = type?.as(OptionalTypeSyntax.self)?.wrappedType, binding.initializer == nil else {
+                report("an @Entry of FocusedValues needs an optional type and no default value", at: node)
+                return
+            }
+            insert(" \(property)\(access)struct \(key): FocusedValueKey { \(access)typealias Value = \(line(wrapped)) }",
+                   at: binding.endPositionBeforeTrailingTrivia)
+        } else if let type {
+            let declaration = " \(property)\(access)struct \(key): EnvironmentKey { \(access)static var defaultValue: \(line(type)) "
+            if let initializer = binding.initializer {
+                // Made anew each time it is asked for, as the macro's is.
+                insert(declaration, at: type.endPositionBeforeTrailingTrivia)
+                replace(initializer.equal, with: "{")
+                insert(" } }", at: initializer.endPositionBeforeTrailingTrivia)
+            } else if type.is(OptionalTypeSyntax.self) || type.is(ImplicitlyUnwrappedOptionalTypeSyntax.self) {
+                insert(declaration + "{ nil } }", at: type.endPositionBeforeTrailingTrivia)
+            } else {
+                report("an @Entry whose type is not optional needs a default value", at: node)
+                return
+            }
+        } else if let initializer = binding.initializer {
+            insert(": \(key).Value \(property)\(access)struct \(key): EnvironmentKey { \(access)static let defaultValue",
+                   at: binding.pattern.endPositionBeforeTrailingTrivia)
+            insert(" }", at: initializer.endPositionBeforeTrailingTrivia)
+        } else {
+            report("@Entry needs a type or a default value", at: node)
+            return
+        }
+        replace(node, with: String(repeating: " ", count: node.trimmedDescription.utf8.count))
     }
 
     // MARK: Members
