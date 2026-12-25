@@ -95,6 +95,10 @@ A pipe's writing end reports no room both when it is full and when a reader is w
 
 **`getxattr`, `setxattr`, `removexattr`, `listxattr` and their `f` forms.** An extended attribute is a named data stream of the file or directory, opened relative to the file's handle, with Darwin's flags, errors and size semantics. Setting one leaves the modification time. Names are compared without case, as NTFS compares stream names. Docs/mac-file-semantics.md, "Extended attributes" (work package 2.10).
 
+**`fts_open`, `fts_read`, `fts_set`, `fts_close`.** The walk Mac code makes of a folder it is about to change or remove: physical (a link is reported as itself and never followed), by full paths, in the order the file system lists a folder. A folder is visited before what is in it and again after, and is listed only when the walk moves on from its first visit, so that a caller who has just given itself the folder back finds what is in it; one that cannot be listed is reported as such (`FTS_DNR`). Paths are the root as the caller gave it with each name added, so a path in a Mac app's form stays in it. A walk that follows links, an order of the caller's and `fts_children` trap by name.
+
+**`proc_pid_rusage`.** A process's memory (`ri_phys_footprint`: its private committed memory) and the bytes it has written (`ri_logical_writes`: what its write calls have moved, pipes and devices with files). Windows keeps no count of the space a process takes without a write call, by setting a file's size or through a mapping (`Docs/process-and-sandbox.md`, "What it does not match").
+
 **`kill`.** Signal 0 tests whether the process exists. `SIGKILL` and `SIGTERM` both end it at once, with an exit code that Foundation's `Process` reads back as that signal. Other signals fail with `EINVAL`. A process ID is the Windows process ID. Process groups are not supported (`ENOTSUP`).
 
 **`confstr`.** `_CS_DARWIN_USER_DIR` and `_CS_DARWIN_USER_CACHE_DIR` are folders of the layer's own, `%LOCALAPPDATA%\WSU\User` and `%LOCALAPPDATA%\WSU\Caches`, private to the user and there when the call returns; `_CS_DARWIN_USER_TEMP_DIR` is the process's temporary folder. A program's own `LOCALAPPDATA` and `TEMP` decide, so a test that sets them has folders of its own.
@@ -217,20 +221,28 @@ A kernel object changes nothing on disk and blocks nothing. It follows the file 
 
 ## FIFOs
 
-LAD starts a Python worker early and hands it its work later through a FIFO: LAD calls `mkfifo(path, 0o600)`, starts the worker with the path as an argument, and later opens the path for writing with `O_NONBLOCK`, retrying while that fails with `ENXIO` (no reader yet).
+LAD uses FIFOs in three ways, all in a build folder (`Docs/process-and-sandbox.md`, "What LAD does"):
 
-Windows named pipes live in their own namespace, not at a path in the file system, and the reader is an ordinary process that this layer cannot change. So:
+- It starts a Python worker early and hands it its work later: it calls `mkfifo(path, 0o600)`, opens the path for reading and writing with `O_NONBLOCK`, starts the worker with the path as an argument, and writes one line whenever it has the work, which may be before the worker has opened the FIFO.
+- It makes a FIFO while the worker runs, and opens it for writing with `O_NONBLOCK`, retrying while that fails with `ENXIO` (no reader yet): the worker opens the FIFO, by its path, to say that it is ready, and waits for LAD to remove it.
+- The worker makes one itself, which LAD only looks for (`lstat`).
 
-- `mkfifo(path, mode)` creates the server end of a named pipe with a unique, unguessable name, written by this process only, for local clients only, with the access control list the mode asks for. It also creates an empty marker file at `path`, with the same list, so that the path exists and can be removed with its folder. The layer remembers the pair by the marker file's identity.
+Windows named pipes live in their own namespace, not at a path in the file system, and the other process is an ordinary one that this layer cannot change. So:
+
+- `mkfifo(path, mode)` creates the server end of a named pipe with a unique, unguessable name, written by this process only, for local clients only, with the access control list the mode asks for. It also creates an empty marker file at `path`, with the same list, of its own wherever it is, so that the path exists and can be removed with its folder. The layer remembers the pair by the marker file's identity.
+- **The marker says what it is to every process.** It has a data stream of its own, `wsu.fifo`, which holds the pipe's name. `lstat` reports an empty file with that stream as `S_IFIFO`, whoever made it; a program that reads the FIFO by its path, which is not this layer's, finds the pipe by it (LAD's runtime does for its worker). The stream is empty for a FIFO that is only there. Anybody who may write an empty file can give it the stream: nothing rests on a FIFO's being one but what `lstat` says. On a volume without streams a FIFO is known to the process that made it only.
 - The server end is made with `NtCreateNamedPipeFile`. `CreateNamedPipeW` gives the writing end of an outbound pipe no right to read the pipe's state, and `poll` and a non-blocking `write` need to ask how much room it has and whether its reader has gone.
-- `_wsuPipeName(forFIFO:)` returns the Windows pipe name for a FIFO path. Whoever starts the reading process must pass it that name in place of the path.
+- `_wsuPipeName(forFIFO:)` returns the Windows pipe name for a FIFO path. Whoever starts the reading process passes it that name in place of the path, where the path is an argument.
 - `open(path, O_WRONLY | O_NONBLOCK)` fails with `ENXIO` until a reader has connected, then returns a descriptor over the server end. Without `O_NONBLOCK` it waits for the reader.
+- `open(path, O_RDWR)` returns a descriptor at once, as on a Mac, where such a descriptor is its own reader. What is written through it before the reader has the pipe open is kept, up to what the pipe holds (64 KB; a write of at most `PIPE_BUF` bytes is kept whole or refused with `EAGAIN`), and handed to the reader when it is there, by a thread that looks for it: a Windows pipe takes nothing before that. Closed before any reader came, what was kept is dropped, as a Mac drops what nobody is left to read. Reading through such a descriptor is not provided (`EBADF`).
 - `lstat` on the path reports `S_IFIFO`.
 - Closing the last writing descriptor closes the server end. The reader reads what was written and then sees end-of-file.
 - A FIFO carries one conversation: after that, `open` fails with `ENXIO`. Writers that open it while it is open share one end of the pipe, and with it the non-blocking flag.
 - The record goes when the marker file is removed through this layer, or at the next `mkfifo` after it was removed some other way.
+- **A FIFO made for a sandboxed child** (`_wsuMakeFIFO`) is a marker and no pipe, with a private list of its own: it can be seen and not opened. A sandboxed child that needs a FIFO it cannot take back again asks the launcher, which makes it so (`Docs/process-and-sandbox.md`, "What the child asks for").
+- **A sandboxed child that may write the FIFO's folder** is let in by the launcher, which this layer has told of the FIFO as it is made (`SandboxedLaunches.swift`): to the marker and to the pipe, for reading.
 
-This covers a FIFO written by the shimmed process and read by another. A FIFO read by the shimmed process fails with `ENOTSUP`. A FIFO made by another process is not recognised: it looks like an empty file.
+This covers a FIFO written by the shimmed process and read by another. A FIFO read by the shimmed process fails with `ENOTSUP`. A FIFO made by another process is seen (`lstat`), and `open` opens its marker, an empty file, not its pipe.
 
 ## Sockets
 
