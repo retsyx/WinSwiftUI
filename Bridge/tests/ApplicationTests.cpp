@@ -89,6 +89,11 @@ Task scenario_application()
     check(exit_code == 0 && g_reopen_calls == reopened + 1 && g_opened_urls.size() == opened,
           "a further launch with nothing to open calls reopen, not open_urls (exit %lu, reopen %d)", exit_code,
           g_reopen_calls - reopened);
+
+    // What an app is started to open comes before `launched`, all at once.
+    exit_code = 1234;
+    co_await RunChild{L"\"" + std::wstring(exe) + L"\" --opens-at-launch yes wsu-test://one wsu-test://two"};
+    check(exit_code == 112, "at launch open_urls comes before launched, once with both URLs (exit %lu)", exit_code);
 }
 
 Task scenario_threads()

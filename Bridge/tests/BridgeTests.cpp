@@ -2154,12 +2154,14 @@ int main(int argc, char **argv)
 {
     bool thread_violation = false;
     bool measure_alone = false;
+    bool opens_at_launch = false;
     const char *second_instance_key = nullptr;
     for (int i = 1; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--thread-violation") == 0) thread_violation = true;
         else if (std::strcmp(argv[i], "--second-instance") == 0 && i + 1 < argc) second_instance_key = argv[++i];
         else if (std::strcmp(argv[i], "--measure-alone") == 0) measure_alone = true;
+        else if (std::strcmp(argv[i], "--opens-at-launch") == 0) opens_at_launch = true;
         else g_selected.push_back(argv[i]);
     }
     WSUApplicationOptions options{};
@@ -2173,6 +2175,15 @@ int main(int argc, char **argv)
         // launch must hand over its arguments and exit without launching.
         options.single_instance_key = second_instance_key;
         callbacks.launched = [](void *) { ExitProcess(5); };
+    }
+    else if (opens_at_launch)
+    {
+        // Started by the application scenario with things to open: says how
+        // often it was told of them, and how many there were, by the time it
+        // has launched.
+        static int calls = 0, urls = 0;
+        callbacks.open_urls = [](void *, const char *const *, int32_t count) { ++calls, urls += count; };
+        callbacks.launched = [](void *) { ExitProcess(100 + 10 * calls + urls); };
     }
     else if (measure_alone)
     {
