@@ -144,6 +144,7 @@ extension EnvironmentValues {
     private enum TimeZoneKey: EnvironmentKey { static var defaultValue: TimeZone { .current } }
     private enum DisplayScaleKey: EnvironmentKey { static var defaultValue: CGFloat { 1 } }
     private enum ReduceMotionKey: EnvironmentKey { static var defaultValue: Bool { false } }
+    private enum VoiceOverKey: EnvironmentKey { static var defaultValue: Bool { false } }
     private enum SymbolRenderingModeKey: EnvironmentKey { static var defaultValue: SymbolRenderingMode? { nil } }
     private enum MenuIndicatorVisibilityKey: EnvironmentKey { static var defaultValue: Visibility { .automatic } }
     private enum KeyboardShortcutKey: EnvironmentKey { static var defaultValue: KeyboardShortcut? { nil } }
@@ -247,6 +248,13 @@ extension EnvironmentValues {
     public internal(set) var accessibilityReduceMotion: Bool {
         get { self[ReduceMotionKey.self] }
         set { self[ReduceMotionKey.self] = newValue }
+    }
+
+    /// Whether a screen reader is in use: VoiceOver on a Mac, here Narrator
+    /// or another that tells Windows that it runs.
+    public internal(set) var accessibilityVoiceOverEnabled: Bool {
+        get { self[VoiceOverKey.self] }
+        set { self[VoiceOverKey.self] = newValue }
     }
 
     /// How symbol images are coloured, or nil for the symbol's own preference.

@@ -586,6 +586,18 @@ import WSUPlatform
         return false
     }
 
+    /// Offers a key event to the view and the views in it before the window
+    /// gives it to the first responder, or the platform to the control that
+    /// has focus. True when one of them took it, which ends it. The default
+    /// asks the subviews.
+    ///
+    /// SPI: Apple's AppKit has no such call. SwiftUI's `onKeyPress` actions
+    /// come before what the focused control does with a key.
+    open func _takesKeyBeforeFirstResponder(_ event: NSEvent) -> Bool {
+        for view in _subviews where view._takesKeyBeforeFirstResponder(event) { return true }
+        return false
+    }
+
     /// The view's context menu, which is its element's (Menus/ContextMenus.swift).
     open override var menu: NSMenu? {
         didSet { if menu !== oldValue { _syncContextMenu() } }

@@ -277,6 +277,10 @@ internal class _ViewNode: _LayoutItem {
         host.updatesOnlyEnvironment = true
     }
 
+    /// Called on every node above one that was refreshed: what is shown
+    /// under it may be new though it was given nothing.
+    func contentDidChange() {}
+
     /// Runs the update again with the value the node already has, because
     /// something it depends on changed. Only nodes that evaluate a body
     /// override this.
@@ -718,6 +722,11 @@ internal final class _ViewHost {
                 // A body evaluated again changes layout only through the
                 // values its children take.
                 if node.hasLayoutOfItsOwn { node.invalidateLayout() }
+                var ancestor = node.parent
+                while let current = ancestor {
+                    current.contentDidChange()
+                    ancestor = current.parent
+                }
                 setNeedsLayout()
             }
         }

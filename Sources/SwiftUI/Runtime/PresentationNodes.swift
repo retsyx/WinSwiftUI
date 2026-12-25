@@ -485,6 +485,14 @@ internal final class _PresentedContentView: NSView {
         return host.routeKeyShortcut(key) == .performed
     }
 
+    /// A key the first responder is about to get goes to the `onKeyPress`
+    /// actions around the focused view first (Runtime/KeyPresses.swift).
+    override func _takesKeyBeforeFirstResponder(_ event: NSEvent) -> Bool {
+        if super._takesKeyBeforeFirstResponder(event) { return true }
+        guard let press = KeyPress(event), let host = content?.viewHost else { return false }
+        return host.performKeyPress(press, from: window?.firstResponder)
+    }
+
     /// Escape, interpreted by an AppKit view inside the content and sent up
     /// the responder chain: the exit command of the view that holds the
     /// first responder, or of the focused view, runs; with none, the command

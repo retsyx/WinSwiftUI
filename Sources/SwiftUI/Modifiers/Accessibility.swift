@@ -208,6 +208,13 @@ nonisolated extension View {
         accessibility(.element(children: children))
     }
 
+    /// Replaces what accessibility clients find in the view with what they
+    /// would find in the views given, which are not drawn.
+    public func accessibilityRepresentation<V: View>(@ViewBuilder representation: () -> V) -> some View {
+        accessibilityHidden(true).modifier(_LayerModifier(
+            position: .overlay, layer: _AccessibilityRepresentation(content: representation()), alignment: .topLeading))
+    }
+
     /// Adds an accessibility action of a standard kind.
     public func accessibilityAction(
         _ actionKind: AccessibilityActionKind = .default, _ handler: @escaping () -> Void
