@@ -370,7 +370,7 @@ internal final class _LaunchCommands {
         let platform = Platform.current
         host = _ViewHost(services: platform)
         host.scheduleUpdate = { [weak self] in
-            platform.post {
+            platform.post { [weak self] in
                 guard let self, !self.isClosed else { return }
                 self.host.update()
             }
@@ -387,8 +387,8 @@ internal final class _LaunchCommands {
     func close() {
         guard !isClosed else { return }
         isClosed = true
-        host.setRoot(_CommandsRoot(commands: [], focusedValues: { FocusedValues() }))
-        host.update()
+        host.scheduleUpdate = nil
+        host.setRoot(EmptyView())
     }
 }
 

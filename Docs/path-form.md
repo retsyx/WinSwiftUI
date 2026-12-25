@@ -190,6 +190,7 @@ Through the standard overlay (`Overlay/Standard/FoundationPins.swift`, `DarwinPi
 | `NSString.standardizingPath`, `resolvingSymlinksInPath`, `expandingTildeInPath` | `_wsuStandardizingPath`, `_wsuResolvingSymlinksInPath`, `_wsuExpandingTildeInPath` | `~` expands to `NSHomeDirectory()` as pinned |
 | `ProcessInfo.arguments` | `_wsuArguments` | The first, the program's own path; the rest are what it was given |
 | `ProcessInfo.environment` | `_wsuAppEnvironment` (`_wsuEnvironment`) | `PATH` in POSIX form as before; `HOME` and `TMPDIR`, when set, in the Mac form; `HOME` the home `CFFIXED_USER_HOME` fixes, when that is set (Docs/mac-file-semantics.md) |
+| `URL.standardizedFileURL`, `URL.resolvingSymlinksInPath()` | `_wsuStandardizedFileURL`, `_wsuResolvingSymlinksInPath()` | Windows Foundation's lose the slash of a drive's root, and `file:///C:/` becomes `C:` in the working directory |
 | `getcwd` | `Darwin.getcwd` | The C runtime declares one with an `Int32` size, so it is pinned in both signatures |
 
 Not a pin, but FoundationCompat's own: `NSString.abbreviatingWithTildeInPath`, which Windows Foundation lacks, recognises the home directory in either form, in Windows' spelling and the disk's, and writes what follows `~` with forward slashes. `Process.launchPath` and `Process.currentDirectoryPath`, the shim's own `Process`, give the Mac form.

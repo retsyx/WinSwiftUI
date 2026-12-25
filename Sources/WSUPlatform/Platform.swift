@@ -89,7 +89,8 @@ public protocol PlatformApplicationDelegate: AnyObject {
     func applicationShouldTerminate() -> Bool
     /// Last call before the process exits.
     func applicationWillTerminate()
-    /// The app was asked to open files or URLs, at launch or later.
+    /// The app was asked to open files or URLs. What it was started to open
+    /// comes before `applicationDidLaunch`, all at once.
     func application(open urls: [URL])
     /// The system theme, accent colour or contrast setting changed.
     func applicationAppearanceDidChange()
@@ -101,7 +102,8 @@ public protocol PlatformApplicationDelegate: AnyObject {
     /// app does what a macOS app does when its Dock icon is clicked.
     func applicationDidReopen()
     /// The app became active (true) or stopped being active (false). The
-    /// app is active while one of its windows is the active window. Becoming
+    /// app is active while one of its windows is the active window, or since
+    /// `activateWithoutWindow()` until another program is. Becoming
     /// active is reported before the window's activation; stopping, after
     /// its deactivation. Moving activation between the app's own windows
     /// reports nothing.
