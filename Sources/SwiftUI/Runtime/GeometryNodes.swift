@@ -34,8 +34,9 @@ internal final class _GeometryReaderNode<Content: View>: _ViewNode, _GeometryRea
 
     override var children: [_ViewNode] { child.map { [$0] } ?? [] }
     override var passesOnItsValue: Bool { true }
-    // Its size is what it is offered, whatever its content.
+    // Its size is what it is offered.
     override var hasLayoutOfItsOwn: Bool { false }
+    override var layoutIgnoresContent: Bool { true }
 
     override func didMount() {
         host?.observeLayout(self)

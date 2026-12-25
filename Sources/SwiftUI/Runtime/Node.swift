@@ -206,12 +206,18 @@ internal class _ViewNode: _LayoutItem {
     final var keepsLayout = false
     private var hasTakenValue = false
 
+    /// Whether the node's sizes and guides are the same whatever it
+    /// contains, so that a change of layout inside it is none for the nodes
+    /// above it.
+    var layoutIgnoresContent: Bool { false }
+
     /// Notes that the node's layout may have changed, and so that of every
-    /// node above it.
+    /// node above it, as far as one whose layout ignores its content.
     final func invalidateLayout() {
         var node: _ViewNode? = self
         while let current = node {
             current.layoutStamp &+= 1
+            if current.layoutIgnoresContent, current.hasTakenValue { return }
             node = current.parent
         }
     }
