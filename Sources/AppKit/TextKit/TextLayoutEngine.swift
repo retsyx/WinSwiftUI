@@ -105,6 +105,13 @@ final class _NSLaidOutText {
         return paragraph.left + paragraph.text.endOffset(of: fragment.line)
     }
 
+    /// Where the glyph before `glyph` ends, in the container: after a wrapped
+    /// line's last one, whose caret is at the start of the next line, the end
+    /// of the line.
+    func trailingX(_ glyph: Int, in fragment: Fragment) -> CGFloat {
+        glyph == NSMaxRange(fragment.range) ? endX(of: fragment) : caretX(glyph, in: fragment)
+    }
+
     /// Where glyphs of a fragment show across it, in the container, from
     /// left to right: in one place, unless its paragraph holds text that
     /// runs from right to left.
