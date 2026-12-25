@@ -730,7 +730,9 @@ open class NSWorkspace: NSObject {
     open var accessibilityDisplayShouldReduceTransparency: Bool { unimplemented() }
     open var accessibilityDisplayShouldIncreaseContrast: Bool { _onMain { Platform.current.appearance.isHighContrast } }
     open var accessibilityDisplayShouldDifferentiateWithoutColor: Bool { unimplemented() }
-    open var isVoiceOverEnabled: Bool { unimplemented() }
+    /// Whether a screen reader runs: Narrator, or another that tells Windows
+    /// that it does (Runtime/ScreenReader.swift).
+    open var isVoiceOverEnabled: Bool { _onMain { _ScreenReader.isRunning } }
 }
 
 /// A display attached to the computer.

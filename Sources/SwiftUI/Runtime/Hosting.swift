@@ -114,6 +114,16 @@ internal final class _HostingCore {
 
     init(view: NSView) {
         self.view = view
+        screenReaderObserver = NotificationCenter.default.addObserver(
+            forName: _ScreenReader.didChange, object: nil, queue: nil) { [weak view] _ in
+            MainActor.assumeIsolated { view?.needsLayout = true }
+        }
+    }
+
+    private nonisolated(unsafe) var screenReaderObserver: (any NSObjectProtocol)?
+
+    deinit {
+        if let screenReaderObserver { NotificationCenter.default.removeObserver(screenReaderObserver) }
     }
 
     /// Whether the content has been shown in the view.
@@ -249,9 +259,12 @@ internal final class _HostingCore {
             environment.colorScheme = isDark ? .dark : .light
             if let scale = view.window?.backingScaleFactor { environment.displayScale = scale }
         }
+        environment.accessibilityVoiceOverEnabled = _ScreenReader.isRunning
         // Setting the environment rebuilds the tree, so only a change is passed on.
         if environment.colorScheme != host.environment.colorScheme
-            || environment.displayScale != host.environment.displayScale || environmentIsStale {
+            || environment.displayScale != host.environment.displayScale
+            || environment.accessibilityVoiceOverEnabled != host.environment.accessibilityVoiceOverEnabled
+            || environmentIsStale {
             environmentIsStale = false
             host.environment = environment
         }

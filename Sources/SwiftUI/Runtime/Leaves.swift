@@ -10,6 +10,12 @@ internal final class _TextNode: _ViewNode, _ElementNode {
     private(set) var font: Font?
     /// The text as the platform measures and draws it.
     private(set) var resolved = _ResolvedText(runs: [], options: TextLayoutOptions(), font: nil)
+    /// The text as it is measured: all of it, or for one that is not drawn
+    /// what is enough to say where it is.
+    private var measured = _ResolvedText(runs: [], options: TextLayoutOptions(), font: nil)
+    /// Whether the text is drawn, and not only read by assistive technology
+    /// (AccessibilityRepresentation.swift).
+    private var isDrawn = true
     private var isSelectable = false
     private var pushed: (text: _ResolvedText, isSelectable: Bool)?
     /// What the platform answered for the text as it is, by width. An
@@ -23,8 +29,10 @@ internal final class _TextNode: _ViewNode, _ElementNode {
         guard let text = view as? Text else { return }
         let previous = resolved
         resolved = text._resolve(in: environment)
+        isDrawn = !environment._isAccessibilityRepresentation
         keepsLayout = resolved == previous
         if !keepsLayout {
+            measured = isDrawn ? resolved : resolved.prefix(resolved.options.lineLimit.map { 200 * max(1, $0) } ?? 1000)
             sizes.removeAll()
             baselines.removeAll()
         }
@@ -36,7 +44,7 @@ internal final class _TextNode: _ViewNode, _ElementNode {
     override func measure(_ proposal: ProposedViewSize) -> CGSize {
         guard let host else { return .zero }
         if let known = sizes.first(where: { $0.width == proposal.width }) { return known.size }
-        let size = host.platform.measureText(resolved, width: proposal.width)
+        let size = host.platform.measureText(measured, width: proposal.width)
         if sizes.count == Self.measurementLimit { sizes.removeFirst(Self.measurementLimit / 2) }
         sizes.append((proposal.width, size))
         return size
@@ -47,14 +55,14 @@ internal final class _TextNode: _ViewNode, _ElementNode {
         let isFirst = key == _GuideKey(VerticalAlignment.firstTextBaseline)
         guard isFirst || key == _GuideKey(VerticalAlignment.lastTextBaseline), let host else { return nil }
         if let known = baselines.first(where: { $0.width == size.width }) { return isFirst ? known.first : known.last }
-        let measured = host.platform.textBaselines(resolved, width: size.width)
+        let found = host.platform.textBaselines(measured, width: size.width)
         if baselines.count == Self.measurementLimit { baselines.removeFirst(Self.measurementLimit / 2) }
-        baselines.append((size.width, measured.first, measured.last))
-        return isFirst ? measured.first : measured.last
+        baselines.append((size.width, found.first, found.last))
+        return isFirst ? found.first : found.last
     }
 
     func makeElement(_ platform: any PlatformServices) -> any PlatformElement {
-        platform.makeText()
+        isDrawn ? platform.makeText() : platform.makeContainer()
     }
 
     func updateElement(_ element: any PlatformElement, size: CGSize) {
