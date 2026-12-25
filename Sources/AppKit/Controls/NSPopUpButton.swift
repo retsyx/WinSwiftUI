@@ -126,7 +126,7 @@ import WSUPlatform
 
     /// The menu itself. What asks about its items goes through `menu`, which
     /// a subclass may fill when it is asked for (SwiftUI's stand-ins do).
-    private var _popUpMenu: NSMenu?
+    private(set) var _popUpMenu: NSMenu?
 
     /// The menu the button opens. A new one's first item becomes the
     /// selected item.
