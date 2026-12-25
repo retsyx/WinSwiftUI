@@ -138,6 +138,7 @@ private func removeEntry(_ location: Location, directory removesDirectory: Bool)
     let isDirectory = kind.isDirectory && !kind.isLink
     if removesDirectory {
         guard isDirectory else { return (fail(ENOTDIR), false) }
+        guard !FolderLock.isLocked(location) else { return (fail(EPERM), false) }
     } else {
         guard !isDirectory else { return (fail(EPERM), false) }
     }
@@ -214,50 +215,17 @@ public func mkfifo(_ path: UnsafePointer<CChar>!, _ mode: mode_t) -> Int32 {
 /// is followed. Returns 0, or -1 with `errno` set: `EPERM` when the caller
 /// may not change the file's list, which its owner always may.
 public func _wsuChangeMode(ofItemAtPath path: String, to mode: mode_t) -> Int32 {
-    guard !path.isEmpty else { return fail(ENOENT) }
-    let text = _wsuExtendedPath(path)
-    func open(_ access: DWORD) -> HANDLE? {
-        let handle = text.withCString(encodedAs: UTF16.self) {
-            CreateFileW(
-                $0, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
-                DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS), nil)
-        }
-        guard let handle, handle != INVALID_HANDLE_VALUE else { return nil }
-        return handle
-    }
+    path.withCString { changeMode(AT_FDCWD, $0, mode, followsLink: true) }
+}
 
-    // The rights to read and rewrite the list are what is needed. The right
-    // to write attributes is wanted too, for the read-only attribute below,
-    // and done without where the file's present list withholds it.
-    let security = DWORD(READ_CONTROL) | DWORD(WRITE_DAC)
-    var writesAttributes = true
-    var handle = open(security | DWORD(FILE_WRITE_ATTRIBUTES))
-    if handle == nil, GetLastError() == DWORD(ERROR_ACCESS_DENIED) {
-        writesAttributes = false
-        handle = open(security)
-    }
-    if handle == nil, GetLastError() == DWORD(ERROR_ACCESS_DENIED) {
-        // Win32 asks for more than was asked of it (see `lstat`). The native
-        // API asks for these two rights and nothing else.
-        if let location = path.withCString({ Location(directory: AT_FDCWD, path: $0) }) {
-            defer { location.close() }
-            if case .success(let found) = Native.open(
-                relativeTo: location.directory, name: location.name, access: security, disposition: FILE_OPEN,
-                options: FILE_OPEN_FOR_BACKUP_INTENT, exactAccess: true)
-            {
-                handle = found.handle
-            }
-        }
-        guard handle != nil else { return fail(EPERM) }
-    }
-    guard let handle else { return failWithLastError() }
-    defer { CloseHandle(handle) }
-
-    var basic = FILE_BASIC_INFO()
-    let size = DWORD(MemoryLayout<FILE_BASIC_INFO>.size)
-    let known = GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, size)
-    let attributes = known ? basic.FileAttributes : text.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
-    let isDirectory = attributes != DWORD.max && attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
+/// Changes the mode of the item open as `handle`, which may read and rewrite
+/// its list and, with `writesAttributes`, write its attributes.
+internal func changeMode(of handle: HANDLE, to mode: mode_t, writesAttributes: Bool) -> Int32 {
+    var standard = FILE_STANDARD_INFO()
+    let isDirectory = GetFileInformationByHandleEx(handle, FileStandardInfo, &standard, DWORD(MemoryLayout<FILE_STANDARD_INFO>.size))
+        && standard.Directory != 0
+    // An immutable folder's permissions are as fixed as the rest of it.
+    if isDirectory, FolderLock.flags(of: handle) != 0 { return fail(EPERM) }
     // A private folder given a shared mode opens up what takes its list. What
     // was made private there first gets the list it has as its own.
     if isDirectory, mode & 0o077 != 0, let folder = PrivateFolder.finalPath(handle), PrivateFolder.keepsPrivate(folder) {
@@ -268,7 +236,10 @@ public func _wsuChangeMode(ofItemAtPath path: String, to mode: mode_t) -> Int32 
     // A shared mode has nowhere to record that the owner may not write,
     // except the read-only attribute, as at creation. Every other mode
     // clears the attribute: a private list says what the owner may do.
-    if known, writesAttributes, !isDirectory {
+    var basic = FILE_BASIC_INFO()
+    let size = DWORD(MemoryLayout<FILE_BASIC_INFO>.size)
+    if writesAttributes, !isDirectory, GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, size) {
+        let attributes = basic.FileAttributes
         let readOnly = mode & 0o077 != 0 && mode & 0o200 == 0
         var updated = readOnly ? attributes | DWORD(FILE_ATTRIBUTE_READONLY) : attributes & ~DWORD(FILE_ATTRIBUTE_READONLY)
         if updated == 0 { updated = DWORD(FILE_ATTRIBUTE_NORMAL) }
@@ -548,6 +519,8 @@ internal struct Location {
 private func openFile(_ directory: Int32, _ path: UnsafePointer<CChar>, _ oflag: Int32, _ mode: mode_t) -> Int32 {
     let accessMode = oflag & O_ACCMODE
     guard accessMode != O_ACCMODE else { return fail(EINVAL) }
+    let locks = oflag & (O_SHLOCK | O_EXLOCK)
+    guard locks != O_SHLOCK | O_EXLOCK else { return fail(EINVAL) }
     guard path.pointee != 0 else { return fail(ENOENT) }
     let text = windowsPath(path)
     let creates = oflag & O_CREAT != 0
@@ -661,6 +634,7 @@ private func openFile(_ directory: Int32, _ path: UnsafePointer<CChar>, _ oflag:
     // The marker file of a FIFO stands for its pipe.
     if kind == .regularFile, let fifo = FIFO.find(markerOpenAs: handle) {
         CloseHandle(handle)
+        guard locks == 0 else { return fail(ENOTSUP) }
         return fifo.open(oflag)
     }
 
@@ -682,18 +656,23 @@ private func openFile(_ directory: Int32, _ path: UnsafePointer<CChar>, _ oflag:
         return fail(code)
     }
 
-    if oflag & O_TRUNC != 0, !created, kind == .regularFile, accessMode != O_RDONLY, !eventsOnly {
-        var end = FILE_END_OF_FILE_INFO()
-        guard SetFileInformationByHandle(handle, FileEndOfFileInfo, &end, DWORD(MemoryLayout<FILE_END_OF_FILE_INFO>.size)) else {
-            let code = GetLastError()
-            CloseHandle(handle)
-            return fail(errorNumber(forWindowsError: code))
-        }
-    }
-
+    // From here the entry owns the handle, and closes it if it goes.
     let file = OpenFile(
         handle: handle, kind: kind, access: accessMode, description: Description(statusFlags: oflag),
         closeOnExec: oflag & O_CLOEXEC != 0)
+    // The lock comes before the cut, so that a file somebody else has locked
+    // keeps its contents. A failure leaves a file the open created.
+    if locks != 0 {
+        let operation = (locks == O_EXLOCK ? LOCK_EX : LOCK_SH) | (oflag & O_NONBLOCK != 0 ? LOCK_NB : 0)
+        guard file.lock(operation) == 0 else { return -1 }
+    }
+    if oflag & O_TRUNC != 0, !created, kind == .regularFile, accessMode != O_RDONLY, !eventsOnly {
+        var end = FILE_END_OF_FILE_INFO()
+        guard SetFileInformationByHandle(handle, FileEndOfFileInfo, &end, DWORD(MemoryLayout<FILE_END_OF_FILE_INFO>.size)) else {
+            return failWithLastError()
+        }
+    }
+
     if file.isPipe, file.description.isNonBlocking { file.applyWaitMode() }
     // If the table is full the entry goes, and closes the handle.
     return DescriptorTable.shared.insert(file)
@@ -759,6 +738,7 @@ private func tryMoving(_ source: Location, to destination: Location, replacing: 
     case .failure(let failure): return (fail(failure.errorNumber), deletionIsHeld(failure.status))
     }
     defer { CloseHandle(opened) }
+    if let kind = FileKind(opened), kind.isDirectory, !kind.isLink, FolderLock.isLocked(source) { return (fail(EPERM), false) }
 
     // FILE_RENAME_INFO: the flags, the directory the new name is in, and the name.
     let name = Array(destination.name.utf16)

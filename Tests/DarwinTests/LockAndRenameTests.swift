@@ -97,10 +97,12 @@ final class LockTests: DarwinTestCase {
         XCTAssertEqual(close(other), 0)
     }
 
-    func testOnlyRegularFilesLock() {
-        let directory = open(path(""), O_RDONLY | O_DIRECTORY)
-        assertFails(flock(directory, LOCK_SH), ENOTSUP)
-        XCTAssertEqual(close(directory), 0)
+    func testAPipeDoesNotLock() {
+        var ends: [Int32] = [-1, -1]
+        XCTAssertEqual(pipe(&ends), 0)
+        assertFails(flock(ends[0], LOCK_SH), ENOTSUP)
+        XCTAssertEqual(close(ends[0]), 0)
+        XCTAssertEqual(close(ends[1]), 0)
     }
 
     /// Another process takes the same lock the same way: one byte at the

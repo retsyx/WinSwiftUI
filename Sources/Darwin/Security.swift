@@ -211,6 +211,8 @@ internal struct Ownership {
     var group: gid_t
     /// The nine permission bits.
     var permissions: mode_t
+    /// The file flags a folder's list stands for (`FolderLock`).
+    var folderFlags: UInt32 = 0
 
     /// What is reported when the security descriptor cannot be read: not the
     /// current user's, and open to everyone. A check for privacy fails.
@@ -243,7 +245,8 @@ internal struct Ownership {
         return Ownership(
             user: Identity.userNumber(forOwner: owner), group: Identity.groupNumber(group),
             permissions: permissions(of: present.boolValue ? list : nil, owner: owner,
-                                     inheritedEntriesExecute: inheritedEntriesExecute))
+                                     inheritedEntriesExecute: inheritedEntriesExecute),
+            folderFlags: FolderLock.flags(in: present.boolValue ? list : nil))
     }
 
     /// The permission bits an access control list amounts to.
