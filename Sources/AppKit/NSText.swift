@@ -442,6 +442,10 @@ extension NSTextDelegate {
                 line = rect
                 stop.pointee = true
             }
+            // As high as the line is where the platform's editor shows it.
+            let fragment = layoutManager.lineFragmentRect(forGlyphAt: start, effectiveRange: nil)
+            line.origin.y = fragment.minY
+            line.size.height = fragment.height
             layoutManager.enumerateLineFragments(forGlyphRange: clamped) { _, _, _, onLine, stop in
                 characters = NSIntersectionRange(clamped, onLine)
                 stop.pointee = true

@@ -56,7 +56,6 @@ import WSUPlatform
         self.init(frame: .zero)
         _segments = labels.map { Segment(label: $0) }
         self.trackingMode = trackingMode
-        _checkTracking()
         self.target = target as AnyObject?
         self.action = action
     }
@@ -203,11 +202,7 @@ import WSUPlatform
     /// A pressure-sensitive trackpad is what sets the accelerator mode apart
     /// from the momentary one.
     open var trackingMode: SwitchTracking = .selectOne {
-        didSet { _checkTracking() }
-    }
-
-    private func _checkTracking() {
-        if trackingMode == .selectAny { unimplemented("NSSegmentedControl.SwitchTracking.selectAny") }
+        didSet { if trackingMode == .selectAny { unimplemented("NSSegmentedControl.SwitchTracking.selectAny") } }
     }
 
     // MARK: Look
@@ -382,7 +377,7 @@ import WSUPlatform
             return super.keyDown(with: event)
         }
         let step = event.keyCode == _NSKey.leftArrow ? -1 : 1
-        var segment = selectedSegment == -1 && step < 0 ? _segments.count - 1 : selectedSegment + step
+        var segment = selectedSegment + step
         while _segments.indices.contains(segment), !_segments[segment].isEnabled { segment += step }
         if _segments.indices.contains(segment) { _userSelected(segment) }
     }

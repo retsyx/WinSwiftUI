@@ -152,19 +152,19 @@ final class SegmentedControlTests: XCTestCase {
     func testEventsSentToTheWindowChooseTheSegmentUnderThem() {
         onMainActor {
             installHeadlessPlatform()
-            let (_, control, target) = makeControl(["Shaded", "Edges", "Translucent", "Wire"], width: 480)
+            let (_, control, target) = makeControl(["Shaded", "Edges", "Translucent", "Wire"], width: 360)
             control.segmentDistribution = .fillEqually
-            for index in [1, 3, 0, 2] { click(control, at: 480 * (CGFloat(index) + 0.5) / 4) }
+            for index in [1, 3, 0, 2] { click(control, at: 360 * (CGFloat(index) + 0.5) / 4) }
             XCTAssertEqual(target.chosen, [1, 3, 0, 2])
             XCTAssertEqual(shown(control).value, 2)
-            click(control, at: 300)
+            click(control, at: 225)
             XCTAssertEqual(target.chosen.count, 4, "it is the selected one already")
-            click(control, at: 60, releasedAt: 180)
-            click(control, at: 60, releasedAt: 600)
+            click(control, at: 60, releasedAt: 135)
+            click(control, at: 60, releasedAt: 370)
             control.setEnabled(false, forSegment: 0)
             click(control, at: 60)
             control.isEnabled = false
-            click(control, at: 180)
+            click(control, at: 135)
             XCTAssertEqual(target.chosen.count, 4)
         }
     }

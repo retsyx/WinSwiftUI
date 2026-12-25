@@ -15,22 +15,28 @@ final class UserFontTests: XCTestCase {
 final class FontFactsTests: XCTestCase {
     private func named(_ name: String, _ size: CGFloat) -> NSFont { NSFont(descriptor: NSFontDescriptor(name: name, size: size), size: 0)! }
 
-    /// The width of a line of text.
+    /// The width of a line of text, as TextKit lays it out.
     private func width(_ text: String, _ font: NSFont) -> CGFloat {
-        NSAttributedString(string: text, attributes: [.font: font]).size().width
+        let storage = NSTextStorage(string: text, attributes: [.font: font]), layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 10000, height: 10000))
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        return layout.boundingRect(forGlyphRange: NSRange(location: 0, length: (text as NSString).length), in: container).width
     }
 
     func testAFixedPitchFontsMaximumAdvancementIsAColumn() {
+        onMainActor { installHeadlessPlatform() }
         for font in [NSFont.monospacedSystemFont(ofSize: 11, weight: .regular), .monospacedSystemFont(ofSize: 24, weight: .bold),
                      named("Courier New", 13), named("Consolas", 12)] {
             XCTAssertTrue(font.isFixedPitch, font.fontName)
             XCTAssertEqual(font.maximumAdvancement.height, 0)
-            XCTAssertEqual(font.maximumAdvancement.width * 40, width(String(repeating: "M", count: 40), font), accuracy: 0.6, font.fontName)
+            XCTAssertEqual(font.maximumAdvancement.width * 40, width(String(repeating: "M", count: 40), font), accuracy: 0.01, font.fontName)
             XCTAssertEqual(width(String(repeating: "i", count: 40), font), width(String(repeating: "M", count: 40), font), accuracy: 0.01)
         }
     }
 
     func testAProportionalFontsMaximumsHoldEveryGlyph() {
+        onMainActor { installHeadlessPlatform() }
         let font = NSFont.systemFont(ofSize: 20)
         XCTAssertFalse(font.isFixedPitch)
         XCTAssertGreaterThanOrEqual(font.maximumAdvancement.width, width("W", font))

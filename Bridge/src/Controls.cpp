@@ -222,7 +222,8 @@ void apply_value(ControlState &s)
     Programmatic scope(s);
     const double v = s.value;
     auto index_for = [&](size_t count) -> int32_t {
-        if (count == 0 || !std::isfinite(v)) return -1;
+        // Below the first item, as at -1, none is selected.
+        if (count == 0 || !std::isfinite(v) || v <= -0.5) return -1;
         return static_cast<int32_t>(std::clamp<double>(std::round(v), 0, static_cast<double>(count - 1)));
     };
     switch (s.kind)

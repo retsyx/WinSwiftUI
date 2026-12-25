@@ -148,7 +148,7 @@ final class TextInputContextTests: XCTestCase {
             XCTAssertEqual(text.characterIndex(for: NSPoint(x: window.frame.maxX + 50, y: first.midY)), NSNotFound)
             let end = text.firstRect(forCharacterRange: NSRange(location: 12, length: 0), actualRange: nil)
             XCTAssertEqual(end.width, 0)
-            XCTAssertEqual(end.midY, second.midY, accuracy: 1)
+            XCTAssertEqual(end.minY, second.minY, accuracy: 1e-6)
 
             XCTAssertEqual(text.attributedSubstring(forProposedRange: NSRange(location: 6, length: 50), actualRange: &actual)?.string, "second")
             XCTAssertEqual(actual, NSRange(location: 6, length: 6))
