@@ -21,10 +21,12 @@ internal enum _SymbolNames {
         "arrow.up": 0xE74A,  // Up
         "arrow.up.forward.app": 0xE8A7,  // OpenInNewWindow
         "arrow.up.right.square": 0xE8A7,  // OpenInNewWindow
+        "backward.end": 0xE892,  // Previous
         "books.vertical": 0xE8F1,  // Library
         "checkmark": 0xE73E,  // CheckMark
         "checkmark.circle": 0xE930,  // Completed
         "checkmark.circle.fill": 0xEC61,  // CompletedSolid
+        "checkmark.shield": 0xF760,  // ShieldTask
         "chevron.down": 0xE70D,  // ChevronDown
         "chevron.up": 0xE70E,  // ChevronUp
         "chevron.up.chevron.down": 0xEC8F,  // ScrollUpDown
@@ -38,7 +40,9 @@ internal enum _SymbolNames {
         "exclamationmark.triangle": 0xE7BA,  // Warning
         "eye": 0xE890,  // View
         "eye.slash": 0xED1A,  // Hide
+        "forward.end": 0xE893,  // Next
         "grid": 0xF0E2,  // GridView
+        "hand.raised": 0xF271,  // PointerHand: the font has no open palm
         "line.3.horizontal": 0xE700,  // GlobalNavButton
         "list.bullet.rectangle": 0xE8FD,  // BulletedList
         "magnifyingglass": 0xE721,  // Search
@@ -48,6 +52,7 @@ internal enum _SymbolNames {
         "person.crop.circle": 0xE77B,  // Contact
         "photo": 0xE8B9,  // Picture
         "play.fill": 0xF5B0,  // PlaySolid
+        "play.square.stack": 0xE786,  // Slideshow
         "scope": 0xE81D,  // Location
         "sparkle": 0xE734,  // FavoriteStar: the font has no lone sparkle
         "square.and.arrow.down": 0xE896,  // Download
@@ -55,9 +60,11 @@ internal enum _SymbolNames {
         "stop.circle": 0xE71A,  // Stop
         "stop.fill": 0xEE95,  // StopSolid
         "terminal": 0xE756,  // CommandPrompt
+        "text.bubble": 0xE8BD,  // Message
         "xmark": 0xE711,  // Cancel
         "xmark.circle": 0xEA39,  // ErrorBadge
         "xmark.circle.fill": 0xEB90,  // StatusErrorFull
+        "xmark.shield": 0xF5B4,  // ShieldLock: the font has no crossed shield
 
         // MARK: Around them
         "chevron.left": 0xE76B,  // ChevronLeft

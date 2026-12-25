@@ -1042,7 +1042,7 @@ internal struct _PickerOption: Equatable {
 @MainActor
 internal func _textTitle(of node: _ViewNode?) -> String {
     var parts: [String] = []
-    node?.walk { if let text = $0 as? _TextNode { parts.append(text.string) } }
+    node?.walkShown { if let text = $0 as? _TextNode { parts.append(text.string) } }
     return parts.joined(separator: " ")
 }
 

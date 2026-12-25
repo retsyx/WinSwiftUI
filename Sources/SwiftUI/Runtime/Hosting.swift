@@ -72,9 +72,10 @@ extension _HostedViewNode {
 
     /// Makes the view a subview of its AppKit container, with its element
     /// left for the commit step to place. Safe to call again. In a host that
-    /// is in no view the view stays where it is.
+    /// is in no view the view stays where it is, and the view of a node that
+    /// is left out is in none until the node is shown.
     func attachToAppKitContainer() {
-        guard let view = hostedView, let container = _appKitContainer(of: self)?.view else { return }
+        guard !isLeftOut, let view = hostedView, let container = _appKitContainer(of: self)?.view else { return }
         if view.superview !== container {
             container.addSubview(view)
         }
@@ -326,7 +327,7 @@ extension _ViewHost {
     /// buttons under it; a popover is not.
     func routeKeyShortcut(_ key: KeyEvent) -> _KeyShortcutRouting {
         var shown: [(host: _ViewHost, isModal: Bool)] = []
-        root.walk { node in
+        root.walkShown { node in
             if let presenter = node as? any _AnyPresentingNode, let host = presenter.presentedViewHost {
                 shown.append((host, presenter.presentationIsModal))
             }

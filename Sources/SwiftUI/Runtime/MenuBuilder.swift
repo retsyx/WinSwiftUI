@@ -179,7 +179,7 @@ internal struct _MenuBuilder {
     }
 
     private mutating func addChildren(of node: _ViewNode) {
-        for child in node.children { add(child) }
+        for child in node.children where !child.isLeftOut { add(child) }
     }
 
     mutating func separator() {
@@ -226,7 +226,7 @@ internal struct _MenuBuilder {
         var parts: [String] = []
         var image: (any PlatformImage)?
         let platform = platform
-        node?.walk { node in
+        node?.walkShown { node in
             if let text = node as? _TextNode {
                 parts.append(text.string)
             } else if image == nil, let source = node as? any _MenuImageSource {

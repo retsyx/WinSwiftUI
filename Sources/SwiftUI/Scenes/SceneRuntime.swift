@@ -785,7 +785,7 @@ internal final class _SceneWindow {
     /// when none of them covers the URL.
     func interest(inExternalEvent url: URL) -> _ExternalEventInterest? {
         var interest: _ExternalEventInterest?
-        hosting._core.host.root.walk { node in
+        hosting._core.host.root.walkShown { node in
             guard let node = node as? _ExternalEventsNode else { return }
             if _externalEvent(url, matches: node.preferring) {
                 interest = .preferred

@@ -529,6 +529,7 @@ extension _ViewHost {
     @discardableResult
     func performKeyShortcut(_ event: KeyEvent) -> Bool {
         func search(_ node: _ViewNode) -> (any _KeyShortcutTarget)? {
+            if node.isLeftOut { return nil }
             if let target = node as? any _KeyShortcutTarget, target.isEnabled,
                let shortcut = target.keyboardShortcut, _keyEvent(event, matches: shortcut) {
                 return target
