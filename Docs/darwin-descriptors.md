@@ -65,12 +65,17 @@ Errors are reported the POSIX way: return -1 and set `errno`, mapped from the Wi
 - `O_NOFOLLOW` opens the reparse point itself and fails with `ELOOP` if the final component is a link. Every reparse point that stands for another name counts: symbolic links, junctions, mount points.
 - `O_APPEND`: every write through the descriptor goes to the end of the file.
 - `O_EVTONLY`: attribute access only.
+- `O_SHLOCK` and `O_EXLOCK` take the lock as `flock` does (below) before `O_TRUNC` cuts the file, and with `O_NONBLOCK` fail with `EWOULDBLOCK`. A file the open created stays if the lock is refused. A FIFO cannot be locked (`ENOTSUP`).
 - The mode argument: see "Ownership and permissions".
 - A lookup relative to a descriptor cannot contain `..`: the system resolves below the handle and cannot climb. It fails with `ENOTSUP`.
 
 **`read`, `write`, `pread`.** `ReadFile` and `WriteFile`. For a pipe, `O_NONBLOCK` is the pipe end's no-wait mode, which the system keeps with the end as POSIX keeps the flag with the description. A read with nothing available fails with `EAGAIN`; a read from a pipe whose writer has gone returns 0. A write to a pipe whose reader has gone fails with `EPIPE`; there is no `SIGPIPE`, so `F_SETNOSIGPIPE` succeeds and does nothing. A non-blocking write of up to `PIPE_BUF` bytes goes through whole or fails with `EAGAIN`; a longer one is cut to the room the pipe reports.
 
-**`fstat`, `lstat`.** From the handle: size, times, link count (zero for a file removed while open), file index as `st_ino`, volume serial number as `st_dev`, and the type, including `S_IFLNK` for a link under `lstat` and `S_IFIFO` for pipes and FIFOs. Owner and permission bits: see below.
+**`fstat`, `lstat`, `stat`.** From the handle: size, times, link count (zero for a file removed while open), file index as `st_ino`, volume serial number as `st_dev`, and the type, including `S_IFLNK` for a link under `lstat` and `S_IFIFO` for pipes and FIFOs. Owner and permission bits, and the flags (`st_flags`): see below.
+
+**`chmod`, `fchmod`, `fchmodat`, `access`.** The mode is the access control list of "Ownership and permissions". `fchmodat` takes `AT_SYMLINK_NOFOLLOW`. `access` asks Windows, by opening the item with the rights in question; whether it may be executed is the mode's to say.
+
+**`clonefile`.** Fails with `ENOTSUP`, as on a Mac volume that cannot clone, and callers copy instead: `copyfile` with `COPYFILE_CLONE` clones where the volume can.
 
 **`fcntl`.** `F_GETFL` and `F_SETFL` (`O_NONBLOCK`, `O_APPEND`), `F_GETFD` and `F_SETFD`, `F_DUPFD` and `F_DUPFD_CLOEXEC` (a duplicated handle in a new owned entry at or above the argument, sharing the original's description), `F_SETNOSIGPIPE`, `F_FULLFSYNC`. Anything else fails with `EINVAL`.
 
@@ -92,7 +97,15 @@ A pipe's writing end reports no room both when it is full and when a reader is w
 
 **`kill`.** Signal 0 tests whether the process exists. `SIGKILL` and `SIGTERM` both end it at once, with an exit code that Foundation's `Process` reads back as that signal. Other signals fail with `EINVAL`. A process ID is the Windows process ID. Process groups are not supported (`ENOTSUP`).
 
-**File-system dispatch source.** `DispatchSource.makeFileSystemObjectSource` on a directory descriptor delivers `.write` when an entry is created, removed or renamed in the directory, using the system's directory change notifications on a handle of its own. The watch follows the directory, not its path. Cancelling stops the watch and then runs the cancel handler. A source on a file, or one that does not ask for `.write`, has nothing behind it and traps when started.
+**`confstr`.** `_CS_DARWIN_USER_DIR` and `_CS_DARWIN_USER_CACHE_DIR` are folders of the layer's own, `%LOCALAPPDATA%\WSU\User` and `%LOCALAPPDATA%\WSU\Caches`, private to the user and there when the call returns; `_CS_DARWIN_USER_TEMP_DIR` is the process's temporary folder. A program's own `LOCALAPPDATA` and `TEMP` decide, so a test that sets them has folders of its own.
+
+**`proc_listpids`, `proc_listchildpids`, `dlsym`.** Process IDs are Windows', by user or by parent. `dlsym(RTLD_DEFAULT, …)` finds what a loaded Windows module exports: a name only Darwin has is nil, which is how Mac code asks.
+
+**File-system dispatch source.** `DispatchSource.makeFileSystemObjectSource` on a directory descriptor delivers `.write` when an entry is created, removed or renamed in the directory, using the system's directory change notifications on a handle of its own. The watch follows the directory, not its path. Cancelling stops the watch and then runs the cancel handler.
+
+On a regular file it delivers `.funlock` when a `flock` lock on the file is let go, however its holder let it go: the watch asks for the lock's byte with a request that waits in the system, and lets it go at once (`LockWatch.swift`). A lock taken while the watch saw the file free is noticed within half a second, so one held for less can come and go unseen; so can one handed straight to another request that was waiting for it. A lock that only a child holds is looked at every 10 ms.
+
+Any other source has nothing behind it and traps when started.
 
 **The native API.** `NtCreateFile` and a few of its relatives do what Win32 cannot: open below a handle, rename without replacing in one step, remove the POSIX way. The SDK declares them but names no import library, so they are looked up in `ntdll.dll` at run time.
 
@@ -176,7 +189,23 @@ A kernel object changes nothing on disk and blocks nothing. It follows the file 
 - A file with no identity on its volume has no marker. Its lock works among the living and cannot be given to a child.
 - A lock held through a descriptor that a `FileHandle` owns ends when the file handle is closed. If the file handle is let go of without being closed, the marker lasts until the table next notices: at the next `open` or `flock` in the process.
 - Anybody on the machine can create an object with a marker's name and so make a file look locked. That can deny a lock; it cannot grant one, and it cannot release one.
-- Only regular files can be locked. A directory or a pipe fails with `ENOTSUP`.
+- A pipe fails with `ENOTSUP`.
+
+**A directory** has no bytes to lock, so its marker is the whole lock. Whoever takes one makes its own marker, then looks for the other kind, and gives its own up if it finds one: of two requests that conflict at least one sees the other. When both do, neither has the lock, and a request that may wait tries again. A waiting request looks again after a pause; there is nothing to wait on.
+
+## File flags
+
+`chflags`, `lchflags`, `fchflags` and `st_flags`. What Windows can hold:
+
+- `UF_HIDDEN` is the hidden attribute.
+- `UF_IMMUTABLE` on a file is the read-only attribute, which the system enforces. `chmod` sets the same attribute on a file with a shared mode its owner may not write, so such a file reports the flag. A file with it can still be renamed and removed; on a Mac it cannot.
+- `UF_IMMUTABLE` and `UF_APPEND` on a folder are one entry of its access control list that denies everyone adding to the folder, removing it and removing through it what is inside, or only the last two. The entry passes nothing on. `rename`, `unlink` and `rmdir` refuse to move the folder itself (`EPERM`), and `chmod` refuses to change it. What is inside can still be removed by whoever may remove the item itself, which Windows allows by the item's own list.
+- `SF_DATALESS` is reported for a file whose contents are in the cloud.
+- Any other flag fails with `ENOTSUP`.
+
+## Clocks
+
+`clock_gettime` and `clock_gettime_nsec_np` read Darwin's clocks from Windows': `CLOCK_MONOTONIC` and `CLOCK_MONOTONIC_RAW` count the time the machine slept (`QueryInterruptTimePrecise`), `CLOCK_UPTIME_RAW` and the Mach clocks do not (`QueryUnbiasedInterruptTimePrecise`). All count in 100 ns.
 
 ## FIFOs
 

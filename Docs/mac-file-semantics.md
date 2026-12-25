@@ -276,6 +276,8 @@ Mac code asks `URL.resourceValues(forKeys:)` what an item is before it trusts it
 - **`isExecutable`**: as access(2) decides from the mode `lstat` reports (Docs/darwin-descriptors.md): the owner's execute bit for the owner. So a file is executable once `0o755` was set on it, and a new file or a `0o444` one is not.
 - **`isPackage`** and **`isApplication`**: a directory whose extension is a declared package type's, and one whose type is an application's. A file is neither, whatever it is named.
 - **`displayName(atPath:)`** of a directory named `.app` is without the extension.
+- **The volume**: `volume`, `volumeName` (its label, or its drive letter when it has none), `volumeIsLocal`, and `volumeUUIDString`, a UUID made from the serial number Windows gave the file system when it was formatted, which stays with it as a Mac's does; nil for a network volume.
+- **iCloud**: there is none, so nothing is ubiquitous, `ubiquityIdentityToken` is nil and `startDownloadingUbiquitousItem` fails, as for a Mac's user without iCloud.
 
 **Where the answers travel.** Foundation's `URLResourceValues` cannot be made with values of one's own, and `isExecutable` and `isApplication` have no setter. A type of the layer's own under Foundation's name does not work either: a pin of `resourceValues(forKeys:)` that returns another type does not take Foundation's place (the return type is part of the signature), and every call is ambiguous. The one place the struct lets a caller put anything is its quarantine dictionary, which Windows Foundation never fills; the answers travel there under a private key, and the standard overlay pins the members that read them: `isExecutable`, `isApplication`, `quarantineProperties`, `allValues`. `isPackage` has a setter and is simply set. Code in `Sources/` reads `_wsuIsExecutable` and the like.
 
@@ -294,7 +296,21 @@ Reading gives the agent's name and time from the second and the URLs from the fi
 
 **Not covered:** `isAliasFile` (nil, as before; a shortcut is not reported as an alias), `typeIdentifier` and `localizedTypeDescription` (nil), `localizedName` of an application (with `.app`). `Data.write(to:)` over an existing file removes the file's streams on Windows, so a rewritten file loses its quarantine and its remembered mode, where a Mac keeps both.
 
-Tests: `FoundationCompatTests.FileFactsTests`, `StandardOverlayTests.FileFactsPinsTests`.
+Tests: `FoundationCompatTests.FileFactsTests`, `StandardOverlayTests.FileFactsPinsTests`, `StandardOverlayTests.VolumePinsTests`.
+
+## Versions of a file
+
+`NSFileVersion` keeps the versions an app adds itself, under `confstr`'s user folder (Docs/darwin-descriptors.md), by the item's path: an item that is moved leaves them behind. No version is ever in conflict, since only iCloud makes those. The item's presenters in the same process are told of versions added and removed. Tests: `FoundationCompatTests.FileVersionTests`.
+
+## Run-loop sources and message ports
+
+**`CFRunLoopSource`** (version 0, `Sources/CoreFoundation/RunLoopSource.swift`) performs on the run loops it was added to, once however often it was signalled. An app whose loop is the platform's never runs `RunLoop.main`, so a source of the main loop is performed from the main queue too.
+
+**`CFMessagePort`** (`MessagePort.swift`, `MessagePipe.swift`) is a named pipe whose name carries the user, the session and the port's name, open to the user alone; a sender checks that the pipe's owner is the user. A port that exists already gives nil in another process and the same port in this one, and the name is free again when the port is invalidated or its process ends. The port's own threads take messages while its run loop is busy, so `CFMessagePortSendRequest` without a reply returns once the message is there, and a send timeout under a second counts as one second.
+- `CFMessagePortCreateLocal` without a name, and `CFMessagePortSetName`, are not there.
+- A receiver that invalidates its port while it answers gives the sender success and no data.
+
+Tests: `CoreFoundationTests.MessagePortTests`, with a second process of its own.
 
 ## XML
 

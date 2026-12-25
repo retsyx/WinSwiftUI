@@ -114,6 +114,10 @@ public final class HeadlessPlatform: PlatformServices {
     public private(set) var theme: PlatformTheme = .system
     private var isRunning = false
 
+    /// What the app is started to open, if anything: given to the delegate
+    /// before it hears that the app has launched.
+    public var launchURLs: [URL] = []
+
     /// The first half of `run`: records the options and delegate and calls
     /// `applicationDidLaunch`, then returns.
     public func launch(_ options: ApplicationOptions = ApplicationOptions(displayName: "Headless"),
@@ -123,6 +127,7 @@ public final class HeadlessPlatform: PlatformServices {
         self.delegate = delegate
         theme = options.theme
         isLaunched = true
+        if !launchURLs.isEmpty { delegate.application(open: launchURLs) }
         delegate.applicationDidLaunch()
     }
 
