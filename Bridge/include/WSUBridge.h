@@ -250,8 +250,8 @@ typedef struct WSUApplicationOptions {
 
 /// Starts WinUI and runs the UI loop on the calling thread. Does not return:
 /// the process exits when the app terminates. Call exactly once.
-/// Order at launch: `launched`, then `open_urls` if there is anything to
-/// open, then functions posted with `wsu_post` before the loop started.
+/// Order at launch: `open_urls` if there is anything to open, then `launched`,
+/// then functions posted with `wsu_post` before the loop started.
 WSU_API WSUStatus wsu_application_run(const WSUApplicationOptions *options,
                                       const WSUApplicationCallbacks *callbacks);
 /// Asks the app to quit, consulting `should_terminate` unless `force`.

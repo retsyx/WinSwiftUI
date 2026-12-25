@@ -97,6 +97,7 @@ import WSUUniformTypeIdentifiers
         let application = NSApplication()
         _shared = application
         NSApp = application
+        application._installAppleEventHandler()
         return application
     }
 
@@ -124,6 +125,8 @@ import WSUUniformTypeIdentifiers
     /// by a test that launched it.
     var _didStartPlatform = false
     var _didFinishLaunching = false
+    /// What the application was started to open, until it finishes launching.
+    var _launchURLs: [URL] = []
     var _isAwaitingTerminationReply = false
     var _lastWindowCheckScheduled = false
     /// Whether an event was dispatched since the windows were last updated.
@@ -238,12 +241,16 @@ import WSUUniformTypeIdentifiers
     }
 
     /// Tells the delegate and observers that launching is about to finish and
-    /// then that it has. `run()` does this when the platform is up; a second
-    /// call does nothing.
+    /// then that it has. In between, the delegate is given what the
+    /// application was started to open, all at once. `run()` does this when
+    /// the platform is up; a second call does nothing.
     open func finishLaunching() {
         guard !_didFinishLaunching else { return }
         _didFinishLaunching = true
         _announce(NSApplication.willFinishLaunchingNotification) { $0.applicationWillFinishLaunching($1) }
+        let urls = _launchURLs
+        _launchURLs = []
+        if !urls.isEmpty { _platformOpen(urls) }
         _announce(NSApplication.didFinishLaunchingNotification) { $0.applicationDidFinishLaunching($1) }
     }
 
@@ -348,16 +355,28 @@ import WSUUniformTypeIdentifiers
 
     /// Brings the application forward. Windows activates windows, not
     /// applications, so this activates the main window, or failing that the
-    /// key window or the last window shown. With no visible window there is
-    /// nothing to bring forward.
+    /// key window or the last window shown. With no visible window the
+    /// application becomes active by itself, if the system lets it, as it
+    /// lets one the user has just started.
     open func activate(ignoringOtherApps flag: Bool) {
-        guard let window = _mainWindow ?? _keyWindow ?? _orderedInWindows.last(where: { $0.isVisible }) else { return }
+        guard let window = _mainWindow ?? _keyWindow ?? _orderedInWindows.last(where: { $0.isVisible }) else {
+            if _didStartPlatform, !_isActive { Platform.current.activateWithoutWindow() }
+            return
+        }
         window._platformWindow?.show(activating: true)
         window._syncVisibility()
     }
 
     open func activate() { activate(ignoringOtherApps: false) }
     open func deactivate() { unimplemented() }
+
+    /// Lets another application become active in the place of this one. It
+    /// does so when it activates itself, or when it is activated with
+    /// `NSRunningApplication.activate(from:options:)`.
+    open func yieldActivation(to application: NSRunningApplication) {
+        guard application.processIdentifier != -1 else { return }
+        Platform.current.allowActivation(ofProgram: Int32(application.processIdentifier))
+    }
 
     // MARK: Hiding
 
@@ -605,6 +624,15 @@ open class NSWorkspace: NSObject {
     public static let sessionDidBecomeActiveNotification = NSNotification.Name("NSWorkspaceSessionDidBecomeActiveNotification")
     public static let sessionDidResignActiveNotification = NSNotification.Name("NSWorkspaceSessionDidResignActiveNotification")
     public static let activeSpaceDidChangeNotification = NSNotification.Name("NSWorkspaceActiveSpaceDidChangeNotification")
+    /// A disk was connected, or a volume was given a drive letter. The user
+    /// info has where it is and its name.
+    public static let didMountNotification = NSNotification.Name("NSWorkspaceDidMountNotification")
+    /// A volume is gone. The user info has where it was.
+    public static let didUnmountNotification = NSNotification.Name("NSWorkspaceDidUnmountNotification")
+    /// The key of the URL a volume is or was mounted at.
+    public static let volumeURLUserInfoKey = "NSWorkspaceVolumeURLKey"
+    /// The key of a volume's name.
+    public static let localizedVolumeNameUserInfoKey = "NSWorkspaceVolumeLocalizedNameKey"
     public static let accessibilityDisplayOptionsDidChangeNotification = NSNotification.Name("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification")
 
     private static let _shared = NSWorkspace()

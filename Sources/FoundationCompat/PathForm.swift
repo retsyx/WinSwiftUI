@@ -94,6 +94,29 @@ extension URL {
     public var _wsuRelativePath: String {
         isFileURL ? _wsuMacPath(relativePath) : relativePath
     }
+
+    /// Whether the URL names a drive (`C:/`) and nothing in it. Windows
+    /// Foundation loses the slash of one as it standardizes it, which leaves
+    /// a relative path: a `C:` in the current directory.
+    private var _isDrive: Bool {
+        guard isFileURL else { return false }
+        let components = absoluteURL.pathComponents
+        return components.count == 2 && components[1].utf8.count == 2 && components[1].hasSuffix(":")
+    }
+
+    /// `standardizedFileURL`, for a drive too.
+    ///
+    /// Not Apple API. The standard overlay pins `standardizedFileURL` to this.
+    public var _wsuStandardizedFileURL: URL {
+        _isDrive ? absoluteURL : standardizedFileURL
+    }
+
+    /// `resolvingSymlinksInPath()`, for a drive too.
+    ///
+    /// Not Apple API. The standard overlay pins `resolvingSymlinksInPath()` to this.
+    public func _wsuResolvingSymlinksInPath() -> URL {
+        _isDrive ? absoluteURL : resolvingSymlinksInPath()
+    }
 }
 
 extension FileManager {

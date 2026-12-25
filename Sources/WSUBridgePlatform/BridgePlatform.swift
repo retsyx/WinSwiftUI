@@ -1,5 +1,6 @@
 import CWSUBridge
 import Foundation
+import WinSDK
 import WSUPlatform
 
 // libdispatch's hooks for a run loop it does not own, as CoreFoundation uses
@@ -31,6 +32,8 @@ public final class BridgePlatform: PlatformServices {
     /// Windows from creation until they close.
     public private(set) var openWindows: [BridgeWindow] = []
     private let systemClipboard = BridgeClipboard()
+    /// See WindowsPrograms.swift. Made at launch.
+    private var systemWindow: SystemWindow?
 
     /// Loads the bridge. Throws `BridgeLoadError` when it cannot be loaded.
     public init() throws {
@@ -99,6 +102,7 @@ public final class BridgePlatform: PlatformServices {
         // The platform is never released: the loop does not return.
         callbacks.context = Unmanaged.passRetained(self).toOpaque()
         callbacks.launched = { context in
+            MainActor.assumeIsolated { BridgePlatform.from(context).makeSystemWindow() }
             BridgePlatform.notify(context) { $0.applicationDidLaunch() }
         }
         callbacks.should_terminate = { context in
@@ -164,6 +168,38 @@ public final class BridgePlatform: PlatformServices {
 
     public func terminate(force: Bool) {
         bridge.wsu_application_terminate(force)
+    }
+
+    // MARK: Running programs (WindowsPrograms.swift)
+
+    private func makeSystemWindow() {
+        systemWindow = SystemWindow { [weak self] mounted, unmounted in
+            self?.delegate?.applicationVolumesDidChange(mounted: mounted, unmounted: unmounted)
+        }
+    }
+
+    public func program(withProcessIdentifier identifier: Int32) -> PlatformProgram? { WindowsPrograms.program(identifier) }
+
+    public func isProgramActive(_ identifier: Int32) -> Bool { WindowsPrograms.isActive(identifier) }
+
+    public func activateProgram(_ identifier: Int32) -> Bool { WindowsPrograms.activate(identifier) }
+
+    public func allowActivation(ofProgram identifier: Int32) { WindowsPrograms.allowActivation(identifier) }
+
+    /// The bridge hears of the activation as of any window's
+    /// (WM_ACTIVATEAPP). In its background mode the app is told it is
+    /// active, as it is when it shows a window.
+    public func activateWithoutWindow() {
+        if WindowsPrograms.isInBackground {
+            delegate?.applicationDidChangeActive(true)
+        } else {
+            _ = systemWindow?.activate()
+        }
+    }
+
+    public func startAnotherInstance(arguments: [String], environment: [String: String]) -> PlatformLaunch? {
+        guard let executable = WindowsPrograms.program(Int32(bitPattern: GetCurrentProcessId()))?.executablePath else { return nil }
+        return WindowsPrograms.start(executable, arguments: arguments, environment: environment)
     }
 
     /// Windows' convention: an app with no window is gone.

@@ -432,9 +432,11 @@ struct BridgeApp : mux::ApplicationT<BridgeApp, mux::Markup::IXamlMetadataProvid
         }
         app().launched = true;
 
+        // First, so that the app can open them before it says it has launched,
+        // as AppKit does.
+        deliver_open_urls(launch_urls());
         if (app().callbacks.launched) app().callbacks.launched(app().callbacks.context);
 
-        deliver_open_urls(launch_urls());
         // Posts made before launch run after the launch callback, in order.
         for (auto &post : posts)
             app().queue.TryEnqueue([post] {

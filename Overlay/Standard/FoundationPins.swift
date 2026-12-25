@@ -197,6 +197,14 @@ extension URL {
 
     /// The path as relative to the base URL, in a Mac app's form when it is absolute.
     var relativePath: String { _wsuRelativePath }
+
+    // Windows Foundation makes a relative path of a drive (`C:/`) in these two.
+
+    /// The file URL without `.`, `..` and the like in its path.
+    var standardizedFileURL: URL { _wsuStandardizedFileURL }
+
+    /// The file URL with every symbolic link in its path followed.
+    func resolvingSymlinksInPath() -> URL { _wsuResolvingSymlinksInPath() }
 }
 
 extension FileManager {
@@ -404,9 +412,9 @@ extension URL {
 }
 
 // What a file is, as a Mac says it. Windows Foundation says no file is
-// executable and no folder an application, and keeps no quarantine
-// properties; `resourceValues(forKeys:)` above answers those itself, and
-// these read its answers. See Docs/mac-file-semantics.md, "What a file is",
+// executable and no folder an application, keeps no quarantine properties
+// and knows little of volumes; `resourceValues(forKeys:)` above answers
+// those itself, and these read its answers. See Docs/mac-file-semantics.md, "What a file is",
 // and FoundationCompat/FileFacts.swift.
 
 extension URLResourceValues {
@@ -421,6 +429,17 @@ extension URLResourceValues {
         get { _wsuQuarantineProperties }
         set { _wsuQuarantineProperties = newValue }
     }
+
+    /// The volume the item is on: its place, its name, its identity.
+    var volume: URL? { _wsuVolume }
+    var volumeName: String? { _wsuVolumeName }
+    var volumeLocalizedName: String? { _wsuVolumeLocalizedName }
+    var volumeUUIDString: String? { _wsuVolumeUUIDString }
+    /// Whether the volume is on this computer and not in the network.
+    var volumeIsLocal: Bool? { _wsuVolumeIsLocal }
+
+    /// Whether the item is in iCloud.
+    var isUbiquitousItem: Bool? { _wsuIsUbiquitousItem }
 
     /// Every value, by key.
     var allValues: [URLResourceKey: Any] { _wsuAllValues }
