@@ -454,10 +454,18 @@ internal final class CreationSecurity {
     /// `errno` set.
     static func apply(mode: mode_t, to handle: HANDLE, isDirectory: Bool) -> Int32 {
         if mode & 0o077 == 0 {
-            if PrivateFolder.mayTakeFolderList(mode, isDirectory: isDirectory), PrivateFolder.keepsPrivate(folderOf: handle) {
+            // A file a running sandboxed child is to be kept from does not
+            // take its folder's list, which lets that child write
+            // (SandboxedLaunches.swift): it gets the private one, and of the
+            // launcher what the child is to have of it.
+            let keepers = isDirectory ? [] : SandboxedLaunches.keeping(handle)
+            if keepers.isEmpty, PrivateFolder.mayTakeFolderList(mode, isDirectory: isDirectory),
+               PrivateFolder.keepsPrivate(folderOf: handle) {
                 return takePrivateFolderList(handle, mode: mode, isDirectory: isDirectory)
             }
-            return setPrivateList(mode: mode, isDirectory: isDirectory, on: handle)
+            let result = setPrivateList(mode: mode, isDirectory: isDirectory, on: handle)
+            if result == 0 { for launch in keepers { launch.admit(handle, .keptFile) } }
+            return result
         }
         return inheritShared(handle, executable: !isDirectory && mode & 0o100 != 0)
     }
@@ -477,6 +485,16 @@ internal final class CreationSecurity {
     /// private list, so that it is never open to anybody else for a moment;
     /// elsewhere it keeps that. Returns 0, or -1 with `errno` set.
     static func settle(createdFile handle: HANDLE, mode: mode_t) -> Int32 {
+        // A file a running sandboxed child is to be kept from keeps the
+        // private list it was created with (SandboxedLaunches.swift), and
+        // gets of the launcher what the child is to have of it.
+        let keepers = SandboxedLaunches.keeping(handle)
+        if !keepers.isEmpty {
+            return withReopened(handle) { reopened in
+                for launch in keepers { launch.admit(reopened, .keptFile) }
+                return 0
+            }
+        }
         guard PrivateFolder.mayTakeFolderList(mode, isDirectory: false), PrivateFolder.keepsPrivate(folderOf: handle) else { return 0 }
         return withReopened(handle) { takePrivateFolderList($0, mode: mode, isDirectory: false) }
     }

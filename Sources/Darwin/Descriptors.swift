@@ -304,6 +304,15 @@ extension OpenFile {
         let written: Bool
 
         if isPipe {
+            // A FIFO's descriptor may be there before its reader: what is
+            // written then is kept for the reader (FIFO.swift).
+            if kind == .fifoServer, let fifo {
+                switch fifo.writeEarly(buffer, count, nonBlocking: description.isNonBlocking) {
+                case .proceed: break
+                case .kept(let taken): return taken
+                case .failed(let number): return Int(fail(number))
+                }
+            }
             let nonBlocking = description.isNonBlocking && waitModeApplied
             // In no-wait mode a pipe takes what its waiting readers ask for
             // and then the rest only if all of the rest fits; it never takes

@@ -11,8 +11,8 @@ import WinSDK
 // message that says what could not be done and why, and `Process.run()`
 // then starts nothing.
 
-/// A security identifier in memory of its own.
-internal final class SecurityIdentifier {
+/// A security identifier in memory of its own, which never changes.
+internal final class SecurityIdentifier: @unchecked Sendable {
     let pointer: UnsafeMutableRawPointer
     let subAuthorities: [UInt32]
 
@@ -69,7 +69,12 @@ internal final class SecurityIdentifier {
 internal enum AccessList {
     static let read: DWORD = 0x0012_00A9  // FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
     static let modify: DWORD = 0x0013_01BF  // read, write, execute, delete: what `icacls` calls M
+    /// `modify` without the right to write attributes (FILE_WRITE_ATTRIBUTES):
+    /// what a child is granted on a place whose mode it may not change.
+    static let modifyButAttributes: DWORD = 0x0013_00BF
     static let subtree: UInt8 = 0x03  // OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+    /// For what is below the item only, not the item itself (INHERIT_ONLY_ACE).
+    static let below: UInt8 = 0x08
 
     private static let inherited: UInt8 = 0x10
     private static let inheritOnly: UInt8 = 0x08
@@ -295,6 +300,60 @@ internal enum AccessList {
         // Written as it is, with no inheritance worked out again: the
         // entries are the ones `SetSecurityInfo` has just put there.
         SetKernelObjectSecurity(handle, dacl, storage)
+    }
+
+    /// Whether the list of an open object is its own, protected from what
+    /// its folder passes on; nil if it cannot be read.
+    static func isProtected(_ handle: HANDLE) -> Bool? {
+        read(handle) { _, isProtected in isProtected }
+    }
+
+    /// Gives a file that takes its folder's list that list as its own,
+    /// protected from inheritance, without the entries `dropping` picks:
+    /// what the folder passes on from then on does not reach the file. What
+    /// the file inherited becomes entries of its own, denials first, and as
+    /// its own no longer gives the right to execute, which an inherited
+    /// entry gives a file in the Darwin shim's reading only where Windows
+    /// runs the file as a program (`Ownership.permissions`): the file reads
+    /// back with the mode it had. Returns a Windows error code, 0 for
+    /// success. A file with no list at all, which lets everyone in, cannot
+    /// be kept from anybody: that is an error.
+    static func makeOwn(_ handle: HANDLE, dropping: (UnsafeMutableRawPointer) -> Bool) -> DWORD {
+        var list: PACL?
+        var descriptor: PSECURITY_DESCRIPTOR?
+        let status = GetSecurityInfo(handle, SE_FILE_OBJECT, dacl, nil, nil, &list, nil, &descriptor)
+        guard status == DWORD(ERROR_SUCCESS) else { return status }
+        defer { LocalFree(descriptor) }
+        guard let list else { return DWORD(ERROR_INVALID_ACL) }
+        let size = Int(list.pointee.AclSize)
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
+        defer { storage.deallocate() }
+        let own = storage.assumingMemoryBound(to: ACL.self)
+        let revision = DWORD(list.pointee.AclRevision)
+        guard InitializeAcl(own, DWORD(size), revision) else { return GetLastError() }
+        // ACCESS_DENIED_ACE_TYPE and its object and callback kinds.
+        let denialTypes: Set<UInt8> = [0x1, 0x6, 0xA, 0xC]
+        for denials in [true, false] {
+            for index in 0..<DWORD(list.pointee.AceCount) {
+                var pointer: UnsafeMutableRawPointer?
+                guard GetAce(list, index, &pointer), let pointer else { return GetLastError() }
+                let header = pointer.load(as: ACE_HEADER.self)
+                guard denialTypes.contains(header.AceType) == denials else { continue }
+                if header.AceType == 0 || header.AceType == 1, dropping(pointer + 8) { continue }
+                guard AddAce(own, revision, DWORD.max, pointer, DWORD(header.AceSize)) else { return GetLastError() }
+            }
+        }
+        for index in 0..<DWORD(own.pointee.AceCount) {
+            var pointer: UnsafeMutableRawPointer?
+            guard GetAce(own, index, &pointer), let pointer else { return GetLastError() }
+            let header = pointer.load(as: ACE_HEADER.self)
+            guard header.AceFlags & inherited != 0 else { continue }
+            pointer.storeBytes(of: header.AceFlags & ~inherited, toByteOffset: 1, as: UInt8.self)
+            if header.AceType == 0 {
+                pointer.storeBytes(of: specific(pointer.load(fromByteOffset: 4, as: DWORD.self)) & ~DWORD(FILE_EXECUTE), toByteOffset: 4, as: DWORD.self)
+            }
+        }
+        return SetSecurityInfo(handle, SE_FILE_OBJECT, dacl | protectedDACL, nil, nil, own, nil)
     }
 
     /// The items below a directory, deepest last. A link or junction is
@@ -959,6 +1018,57 @@ internal enum Sandbox {
         return GetLastError() == DWORD(ERROR_FILE_NOT_FOUND)
     }
 
+    /// Whether an entry is for a capability made for a single launch by
+    /// this code, running or not.
+    static func isLaunchCapability(_ identifier: UnsafeMutableRawPointer) -> Bool {
+        guard let copy = SecurityIdentifier(copying: identifier) else { return false }
+        return copy.authority == 15 && copy.subAuthorities.count == 10 && Array(copy.subAuthorities.prefix(4)) == launchTag
+    }
+
+    /// The path of an open item as the system names it, every link in it
+    /// followed, in the extended-length form (`\\?\C:\...`): the form the
+    /// Darwin shim compares a new item's place with (`_WSUSandboxedLaunch`).
+    static func finalPath(_ handle: HANDLE) -> String? {
+        var buffer = [UInt16](repeating: 0, count: 32_768)
+        // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS.
+        let length = GetFinalPathNameByHandleW(handle, &buffer, DWORD(buffer.count), 0)
+        guard length > 0, Int(length) < buffer.count else { return nil }
+        return String(decoding: buffer[..<Int(length)], as: UTF16.self)
+    }
+
+    /// Whether `path` is `folder` or below it, both as `finalPath` gives
+    /// them. Without regard to case, as the file system compares names.
+    static func isInside(_ path: String, _ folder: String) -> Bool {
+        let path = path.lowercased(), folder = folder.lowercased().withoutTrailingBackslashes
+        guard path.begins(with: folder) else { return false }
+        let rest = path.unicodeScalars.dropFirst(folder.unicodeScalars.count)
+        return rest.isEmpty || rest.first == "\\"
+    }
+
+    /// Whether a text can be the name of one file that every Windows
+    /// program can name and remove again: not empty, with none of the
+    /// characters a name may not have, not `.` or `..`, not ending in a dot
+    /// or a space, and not one of the names Win32 keeps for devices.
+    static func isOrdinaryFileName(_ name: String) -> Bool {
+        let scalars = Array(name.unicodeScalars)
+        guard !scalars.isEmpty, name.utf16.count <= 255, name != ".", name != "..", scalars.last != ".", scalars.last != " " else {
+            return false
+        }
+        let forbidden = Set("<>:\"/\\|?*".unicodeScalars)
+        guard scalars.allSatisfy({ $0.value >= 0x20 && !forbidden.contains($0) }) else { return false }
+        // CON, NUL, COM1 and the rest name a device with any extension, and
+        // with spaces before it.
+        let stem = String(scalars: scalars.prefix { $0 != "." }).uppercased().dropping { $0 == " " }
+        let devices: Set<String> = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+        if devices.contains(stem) { return false }
+        let numbered = Array(stem.unicodeScalars)
+        if numbered.count == 4, ["COM", "LPT"].contains(String(scalars: numbered.prefix(3))),
+           ("0"..."9").contains(numbered[3]) || ["\u{B9}", "\u{B2}", "\u{B3}"].contains(numbered[3]) {
+            return false
+        }
+        return true
+    }
+
     // MARK: Grants that outlive their launch
 
     // A launch takes its grants away when it ends. If the app is killed
@@ -1066,6 +1176,16 @@ internal enum Sandbox {
         private let random: [UInt32]
         private var ended = false
         private let lock = NSLock()
+        /// The folders the child may write below, as the system names them
+        /// (`Sandbox.finalPath`): where the Darwin shim keeps from the child
+        /// what the app makes while it runs, and where the launcher makes a
+        /// FIFO for it.
+        private var writableFolders: [String] = []
+        /// What `_wsuSandboxedLaunchBegan` gave, until the launch ends.
+        private var registration: Int?
+        /// The channel on which the child asks the launcher for what it
+        /// cannot do for itself, where the profile calls for one.
+        private(set) var broker: SandboxBroker?
 
         init(policy: SandboxPolicy, identityName: String = Sandbox.identityName) throws {
             self.policy = policy
@@ -1122,9 +1242,145 @@ internal enum Sandbox {
                 try makeJob()
                 try grantLocations()
                 try admitToPipes(fifos)
+                keepWhatTheAppMakes()
+                try offerBroker()
             } catch {
                 end()
                 throw error
+            }
+        }
+
+        // MARK: Kept from the child
+
+        // A profile may say what the child may not touch where it may write
+        // (Docs/process-and-sandbox.md, "Kept from the child"): a file of a
+        // certain name, which it may not write, replace, rename or remove
+        // (`unwritableNames`), and a FIFO, which it may not remove
+        // (`deniesRemovingFIFOs`). The child is let into a folder by an
+        // entry that reaches everything in it, and Windows reads no denial
+        // for an AppContainer or a capability (measured: a denial naming the
+        // launch's capability, its AppContainer or ALL RESTRICTED APPLICATION
+        // PACKAGES stopped nothing). So such an item is kept from the child
+        // by a list of its own, which the folder's entry does not reach, and
+        // in which the launch has an entry for reading and nothing more. With
+        // no right to remove what is in the folder (the entry on a folder
+        // leaves FILE_DELETE_CHILD out) and none to change a list, the child
+        // can then read the item and do nothing else to it.
+
+        /// Whether the profile keeps a file of this path's name from the child.
+        private func isKeptName(_ path: String) -> Bool {
+            guard !policy.unwritableNames.isEmpty else { return false }
+            let name = path.parts(separatedBy: "\\").last?.lowercased() ?? ""
+            return policy.unwritableNames.contains { $0.lowercased().isSame(as: name) }
+        }
+
+        /// Lets the launch read an item it is kept from otherwise: the item
+        /// gets a list of its own if it took its folder's, without any
+        /// launch's entry, and this launch's entry for reading.
+        private func keep(_ handle: HANDLE) -> DWORD {
+            guard let isProtected = AccessList.isProtected(handle) else { return DWORD(ERROR_ACCESS_DENIED) }
+            if !isProtected {
+                let code = AccessList.makeOwn(handle, dropping: Sandbox.isLaunchCapability)
+                guard code == 0 else { return code }
+            }
+            let launch = self.launch
+            return AccessList.edit(
+                handle, removing: { EqualSid($0, launch.pointer) || Sandbox.isStale($0) }, adding: (launch, AccessList.read, 0))
+        }
+
+        /// Lets the launch read from a FIFO's pipe.
+        private func admit(toPipe pipe: HANDLE) -> DWORD {
+            if AccessList.read(pipe, type: SE_KERNEL_OBJECT, { entries, _ in
+                (entries ?? []).contains { $0.isAllow && $0.identifier.map { EqualSid($0, self.launch.pointer) } == true }
+            }) == true { return 0 }
+            return AccessList.edit(pipe, type: SE_KERNEL_OBJECT, removing: { _ in false }, adding: (launch, 0x0012_0089, 0))  // FILE_GENERIC_READ
+        }
+
+        /// Tells the Darwin shim of the launch, so that what the app makes
+        /// below the folders the child may write, while the child runs, is
+        /// kept from it as what was there at the start is: a file of a kept
+        /// name made private, and every FIFO (SandboxedLaunches.swift).
+        private func keepWhatTheAppMakes() {
+            guard !writableFolders.isEmpty else { return }
+            let launch = self.launch, keepsFIFOs = policy.deniesRemovingFIFOs
+            registration = _wsuSandboxedLaunchBegan(_WSUSandboxedLaunch(
+                writableFolders: writableFolders, keptNames: policy.unwritableNames
+            ) { handle, item in
+                // A new item's list is nobody else's to change at this moment.
+                switch item {
+                case .keptFile:
+                    _ = AccessList.edit(handle, removing: { _ in false }, adding: (launch, AccessList.read, 0))
+                case .fifo:
+                    _ = AccessList.edit(handle, removing: { _ in false }, adding: (launch, keepsFIFOs ? AccessList.read : AccessList.modify, 0))
+                case .fifoPipe:
+                    _ = AccessList.edit(handle, type: SE_KERNEL_OBJECT, removing: { _ in false }, adding: (launch, 0x0012_0089, 0))
+                }
+            })
+        }
+
+        // MARK: What the child asks for
+
+        /// Where the profile denies the removal of FIFOs, the child gets a
+        /// channel to ask the launcher for one: nothing a sandboxed child
+        /// makes can be kept from itself, since it can change no list
+        /// (SandboxBroker.swift).
+        private func offerBroker() throws {
+            guard policy.deniesRemovingFIFOs, !writableFolders.isEmpty else { return }
+            guard let broker = SandboxBroker(handler: { [weak self] request in
+                switch request {
+                case .makeFIFO(let path, let mode): return self?.makeFIFO(at: path, mode: mode) ?? WSUDarwin.EPERM
+                }
+            }) else {
+                throw LaunchFailure(
+                    code: WSUDarwin.EPERM,
+                    message: "The sandbox cannot be made: the channel on which the sandboxed process asks for a FIFO could not be made (Windows error \(GetLastError())). Nothing was started.")
+            }
+            self.broker = broker
+            broker.start()
+        }
+
+        /// Makes a FIFO for the child: a marker it can see and do nothing
+        /// else to, in a folder it may write. Returns an error number.
+        ///
+        /// The request is the child's, and the child may be hostile. The
+        /// folder is opened first and checked where it really is, every link
+        /// followed, and the marker is then made below that very handle: no
+        /// rename meanwhile sends it elsewhere. The name is one ordinary
+        /// file name, so that what the user's cleanup must remove can be
+        /// named by it. Nothing that exists is replaced.
+        fileprivate func makeFIFO(at written: String, mode: mode_t) -> Int32 {
+            let path = written.backslashed
+            let scalars = Array(path.unicodeScalars)
+            let isLetter = { (scalar: Unicode.Scalar) in ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) }
+            let hasDrive = scalars.count >= 3 && isLetter(scalars[0]) && scalars[1] == ":" && scalars[2] == "\\"
+            let isExtended = path.begins(with: "\\\\?\\") && scalars.count >= 7 && isLetter(scalars[4]) && scalars[5] == ":" && scalars[6] == "\\"
+            guard hasDrive || isExtended, let cut = scalars.lastIndex(of: "\\") else { return WSUDarwin.EINVAL }
+            let name = String(scalars: scalars[(cut + 1)...])
+            var folder = String(scalars: scalars[..<cut])
+            // The root of a drive keeps its separator.
+            if folder.unicodeScalars.last == ":" { folder += "\\" }
+            guard Sandbox.isOrdinaryFileName(name) else { return WSUDarwin.EINVAL }
+            let directory = _wsuExtendedPath(folder).withCString(encodedAs: UTF16.self) {
+                CreateFileW(
+                    $0, DWORD(FILE_READ_ATTRIBUTES) | DWORD(SYNCHRONIZE), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
+                    DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS), nil)
+            }
+            guard let directory, directory != INVALID_HANDLE_VALUE else {
+                let code = GetLastError()
+                return code == DWORD(ERROR_ACCESS_DENIED) ? WSUDarwin.EACCES : WSUDarwin.ENOENT
+            }
+            defer { CloseHandle(directory) }
+            var information = BY_HANDLE_FILE_INFORMATION()
+            guard GetFileInformationByHandle(directory, &information), information.dwFileAttributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0 else {
+                return WSUDarwin.ENOTDIR
+            }
+            guard let place = Sandbox.finalPath(directory), writableFolders.contains(where: { Sandbox.isInside(place, $0) }) else {
+                // As a Mac's sandbox answers what it denies.
+                return WSUDarwin.EPERM
+            }
+            let launch = self.launch
+            return _wsuMakeFIFO(in: directory, named: name, mode: mode) { marker in
+                _ = AccessList.edit(marker, removing: { _ in false }, adding: (launch, AccessList.read, 0))
             }
         }
 
@@ -1205,9 +1461,22 @@ internal enum Sandbox {
                     throw failure(location, "its access control list cannot be changed", code)
                 }
                 granted.append(location)
-                let code = AccessList.edit(
+                // A place whose mode the child may not change (`fixedModes`)
+                // grants it everything else on itself, and all of it on what
+                // is below. Here a folder's mode is its list, which no
+                // sandboxed child can change, and its attributes: read-only
+                // stands for a mode without the owner's write bit, and with
+                // the right to set attributes a child could also hide the
+                // folder from the app's own listing of where it is.
+                let isFixed = policy.fixedModes.contains { $0.isSamePath(as: location.path) }
+                var code = AccessList.edit(
                     handle, removing: Sandbox.isStale,
-                    adding: (launch, AccessList.modify, location.coversSubtree ? AccessList.subtree : 0))
+                    adding: (launch, isFixed ? AccessList.modifyButAttributes : AccessList.modify, location.coversSubtree && !isFixed ? AccessList.subtree : 0))
+                if code == 0, isFixed, location.coversSubtree {
+                    code = AccessList.edit(
+                        handle, removing: { _ in false }, adding: (launch, AccessList.modify, AccessList.subtree | AccessList.below))
+                }
+                if location.coversSubtree, let place = Sandbox.finalPath(handle) { writableFolders.append(place) }
                 CloseHandle(handle)
                 guard code == 0 else { throw failure(location, "its access control list cannot be changed", code) }
                 guard location.coversSubtree else { continue }
@@ -1220,6 +1489,25 @@ internal enum Sandbox {
                         throw failure(location, "the list of \(item.path.withoutExtendedPrefix) inside it cannot be changed", GetLastError())
                     }
                     defer { CloseHandle(handle) }
+                    // What the profile keeps from the child ("Kept from the
+                    // child", above), and a FIFO's pipe, which only its list
+                    // opens to the child.
+                    if !item.isDirectory {
+                        let isFIFO = _wsuIsFIFO(handle)
+                        if isFIFO {
+                            let admitted: DWORD? = _wsuWithPipe(forFIFO: item.path) { self.admit(toPipe: $0) }
+                            guard admitted == nil || admitted == 0 else {
+                                throw failure(location, "the FIFO \(item.path.withoutExtendedPrefix) inside it could not be opened to the sandboxed process", admitted ?? 0)
+                            }
+                        }
+                        if isKeptName(item.path) || (isFIFO && policy.deniesRemovingFIFOs) {
+                            let code = keep(handle)
+                            guard code == 0 else {
+                                throw failure(location, "\(item.path.withoutExtendedPrefix) inside it, which the profile keeps from the sandboxed process, could not be given a list of its own", code)
+                            }
+                            continue
+                        }
+                    }
                     if AccessList.allows(handle, mask: AccessList.modify, toAnyOf: [launch]) { continue }
                     let code = AccessList.edit(
                         handle, removing: Sandbox.isStale,
@@ -1265,6 +1553,9 @@ internal enum Sandbox {
             ended = true
             lock.unlock()
             guard !already else { return }
+            if let registration { _wsuSandboxedLaunchEnded(registration) }
+            registration = nil
+            broker?.childHasItsEnds()
             if let job { CloseHandle(job) }
             job = nil
             if let marker { CloseHandle(marker) }
@@ -1282,6 +1573,11 @@ internal enum Sandbox {
             ended = true
             lock.unlock()
             guard !already else { return }
+            if let registration { _wsuSandboxedLaunchEnded(registration) }
+            registration = nil
+            // The channel ends with the child, which the job's end ends:
+            // this process's copies of the child's ends go first.
+            broker?.childHasItsEnds()
             if let job {
                 TerminateJobObject(job, 0xC000_0009)
                 CloseHandle(job)

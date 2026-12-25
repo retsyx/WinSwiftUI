@@ -15,12 +15,20 @@ import WinSDK
 /// - `ri_resident_size`: its working set.
 /// - `ri_diskio_bytesread`, `ri_diskio_byteswritten`: the bytes its reads and
 ///   writes have moved, files and devices together (`IO_COUNTERS`).
+/// - `ri_logical_writes`: the bytes it has written, counted as it writes
+///   them, whatever became of the files since: the same count of its writes.
+///   Windows keeps no other. It counts a write to a pipe or a device as one
+///   to a file, and leaves out what a process puts in a file without a write
+///   call: what it changes through a mapping of the file, and the space a
+///   file takes when its size is set (Docs/process-and-sandbox.md, "What it
+///   does not match").
 public struct rusage_info_v4 {
     public var ri_resident_size: UInt64 = 0
     public var ri_phys_footprint: UInt64 = 0
     public var ri_diskio_bytesread: UInt64 = 0
     public var ri_diskio_byteswritten: UInt64 = 0
     public var ri_lifetime_max_phys_footprint: UInt64 = 0
+    public var ri_logical_writes: UInt64 = 0
 
     public init() {}
 }
@@ -60,6 +68,7 @@ public func proc_pid_rusage(_ pid: Int32, _ flavor: Int32, _ buffer: UnsafeMutab
     info.ri_lifetime_max_phys_footprint = UInt64(memory.PeakPagefileUsage)
     info.ri_diskio_bytesread = io.ReadTransferCount
     info.ri_diskio_byteswritten = io.WriteTransferCount
+    info.ri_logical_writes = io.WriteTransferCount
     // The caller's storage is a `rusage_info_v4` seen as a pointer: its bytes are copied in.
     withUnsafeBytes(of: &info) { bytes in
         UnsafeMutableRawPointer(buffer).copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)

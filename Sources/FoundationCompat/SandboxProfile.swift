@@ -233,6 +233,17 @@ internal enum SandboxProfile {
         guard deniesByDefault else {
             throw SandboxProfileError(message: "sandbox profile: (deny default) is missing; a profile that allows by default is refused")
         }
+        // A place whose mode is kept from the child is kept so by what the
+        // child is granted on that place itself. One that is only inside a
+        // folder the child may write has no grant of its own to withhold
+        // anything from.
+        for place in policy.fixedModes where !policy.writable.contains(where: { $0.path.isSamePath(as: place) }) {
+            let lower = place.lowercased()
+            if let folder = policy.writable.first(where: { $0.coversSubtree && lower.begins(with: $0.path.lowercased() + "\\") }) {
+                throw SandboxProfileError(
+                    message: "sandbox profile: (deny file-write-mode (literal \"\(place)\")) is not supported: the place is inside \(folder.path), which the profile lets the child write, and is not itself a place the profile names for writing")
+            }
+        }
         return policy
     }
 

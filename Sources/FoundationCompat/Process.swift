@@ -66,6 +66,18 @@ open class Process: NSObject, @unchecked Sendable {
     /// Called, on a thread of its own, when the process has ended.
     open var terminationHandler: (@Sendable (Process) -> Void)?
 
+    /// Whether the process, and whatever it starts, is ended when this app
+    /// ends, however the app ends: quits, crashes or is killed. Not
+    /// Foundation API.
+    ///
+    /// A Mac app that needs this arranges it for itself, with a process
+    /// that watches a pipe only the app holds open and kills the child when
+    /// the pipe closes; Windows does it with a job that ends its processes
+    /// when its last handle closes, which the app holds. Set before `run()`.
+    /// A launch for which the job cannot be made fails. A sandboxed child
+    /// ends with the app in any case.
+    open var _wsuEndsWithApp = false
+
     /// Starts a process and returns it.
     open class func run(
         _ url: URL, arguments: [String], terminationHandler: (@Sendable (Process) -> Void)? = nil
@@ -226,6 +238,20 @@ open class Process: NSObject, @unchecked Sendable {
         // Step 5.
         let session = try policy.map { try Sandbox.Session(policy: $0) }
         try session?.prepare(fifos: replaced.fifos)
+        if let session {
+            // The channel on which the child asks the launcher for what it
+            // cannot do for itself (SandboxBroker.swift) is this launch's
+            // own: its handles' values mean nothing in another process, so a
+            // value the app's environment carries is never passed on.
+            let isChannel: (String) -> Bool = { $0.caseInsensitiveCompare(SandboxBroker.environmentName) == .orderedSame }
+            let channel = session.broker?.environmentValue
+            if channel != nil || (environment ?? parent).keys.contains(where: isChannel) {
+                var changed = environment ?? parent.filter { $0.key.caseInsensitiveCompare(ProcessLaunch.configurationVariable) != .orderedSame }
+                for name in changed.keys where isChannel(name) { changed.removeValue(forKey: name) }
+                if let channel { changed[SandboxBroker.environmentName] = channel }
+                environment = changed
+            }
+        }
 
         var sources: [HANDLE?] = []
         var descriptors: [Int32] = []
@@ -251,8 +277,15 @@ open class Process: NSObject, @unchecked Sendable {
 
         // An unsandboxed child gets a job of its own to be born in (a
         // sandboxed one has its session's). Without one, which only a
-        // failure to make it leaves, the child is started as before.
-        let group = session == nil ? Process.makeGroup() : nil
+        // failure to make it leaves, the child is started as before, unless
+        // it was to end with the app, which only the job sees to.
+        let group = session == nil ? Process.makeGroup(endingWithApp: _wsuEndsWithApp) : nil
+        if session == nil, _wsuEndsWithApp, group == nil {
+            throw LaunchFailure(
+                code: WSUDarwin.EPERM,
+                message: "\(written) could not be started so as to end with this app: no job could be made for it (Windows error \(GetLastError())). Nothing was started.",
+                path: written)
+        }
         let created: PROCESS_INFORMATION
         do {
             created = try _wsuWithLockHandles(heldThrough: descriptors) { markers in
@@ -265,6 +298,8 @@ open class Process: NSObject, @unchecked Sendable {
             if let group { CloseHandle(group) }
             throw error
         }
+        // The child has its ends of the channel to the launcher.
+        session?.broker?.childHasItsEnds()
 
         // The child has its ends of the pipes now. This process's copies of
         // them go, as on a Mac, so that reading a pipe ends when the child does.
@@ -310,10 +345,16 @@ open class Process: NSObject, @unchecked Sendable {
     /// asking Windows to leave the job, may (JOB_OBJECT_LIMIT_BREAKAWAY_OK):
     /// without that such a program could not start it at all. Nil if it
     /// cannot be made, and the child is then started outside any job of ours.
-    private static func makeGroup() -> HANDLE? {
+    ///
+    /// With `endingWithApp` (`_wsuEndsWithApp`) the job instead ends what is
+    /// in it when its last handle closes (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE),
+    /// and nothing may leave it. This process holds the only handle, until
+    /// the child has ended: the thread that waits for the child keeps this
+    /// object, and so the handle, for that long.
+    private static func makeGroup(endingWithApp: Bool) -> HANDLE? {
         guard let job = CreateJobObjectW(nil, nil) else { return nil }
         var limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-        limits.BasicLimitInformation.LimitFlags = 0x0800  // JOB_OBJECT_LIMIT_BREAKAWAY_OK
+        limits.BasicLimitInformation.LimitFlags = endingWithApp ? 0x2000 : 0x0800  // KILL_ON_JOB_CLOSE, or BREAKAWAY_OK
         guard SetInformationJobObject(
             job, JobObjectExtendedLimitInformation, &limits, DWORD(MemoryLayout<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>.size))
         else {
@@ -357,7 +398,7 @@ open class Process: NSObject, @unchecked Sendable {
 
         // Only what is on this list reaches the child, whatever else in the
         // app happens to be inheritable.
-        let inherited = streams + markers.map { HANDLE($0) }
+        let inherited = streams + markers.map { HANDLE($0) } + (session?.broker?.inheritedHandles ?? [])
         let handleList = UnsafeMutablePointer<HANDLE?>.allocate(capacity: inherited.count)
         defer { handleList.deallocate() }
         for (index, handle) in inherited.enumerated() { handleList[index] = handle }
@@ -547,12 +588,15 @@ open class Process: NSObject, @unchecked Sendable {
     ///
     /// Windows has no signals. A process ended by `terminate()`, by the
     /// Darwin shim's `kill`, or by a fault has an exit code with its top
-    /// bits set, and is reported as ended by a signal: the code's low bits.
+    /// bits set, and is reported as ended by a signal: the one a Mac sends
+    /// for that fault (`signal(forFault:)`), or else the code's low bits,
+    /// where `terminate()` and `kill` put the signal's number.
     open var terminationStatus: Int32 {
         state.lock()
         defer { state.unlock() }
         precondition(finished, "terminationStatus was read before the process ended")
-        return Process.endedBySignal(exitCode) ? Int32(exitCode & 0x3FFF_FFFF) : Int32(bitPattern: exitCode)
+        guard Process.endedBySignal(exitCode) else { return Int32(bitPattern: exitCode) }
+        return Process.signal(forFault: exitCode) ?? Int32(exitCode & 0x3FFF_FFFF)
     }
 
     open var terminationReason: TerminationReason {
@@ -562,8 +606,45 @@ open class Process: NSObject, @unchecked Sendable {
         return Process.endedBySignal(exitCode) ? .uncaughtSignal : .exit
     }
 
-    private static func endedBySignal(_ code: DWORD) -> Bool {
-        code & 0xF000_0000 == 0xC000_0000 || code & 0xF000_0000 == 0x8000_0000
+    internal static func endedBySignal(_ code: DWORD) -> Bool {
+        code & 0xF000_0000 == 0xC000_0000 || code & 0xF000_0000 == 0x8000_0000 || code == 0xE06D_7363
+    }
+
+    /// The signal a Mac ends a process with for the fault that an exit code
+    /// of Windows' names, or nil for a code that names none.
+    ///
+    /// A process that faults ends with the fault's status as its exit code.
+    /// A Mac app tells a crash of the child's own code from its being ended
+    /// from outside by the signal's number, so the number must be the one a
+    /// Mac gives the same fault:
+    /// - reading or writing memory that is not there, and running out of
+    ///   stack: `SIGSEGV`;
+    /// - a page that could not be read in, and misaligned data: `SIGBUS`;
+    /// - an instruction that is none, or not allowed: `SIGILL`;
+    /// - division by zero and the floating-point faults: `SIGFPE`;
+    /// - a breakpoint: `SIGTRAP`;
+    /// - a program that ends itself as broken, which a Mac's does with
+    ///   `abort`: Windows' fast failure, which is what its C runtime's
+    ///   `abort` and a failed check of the stack or the heap come to, a C++
+    ///   exception nothing caught, and a library that could not be loaded at
+    ///   the start, for which a Mac's loader aborts: `SIGABRT`;
+    /// - Ctrl-C: `SIGINT`.
+    ///
+    /// `terminate()` and the Darwin shim's `kill` end a process with
+    /// `0xC0000000` and the signal's number, 2, 9 or 15, none of which is a
+    /// fault's status below.
+    internal static func signal(forFault code: DWORD) -> Int32? {
+        switch code {
+        case 0xC000_0005, 0xC000_00FD, 0x8000_0001, 0xC000_008C: return WSUDarwin.SIGSEGV
+        case 0xC000_0006, 0x8000_0002: return WSUDarwin.SIGBUS
+        case 0xC000_001D, 0xC000_0096: return WSUDarwin.SIGILL
+        case 0xC000_008D...0xC000_0095, 0xC000_02B4, 0xC000_02B5: return WSUDarwin.SIGFPE
+        case 0x8000_0003, 0x8000_0004: return WSUDarwin.SIGTRAP
+        case 0xC000_0409, 0xC000_0374, 0xC000_0420, 0xC000_0602, 0xE06D_7363, 0xC000_0135, 0xC000_0139, 0xC000_0142, 0xC000_007B:
+            return WSUDarwin.SIGABRT
+        case 0xC000_013A: return WSUDarwin.SIGINT
+        default: return nil
+        }
     }
 
     // MARK: Ending
