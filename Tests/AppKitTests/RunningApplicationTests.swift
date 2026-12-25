@@ -227,8 +227,9 @@ final class RunningApplicationTests: XCTestCase {
             let window = makeShownWindow()
             window.miniaturize(nil)
             log.handlesReopen = true
+            log.events = []
             try event.sendEvent(options: [.noReply], timeout: 0)
-            XCTAssertEqual(log.events.last, "reopen false")
+            XCTAssertEqual(log.events.first, "reopen false", "and then the window that came back made the app active")
             XCTAssertFalse(window.isMiniaturized)
             XCTAssertThrowsError(try NSAppleEventDescriptor.null().sendEvent(timeout: 0), "it is no event")
         }

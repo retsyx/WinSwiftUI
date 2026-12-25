@@ -170,6 +170,21 @@ public func ftruncate(_ fd: Int32, _ length: off_t) -> Int32 {
     }
 }
 
+/// Makes a file exactly `length` bytes long, as `ftruncate` does. A final
+/// symbolic link is followed.
+@discardableResult
+public func truncate(_ path: UnsafePointer<CChar>!, _ length: off_t) -> Int32 {
+    guard length >= 0 else { return fail(EINVAL) }
+    guard let handle = openItem(AT_FDCWD, path, access: DWORD(FILE_WRITE_DATA | FILE_READ_ATTRIBUTES), followsLink: true) else { return -1 }
+    defer { CloseHandle(handle) }
+    guard let kind = FileKind(handle) else { return failWithLastError() }
+    guard !kind.isDirectory else { return fail(EISDIR) }
+    var end = FILE_END_OF_FILE_INFO()
+    end.EndOfFile.QuadPart = length
+    let size = DWORD(MemoryLayout<FILE_END_OF_FILE_INFO>.size)
+    return SetFileInformationByHandle(handle, FileEndOfFileInfo, &end, size) ? 0 : failWithLastError()
+}
+
 // MARK: Clones
 
 /// Do not follow a symbolic link at the source.

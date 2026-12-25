@@ -239,7 +239,8 @@ public let EPROTONOSUPPORT: Int32 = CRT.EPROTONOSUPPORT
 public let EPROTOTYPE: Int32 = CRT.EPROTOTYPE
 public let ETIMEDOUT: Int32 = CRT.ETIMEDOUT
 public let ETXTBSY: Int32 = CRT.ETXTBSY
-public let EWOULDBLOCK: Int32 = CRT.EWOULDBLOCK
+/// The same error as `EAGAIN`, as on Darwin. The C runtime has two numbers.
+public let EWOULDBLOCK: Int32 = CRT.EAGAIN
 /// The named extended attribute does not exist. The C runtime has no such
 /// error, so this takes Darwin's number, which the C runtime does not use.
 public let ENOATTR: Int32 = 93

@@ -112,6 +112,10 @@ open class NSFileCoordinator: NSObject {
         super.init()
     }
 
+    public override convenience init() {
+        self.init(filePresenter: nil)
+    }
+
     // MARK: Presenters
 
     /// Registers a presenter. It is not retained by the registry's caller; remove it before it goes away.

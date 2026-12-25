@@ -43,7 +43,7 @@ private struct DocumentCommands: Commands {
 
 /// Its windows take no URL, so its delegate has them all.
 private struct DocumentApp: App {
-    @NSApplicationDelegateAdaptor private var delegate: Delegate
+    @NSApplicationDelegateAdaptor(Delegate.self, _make: { Delegate() }) private var delegate
 
     var body: some Scene {
         WindowGroup(id: "document", for: String.self) { name in
@@ -56,7 +56,7 @@ private struct DocumentApp: App {
 
 /// Its windows take what has "project" in it, and its delegate the rest.
 private struct SharingApp: App {
-    @NSApplicationDelegateAdaptor private var delegate: Delegate
+    @NSApplicationDelegateAdaptor(Delegate.self, _make: { Delegate() }) private var delegate
 
     var body: some Scene {
         WindowGroup { Text("window").onOpenURL { events.append("window \($0.lastPathComponent)") } }

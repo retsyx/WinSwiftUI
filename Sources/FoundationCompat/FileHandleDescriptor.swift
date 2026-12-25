@@ -94,6 +94,7 @@ extension FileHandle {
             self.init(fileDescriptor: FileHandle.noDescriptor, closeOnDealloc: false)
             return
         }
+        if _wsuIsSocket(descriptor: descriptor) { unimplemented("FileHandle(fileDescriptor:) over a socket") }
         // Only a handle the descriptor owns can be handed over. One that is
         // borrowed, from another file handle or from the process's standard
         // handles, stays with its owner.
