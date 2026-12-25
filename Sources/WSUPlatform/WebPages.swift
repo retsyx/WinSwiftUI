@@ -159,8 +159,9 @@ public protocol PlatformWebPage: AnyObject {
     /// of nil is JavaScript's undefined. A promise is waited for.
     func callAsyncFunction(_ body: String, arguments: [String: Any], world: String,
                            completion: @escaping @MainActor (Result<Any?, WebScriptFailure>) -> Void)
-    /// What the page shows now, as a PNG file of its size in pixels; nil
-    /// when it cannot be read.
+    /// What the page shows now, as a PNG file of its size in pixels, or a
+    /// pixel more where the scale is no whole number; nil when it cannot be
+    /// read.
     func snapshot(completion: @escaping @MainActor (Data?) -> Void)
     /// The identifier of the page's browser process; 0 while it has none.
     var processIdentifier: UInt32 { get }

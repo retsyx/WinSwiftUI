@@ -2090,6 +2090,9 @@ WSU_API WSUStatus wsu_drag_begin(WSUElement source, const WSUDataItem *items, in
 // * What would put a window on the desktop is refused: new windows, script
 //   dialogs, downloads, permission requests, sign-in and certificate
 //   prompts, and other programs a link would start.
+// * The browser makes no request of its own account: none for its
+//   configuration or its parts, none to a reputation service, and no
+//   connection ahead of a request (Edge's network prediction is off).
 
 typedef struct WSUWebViewRef *WSUWebView;
 
@@ -2107,9 +2110,6 @@ typedef struct WSUWebViewOptions {
     /// attributes and javascript: URLs. Functions called through the DevTools
     /// protocol run all the same.
     bool page_scripts_enabled;
-    /// The colour scheme pages are told the user prefers; System is the
-    /// system's.
-    WSUTheme theme;
 } WSUWebViewOptions;
 
 /// A navigation that is about to start.
@@ -2146,13 +2146,15 @@ typedef enum WSUWebError {
 typedef struct WSUWebNavigationEnd {
     uint64_t id;
     uint64_t token;
-    /// The page was loaded. A page the server sent with an error status
-    /// (404) is a page: it succeeded.
+    /// The page was loaded. A page that came with an error status (404) is
+    /// a page: it succeeded.
     bool succeeded;
     /// The new page had replaced the old one when it failed.
     bool committed;
+    /// Why it failed. Canceled: `wsu_web_view_stop` stopped it, or a newer
+    /// navigation took its place.
     WSUWebError error;
-    /// The response's HTTP status; 0 without one.
+    /// The response's HTTP status; 0 without one, as for the view's own schemes.
     int32_t http_status;
 } WSUWebNavigationEnd;
 
@@ -2181,9 +2183,9 @@ typedef struct WSUWebViewCallbacks {
     /// and `message` says why. After a failure only `closed` comes.
     void (*ready)(void *context, WSUStatus status, const char *message);
     /// A navigation of the page or of a frame is about to load `url`; a
-    /// redirect asks again. Nothing is requested until
-    /// `wsu_web_view_decide` answers for `decision`, from any thread; the
-    /// view's thread waits for it.
+    /// redirect asks again. Nothing is requested, and no connection made,
+    /// until `wsu_web_view_decide` answers for `decision`, from any thread;
+    /// the view's thread waits for it.
     void (*navigation_starting)(void *context, uint64_t decision, const WSUWebNavigation *navigation);
     /// A navigation of the page itself ended. One that `wsu_web_view_decide`
     /// refused is not reported.
@@ -2209,7 +2211,6 @@ typedef struct WSUWebViewCallbacks {
 WSU_API WSUWebView wsu_web_view_create(const WSUWebViewOptions *options, const WSUWebViewCallbacks *callbacks);
 /// The view's size in pixels and its scale, as in `WSUWebViewOptions`.
 WSU_API void wsu_web_view_set_size(WSUWebView view, int32_t width, int32_t height, double scale);
-WSU_API void wsu_web_view_set_theme(WSUWebView view, WSUTheme theme);
 /// Loads `url` in the page. The navigation it begins carries `token`.
 WSU_API void wsu_web_view_navigate(WSUWebView view, const char *url, uint64_t token);
 /// Stops loading: navigations under way end as cancelled.
@@ -2227,7 +2228,8 @@ WSU_API void wsu_web_view_respond(WSUWebView view, uint64_t request, int32_t sta
 WSU_API void wsu_web_view_call_devtools(WSUWebView view, uint64_t call, const char *method, const char *parameters);
 /// Reads what the view shows now, changes made by calls before this one
 /// included: `captured` gets a PNG of the view's size in pixels for
-/// `capture`.
+/// `capture`, a pixel more on a side whose size is no whole number of the
+/// page's CSS pixels.
 WSU_API void wsu_web_view_capture(WSUWebView view, uint64_t capture);
 /// The identifier of the view's browser process; 0 until the engine has
 /// started and after it has ended.

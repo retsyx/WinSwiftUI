@@ -119,16 +119,37 @@ std::wstring new_data_folder()
     return temporary_folder() + name;
 }
 
+/// Writes the preferences a view's browser starts with, in its new data
+/// folder: no network prediction, which is Edge's "preload pages" setting
+/// turned off. With it on the browser connects to a navigation's host
+/// before anyone was asked whether the navigation may start.
+void write_preferences(std::wstring const &data_folder)
+{
+    const std::wstring profile = data_folder + L"\\EBWebView\\Default";
+    CreateDirectoryW(data_folder.c_str(), nullptr);
+    CreateDirectoryW((data_folder + L"\\EBWebView").c_str(), nullptr);
+    CreateDirectoryW(profile.c_str(), nullptr);
+    const HANDLE file = CreateFileW((profile + L"\\Preferences").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    static const char preferences[] = "{\"net\":{\"network_prediction_options\":2}}";
+    DWORD written = 0;
+    WriteFile(file, preferences, sizeof preferences - 1, &written, nullptr);
+    CloseHandle(file);
+}
+
 // MARK: Processes
 
 /// Puts the browser process and the processes it has started so far in
 /// `job`; those it starts later are in it from the start. A process the
-/// browser already keeps in a job of its own (its sandboxed ones) may refuse,
-/// and ends with the browser anyway.
-void assign_process_tree(HANDLE job, DWORD browser_id, uint64_t browser_created)
+/// browser already keeps in a job of its own (its sandboxed ones) refuses:
+/// those are returned, open, to be ended one by one. They end with the
+/// browser in any case, whose job they are in.
+std::vector<HANDLE> assign_process_tree(HANDLE job, DWORD browser_id, uint64_t browser_created)
 {
+    std::vector<HANDLE> refused;
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snapshot == INVALID_HANDLE_VALUE) return;
+    if (snapshot == INVALID_HANDLE_VALUE) return refused;
     std::vector<PROCESSENTRY32W> processes;
     PROCESSENTRY32W entry{};
     entry.dwSize = sizeof entry;
@@ -151,13 +172,18 @@ void assign_process_tree(HANDLE job, DWORD browser_id, uint64_t browser_created)
             // An identifier is used again once its process has ended: a child is younger than its parent.
             if (creation_time(child) >= browser_created)
             {
-                AssignProcessToJobObject(job, child);
                 family.insert(process.th32ProcessID);
                 grew = true;
+                if (!AssignProcessToJobObject(job, child))
+                {
+                    refused.push_back(child);
+                    continue;
+                }
             }
             CloseHandle(child);
         }
     }
+    return refused;
 }
 
 WSUWebError web_error(COREWEBVIEW2_WEB_ERROR_STATUS status)
@@ -204,6 +230,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         if (decided) CloseHandle(decided);
         if (job) CloseHandle(job);
         if (browser) CloseHandle(browser);
+        for (const HANDLE process : others) CloseHandle(process);
     }
 
     // Set before the thread starts.
@@ -226,6 +253,8 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     /// The job the browser's processes are in, and the browser process.
     HANDLE job = nullptr;
     HANDLE browser = nullptr;
+    /// The browser's processes that are not in the job.
+    std::vector<HANDLE> others;
     bool processes_ended = false;
     std::wstring data_folder;
 
@@ -235,7 +264,6 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     int32_t width = 1;
     int32_t height = 1;
     double scale = 1;
-    WSUTheme theme = WSUThemeSystem;
     enum class State { Starting, Ready, Failed };
     State state = State::Starting;
     bool finished = false;
@@ -250,12 +278,27 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     std::unordered_map<uint64_t, uint64_t> navigation_tokens;
     std::unordered_set<uint64_t> refused;
     std::unordered_set<uint64_t> committed;
+    /// The navigations of the page under way, and those of them that the
+    /// shim stopped or that a newer one took the place of.
+    std::unordered_set<uint64_t> active;
+    std::unordered_set<uint64_t> stopped;
     struct Request
     {
         ComPtr<ICoreWebView2WebResourceRequestedEventArgs> arguments;
         ComPtr<ICoreWebView2Deferral> deferral;
     };
     std::unordered_map<uint64_t, Request> requests;
+    /// What was decided for a navigation whose document has not been
+    /// requested yet, by the URL without its fragment.
+    struct Decision
+    {
+        uint64_t navigation;
+        bool main_frame;
+        bool allowed;
+    };
+    std::unordered_map<std::wstring, std::vector<Decision>> decisions;
+    /// Requests for a document whose navigation has not been decided yet.
+    std::unordered_map<std::wstring, std::vector<Request>> undecided;
 
     // MARK: Any thread
 
@@ -296,6 +339,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             if (job) TerminateJobObject(job, 0);
             process = browser;
             if (process) TerminateProcess(process, 0);
+            for (const HANDLE other : others) TerminateProcess(other, 0);
         }
         browser_process_id = 0;
         // Its files can be removed once it is gone.
@@ -364,9 +408,12 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             std::lock_guard lock(mutex);
             data_folder = new_data_folder();
         }
+        write_preferences(data_folder);
         auto options = Make<CoreWebView2EnvironmentOptions>();
-        // Colours as the page gives them, whatever the screen's profile.
-        options->put_AdditionalBrowserArguments(L"--force-color-profile=srgb");
+        // Colours as the page gives them, whatever the screen's profile; and
+        // no requests of the browser's own, for its configuration and its parts.
+        options->put_AdditionalBrowserArguments(
+            L"--force-color-profile=srgb --disable-background-networking --disable-component-update");
         std::vector<ComPtr<CoreWebView2CustomSchemeRegistration>> registrations;
         std::vector<ICoreWebView2CustomSchemeRegistration *> pointers;
         for (auto const &scheme : schemes)
@@ -439,7 +486,6 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         apply_size();
         controller->put_IsVisible(TRUE);
         apply_settings();
-        apply_theme();
         observe();
         state = State::Ready;
         if (callbacks.ready) callbacks.ready(callbacks.context, 0, "");
@@ -462,17 +508,19 @@ struct WebCore : std::enable_shared_from_this<WebCore>
                                            FALSE, identifier);
         if (!process) return;
         const HANDLE made = CreateJobObjectW(nullptr, nullptr);
+        std::vector<HANDLE> outside;
         if (made)
         {
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             SetInformationJobObject(made, JobObjectExtendedLimitInformation, &limits, sizeof limits);
-            if (AssignProcessToJobObject(made, process)) assign_process_tree(made, identifier, creation_time(process));
+            if (AssignProcessToJobObject(made, process)) outside = assign_process_tree(made, identifier, creation_time(process));
         }
         {
             std::lock_guard lock(mutex);
             browser = process;
             job = made;
+            others = std::move(outside);
         }
         browser_process_id = identifier;
     }
@@ -489,16 +537,6 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         }
         const RECT bounds{0, 0, width, height};
         controller->put_Bounds(bounds);
-    }
-
-    void apply_theme()
-    {
-        ComPtr<ICoreWebView2_13> view13;
-        ComPtr<ICoreWebView2Profile> profile;
-        if (!view || FAILED(view.As(&view13)) || FAILED(view13->get_Profile(&profile)) || !profile) return;
-        profile->put_PreferredColorScheme(theme == WSUThemeLight ? COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT
-                                          : theme == WSUThemeDark ? COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
-                                          : COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO);
     }
 
     void apply_settings()
@@ -522,6 +560,9 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             settings4->put_IsPasswordAutosaveEnabled(FALSE);
             settings4->put_IsGeneralAutofillEnabled(FALSE);
         }
+        // What the page loads is not told to a reputation service: off screen its warning could not be shown.
+        ComPtr<ICoreWebView2Settings8> settings8;
+        if (SUCCEEDED(settings.As(&settings8))) settings8->put_IsReputationCheckingRequired(FALSE);
     }
 
     void observe()
@@ -559,6 +600,17 @@ struct WebCore : std::enable_shared_from_this<WebCore>
                 }).Get(), &token);
         for (auto const &scheme : schemes)
             view->AddWebResourceRequestedFilter((scheme + L":*").c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        // Every document's request, whatever its scheme (see "Documents").
+        view->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
+        view->add_FrameNavigationCompleted(
+            Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                [weak](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *arguments) -> HRESULT {
+                    auto core = weak.lock();
+                    UINT64 identifier = 0;
+                    if (core && SUCCEEDED(arguments->get_NavigationId(&identifier)))
+                        core->forget_decisions([identifier](Decision const &decision) { return decision.navigation == identifier; });
+                    return S_OK;
+                }).Get(), &token);
         view->add_WebResourceRequested(
             Callback<ICoreWebView2WebResourceRequestedEventHandler>(
                 [weak](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *arguments) -> HRESULT {
@@ -634,6 +686,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         if (finished) return;
         LPWSTR address = nullptr;
         arguments->get_Uri(&address);
+        const std::wstring document = document_of(address ? address : L"");
         const std::string url = taken(address);
         BOOL redirected = FALSE;
         arguments->get_IsRedirected(&redirected);
@@ -673,11 +726,122 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             std::lock_guard lock(mutex);
             awaited = 0;
         }
+        if (finished) return;
         if (!allow)
         {
             arguments->put_Cancel(TRUE);
             if (main_frame) refused.insert(identifier);
         }
+        else if (main_frame && !active.count(identifier))
+        {
+            // The page has one navigation: this one ends those before it.
+            stopped.insert(active.begin(), active.end());
+            active.insert(identifier);
+            forget_decisions([identifier](Decision const &decision) { return decision.main_frame && decision.navigation != identifier; });
+        }
+        decide_document(document, Decision{identifier, main_frame, allow});
+    }
+
+    // MARK: Documents
+    //
+    // The engine asks about a navigation and requests its document at the
+    // same time: cancelling the navigation alone stops the page from
+    // changing, not the request from being sent. So every request for a
+    // document passes through here, and goes on only once its navigation
+    // was allowed; one whose navigation was refused is answered here, with
+    // nothing, and never sent.
+
+    /// A navigation's URL as its document is requested: without the fragment.
+    static std::wstring document_of(std::wstring_view url)
+    {
+        return std::wstring(url.substr(0, url.find(L'#')));
+    }
+
+    template <typename Predicate> void forget_decisions(Predicate &&gone)
+    {
+        for (auto entry = decisions.begin(); entry != decisions.end();)
+        {
+            auto &list = entry->second;
+            list.erase(std::remove_if(list.begin(), list.end(), gone), list.end());
+            entry = list.empty() ? decisions.erase(entry) : std::next(entry);
+        }
+    }
+
+    /// A navigation to `document` was decided: a request that waited for it
+    /// goes on or is refused, or else the next one will.
+    void decide_document(std::wstring const &document, Decision decision)
+    {
+        if (auto waiting = undecided.find(document); waiting != undecided.end())
+        {
+            Request request = std::move(waiting->second.front());
+            waiting->second.erase(waiting->second.begin());
+            if (waiting->second.empty()) undecided.erase(waiting);
+            if (!decision.allowed) refuse(request.arguments.Get());
+            else if (is_own(document)) answer_own(request.arguments.Get());
+            request.deferral->Complete();
+            return;
+        }
+        decisions[document].push_back(decision);
+    }
+
+    /// Answers a request with no content, which leaves the page as it is.
+    void refuse(ICoreWebView2WebResourceRequestedEventArgs *arguments)
+    {
+        ComPtr<ICoreWebView2WebResourceResponse> response;
+        if (environment && SUCCEEDED(environment->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", &response)))
+            arguments->put_Response(response.Get());
+    }
+
+    /// Whether the URL is of one of the view's own schemes.
+    bool is_own(std::wstring_view url) const
+    {
+        for (auto const &scheme : schemes)
+            if (url.size() > scheme.size() && url[scheme.size()] == L':' &&
+                _wcsnicmp(url.data(), scheme.c_str(), scheme.size()) == 0)
+                return true;
+        return false;
+    }
+
+    void resource_requested(ICoreWebView2WebResourceRequestedEventArgs *arguments)
+    {
+        if (finished) return;
+        ComPtr<ICoreWebView2WebResourceRequest> request;
+        if (FAILED(arguments->get_Request(&request)) || !request) return;
+        LPWSTR address = nullptr;
+        request->get_Uri(&address);
+        const std::wstring url = address ? address : L"";
+        CoTaskMemFree(address);
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+        arguments->get_ResourceContext(&context);
+        if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)
+        {
+            const std::wstring document = document_of(url);
+            auto found = decisions.find(document);
+            if (found == decisions.end())
+            {
+                // Its navigation has not been decided: the request waits for that.
+                ComPtr<ICoreWebView2Deferral> deferral;
+                if (SUCCEEDED(arguments->GetDeferral(&deferral)) && deferral) undecided[document].push_back(Request{arguments, deferral});
+                else refuse(arguments);
+                return;
+            }
+            // A refusal first: where two navigations to one URL were decided differently, no request is let through for the refused one.
+            auto &list = found->second;
+            auto decision = std::find_if(list.begin(), list.end(), [](Decision const &each) { return !each.allowed; });
+            if (decision == list.end()) decision = list.begin();
+            const bool allowed = decision->allowed;
+            list.erase(decision);
+            if (list.empty()) decisions.erase(found);
+            if (!allowed) return refuse(arguments);
+        }
+        // A request for another scheme goes on to the network.
+        if (is_own(url)) answer_own(arguments);
+    }
+
+    void stop()
+    {
+        stopped.insert(active.begin(), active.end());
+        view->Stop();
     }
 
     void navigation_completed(ICoreWebView2NavigationCompletedEventArgs *arguments)
@@ -693,6 +857,9 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             navigation_tokens.erase(known);
         }
         end.committed = committed.erase(identifier) > 0;
+        active.erase(identifier);
+        forget_decisions([identifier](Decision const &decision) { return decision.navigation == identifier; });
+        const bool was_stopped = stopped.erase(identifier) > 0;
         if (refused.erase(identifier) > 0) return;
         BOOL succeeded = FALSE;
         arguments->get_IsSuccess(&succeeded);
@@ -703,15 +870,18 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         if (SUCCEEDED(ComPtr<ICoreWebView2NavigationCompletedEventArgs>(arguments).As(&arguments2)))
             arguments2->get_HttpStatusCode(&http_status);
         end.http_status = http_status;
-        // The engine calls a page with an error status a failure; it is a page.
-        end.succeeded = succeeded || (end.committed && http_status >= 400 && status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN);
-        end.error = end.succeeded ? WSUWebErrorNone : web_error(status);
+        // The engine calls a page that came with an error status a failure,
+        // for no reason it can name; the page is there all the same.
+        end.succeeded = succeeded || (end.committed && status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN);
+        // The engine reports a navigation that was stopped as a connection that was aborted.
+        end.error = end.succeeded ? WSUWebErrorNone : was_stopped ? WSUWebErrorCanceled : web_error(status);
         if (callbacks.navigation_finished) callbacks.navigation_finished(callbacks.context, &end);
     }
 
-    void resource_requested(ICoreWebView2WebResourceRequestedEventArgs *arguments)
+    /// Hands a request for a URL of the view's own schemes to the shim.
+    void answer_own(ICoreWebView2WebResourceRequestedEventArgs *arguments)
     {
-        if (finished || !callbacks.resource_requested) return;
+        if (!callbacks.resource_requested) return;
         ComPtr<ICoreWebView2WebResourceRequest> request;
         if (FAILED(arguments->get_Request(&request)) || !request) return;
         LPWSTR text = nullptr;
@@ -841,6 +1011,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     {
         waiting.clear();
         requests.clear();
+        undecided.clear();
         if (controller) controller->Close();
         view.Reset();
         controller.Reset();
@@ -981,7 +1152,6 @@ extern "C" WSU_API WSUWebView wsu_web_view_create(const WSUWebViewOptions *optio
         core->width = std::max(options->width, 1);
         core->height = std::max(options->height, 1);
         core->scale = options->scale;
-        core->theme = options->theme;
         core->page_scripts_enabled = options->page_scripts_enabled;
         for (int32_t index = 0; index < options->scheme_count; index++) core->schemes.push_back(widen(options->schemes[index]));
         core->decided = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -1024,19 +1194,6 @@ extern "C" WSU_API void wsu_web_view_set_size(WSUWebView handle, int32_t width, 
     });
 }
 
-extern "C" WSU_API void wsu_web_view_set_theme(WSUWebView handle, WSUTheme theme)
-{
-    guarded_void("wsu_web_view_set_theme", [&] {
-        auto view = from_handle<WebView>(handle, "wsu_web_view_set_theme");
-        if (!view) return;
-        auto core = view->core;
-        core->post([core, theme] {
-            core->theme = theme;
-            core->apply_theme();
-        });
-    });
-}
-
 extern "C" WSU_API void wsu_web_view_navigate(WSUWebView handle, const char *url, uint64_t token)
 {
     guarded_void("wsu_web_view_navigate", [&] {
@@ -1056,7 +1213,7 @@ extern "C" WSU_API void wsu_web_view_stop(WSUWebView handle)
         if (!view) return;
         auto core = view->core;
         core->post([core] {
-            core->when_ready([core] { core->view->Stop(); });
+            core->when_ready([core] { core->stop(); });
         });
     });
 }
