@@ -10,12 +10,34 @@ struct MethodInfo: Hashable {
     /// One entry per parameter; `nil` stands for `_`.
     var labels: [String?]
     var isStatic: Bool
-    /// Whether a registration can call it: it is not async or throwing,
-    /// takes no variadic or inout parameter, and its type is neither local
-    /// nor generic, nor extended under constraints.
+    /// Whether a registration can call it, as far as the method itself and
+    /// the declarations around it say: it is not async or throwing, takes no
+    /// variadic or inout parameter, and its type is neither local nor
+    /// extended under constraints. `ModuleIndex.canRegister` has the rest.
     var isRegistrable = true
+    /// Whether it is written in the body of a class, not in an extension.
+    var isInClassBody = false
+    /// Whether a type declaration around it has generic parameters.
+    var isInGenericType = false
+    /// Whether its type, or a type around that, is private in another type.
+    var isInPrivatelyNestedType = false
+    /// The type that the extension around it, if any, extends.
+    var enclosingExtension: String?
 
     var fullName: String { SwiftName(base: base, labels: labels).fullName }
+
+    /// The method `node` declares, in a type of `context`.
+    init(_ node: FunctionDeclSyntax, in context: ContextStack) {
+        base = ObjCNaming.plain(node.name.text)
+        labels = parameterLabels(node)
+        isStatic = node.modifiers.contains { $0.name.text == "static" || $0.name.text == "class" }
+        isRegistrable = Exposure.isRegistrable(node) && !context.typeIsLocal
+            && context.innermostType?.isConstrainedExtension != true
+        isInClassBody = context.innermostType?.isClass == true
+        isInGenericType = context.enclosingTypeIsGeneric
+        isInPrivatelyNestedType = context.typeIsPrivatelyNested
+        enclosingExtension = context.enclosingExtension
+    }
 }
 
 struct TypeInfo {
@@ -48,6 +70,9 @@ struct ModuleIndex {
     /// The names of the properties that the module's types declare. A call
     /// `x.name?(...)` of one of them calls an optional closure.
     var propertyNames: Set<String> = []
+    /// The types that the module declares with generic parameters of their
+    /// own, by dotted name.
+    var genericTypes: Set<String> = []
 
     mutating func add(_ method: MethodInfo, to type: String) {
         types[type, default: TypeInfo(name: type)].methods.append(method)
@@ -65,6 +90,7 @@ struct ModuleIndex {
         }
         typesOverridingCategoryMethods.formUnion(later.typesOverridingCategoryMethods)
         propertyNames.formUnion(later.propertyNames)
+        genericTypes.formUnion(later.genericTypes)
     }
 
     mutating func noteType(_ type: String, superclass: String?) {
@@ -86,10 +112,41 @@ struct ModuleIndex {
         for (name, info) in types {
             let requirements = frameworkRequirements(of: name)
             if knowsEveryMethod(of: name)
-                || info.methods.contains(where: { $0.isRegistrable && requirements.contains($0.fullName) }) {
+                || info.methods.contains(where: { canRegister($0) && requirements.contains($0.fullName) }) {
                 noteExposedMember(in: name)
             }
         }
+    }
+
+    /// Whether the type named `name` is generic or nested in a generic type
+    /// of this module: the name, or a type its dotted name goes through, is
+    /// one the module declares with generic parameters. Its members have no
+    /// one class to be registered on until an instance says which.
+    func isInGenericContext(_ name: String) -> Bool {
+        var prefix = ""
+        for component in withoutGenericArguments(name).split(separator: ".") {
+            prefix += (prefix.isEmpty ? "" : ".") + component
+            if genericTypes.contains(prefix) { return true }
+        }
+        return false
+    }
+
+    /// Whether the type that `context` is inside is generic or nested in a
+    /// generic type: by the declarations around it in its file, or by the
+    /// type that the extension around it extends.
+    func isInGenericContext(_ context: ContextStack) -> Bool {
+        context.enclosingTypeIsGeneric || context.enclosingExtension.map(isInGenericContext) == true
+    }
+
+    /// Whether a registration can call `method`. The members of a class that
+    /// is generic, nested in a generic type, or private in another type are
+    /// registered by the body of the class when an instance is made, which
+    /// reaches only an instance method written in that body.
+    func canRegister(_ method: MethodInfo) -> Bool {
+        guard method.isRegistrable else { return false }
+        let byInstances = method.isInGenericType || method.isInPrivatelyNestedType
+            || method.enclosingExtension.map(isInGenericContext) == true
+        return !byInstances || (method.isInClassBody && !method.isStatic)
     }
 
     /// The full Swift names of the optional requirements of the framework
@@ -111,13 +168,13 @@ struct ModuleIndex {
     /// `type` implements an optional requirement (`_objcRegisterKnownClass`):
     /// a class of this module that hangs from `NSObject`, adopts a framework
     /// protocol, and implements none of its optional requirements with a
-    /// method that cannot be registered. Whether the class itself is generic
-    /// or local is the lowering pass's to check.
+    /// method that cannot be registered. Whether the class itself is local
+    /// is the lowering pass's to check.
     func knowsEveryMethod(of type: String) -> Bool {
         guard let info = declaredClass(type), inheritsDirectlyFromRootObject(type) else { return false }
         let requirements = frameworkRequirements(of: type)
         guard !requirements.isEmpty else { return false }
-        return info.methods.allSatisfy { $0.isRegistrable || !requirements.contains($0.fullName) }
+        return info.methods.allSatisfy { canRegister($0) || !requirements.contains($0.fullName) }
     }
 
     /// Whether a superclass of `type` that this module declares has a method
@@ -274,6 +331,9 @@ struct ContextStack {
         var isProtocol = false
         var isLocalScope = false
         var isGeneric = false
+        /// Declared `private`.
+        var isPrivate = false
+        var isExtension = false
         var isConstrainedExtension = false
     }
 
@@ -306,6 +366,53 @@ struct ContextStack {
     var enclosingTypeIsGeneric: Bool {
         frames.contains { $0.typeName != nil && $0.isGeneric }
     }
+
+    /// Whether the innermost type, or a type around it, is `private` in
+    /// another type: only code inside that type can name it, and no
+    /// extension, which is written at file scope, can be one of it. A
+    /// `private` type at file scope is the file's.
+    var typeIsPrivatelyNested: Bool {
+        frames.filter { $0.typeName != nil }.dropFirst().contains(where: \.isPrivate)
+    }
+
+    /// The type that the extension the visitor is inside extends, as the
+    /// extension names it.
+    var enclosingExtension: String? {
+        frames.first(where: \.isExtension)?.typeName
+    }
+}
+
+/// The frame of an extension. One that names its type with generic
+/// arguments, `extension Box<Int>`, is constrained as one with a `where`
+/// clause is.
+func extensionFrame(_ node: ExtensionDeclSyntax) -> ContextStack.Frame {
+    let name = node.extendedType.trimmedDescription
+    return .init(typeName: name,
+                 exposesAllMembers: Exposure.has("objc", in: node.attributes)
+                     || Exposure.has("objcMembers", in: node.attributes),
+                 isExtension: true,
+                 isConstrainedExtension: node.genericWhereClause != nil || name.contains("<"))
+}
+
+/// Whether a type is declared `private`.
+func isPrivate(_ modifiers: DeclModifierListSyntax) -> Bool {
+    modifiers.contains { $0.name.text == "private" && $0.detail == nil }
+}
+
+/// A type's name without generic arguments: `Box<Int>.Row` is `Box.Row`.
+func withoutGenericArguments(_ name: String) -> String {
+    var result = ""
+    var depth = 0
+    for character in name {
+        if character == "<" {
+            depth += 1
+        } else if character == ">" {
+            depth -= 1
+        } else if depth == 0 {
+            result.append(character)
+        }
+    }
+    return result
 }
 
 /// First pass: collects every type's methods and exposure.
@@ -316,10 +423,13 @@ final class IndexVisitor: SyntaxVisitor {
     init() { super.init(viewMode: .sourceAccurate) }
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
-        let superclass = node.inheritanceClause?.inheritedTypes.first?.type.trimmedDescription
+        // A class is found under its name whatever arguments a subclass
+        // gives it: `Row<Int>` is the module's `Row`.
+        let superclass = (node.inheritanceClause?.inheritedTypes.first?.type.trimmedDescription).map(withoutGenericArguments)
         context.push(.init(typeName: node.name.text, isClass: true,
                            exposesAllMembers: Exposure.has("objcMembers", in: node.attributes),
-                           isGeneric: node.genericParameterClause != nil))
+                           isGeneric: node.genericParameterClause != nil, isPrivate: isPrivate(node.modifiers)))
+        noteGeneric()
         if let qualified = context.qualifiedTypeName {
             index.noteType(qualified, superclass: superclass)
             noteInheritance(node.inheritanceClause, of: qualified)
@@ -329,19 +439,36 @@ final class IndexVisitor: SyntaxVisitor {
     override func visitPost(_ node: ClassDeclSyntax) { context.pop() }
 
     override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
-        context.push(.init(typeName: node.name.text, isGeneric: node.genericParameterClause != nil)); return .visitChildren
+        context.push(.init(typeName: node.name.text, isGeneric: node.genericParameterClause != nil,
+                           isPrivate: isPrivate(node.modifiers)))
+        noteGeneric()
+        return .visitChildren
     }
     override func visitPost(_ node: ActorDeclSyntax) { context.pop() }
 
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
-        context.push(.init(typeName: node.name.text, isGeneric: node.genericParameterClause != nil)); return .visitChildren
+        context.push(.init(typeName: node.name.text, isGeneric: node.genericParameterClause != nil,
+                           isPrivate: isPrivate(node.modifiers)))
+        noteGeneric()
+        return .visitChildren
     }
     override func visitPost(_ node: StructDeclSyntax) { context.pop() }
 
     override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
-        context.push(.init(typeName: node.name.text, isGeneric: node.genericParameterClause != nil)); return .visitChildren
+        context.push(.init(typeName: node.name.text, isGeneric: node.genericParameterClause != nil,
+                           isPrivate: isPrivate(node.modifiers)))
+        noteGeneric()
+        return .visitChildren
     }
     override func visitPost(_ node: EnumDeclSyntax) { context.pop() }
+
+    /// Records the type just entered when it has generic parameters. A type
+    /// inside a function is no type of the module's by its name.
+    private func noteGeneric() {
+        guard context.frames.last?.isGeneric == true, !context.typeIsLocal,
+              let qualified = context.qualifiedTypeName else { return }
+        index.genericTypes.insert(qualified)
+    }
 
     private func noteInheritance(_ clause: InheritanceClauseSyntax?, of type: String) {
         guard let clause else { return }
@@ -355,10 +482,7 @@ final class IndexVisitor: SyntaxVisitor {
     override func visitPost(_ node: ProtocolDeclSyntax) { context.pop() }
 
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
-        context.push(.init(typeName: node.extendedType.trimmedDescription,
-                           exposesAllMembers: Exposure.has("objc", in: node.attributes)
-                               || Exposure.has("objcMembers", in: node.attributes),
-                           isConstrainedExtension: node.genericWhereClause != nil))
+        context.push(extensionFrame(node))
         if let qualified = context.qualifiedTypeName { noteInheritance(node.inheritanceClause, of: qualified) }
         return .visitChildren
     }
@@ -366,11 +490,7 @@ final class IndexVisitor: SyntaxVisitor {
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         if let type = context.qualifiedTypeName, context.frames.last?.typeName != nil {
-            let isStatic = node.modifiers.contains { $0.name.text == "static" || $0.name.text == "class" }
-            var method = MethodInfo(base: ObjCNaming.plain(node.name.text), labels: parameterLabels(node), isStatic: isStatic)
-            method.isRegistrable = Exposure.isRegistrable(node) && !context.typeIsLocal && !context.enclosingTypeIsGeneric
-                && context.innermostType?.isConstrainedExtension != true
-            index.add(method, to: type)
+            index.add(MethodInfo(node, in: context), to: type)
             let exposed = Exposure.isExposed(node.attributes) || context.frames.last?.exposesAllMembers == true
                 || Exposure.rootObjectOverrideSelector(node) != nil
             if exposed, context.innermostType?.isProtocol != true { index.noteExposedMember(in: type) }

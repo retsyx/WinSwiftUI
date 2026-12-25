@@ -157,7 +157,7 @@ final class ForwardingLoweringTests: XCTestCase {
     func testAMethodThatCannotBeRegisteredLeavesTheClassUnclaimedAndIsNotAnError() {
         for source in [
             "final class D: NSObject, NSApplicationDelegate { func applicationDidFinishLaunching(_ n: Notification) async {} }",
-            "final class G<T>: NSObject, NSWindowDelegate { func windowDidResize(_ n: Notification) {} }",
+            "final class G<T>: NSObject, NSWindowDelegate {}\nextension G { func windowDidResize(_ n: Notification) {} }",
             "func make() { final class L: NSObject, NSWindowDelegate { func windowDidResize(_ n: Notification) {} } }",
         ] {
             let (text, module) = lowerOne(source)

@@ -336,6 +336,7 @@ Windows has no Objective-C runtime, so the shim supplies a small one for the fea
 | Construct | Lowering | Needed by LAD |
 | --- | --- | --- |
 | `@objc func`, `@IBAction` | Attribute removed; a registry entry generated beside the type | Yes |
+| An exposed member of a class that is generic, nested in a generic type, or private in another type | A registry entry made when the first instance of each concrete class is made, by a stored property the class's body gains: the module's registrations have no type arguments to give such a class, or cannot name it. Its class members are refused, and so is a member in an extension of it, which Swift on a Mac refuses too | Yes |
 | `#selector(...)` | A `Selector` with the derived name | Yes |
 | `#keyPath(...)` | The key path as a string | No |
 | `@objc dynamic var` | Registry entries for get and set, with change notification | No |

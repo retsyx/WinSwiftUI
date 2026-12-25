@@ -429,7 +429,7 @@ final class LoweringTests: XCTestCase {
         for source in [
             "final class C { @objc func load() async {} }",
             "final class C { @objc func load() throws {} }",
-            "final class G<T> { @objc func go() {} }",
+            "final class G<T> { @objc static func make() {} }",
             "func outer() { final class Local { @objc func go() {} } }",
             "@objc protocol P { @objc optional func maybe() }",
             "final class C { @NSManaged var name: String }",
