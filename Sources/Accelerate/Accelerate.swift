@@ -56,6 +56,9 @@ private let histogramFlags: vImage_Flags = 16 | 256
 /// Returns `kvImageNullPointerArgument` when the buffer has pixels and no
 /// memory, and `kvImageUnknownFlagsBit` for a flag it does not take; the
 /// histogram is then left as it was. A buffer with no pixels counts nothing.
+///
+/// The result may go unused, as any C function's may.
+@discardableResult
 public func vImageHistogramCalculation_Planar8(_ src: UnsafePointer<vImage_Buffer>,
                                                _ histogram: UnsafeMutablePointer<vImagePixelCount>,
                                                _ flags: vImage_Flags) -> vImage_Error {
