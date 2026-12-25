@@ -28,7 +28,7 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 /// window owns a platform window, which shows it and reports what the user
 /// does to it; WindowRuntime.swift keeps the two in step.
 @preconcurrency @MainActor open class NSWindow: NSResponder, NSUserInterfaceItemIdentification,
-    NSAppearanceCustomization, _NSWindowDelegateSlot
+    NSAppearanceCustomization, NSMenuItemValidation, _NSWindowDelegateSlot
 {
     // MARK: Types
 
@@ -525,6 +525,36 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     }
     open weak var windowController: NSWindowController?
     open weak var initialFirstResponder: NSView?
+
+    /// The cell of the button that Return clicks: the first shown button of
+    /// the window whose key equivalent is Return alone. The key equivalents
+    /// are what is kept, so setting a cell gives its button Return and takes
+    /// it from the button that had it.
+    open var defaultButtonCell: NSButtonCell? {
+        get { _defaultButton?.cell as? NSButtonCell }
+        set {
+            if let button = _defaultButton, button.cell !== newValue { button.keyEquivalent = "" }
+            guard let newValue else { return }
+            newValue.keyEquivalent = "\r"
+            newValue.keyEquivalentModifierMask = []
+        }
+    }
+
+    private var _defaultButton: NSButton? {
+        var found: NSButton?
+        _frameView._subtree { view in
+            guard found == nil, let button = view as? NSButton, button.keyEquivalent == "\r",
+                  button.keyEquivalentModifierMask.isDisjoint(with: [.command, .option, .control, .shift]),
+                  !button.isHiddenOrHasHiddenAncestor else { return }
+            found = button
+        }
+        return found
+    }
+
+    /// Whether an item that sends one of the window's actions is enabled.
+    /// Undo and Redo take the titles of the undo manager they act on, the
+    /// first responder's (see Runtime/WindowActions.swift).
+    open func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { _validateWindowMenuItem(menuItem) }
 
     /// Whether windows may be merged into tabs automatically.
     open class var allowsAutomaticWindowTabbing: Bool {

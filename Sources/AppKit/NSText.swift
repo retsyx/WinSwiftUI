@@ -336,6 +336,52 @@ extension NSTextDelegate {
         insertText(insertString, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
+    // MARK: Accessibility
+    //
+    // What an assistive application reads and changes: the text is the
+    // view's value. Setting the value, or the selected text, of a view that
+    // can be edited is an edit, as the user's is: the delegate may refuse it
+    // and is told of it, and it is undone by itself.
+
+    open override func accessibilityRole() -> NSAccessibility.Role? { _accessibility.role ?? .textArea }
+
+    /// The text, a bullet for each character of a secure one.
+    open override func accessibilityValue() -> Any? {
+        if !isEditable, let value = _accessibility.value { return value }
+        return _isSecure ? String(repeating: "\u{2022}", count: string.count) : string
+    }
+
+    /// Replaces the whole text. A view that cannot be edited keeps its text,
+    /// and the value as what is read in its place.
+    open override func setAccessibilityValue(_ accessibilityValue: Any?) {
+        guard isEditable else { return super.setAccessibilityValue(accessibilityValue) }
+        let text = (accessibilityValue as? NSAttributedString)?.string ?? accessibilityValue as? String ?? ""
+        _editThroughAccessibility(text, in: NSRange(location: 0, length: _storage.length))
+    }
+
+    open override func accessibilitySelectedText() -> String? {
+        _isSecure ? nil : (string as NSString).substring(with: selectedRange())
+    }
+
+    /// Replaces the selection, or inserts at the insertion point.
+    open override func setAccessibilitySelectedText(_ accessibilitySelectedText: String?) {
+        guard isEditable else { return }
+        _editThroughAccessibility(accessibilitySelectedText ?? "", in: selectedRange())
+    }
+
+    open override func accessibilitySelectedTextRange() -> NSRange { selectedRange() }
+    open override func setAccessibilitySelectedTextRange(_ accessibilitySelectedTextRange: NSRange) {
+        setSelectedRange(accessibilitySelectedTextRange)
+    }
+
+    private func _editThroughAccessibility(_ text: String, in range: NSRange) {
+        // The marked text is committed first, which moves no text.
+        unmarkText()
+        _breakTypingUndo()
+        insertText(text, replacementRange: range)
+        _breakTypingUndo()
+    }
+
     // MARK: Marked text
     //
     // Text an input method is still composing, as `NSTextInputClient` has
@@ -1642,7 +1688,11 @@ extension NSTextDelegate {
     /// is given the text at the end of the turn, when it differs, since an
     /// edit through the view has shown itself in the editor by then.
     func _storageWasEdited() {
-        guard _ownEditor != nil else { return _textDidChangeSize() }
+        guard _ownEditor != nil else {
+            // The view draws its text: its element says it too.
+            _syncElementAccessibility()
+            return _textDidChangeSize()
+        }
         guard !_editorFollowsStorageSoon else { return }
         _editorFollowsStorageSoon = true
         let box = _UncheckedBox(_WeakView(self))

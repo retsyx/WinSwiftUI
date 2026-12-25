@@ -1125,6 +1125,10 @@ import WSUPlatform
         _accessibility.value = accessibilityValue
         _syncElementAccessibility()
     }
+    open func accessibilitySelectedText() -> String? { _accessibility.selectedText }
+    open func setAccessibilitySelectedText(_ accessibilitySelectedText: String?) { _accessibility.selectedText = accessibilitySelectedText }
+    open func accessibilitySelectedTextRange() -> NSRange { _accessibility.selectedTextRange }
+    open func setAccessibilitySelectedTextRange(_ accessibilitySelectedTextRange: NSRange) { _accessibility.selectedTextRange = accessibilitySelectedTextRange }
     open func accessibilityHelp() -> String? { _accessibility.help }
     open func setAccessibilityHelp(_ accessibilityHelp: String?) {
         _accessibility.help = accessibilityHelp
