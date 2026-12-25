@@ -124,6 +124,8 @@ import WSUPlatform
 
     // MARK: The menu
 
+    /// The menu itself. What asks about its items goes through `menu`, which
+    /// a subclass may fill when it is asked for (SwiftUI's stand-ins do).
     private var _popUpMenu: NSMenu?
 
     /// The menu the button opens. A new one's first item becomes the
@@ -207,7 +209,7 @@ import WSUPlatform
         synchronizeTitleAndSelectedItem()
     }
 
-    open var itemArray: [NSMenuItem] { _popUpMenu?.items ?? [] }
+    open var itemArray: [NSMenuItem] { menu?.items ?? [] }
     open var numberOfItems: Int { itemArray.count }
     open var itemTitles: [String] { itemArray.map(\.title) }
     open var lastItem: NSMenuItem? { itemArray.last }
@@ -217,12 +219,12 @@ import WSUPlatform
     open func item(at index: Int) -> NSMenuItem? { _existingItem(at: index) }
 
     /// The title of the item at an index, or "" where there is none.
-    open func itemTitle(at index: Int) -> String { _popUpMenu?.item(at: index)?.title ?? "" }
+    open func itemTitle(at index: Int) -> String { menu?.item(at: index)?.title ?? "" }
 
-    open func item(withTitle title: String) -> NSMenuItem? { _popUpMenu?.item(withTitle: title) }
+    open func item(withTitle title: String) -> NSMenuItem? { menu?.item(withTitle: title) }
 
     private func _existingItem(at index: Int) -> NSMenuItem {
-        guard let item = _popUpMenu?.item(at: index) else {
+        guard let item = menu?.item(at: index) else {
             preconditionFailure("NSPopUpButton: there is no item at \(index) (\(numberOfItems) items)")
         }
         return item
@@ -230,9 +232,9 @@ import WSUPlatform
 
     // Each is -1 for no such item.
 
-    open func index(of item: NSMenuItem) -> Int { _popUpMenu?.index(of: item) ?? -1 }
-    open func indexOfItem(withTitle title: String) -> Int { _popUpMenu?.indexOfItem(withTitle: title) ?? -1 }
-    open func indexOfItem(withTag tag: Int) -> Int { _popUpMenu?.indexOfItem(withTag: tag) ?? -1 }
+    open func index(of item: NSMenuItem) -> Int { menu?.index(of: item) ?? -1 }
+    open func indexOfItem(withTitle title: String) -> Int { menu?.indexOfItem(withTitle: title) ?? -1 }
+    open func indexOfItem(withTag tag: Int) -> Int { menu?.indexOfItem(withTag: tag) ?? -1 }
 
     open func indexOfItem(withRepresentedObject obj: Any?) -> Int {
         itemArray.firstIndex { item in
@@ -291,7 +293,7 @@ import WSUPlatform
     /// when there is none.
     @discardableResult
     open func selectItem(withTag tag: Int) -> Bool {
-        guard let item = _popUpMenu?.item(withTag: tag) else { return false }
+        guard let item = menu?.item(withTag: tag) else { return false }
         _select(item)
         return true
     }

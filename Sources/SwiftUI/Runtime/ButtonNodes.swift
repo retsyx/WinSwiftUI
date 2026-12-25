@@ -127,9 +127,9 @@ extension Button {
 extension _ButtonNode: _ControlStandInNode {
     var standInFrame: CGRect? { isMenuItem ? nil : layoutBounds }
 
-    var standInIsButton: Bool {
+    var standInKind: _StandInKind {
         let style = environment._buttonStyle
-        return style is BorderlessButtonStyle || style is LinkButtonStyle
+        return style is BorderlessButtonStyle || style is LinkButtonStyle ? .button : .view
     }
 }
 
