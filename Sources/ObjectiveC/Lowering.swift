@@ -23,6 +23,11 @@ import Synchronization
 //     // In place of `#selector(clicked(_:))`:
 //     WSUObjectiveC._objcSelector("clicked:", __objcLoweredModule)
 //
+//     // In place of `#selector(NSWindow.center)`, a method the module does
+//     // not declare, named without labels: the compiler checks that it
+//     // takes no arguments.
+//     WSUObjectiveC._objcSelector("center", __objcLoweredModule, NSWindow.center)
+//
 // Reading the module's lazy global forces its registrations to run once.
 // Both a selector expression and the creation of an instance read it, so a
 // class's methods are always registered before a selector can reach an
@@ -91,5 +96,21 @@ public func _objcEnsure(_ registrations: Void, _ cls: AnyClass, _ register: () -
 /// Forces a module's registrations and yields the selector named `name`.
 @inlinable
 public func _objcSelector(_ name: String, _ registrations: Void) -> Selector {
+    Selector(name)
+}
+
+/// Forces a module's registrations and yields the selector named `name`, for
+/// a `#selector` that names a method of another module's type without its
+/// argument labels: `#selector(NSWindow.center)`. The tool cannot see the
+/// declaration, so the compiler checks what the name takes for granted, that
+/// the method has no arguments: `reference` is the method unapplied,
+/// `NSWindow.center`, which is of this type only then. A method with
+/// arguments, whose selector `name` would not be, is an error where the
+/// `#selector` stands. The method may be isolated to the main actor or to
+/// none.
+@inlinable
+public func _objcSelector<Receiver, Result>(
+    _ name: String, _ registrations: Void, _ reference: (Receiver) -> @MainActor () -> Result
+) -> Selector {
     Selector(name)
 }

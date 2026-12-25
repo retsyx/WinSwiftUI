@@ -110,8 +110,63 @@ final class LoweringTests: XCTestCase {
     }
 
     func testUnknownUnlabelledSelectorIsAnError() {
-        let (_, module) = lowerOne("final class C { func f() { _ = #selector(mystery) } }")
-        XCTAssertEqual(module.diagnostics.count, 1)
+        // Named by itself, or through an object: nothing says whose it is.
+        for selector in ["mystery", "object.mystery", "self.mystery"] {
+            let (_, module) = lowerOne("final class C { func f() { _ = #selector(\(selector)) } }")
+            XCTAssertEqual(module.diagnostics.count, 1, selector)
+        }
+    }
+
+    func testAnUnlabelledSelectorOfAnotherModulesTypeIsLeftForTheCompilerToCheck() {
+        let (text, module) = lowerOne("""
+            final class Mine: NSView { @objc func refresh(_ sender: Any?) {} }
+            final class C {
+                func f() {
+                    _ = #selector(NSTextInputContext.discardMarkedText)
+                    _ = #selector(NSTextInputContext.handleEvent(_:))
+                    _ = #selector(getter: NSPasteboard.general)
+                    _ = #selector(NSResponder.insertNewline)
+                    _ = #selector(Mine.refresh)
+                    _ = #selector(Mine.displayIfNeeded)
+                    _ = #selector(AppKit.NSHostingView<Text>.layout)
+                }
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        // Its name is its selector only if it takes no arguments: the
+        // method unapplied is of the type `_objcSelector` takes only then.
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("discardMarkedText", __objcLoweredModule, NSTextInputContext.discardMarkedText)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("displayIfNeeded", __objcLoweredModule, Mine.displayIfNeeded)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("layout", __objcLoweredModule, AppKit.NSHostingView<Text>.layout)\#n"#), text)
+        // Labels that are written, a property, an action every responder
+        // has, and a method the module declares need no such check.
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("handleEvent:", __objcLoweredModule)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("general", __objcLoweredModule)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("insertNewline:", __objcLoweredModule)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("refresh:", __objcLoweredModule)\#n"#), text)
+    }
+
+    func testTheBlockConventionGoes() {
+        let source = """
+            let commit: @convention(block) (AnyObject) -> Void = { _ in }
+            typealias Query = @convention(c) (AnyObject) -> Bool
+            func take(_ body: @escaping @convention(block) @Sendable (Int) -> Void, _ other: @convention( block ) () -> Void) {}
+            let blocks: [@convention(block) () -> Void] = [], thin: @convention(swift) () -> Void = {}
+
+            """
+        let (text, module) = lowerOne(source)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        // In place, so that nothing after it on the line moves. A block is a
+        // closure here, escaping or not as its type was; the other
+        // conventions and the attributes beside it stay.
+        func blank(_ count: Int) -> String { String(repeating: " ", count: count) }
+        XCTAssertEqual(text, "import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n" + """
+            let commit: \(blank(18)) (AnyObject) -> Void = { _ in }
+            typealias Query = @convention(c) (AnyObject) -> Bool
+            func take(_ body: @escaping \(blank(18)) @Sendable (Int) -> Void, _ other: \(blank(20)) () -> Void) {}
+            let blocks: [\(blank(18)) () -> Void] = [], thin: @convention(swift) () -> Void = {}
+
+            """)
     }
 
     // MARK: Registration
