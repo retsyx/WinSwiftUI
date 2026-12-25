@@ -257,7 +257,7 @@ final class PopUpButtonTests: XCTestCase {
             let (_, button, target) = makeButton(["Small", "Medium", "Large"])
             XCTAssertEqual(control(button).controlKind, .button)
             XCTAssertEqual(control(button).title, "Small")
-            control(button).performPress()
+            control(button).userPresses()
             let shown = menu(button)
             XCTAssertTrue(shown.isOpen)
             XCTAssertEqual(shown.items.map(\.title), ["Small", "Medium", "Large"])
@@ -270,17 +270,17 @@ final class PopUpButtonTests: XCTestCase {
             XCTAssertEqual(button.itemArray.map(\.state), [.off, .on, .off])
 
             // The item already chosen sends the action again, as on a Mac.
-            control(button).performPress()
+            control(button).userPresses()
             shown.userChooses(tag: button.itemArray[1]._platformTag)
             XCTAssertEqual(target.log.count, 2)
 
-            control(button).performPress()
+            control(button).userPresses()
             shown.userDismisses()
             XCTAssertEqual(target.log.count, 2)
 
             button.menu = nil
             XCTAssertNil(control(button).menu)
-            control(button).performPress()
+            control(button).userPresses()
             XCTAssertEqual(target.log.count, 2, "there is nothing to choose")
         }
     }
@@ -291,7 +291,7 @@ final class PopUpButtonTests: XCTestCase {
             let (_, button, target) = makeButton(["Actions", "Cut", "Copy"], pullsDown: true)
             XCTAssertEqual(control(button).title, "Actions")
             XCTAssertEqual(menu(button).items.map(\.title), ["Cut", "Copy"])
-            control(button).performPress()
+            control(button).userPresses()
             menu(button).userChooses(tag: button.itemArray[2]._platformTag)
             XCTAssertEqual(target.log, ["button(Copy)"])
             XCTAssertEqual(button.indexOfSelectedItem, 2)
@@ -314,14 +314,14 @@ final class PopUpButtonTests: XCTestCase {
             inner.addItem(withTitle: "Deep", action: "open:", keyEquivalent: "").target = target
             menu.addItem(withTitle: "More", action: nil, keyEquivalent: "").submenu = inner
             platform.runPostedWork()
-            control(button).performPress()
+            control(button).userPresses()
             let shown = self.menu(button)
             XCTAssertEqual(shown.items.map(\.isSeparator), [false, true, false, false, false])
             XCTAssertEqual(shown.items.map(\.isEnabled), [true, true, true, false, true], shown.describe())
             shown.userChooses(tag: menu.items[2]._platformTag)
             XCTAssertEqual(target.log, ["item(Own)"], "its own action, not the button's")
             XCTAssertEqual(button.title, "Own", "and it is selected")
-            control(button).performPress()
+            control(button).userPresses()
             shown.userChooses(tag: inner.items[0]._platformTag)
             XCTAssertEqual(target.log, ["item(Own)", "item(Deep)"])
             XCTAssertEqual(button.title, "Own", "an item of a submenu is not the button's")
@@ -335,7 +335,7 @@ final class PopUpButtonTests: XCTestCase {
             let filler = Filler()
             filler.titles = ["Now", "Later"]
             button.menu?.delegate = filler
-            var heard: [String] = []
+            nonisolated(unsafe) var heard: [String] = []
             let center = NotificationCenter.default
             let tokens = [
                 center.addObserver(forName: NSPopUpButton.willPopUpNotification, object: button, queue: nil) { _ in
@@ -346,7 +346,7 @@ final class PopUpButtonTests: XCTestCase {
                 },
             ]
             defer { tokens.forEach { center.removeObserver($0) } }
-            control(button).performPress()
+            control(button).userPresses()
             XCTAssertEqual(heard, ["cell", "button"])
             XCTAssertEqual(filler.asked, 1)
             XCTAssertEqual(menu(button).items.map(\.title), ["Now", "Later"])

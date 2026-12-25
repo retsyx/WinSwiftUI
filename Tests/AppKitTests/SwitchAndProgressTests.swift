@@ -42,7 +42,7 @@ final class SwitchTests: XCTestCase {
             XCTAssertEqual(control.state, .on, "any value but off is on")
             XCTAssertEqual(target.states, [], "setting the state sends nothing")
 
-            shown(control).performPress()
+            shown(control).userPresses()
             XCTAssertEqual(target.states, [.off])
             XCTAssertEqual(control.state, .off)
             XCTAssertEqual(control.integerValue, 0)
