@@ -417,6 +417,27 @@ LAD refused files dragged from File Explorer onto its request field. Its destina
 | D1 read when it comes in | Another app's data is read in full when its drag comes into a window, under a deferral of WinUI's drag event, and only then does a target hear `entered`; `wsu_drag_read` returns it in every callback after, as it does the app's own drags. Revises note 132. *Headless:* already so. |
 | D2 testing drops | `wsu_testing_drag` reads another app's data the same way, so its target hears `entered` a turn or two after the drag comes in. As the system's drag does, it moves to the drop's point first and drops only where the target's last answer there was an operation; elsewhere the target is exited. |
 
+# Version 11: web views
+
+LAD draws an attached SVG file off screen with WebKit, as a page shows an image, and counts on it that the file reaches nothing and runs nothing. Windows' engine is Microsoft Edge WebView2, whose package the bridge already fetches for WinUI's metadata. The additions are the header's section "Web views"; what was measured is notes 172 to 176.
+
+| Item | Header | Swift | Rule in brief |
+| --- | --- | --- | --- |
+| W1 off screen | `wsu_web_view_create`, `wsu_web_view_set_size`, `wsu_web_view_capture` | `WebEngine`, `PlatformWebEngine.makePage`, `PlatformWebPage` | A view is a WebView2 in a message-only window: never on screen, never active. Its size is in pixels with a scale; a capture is a PNG of what it shows after the calls before it. |
+| W2 a thread each | every function | | Any thread, at once, in the order called; callbacks on the view's own thread, which runs WebView2's message loop. Nothing here needs `wsu_application_run`, so a view works under the headless platform, where an app's tests run. |
+| W3 its own browser | `wsu_release`, `closed`, `wsu_web_view_browser_process` | `PlatformWebPage.close` | An environment of its own: a data folder `WSUWebView-<process>-<its start>-<n>` in the temporary folder, InPrivate. The browser's processes are in a job that ends them when the program ends, however it ends; those the browser started before it was in the job are ended one by one. Releasing the view ends them at once, removes the folder, then calls `closed`. `will_terminate` does the same for every view left. A folder left by a program that did not get that far is removed by the next program's first view. |
+| W4 decisions | `navigation_starting`, `wsu_web_view_decide`, `navigation_finished` | `PlatformWebPageDelegate` | Asked for the page's navigations and frames', and again for each redirect. The view's thread waits for the answer, since WebView2's event has no deferral. Every request for a document waits for its navigation's answer and is sent only if that was yes (note 173). A refused navigation is not reported as failed. |
+| W5 nothing ahead | | | Network prediction is off in the view's profile, so no connection is made before the answer (note 174); the browser asks nothing on its own account (note 176), and no reputation service about what the page loads. |
+| W6 the app's schemes | `WSUWebViewOptions.schemes`, `resource_requested`, `wsu_web_view_respond` | `WebPageOptions.schemes`, `webPage(_:didRequest:respond:)` | Registered with a host and as secure, for any origin to ask. An answer is a whole response, now or later; status 0 fails the request. |
+| W7 page scripts | `page_scripts_enabled`, `wsu_web_view_call_devtools` | `allowsPageScripts`, `callAsyncFunction` | The setting stops what the page brings; the DevTools protocol still runs functions. The Swift side makes worlds of scripts, values and timers with it (note 175). |
+| W8 nothing on the desktop | | | New windows, script dialogs, downloads, permission requests, sign-in and certificate prompts and other programs' URL schemes are refused. |
+| W9 no runtime | `ready` | `WebNavigationFailure.Reason.engineUnavailable` | Where the WebView2 Runtime is not installed `ready` says so, and the Swift side fails every load with that message. |
+
+- **The loader.** `WebView2LoaderStatic.lib` is linked into the bridge: no loader DLL goes beside it. A packaged app carries its licence text.
+- **Headless.** The headless platform has no engine and needs none: the engine is not a part of a platform (`WebEngine` in WSUPlatform), and the bridge's serves whichever platform is in force.
+- **Not offered.** A view shown in a window; data kept between launches; an answer to a request in parts as it comes; word of a request the page itself gave up.
+- **Tests.** WebKitTests, in Swift, against the built bridge: they drive the header's functions through the seam and WSUWebKit, under the headless platform.
+
 ## Not in this revision
 
 - **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it. *Superseded by the second amendment above (3.19), which adds full screen through WinUI's full-screen presenter.*

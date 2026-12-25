@@ -449,8 +449,10 @@ public final class CGContext {
     }
 
     /// Draws an image scaled to fill a rectangle, its first row at the top
-    /// of the rectangle (the high-Y side in user space). Tiling is not
-    /// implemented and traps.
+    /// of the rectangle (the high-Y side in user space). In a gray context
+    /// the image is converted to the context's gray; between RGB colour
+    /// spaces its pixels are taken as they are. Tiling is not implemented
+    /// and traps.
     public func draw(_ image: CGImage, in rect: CGRect, byTiling: Bool = false) {
         if byTiling { unimplemented("CGContext.draw(_:in:byTiling:) with tiling") }
         let rect = rect.standardized
@@ -460,6 +462,8 @@ public final class CGContext {
         render(bounds: rect.applying(state.ctm)) { target in
             var width = image.width, height = image.height
             var pixels = image.pixels(in: .pbgra)
+            // In a gray context an image is its luminance, as the context's colour space encodes it.
+            if self.layout.model == .gray { ColorMath.convertToGray(&pixels, from: image.colorSpace, to: self.space) }
             // Drawn at less than half its size, a linear filter would skip
             // pixels: shrink the image first with one that averages them.
             let deviceSize = CGSize(width: rect.width, height: rect.height).applying(self.state.ctm)
