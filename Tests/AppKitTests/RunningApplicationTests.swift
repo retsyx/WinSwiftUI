@@ -237,7 +237,7 @@ final class RunningApplicationTests: XCTestCase {
     // MARK: Disks
 
     func testDisksThatComeAndGoAreToldToTheWorkspacesOwnObservers() throws {
-        try onMainActor {
+        onMainActor {
             let (platform, _) = launch()
             nonisolated(unsafe) var heard: [Notification] = []
             nonisolated(unsafe) var elsewhere = 0

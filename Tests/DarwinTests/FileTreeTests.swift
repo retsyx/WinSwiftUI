@@ -63,7 +63,7 @@ final class FileTreeTests: DarwinTestCase {
     func testEachEntryCarriesWhatLstatSaysAndItsParent() throws {
         try makeFolder("root/sub")
         try make("root/sub/file.txt", containing: "12345")
-        var sizes: [String: off_t] = [:], parents: [String: String] = [:]
+        var sizes: [String: WSUDarwin.off_t] = [:], parents: [String: String] = [:]
         _ = walk("root") { entry, _ in
             let name = withUnsafePointer(to: &entry.pointee.fts_name) { String(cString: $0) }
             if Int32(entry.pointee.fts_info) == FTS_F { sizes[name] = entry.pointee.fts_statp.pointee.st_size }
