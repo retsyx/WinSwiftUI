@@ -223,6 +223,9 @@ let package = Package(
             shim("CoreGraphics"),
         ]),
         .testTarget(name: "osTests", dependencies: [shim("os")]),
+        // The bridge platform for its web engine, Microsoft Edge WebView2.
+        .testTarget(name: "WebKitTests", dependencies: [shim("WebKit"), shim("AppKit"), "WSUPlatform", "WSUBridgePlatform"]),
+        .testTarget(name: "AccelerateTests", dependencies: [shim("Accelerate")]),
     ] + systemTests,
     swiftLanguageModes: [.v5]
 )

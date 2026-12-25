@@ -214,7 +214,6 @@ static const char *const names[] = {
     "wsu_drag_begin",
     "wsu_web_view_create",
     "wsu_web_view_set_size",
-    "wsu_web_view_set_theme",
     "wsu_web_view_navigate",
     "wsu_web_view_stop",
     "wsu_web_view_decide",
@@ -445,7 +444,6 @@ MISSING(wsu_element_set_drop_callbacks)
 MISSING(wsu_drag_begin)
 MISSING(wsu_web_view_create)
 MISSING(wsu_web_view_set_size)
-MISSING(wsu_web_view_set_theme)
 MISSING(wsu_web_view_navigate)
 MISSING(wsu_web_view_stop)
 MISSING(wsu_web_view_decide)
@@ -665,7 +663,6 @@ static void (*const stubs[])(void) = {
     missing_wsu_drag_begin,
     missing_wsu_web_view_create,
     missing_wsu_web_view_set_size,
-    missing_wsu_web_view_set_theme,
     missing_wsu_web_view_navigate,
     missing_wsu_web_view_stop,
     missing_wsu_web_view_decide,

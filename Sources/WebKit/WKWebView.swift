@@ -10,7 +10,7 @@ import WSUPlatform
 /// window is not offered yet.
 @preconcurrency @MainActor open class WKWebView: NSView {
     private let _configuration: WKWebViewConfiguration
-    private var _page: (any PlatformWebPage)?
+    var _page: (any PlatformWebPage)?
     /// What the page reports to; it passes everything on to the view.
     private let _client = _WKPageClient()
     /// The scale the page was last given: the main screen's.
@@ -164,11 +164,18 @@ import WSUPlatform
         }
         if _pageScale != WKWebView._screenScale { _resizePage() }
         let size = bounds.size
+        let pixels = (width: Int((size.width * _pageScale).rounded()), height: Int((size.height * _pageScale).rounded()))
         page.snapshot { png in
             guard let png else { return completionHandler(nil, WKError(.unknown)) }
             // Decoding millions of pixels is not for the main thread.
             DispatchQueue.global(qos: .userInitiated).async {
-                let image = CGImageSourceCreateWithData(png as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+                let decoded = CGImageSourceCreateWithData(png as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+                // Where the screen's scale is no whole number the engine draws a pixel past the view's edge.
+                let image = decoded.flatMap { whole in
+                    whole.width > pixels.width || whole.height > pixels.height
+                        ? whole.cropping(to: CGRect(x: 0, y: 0, width: min(whole.width, pixels.width), height: min(whole.height, pixels.height)))
+                        : whole
+                }
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let image else { return completionHandler(nil, WKError(.unknown)) }

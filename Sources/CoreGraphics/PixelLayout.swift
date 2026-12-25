@@ -8,7 +8,10 @@
 //
 // Pixels are not colour-managed: converting between RGB and gray uses the
 // Rec. 709 luma weights on the encoded values, which approximates a
-// conversion between sRGB and a gray space of similar gamma.
+// conversion between sRGB and a gray space of similar gamma. The one
+// conversion that is exact is made before pixels come here: an image drawn
+// into a gray context is first made the gray of the context's colour space
+// (`ColorMath.convertToGray`), which these weights then leave as it is.
 
 import ShimSupport
 

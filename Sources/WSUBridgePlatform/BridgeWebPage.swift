@@ -21,6 +21,7 @@ import WSUPlatform
 // * Where the page's own scripts are not allowed the engine runs no timer
 //   for anyone. A world then gets `setTimeout` and `setInterval` of its own,
 //   kept on the timeout of an abort signal, which the engine does deliver.
+// * The colour scheme pages see is the protocol's emulated media feature.
 //
 // The bridge calls back on the view's thread; everything here happens on the
 // main queue, in the order it came.
@@ -83,7 +84,7 @@ final class BridgeWebPage: PlatformWebPage {
         let pixels = Self.pixels(options.size, scale: options.scale)
         var native = WSUWebViewOptions(width: pixels.width, height: pixels.height, scale: options.scale,
                                        schemes: UnsafePointer(arena.strings(schemes)), scheme_count: Int32(schemes.count),
-                                       page_scripts_enabled: options.allowsPageScripts, theme: Convert.theme(options.theme))
+                                       page_scripts_enabled: options.allowsPageScripts)
         let relay = WebViewRelay(self)
         var callbacks = WebViewRelay.callbacks
         callbacks.context = Unmanaged.passRetained(relay).toOpaque()
@@ -94,6 +95,7 @@ final class BridgeWebPage: PlatformWebPage {
             return
         }
         view.set(handle, functions)
+        setTheme(options.theme)
     }
 
     deinit {
@@ -117,9 +119,13 @@ final class BridgeWebPage: PlatformWebPage {
         functions.wsu_web_view_set_size(handle, pixels.width, pixels.height, scale)
     }
 
+    /// The colour scheme the page's media queries see, through the
+    /// protocol: the engine's own setting for it was measured to change
+    /// nothing in a view like these.
     func setTheme(_ theme: PlatformTheme) {
-        guard let (handle, functions) = view.get() else { return }
-        functions.wsu_web_view_set_theme(handle, Convert.theme(theme))
+        var features: [[String: String]] = []
+        if theme != .system { features = [["name": "prefers-color-scheme", "value": theme == .dark ? "dark" : "light"]] }
+        devtools("Emulation.setEmulatedMedia", ["features": features]) { _ in }
     }
 
     func load(_ url: String) -> UInt64 {
