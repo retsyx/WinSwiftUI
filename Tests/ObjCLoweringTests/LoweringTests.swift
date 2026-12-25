@@ -453,6 +453,47 @@ final class LoweringTests: XCTestCase {
         XCTAssertTrue(text.contains("@NSApplicationDelegateAdaptor(Kept.self, _make: { Kept() }) var kept"), text)
     }
 
+    func testEntriesGetTheirKeys() {
+        let (text, module) = lowerOne("""
+            extension EnvironmentValues {
+                @Entry fileprivate(set) var looksOff = false
+                @Entry public var act: @Sendable () -> Void = {
+                    print("none")
+                }
+                @Entry var note: String?
+            }
+            private extension SwiftUI.FocusedValues {
+                @Entry var chosen: Binding<Int>?
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        func property(_ name: String) -> String {
+            "{ get { self[__Key_\(name).self] } set { self[__Key_\(name).self] = newValue } }"
+        }
+        XCTAssertEqual(Array(text.components(separatedBy: "\n").dropFirst(2)), [
+            "extension EnvironmentValues {",
+            "           fileprivate(set) var looksOff: __Key_looksOff.Value \(property("looksOff")); struct __Key_looksOff: EnvironmentKey { static let defaultValue = false }",
+            "           public var act: @Sendable () -> Void \(property("act")); public struct __Key_act: EnvironmentKey { public static var defaultValue: @Sendable () -> Void  { {",
+            #"        print("none")"#,
+            "    } } }",
+            "           var note: String? \(property("note")); struct __Key_note: EnvironmentKey { static var defaultValue: String? { nil } }",
+            "}",
+            "private extension SwiftUI.FocusedValues {",
+            "           var chosen: Binding<Int>? \(property("chosen")); struct __Key_chosen: FocusedValueKey { typealias Value = Binding<Int> }",
+            "}",
+        ])
+    }
+
+    func testEntriesThatCannotBeLoweredAreReported() {
+        let (_, module) = lowerOne("""
+            extension ContainerValues { @Entry var a = 1 }
+            extension EnvironmentValues { @Entry var b: Int }
+            extension FocusedValues { @Entry var c: Int = 1 }
+            @Entry var d = 1
+            """)
+        XCTAssertEqual(module.diagnostics.map(\.line), [1, 2, 3, 4], "\(module.diagnostics)")
+    }
+
     func testEmptyAttributedStringsGetTheirArgument() {
         let source = """
             let a = NSAttributedString()
