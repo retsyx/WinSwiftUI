@@ -87,6 +87,17 @@ public let POLLWRNORM: Int32 = 0x0004
 public let POLLRDBAND: Int32 = 0x0080
 public let POLLWRBAND: Int32 = 0x0100
 
+// MARK: access(2)
+
+/// Whether the item exists.
+public let F_OK: Int32 = 0
+/// Whether it may be run, or searched if it is a directory.
+public let X_OK: Int32 = 1
+/// Whether it may be written.
+public let W_OK: Int32 = 2
+/// Whether it may be read.
+public let R_OK: Int32 = 4
+
 // MARK: Directory-relative calls
 
 /// Stands for the current working directory where a directory descriptor is expected.
@@ -232,3 +243,10 @@ public let EWOULDBLOCK: Int32 = CRT.EWOULDBLOCK
 /// The named extended attribute does not exist. The C runtime has no such
 /// error, so this takes Darwin's number, which the C runtime does not use.
 public let ENOATTR: Int32 = 93
+// Likewise the three below.
+/// The host is down.
+public let EHOSTDOWN: Int32 = 64
+/// The user's quota on the volume is used up.
+public let EDQUOT: Int32 = 69
+/// The file that was open is no longer there: its volume has changed under it.
+public let ESTALE: Int32 = 70

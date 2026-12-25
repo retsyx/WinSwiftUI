@@ -31,6 +31,11 @@ typealias stat = WSUDarwin.stat
 }
 @discardableResult func fstat(_ fd: Int32, _ buf: UnsafeMutablePointer<stat>!) -> Int32 { WSUDarwin.fstat(fd, buf) }
 @discardableResult func rename(_ old: UnsafePointer<CChar>!, _ new: UnsafePointer<CChar>!) -> Int32 { WSUDarwin.rename(old, new) }
+@discardableResult func chmod(_ path: UnsafePointer<CChar>!, _ mode: mode_t) -> Int32 { WSUDarwin.chmod(path, mode) }
+@_disfavoredOverload @discardableResult func chmod(_ path: UnsafePointer<CChar>!, _ mode: Int32) -> Int32 {
+    WSUDarwin.chmod(path, mode_t(truncatingIfNeeded: mode))
+}
+@discardableResult func access(_ path: UnsafePointer<CChar>!, _ mode: Int32) -> Int32 { WSUDarwin.access(path, mode) }
 @discardableResult func unlink(_ path: UnsafePointer<CChar>!) -> Int32 { WSUDarwin.unlink(path) }
 @discardableResult func rmdir(_ path: UnsafePointer<CChar>!) -> Int32 { WSUDarwin.rmdir(path) }
 
