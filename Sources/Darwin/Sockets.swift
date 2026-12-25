@@ -29,6 +29,8 @@ public typealias suseconds_t = Int32
 public struct timeval: Sendable, Hashable {
     public var tv_sec: Int
     public var tv_usec: suseconds_t
+    /// Makes the structure as long as C has it, for `MemoryLayout.size`.
+    private var padding: Int32 = 0
 
     public init() { self.init(tv_sec: 0, tv_usec: 0) }
 

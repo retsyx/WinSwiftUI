@@ -23,7 +23,7 @@ A descriptor is a small non-negative integer naming an entry:
 | Field | Meaning |
 | --- | --- |
 | handle | The Win32 handle |
-| kind | Regular file, directory, pipe, FIFO server, character device |
+| kind | Regular file, directory, pipe, FIFO server, character device, socket |
 | access | Read, write or both |
 | description | What duplicates share, as an open file description does on POSIX: the status flags (`O_NONBLOCK`, `O_APPEND`) and the `flock` lock |
 | descriptor flags | `FD_CLOEXEC` |
@@ -100,6 +100,14 @@ A pipe's writing end reports no room both when it is full and when a reader is w
 **`confstr`.** `_CS_DARWIN_USER_DIR` and `_CS_DARWIN_USER_CACHE_DIR` are folders of the layer's own, `%LOCALAPPDATA%\WSU\User` and `%LOCALAPPDATA%\WSU\Caches`, private to the user and there when the call returns; `_CS_DARWIN_USER_TEMP_DIR` is the process's temporary folder. A program's own `LOCALAPPDATA` and `TEMP` decide, so a test that sets them has folders of its own.
 
 **`proc_listpids`, `proc_listchildpids`, `dlsym`.** Process IDs are Windows', by user or by parent. `dlsym(RTLD_DEFAULT, …)` finds what a loaded Windows module exports: a name only Darwin has is nil, which is how Mac code asks.
+
+**`truncate`, `getdtablesize`.** `truncate` cuts or grows a file by its path, as `ftruncate` does by its descriptor. The table holds 65,536 descriptors, and asking `fstat` about every number is quick.
+
+**`sysctlbyname`.** `hw.memsize`, `hw.ncpu`, `hw.logicalcpu`, `hw.physicalcpu` and `kern.hv_vmm_present`, with Darwin's rules for the buffer's size. Any other name fails with `ENOENT`, and setting one with `EPERM`. The last is 0 on a computer whose Windows runs on a hypervisor of its own.
+
+**`malloc_zone_statistics`, `task_info`.** The first walks the process's heap, which is `malloc`'s, for a zone of nil; there are no others. The second answers `TASK_VM_INFO` for this process, with the members Windows has an answer to; `phys_footprint` is the private bytes, as `proc_pid_rusage` gives them. Any other zone or flavor traps by name.
+
+**`EWOULDBLOCK`** is `EAGAIN`, one number, as on Darwin; the C runtime has two.
 
 **File-system dispatch source.** `DispatchSource.makeFileSystemObjectSource` on a directory descriptor delivers `.write` when an entry is created, removed or renamed in the directory, using the system's directory change notifications on a handle of its own. The watch follows the directory, not its path. Cancelling stops the watch and then runs the cancel handler.
 
@@ -223,6 +231,16 @@ Windows named pipes live in their own namespace, not at a path in the file syste
 - The record goes when the marker file is removed through this layer, or at the next `mkfifo` after it was removed some other way.
 
 This covers a FIFO written by the shimmed process and read by another. A FIFO read by the shimmed process fails with `ENOTSUP`. A FIFO made by another process is not recognised: it looks like an empty file.
+
+## Sockets
+
+`socket`, `bind`, `listen`, `accept`, `connect`, `shutdown`, `getsockname`, `getpeername`, `send`, `recv`, `setsockopt` and `getsockopt` work on descriptors of the table, over Winsock (`Sockets.swift`), and `read`, `write`, `poll`, `fcntl`, `fstat` and `close` take such a descriptor. Addresses, constants and error numbers are Darwin's. There are streams over IPv4 and nothing else: `socket` fails with `EAFNOSUPPORT` for another family and with `EPROTONOSUPPORT` for another type, and a `FileHandle` over a socket traps by name.
+
+- Winsock's own socket never blocks; a call that is to wait does so in `WSAPoll`, at most 50 ms at a time. So a timeout (`SO_RCVTIMEO`, `SO_SNDTIMEO`) ends a call with `EAGAIN` and leaves the connection usable, which Winsock's own timeouts do not, `MSG_DONTWAIT` works, and `close` on one thread ends a call that waits on another, with `EBADF`.
+- `SO_REUSEADDR` means what it does on a Mac: a port that an earlier socket's connections linger on can be taken, one somebody listens on cannot. Windows' option of that name would let two share a port. Without it the socket asks for the port for itself alone (`SO_EXCLUSIVEADDRUSE`).
+- A connection to this computer that nobody takes is refused at once. Windows would ask twice more, over two seconds.
+- `SO_NOSIGPIPE` is kept and has nothing to do: there is no `SIGPIPE`, and a write nobody will receive fails with `EPIPE`.
+- An option that is not in `Sockets.swift` fails with `ENOPROTOOPT`.
 
 ## Where Windows differs
 

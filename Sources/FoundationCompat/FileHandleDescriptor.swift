@@ -1,4 +1,5 @@
 import CRT
+import ShimSupport
 import WinSDK
 
 // `FileHandle` and POSIX descriptors: Docs/darwin-descriptors.md, "Working

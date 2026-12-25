@@ -90,6 +90,10 @@ When `run()` is called, in this order. Each step is a function in `Sources/Found
 
 The same table and the same rules answer `FileManager.isExecutableFile(atPath:)`, which is pinned in the standard overlay, so that an app's check before launching agrees with what launching will do. `/usr/bin/sandbox-exec` is "executable" when this Windows has AppContainers.
 
+### `posix_spawn`
+
+`posix_spawn` and `waitpid` (`Spawn.swift`) are `Process` underneath, so a path, the arguments and the environment go through the same pipeline. They are in FoundationCompat because the launcher is, not in the Darwin shim. The child has this process's standard streams, and no other descriptor. File actions and attributes are not there: a call with either traps by name. `waitpid` knows the children `posix_spawn` started; any other process fails with `ECHILD`, and a process group with `ENOTSUP`.
+
 ### Paths and `PATH` as the app sees them
 
 Every absolute path the app is given is in a Mac app's form, `/C:/Users/me/…`: `URL.path`, the directory lookups, `currentDirectoryPath`, `Bundle`'s paths, `realpath`, `getcwd`, and `Process.launchPath` and `currentDirectoryPath` (`Docs/path-form.md`). So the paths an app hands `Process` (the executable, arguments, environment values, the working directory, `sandbox-exec`'s `-D` parameters and `-f` profile) are in that form, and the launcher takes them in it: step 3 above for what reaches the child, `SandboxProfile.windowsLocation` for the profile.
