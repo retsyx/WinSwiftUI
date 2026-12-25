@@ -74,6 +74,38 @@ final class WebViewScriptTests: XCTestCase {
         XCTAssertNil(null as? [Double])
     }
 
+    /// Every kind of number an app has is a number: on a Mac each is an NSNumber.
+    func testNumbersOfEveryKindAreArguments() async throws {
+        let webView = site.makeWebView()
+        try await site.load(webView, "page")
+        let size = CGSize(width: 2828.5, height: 1000)
+        let arguments: [String: Any] = [
+            "size": [size.width, size.height], "width": size.width, "density": CGFloat(2), "small": Int8(-3), "byte": UInt8(200),
+            "wide": UInt64.max, "single": Float(0.25), "long": Int64(9_007_199_254_740_993), "boxed": NSNumber(value: 7.5),
+            "boxedFlag": NSNumber(value: false), "mixed": ["a": CGFloat(1.5), "b": [Int32(4), UInt16(5)]] as [String: Any],
+        ]
+        let result = try await webView.run("""
+            return [size, width, density, small, byte, wide, single, long, boxed, boxedFlag, mixed.a, mixed.b,
+                    [size, width, density, small, byte, wide, single, long, boxed, mixed.a].every(value => typeof value == "number" || Array.isArray(value)),
+                    typeof boxedFlag];
+            """, arguments)
+        let values = try XCTUnwrap(result as? [Any])
+        XCTAssertEqual(values[0] as? [Double], [2828.5, 1000])
+        XCTAssertEqual(values[1] as? Double, 2828.5)
+        XCTAssertEqual(values[2] as? Double, 2)
+        XCTAssertEqual(values[3] as? Int, -3)
+        XCTAssertEqual(values[4] as? Int, 200)
+        XCTAssertEqual(values[5] as? Double, 18_446_744_073_709_551_616, "The nearest double to the largest 64-bit number.")
+        XCTAssertEqual(values[6] as? Double, 0.25)
+        XCTAssertEqual(values[7] as? Double, 9_007_199_254_740_992, "A number of JavaScript's is a double.")
+        XCTAssertEqual(values[8] as? Double, 7.5)
+        XCTAssertEqual(values[9] as? Bool, false)
+        XCTAssertEqual(values[10] as? Double, 1.5)
+        XCTAssertEqual(values[11] as? [Int], [4, 5])
+        XCTAssertEqual(values[12] as? Bool, true)
+        XCTAssertEqual(values[13] as? String, "boolean")
+    }
+
     func testAPromiseIsWaitedForAndUndefinedIsNil() async throws {
         let webView = site.makeWebView()
         try await site.load(webView, "page")
