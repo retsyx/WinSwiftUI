@@ -500,6 +500,13 @@ private final class LoweringPass: SyntaxVisitor {
         if Exposure.removed.contains(name) {
             // Same width, so columns on the line do not move.
             replace(node, with: String(repeating: " ", count: node.trimmedDescription.utf8.count))
+        } else if name == "convention", node.arguments?.trimmedDescription == "block" {
+            // An Objective-C block. There is none without Objective-C: the
+            // Windows compiler takes the attribute, and the program faults
+            // where it makes the block. A block is a closure here, so the
+            // attribute goes, and the function type is Swift's own, escaping
+            // or not as it was.
+            replace(node, with: String(repeating: " ", count: node.trimmedDescription.utf8.count))
         } else if Exposure.unsupported.contains(name) {
             report("@\(name) needs a runtime that the shim does not provide", at: node)
         } else if name.hasPrefix("NSApplicationDelegateAdaptor") {
@@ -851,8 +858,9 @@ private final class LoweringPass: SyntaxVisitor {
     override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
         switch node.macroName.text {
         case "selector":
-            if let name = selectorName(for: node) {
-                replace(node, with: "\(runtime)._objcSelector(\"\(name)\", \(options.moduleGlobalName))")
+            if let selector = selector(for: node) {
+                let reference = selector.reference.map { ", \($0)" } ?? ""
+                replace(node, with: "\(runtime)._objcSelector(\"\(selector.name)\", \(options.moduleGlobalName)\(reference))")
             }
             return .skipChildren
         case "keyPath":
@@ -865,7 +873,16 @@ private final class LoweringPass: SyntaxVisitor {
         }
     }
 
-    private func selectorName(for node: MacroExpansionExprSyntax) -> String? {
+    /// What a `#selector` names.
+    private struct NamedSelector {
+        var name: String
+        /// The method unapplied, `Type.method`, when the name takes for
+        /// granted that the method has no arguments and the compiler is to
+        /// check that (`_objcSelector` in Sources/ObjectiveC/Lowering.swift).
+        var reference: String?
+    }
+
+    private func selector(for node: MacroExpansionExprSyntax) -> NamedSelector? {
         guard let argument = node.arguments.first else {
             report("#selector needs an argument", at: node)
             return nil
@@ -876,7 +893,7 @@ private final class LoweringPass: SyntaxVisitor {
                 report("cannot tell which property this #selector names", at: node)
                 return nil
             }
-            return label == "getter" ? property : ObjCNaming.setterSelector(property: property)
+            return NamedSelector(name: label == "getter" ? property : ObjCNaming.setterSelector(property: property))
         }
 
         let reference: DeclReferenceExprSyntax
@@ -896,9 +913,9 @@ private final class LoweringPass: SyntaxVisitor {
                 let label = ObjCNaming.plain(argument.name.text)
                 return label == "_" ? nil : label
             }
-            return ObjCNaming.methodSelector(base: base, labels: labels)
+            return NamedSelector(name: ObjCNaming.methodSelector(base: base, labels: labels))
         }
-        return resolveUnlabelled(base, hint: hint, at: node)
+        return resolveUnlabelled(base, hint: hint, expression: expression, at: node)
     }
 
     private enum TypeHint {
@@ -921,8 +938,14 @@ private final class LoweringPass: SyntaxVisitor {
     }
 
     /// The selector for `#selector(name)` written without argument labels:
-    /// the labels come from the declaration, found by name.
-    private func resolveUnlabelled(_ base: String, hint: TypeHint, at node: some SyntaxProtocol) -> String? {
+    /// the labels come from the declaration, found by name. A method of
+    /// another module's type, `#selector(NSWindow.center)`, has no
+    /// declaration here to find: its name is its selector if it takes no
+    /// arguments, which the compiler is left to check, so that one with
+    /// arguments is an error and not a wrong name.
+    private func resolveUnlabelled(
+        _ base: String, hint: TypeHint, expression: ExprSyntax, at node: some SyntaxProtocol
+    ) -> NamedSelector? {
         var typeName: String?
         switch hint {
         case .lexical: typeName = context.qualifiedTypeName
@@ -933,14 +956,20 @@ private final class LoweringPass: SyntaxVisitor {
         if let typeName { candidates = index.labelSets(for: base, in: typeName) }
         if candidates.isEmpty { candidates = index.labelSets(forAnyMethodNamed: base) }
         if candidates.count == 1 {
-            return ObjCNaming.methodSelector(base: base, labels: candidates[0])
+            return NamedSelector(name: ObjCNaming.methodSelector(base: base, labels: candidates[0]))
         }
         if candidates.count > 1 {
             report("#selector(\(base)) is ambiguous: several methods have that name. Write its argument labels.", at: node)
             return nil
         }
         if ObjCNaming.frameworkActions.contains(base) {
-            return ObjCNaming.methodSelector(base: base, labels: [nil])
+            return NamedSelector(name: ObjCNaming.methodSelector(base: base, labels: [nil]))
+        }
+        if case .named = hint {
+            // On one line, as the `#selector` it stands for is replaced whole.
+            let reference = expression.trimmedDescription.split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }.joined()
+            return NamedSelector(name: base, reference: reference)
         }
         report("cannot find the method that #selector(\(base)) names. Write its argument labels.", at: node)
         return nil
