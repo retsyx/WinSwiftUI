@@ -498,9 +498,12 @@ final class LADEngineSandboxTests: XCTestCase {
         defer { build.close() }
         let start = build.folder.appendingPathComponent("start")
         XCTAssertEqual(WSUDarwin.mkfifo(start.path, 0o600), 0, "errno \(WSUDarwin.errno)")
-        let handOver = WSUDarwin.open(start.path, WSUDarwin.O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-        XCTAssertGreaterThanOrEqual(handOver, 0, "errno \(WSUDarwin.errno)")
-        defer { _ = WSUDarwin.close(handOver) }
+        let opened = WSUDarwin.open(start.path, WSUDarwin.O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(opened, 0, "errno \(WSUDarwin.errno)")
+        // The app keeps its end as a file handle, and writes through the handle's descriptor.
+        let handOverFile = FileHandle(_wsuFileDescriptor: opened, closeOnDealloc: true)
+        defer { try? _wsuClose(handOverFile) }
+        let handOver = _wsuFileDescriptor(of: handOverFile)
         let process = try worker.engineProcess(in: build, arguments: ["--await-build", start.path, "--output", build.folder.path])
         try process.run()
         defer { process.terminate() }
@@ -565,6 +568,100 @@ final class LADEngineSandboxTests: XCTestCase {
         XCTAssertEqual(second.terminationStatus, 0, worker.log(again))
         XCTAssertEqual(worker.json(again, "result.json")?["solids"] as? Int, 1, worker.log(again))
         XCTAssertNil(status(again.folder.appendingPathComponent("inputs")))
+    }
+
+    func testTheNativeWorkerAnswersARequestMadeAfterItStarted() throws {
+        // CADNativeServer: the worker may write its scratch root, which holds
+        // its own scratch folder and the folder of every request, each with
+        // its lease; requests are lines on its standard input.
+        let root = try worker.makeBuildFolder("native")
+        defer { root.close() }
+        let scratch = try worker.makeBuildFolder("native/LAD-build-scratch")
+        defer { scratch.close() }
+        let process = try worker.engineProcess(in: scratch, output: root.folder, arguments: ["--serve"])
+        let requests = Pipe(), replies = Pipe()
+        process.standardInput = requests
+        process.standardOutput = replies
+        try process.run()
+        defer { process.terminate() }
+
+        // A request's folder is made while the worker runs.
+        let request = try worker.makeBuildFolder("native/LAD-build-request")
+        defer { request.close() }
+        try JSONSerialization.data(withJSONObject: ["operation": "runtime"]).write(to: request.folder.appendingPathComponent("request.json"), options: .atomic)
+        // Paths as the app writes them into JSON: a Mac app's form.
+        func appForm(_ url: URL) -> String { "/" + Probe.windows(url).replacingOccurrences(of: "\\", with: "/") }
+        let message: [String: Any] = [
+            "id": 1, "request": appForm(request.folder.appendingPathComponent("request.json")), "output": appForm(request.folder), "threads": 1,
+        ]
+        try requests.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data([0x0A]))
+        let answered = expectation(description: "the worker answered")
+        let reading = replies.fileHandleForReading
+        var reply = Data()
+        DispatchQueue.global().async {
+            while !reply.contains(0x0A) {
+                let data = reading.availableData
+                if data.isEmpty { break }
+                reply.append(data)
+            }
+            answered.fulfill()
+        }
+        wait(for: [answered], timeout: 900)
+        let log = worker.log(scratch)
+        let answer = try XCTUnwrap(JSONSerialization.jsonObject(with: reply) as? [String: Any], log + String(decoding: reply, as: UTF8.self))
+        XCTAssertEqual(answer["id"] as? Int, 1, log)
+        XCTAssertEqual(answer["status"] as? String, "complete", "\(answer)\n\(log)")
+        let result = try XCTUnwrap(worker.json(request, "result.json"), log)
+        let runtime = try XCTUnwrap(result["runtime"] as? [String: Any], "\(result)")
+        XCTAssertEqual((runtime["python"] as? String)?.hasPrefix("3."), true, "\(runtime)")
+        XCTAssertNotNil(runtime["cadquery"], "\(runtime)")
+        // The leases are as the app made them, the one made after the launch too.
+        for build in [root, scratch, request] {
+            XCTAssertEqual(try Data(contentsOf: build.folder.appendingPathComponent(".lad-build-lease")), LADWorker.leaseContents)
+        }
+        // The loop ends when the app closes the worker's input.
+        try requests.fileHandleForWriting.close()
+        worker.wait(process, seconds: 60)
+        XCTAssertEqual(process.terminationReason, .exit, log)
+        XCTAssertEqual(process.terminationStatus, 0, log)
+    }
+
+    func testTheAppCanRemoveWhateverAProgramLeft() throws {
+        // What a program can leave that an ordinary removal stumbles over on
+        // Windows: read-only and hidden items, a tree deeper than a path can
+        // name, names Win32 cannot spell, a data stream, many names for one file.
+        let script = """
+            import ctypes, os
+            output = os.environ["LAD_MODEL_OUTPUT"].replace("/", "\\\\")
+            exact = "\\\\\\\\?\\\\" + output
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            os.mkdir(exact + "\\\\locked")
+            open(exact + "\\\\locked\\\\file", "w").close()
+            os.chmod(exact + "\\\\locked\\\\file", 0o400)
+            os.chmod(exact + "\\\\locked", 0o500)
+            os.mkdir(exact + "\\\\hidden")
+            kernel32.SetFileAttributesW(exact + "\\\\hidden", 2 | 4 | 1)
+            deep = exact
+            for level in range(40):
+                deep += "\\\\" + "d" * 30
+                os.mkdir(deep)
+            open(deep + "\\\\leaf", "w").close()
+            os.chmod(deep + "\\\\leaf", 0o400)
+            for name in ("ends in a dot.", "ends in a space ", "NUL", "CON.txt", "COM1"):
+                open(exact + "\\\\" + name, "w").close()
+            with open(exact + "\\\\streams:kept", "w") as stream:
+                stream.write("x" * 4096)
+            for number in range(40):
+                os.link(exact + "\\\\streams", exact + "\\\\name-" + str(number))
+            result = cq.Workplane("XY").box(1, 2, 3)
+            """
+        let (build, process, log) = try runProgram(script, in: "leftovers")
+        XCTAssertEqual(process.terminationStatus, 0, log)
+        XCTAssertEqual(worker.json(build, "result.json")?["solids"] as? Int, 1, log)
+        try assertTheFolderIsTheAppsAsItWas(build)
+        build.close()
+        XCTAssertTrue(LADWorker.remove(build.folder), "the folder could not be removed")
+        XCTAssertNil(status(build.folder))
     }
 
     /// Runs a program in a cold worker and gives how it ended.
@@ -729,7 +826,7 @@ extension LADWorker {
     /// `EngineProcessJob`, with the guard LAD's recipe gives it: the worker
     /// under LAD's profile, its standard input a lease of its own, its
     /// standard error appended to the folder's log, ended with the app.
-    func engineProcess(in build: BuildFolder, arguments: [String]) throws -> FoundationCompat.Process {
+    func engineProcess(in build: BuildFolder, output: URL? = nil, arguments: [String]) throws -> FoundationCompat.Process {
         let folder = build.folder
         let input = WSUDarwin.open(folder.appendingPathComponent(".lad-build-lease").path, WSUDarwin.O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         XCTAssertGreaterThanOrEqual(input, 0, "errno \(WSUDarwin.errno)")
@@ -741,7 +838,7 @@ extension LADWorker {
 
         let process = FoundationCompat.Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
-        process.arguments = try sandboxArguments(output: folder) + [interpreter.path, engine.appendingPathComponent("worker.py").path] + arguments
+        process.arguments = try sandboxArguments(output: output ?? folder) + [interpreter.path, engine.appendingPathComponent("worker.py").path] + arguments
         process._wsuEndsWithApp = true
         process.environment = try workerEnvironment(folder)
         process.currentDirectoryURL = folder
@@ -798,6 +895,38 @@ extension LADWorker {
         wait(process, seconds: 900)
         XCTAssertEqual(process.terminationStatus, 0, log(build))
         return try Data(contentsOf: build.folder.appendingPathComponent("model.step"))
+    }
+
+    /// `EngineBuildArtifacts.remove`: what LAD does to delete an item whatever
+    /// a program that has ended did to it, with the calls LAD makes.
+    static func remove(_ item: URL) -> Bool {
+        if (try? FileManager.default.removeItem(at: item)) != nil { return true }
+        let root = Probe.windows(item)
+        /// Whether `path` itself is a folder, after unlocking it.
+        func unlock(_ path: String) -> Bool {
+            var info = WSUDarwin.stat()
+            guard WSUDarwin.lstat(path, &info) == 0 else { return false }
+            if info.st_flags != 0 { WSUDarwin.lchflags(path, 0) }
+            guard info.st_mode & S_IFMT == S_IFDIR else { return false }
+            WSUDarwin.fchmodat(AT_FDCWD, path, 0o700, AT_SYMLINK_NOFOLLOW)
+            return true
+        }
+        guard unlock(root) else { return WSUDarwin.unlink(root) == 0 }
+        // Every folder found is moved up to the item itself, so no path grows.
+        var folders = [root]
+        while let folder = folders.popLast() {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] {
+                let path = folder + "/" + name
+                if unlock(path) {
+                    let moved = root + "/" + UUID().uuidString
+                    if WSUDarwin.rename(path, moved) == 0 { folders.append(moved) }
+                } else {
+                    WSUDarwin.unlink(path)
+                }
+            }
+            if folder != root { WSUDarwin.rmdir(folder) }
+        }
+        return WSUDarwin.rmdir(root) == 0
     }
 
     /// The line of the program at which the process crashed, as LAD reads it
