@@ -31,6 +31,8 @@ let shims: [Shim] = [
 
     // Leaf frameworks.
     Shim(apple: "simd"),
+    // vImage's histogram of an 8-bit plane.
+    Shim(apple: "Accelerate"),
     Shim(apple: "CoreGraphics", dependencies: ["ShimSupport"]),
     Shim(apple: "UniformTypeIdentifiers", dependencies: ["ShimSupport"]),
     // Launch Services' quarantine keys.
@@ -78,6 +80,8 @@ let shims: [Shim] = [
         shim("AppKit"), shim("Combine"), shim("CoreGraphics"), shim("UniformTypeIdentifiers"),
         shim("ObjectiveC"), "FoundationCompat", "WSUPlatform", "ShimSupport",
     ]),
+    // Web pages, shown by the platform seam's engine.
+    Shim(apple: "WebKit", dependencies: [shim("AppKit"), "WSUPlatform", "ShimSupport"]),
 ]
 
 /// Modules that carry their own names: nothing on macOS is called this.
