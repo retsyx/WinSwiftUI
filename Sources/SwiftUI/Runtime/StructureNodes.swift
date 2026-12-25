@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 // Nodes for views that only give structure: they have no layout of their own,
 // and their children's layout items join the enclosing container's list.
@@ -27,6 +28,7 @@ internal final class _TupleNode: _ViewNode {
     override var children: [_ViewNode] { nodes }
     override var isStructural: Bool { true }
     override var hasLayoutOfItsOwn: Bool { false }
+    override var passesOnItsValue: Bool { true }
 
     override func update(_ view: any View) {
         let views = read(view)
@@ -60,6 +62,8 @@ internal final class _ContentNode: _ForwardingNode {
     init(read: @escaping (any View) -> (any View)?) {
         self.read = read
     }
+
+    override var passesOnItsValue: Bool { true }
 
     override func update(_ view: any View) {
         if let content = read(view) {
@@ -98,6 +102,8 @@ extension Optional where Wrapped: View {
 internal final class _ConditionalNode<TrueContent: View, FalseContent: View>: _ForwardingNode {
     private var showsTrueBranch: Bool?
 
+    override var passesOnItsValue: Bool { true }
+
     override func update(_ view: any View) {
         guard let conditional = view as? _ConditionalContent<TrueContent, FalseContent> else { return }
         let content: any View
@@ -130,6 +136,7 @@ internal protocol _AnyForEachNode: _ViewNode {
 /// an element that stays keeps its node, and with it its state.
 @MainActor
 internal final class _ForEachNode<Data: RandomAccessCollection, ID: Hashable, Content: View>: _ViewNode, _AnyForEachNode {
+    private var forEach: ForEach<Data, ID, Content>?
     private var order: [ID] = []
     private var nodes: [ID: _ViewNode] = [:]
 
@@ -139,19 +146,42 @@ internal final class _ForEachNode<Data: RandomAccessCollection, ID: Hashable, Co
         order.compactMap { id in nodes[id].map { (AnyHashable(id), $0) } }
     }
     override var isStructural: Bool { true }
+    override var passesOnItsValue: Bool { true }
 
     override func update(_ view: any View) {
-        guard let forEach = view as? ForEach<Data, ID, Content> else { return }
+        forEach = view as? ForEach<Data, ID, Content>
+        makeElements()
+    }
+
+    /// An `@Observable` value that the content's closure read has changed.
+    override func refresh() {
+        makeElements()
+    }
+
+    private func makeElements() {
+        guard let forEach else { return }
         var newOrder: [ID] = []
+        var views: [Content] = []
         var newNodes: [ID: _ViewNode] = [:]
         newOrder.reserveCapacity(forEach.data.count)
-        for element in forEach.data {
-            let id = forEach._id(element)
-            // A repeated identifier would make two elements share a node.
-            // The first wins; SwiftUI's behaviour here is undefined as well.
-            if newNodes[id] != nil { continue }
-            newNodes[id] = reconcile(nodes[id], with: forEach.content(element), environment: environment)
-            newOrder.append(id)
+        views.reserveCapacity(forEach.data.count)
+        // The closure runs after the body that wrote it, whose observation
+        // does not see what it reads: it has its own.
+        withObservationTracking {
+            var seen: Set<ID> = []
+            for element in forEach.data {
+                let id = forEach._id(element)
+                // A repeated identifier would make two elements share a node.
+                // The first wins; SwiftUI's behaviour here is undefined as well.
+                guard seen.insert(id).inserted else { continue }
+                newOrder.append(id)
+                views.append(forEach.content(element))
+            }
+        } onChange: { [weak self] in
+            self?.invalidate()
+        }
+        for (id, view) in zip(newOrder, views) {
+            newNodes[id] = reconcile(nodes[id], with: view, environment: environment)
         }
         for (id, node) in nodes where newNodes[id] == nil { node.unmount() }
         // Elements that came or went said so themselves; elements that

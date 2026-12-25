@@ -112,6 +112,7 @@ internal final class _ScrollViewNode<Content: View>: _ViewNode, _ScrollableNode,
     var contentContainerView: NSView? { showsAppKitView ? scrollView?.document : nil }
 
     override var children: [_ViewNode] { content.map { [$0] } ?? [] }
+    override var passesOnItsValue: Bool { true }
 
     override func update(_ view: any View) {
         guard let scrollView = view as? ScrollView<Content> else { return }
@@ -422,6 +423,7 @@ internal final class _ScrollContentNode: _ViewNode, _ElementNode {
     private var stack: _ViewNode?
 
     override var children: [_ViewNode] { stack.map { [$0] } ?? [] }
+    override var passesOnItsValue: Bool { true }
 
     override func update(_ view: any View) {
         guard let content = view as? _ScrollContent else { return }
@@ -500,6 +502,9 @@ internal final class _ScrollReaderTarget: _ScrollProxyTarget {
 @MainActor
 internal class _ScrollReaderNodeBase: _ForwardingNode {
     private var pending: (id: AnyHashable, anchor: UnitPoint?)?
+    /// The host's update in which the view asked for was first looked for,
+    /// and not found.
+    private var searchedInUpdate: Int?
 
     override func didMount() {
         host?.observeLayout(self)
@@ -510,6 +515,7 @@ internal class _ScrollReaderNodeBase: _ForwardingNode {
     func requestScroll(to id: AnyHashable, anchor: UnitPoint?) {
         guard isMounted else { return }
         pending = (id, anchor)
+        searchedInUpdate = nil
         // A layout is needed for the request to be seen; the refresh this
         // causes does not evaluate the content again.
         invalidate()
@@ -517,15 +523,22 @@ internal class _ScrollReaderNodeBase: _ForwardingNode {
 
     override func treeDidLayout() {
         guard let request = pending else { return }
-        pending = nil
         var target: _ViewNode?
         walk { node in
             if target == nil, let identified = node as? any _AnyIdentityNode, identified.anyID == request.id {
                 target = node
             }
         }
-        // SwiftUI does nothing for an identifier it cannot find.
-        guard let target, let bounds = _layoutBounds(of: target) else { return }
+        guard let target, let bounds = _layoutBounds(of: target) else {
+            // The view may be in a `GeometryReader` that makes its content
+            // from this layout, for the next one of the same update. SwiftUI
+            // does nothing for an identifier it cannot find.
+            let update = host?.updateCount
+            if searchedInUpdate == nil { searchedInUpdate = update }
+            if searchedInUpdate != update { pending = nil }
+            return
+        }
+        pending = nil
         // The nearest scroll view around the target, inside this reader.
         var ancestor = target.parent
         while let node = ancestor, node !== self {
@@ -568,14 +581,24 @@ internal func _offset(bringing target: CGRect, into scrollView: any _ScrollableN
 @MainActor
 internal final class _ScrollViewReaderNode<Content: View>: _ScrollReaderNodeBase {
     private var makeContent: ((ScrollViewProxy) -> Content)?
+    /// The content last made.
+    private var content: Content?
     private lazy var proxy = ScrollViewProxy(_target: _ScrollReaderTarget(node: self))
     /// Set when something the content read has changed, so that a refresh
     /// must make the content again. A refresh for a scroll request does not.
     private var contentIsStale = false
 
+    override var passesOnItsValue: Bool { true }
+
     override func update(_ view: any View) {
-        makeContent = (view as? ScrollViewReader<Content>)?.content
-        evaluate()
+        if takesOnlyEnvironment, let content {
+            child = reconcile(child, with: content, environment: environment)
+            return
+        }
+        takingNewValue {
+            makeContent = (view as? ScrollViewReader<Content>)?.content
+            evaluate()
+        }
     }
 
     override func refresh() {
@@ -596,6 +619,7 @@ internal final class _ScrollViewReaderNode<Content: View>: _ScrollReaderNodeBase
                 self?.invalidate()
             }
         }
+        self.content = content
         child = reconcile(child, with: content, environment: environment)
     }
 
