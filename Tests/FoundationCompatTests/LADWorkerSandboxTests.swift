@@ -595,18 +595,16 @@ final class LADEngineSandboxTests: XCTestCase {
             "id": 1, "request": appForm(request.folder.appendingPathComponent("request.json")), "output": appForm(request.folder), "threads": 1,
         ]
         try requests.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data([0x0A]))
-        let answered = expectation(description: "the worker answered")
-        let reading = replies.fileHandleForReading
+        // Read here; a worker that never answers is ended, which ends the read.
+        let giveUp = DispatchWorkItem { process.terminate() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 900, execute: giveUp)
         var reply = Data()
-        DispatchQueue.global().async {
-            while !reply.contains(0x0A) {
-                let data = reading.availableData
-                if data.isEmpty { break }
-                reply.append(data)
-            }
-            answered.fulfill()
+        while !reply.contains(0x0A) {
+            let data = replies.fileHandleForReading.availableData
+            if data.isEmpty { break }
+            reply.append(data)
         }
-        wait(for: [answered], timeout: 900)
+        giveUp.cancel()
         let log = worker.log(scratch)
         let answer = try XCTUnwrap(JSONSerialization.jsonObject(with: reply) as? [String: Any], log + String(decoding: reply, as: UTF8.self))
         XCTAssertEqual(answer["id"] as? Int, 1, log)
