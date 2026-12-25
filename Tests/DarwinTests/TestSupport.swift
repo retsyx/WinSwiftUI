@@ -162,6 +162,13 @@ func hasStandardHandle(_ descriptor: Int32) -> Bool {
     return handle != INVALID_HANDLE_VALUE
 }
 
+/// Whether a child process that inherits handles would have a descriptor's.
+func isInherited(_ descriptor: Int32) -> Bool {
+    var flags: DWORD = 0
+    guard let handle = _wsuHandle(forDescriptor: descriptor)?.handle, GetHandleInformation(handle, &flags) else { return true }
+    return flags & DWORD(HANDLE_FLAG_INHERIT) != 0
+}
+
 /// Programs outside this package that tests start: real, unshimmed processes.
 enum Tools {
     /// Python 3, if it is on PATH and runs.

@@ -736,15 +736,15 @@ final class SandboxTests: XCTestCase {
     private func makeLoopbackListener() throws -> (socket: SOCKET, port: String) {
         var data = WSADATA()
         XCTAssertEqual(WSAStartup(0x0202, &data), 0)
-        let listener = WinSDK.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP.rawValue)
+        let listener = WinSDK.socket(WinSDK.AF_INET, WinSDK.SOCK_STREAM, WinSDK.IPPROTO_TCP.rawValue)
         XCTAssertNotEqual(listener, INVALID_SOCKET)
-        var address = sockaddr_in()
-        address.sin_family = ADDRESS_FAMILY(AF_INET)
+        var address = WinSDK.sockaddr_in()
+        address.sin_family = ADDRESS_FAMILY(WinSDK.AF_INET)
         address.sin_addr.S_un.S_addr = UInt32(0x7F00_0001).bigEndian
-        var length = Int32(MemoryLayout<sockaddr_in>.size)
+        var length = Int32(MemoryLayout<WinSDK.sockaddr_in>.size)
         let bound = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { pointer -> Bool in
-                WinSDK.bind(listener, pointer, length) == 0 && WinSDK.listen(listener, 8) == 0 && getsockname(listener, pointer, &length) == 0
+            $0.withMemoryRebound(to: WinSDK.sockaddr.self, capacity: 1) { pointer -> Bool in
+                WinSDK.bind(listener, pointer, length) == 0 && WinSDK.listen(listener, 8) == 0 && WinSDK.getsockname(listener, pointer, &length) == 0
             }
         }
         guard bound else {

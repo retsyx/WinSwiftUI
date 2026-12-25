@@ -154,4 +154,125 @@ final class SystemFactTests: DarwinTestCase {
             XCTAssertEqual(place("one two three two and more"), nil)
         }
     }
+
+    // MARK: Hardware, memory
+
+    func testFactsByName() {
+        func fact<Value: FixedWidthInteger>(_ name: String, _ type: Value.Type) -> Value? {
+            var value: Value = 0, size = MemoryLayout<Value>.size
+            guard sysctlbyname(name, &value, &size, nil, 0) == 0 else { return nil }
+            XCTAssertEqual(size, MemoryLayout<Value>.size, name)
+            return value
+        }
+        XCTAssertEqual(fact("hw.memsize", UInt64.self), ProcessInfo.processInfo.physicalMemory)
+        let logical = fact("hw.logicalcpu", Int32.self) ?? 0, physical = fact("hw.physicalcpu", Int32.self) ?? 0
+        XCTAssertEqual(Int(logical), ProcessInfo.processInfo.processorCount)
+        XCTAssertEqual(fact("hw.ncpu", Int32.self), logical)
+        XCTAssertTrue((1...logical).contains(physical), "\(physical) of \(logical)")
+        let virtual = fact("kern.hv_vmm_present", Int32.self)
+        XCTAssertTrue(virtual == 0 || virtual == 1)
+
+        var size = 0
+        XCTAssertEqual(sysctlbyname("hw.memsize", nil, &size, nil, 0), 0)
+        XCTAssertEqual(size, 8)
+        // What there is room for is given, and the call fails.
+        var bytes = [UInt8](repeating: 0, count: 8), short = 4
+        XCTAssertEqual(sysctlbyname("hw.memsize", &bytes, &short, nil, 0), -1)
+        XCTAssertEqual(errno, WSUDarwin.ENOMEM)
+        XCTAssertEqual(short, 4)
+        XCTAssertEqual(bytes[4...], [0, 0, 0, 0])
+        assertFails(sysctlbyname("hw.none", nil, &size, nil, 0), ENOENT)
+        var one: Int32 = 1
+        assertFails(sysctlbyname("hw.ncpu", nil, nil, &one, 4), EPERM)
+    }
+
+    func testTheHeapAndTheProcessGrowWithWhatIsAllocated() throws {
+        func heap() -> malloc_statistics_t {
+            var statistics = malloc_statistics_t()
+            malloc_zone_statistics(nil, &statistics)
+            return statistics
+        }
+        func footprint() -> Int {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+            let result = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            XCTAssertEqual(result, KERN_SUCCESS)
+            XCTAssertGreaterThan(info.resident_size, 0)
+            XCTAssertGreaterThanOrEqual(info.resident_size_peak, info.resident_size)
+            XCTAssertGreaterThan(info.virtual_size, info.phys_footprint)
+            XCTAssertEqual(info.page_size, 4096)
+            return Int(info.phys_footprint)
+        }
+        let size = 64 << 20, before = heap(), printBefore = footprint()
+        // A large block, and many small ones.
+        let block = malloc(size)
+        memset(block, 1, size)
+        let small = (0..<10_000).map { _ in malloc(100) }
+        let during = heap(), printDuring = footprint()
+        free(block)
+        small.forEach { free($0) }
+        let after = heap(), printAfter = footprint()
+        XCTAssertEqual(Double(during.size_in_use - before.size_in_use), Double(size + 1_000_000), accuracy: 2_000_000)
+        XCTAssertGreaterThanOrEqual(during.blocks_in_use, before.blocks_in_use + 9_000)
+        XCTAssertGreaterThanOrEqual(during.size_allocated, during.size_in_use)
+        XCTAssertLessThan(after.size_in_use - before.size_in_use, 2_000_000)
+        XCTAssertGreaterThanOrEqual(after.max_size_in_use, during.size_in_use)
+        XCTAssertGreaterThan(printDuring - printBefore, size * 9 / 10)
+        XCTAssertLessThan(printAfter, printDuring - size / 2)
+
+        var info = integer_t(), count: mach_msg_type_number_t = 1
+        XCTAssertEqual(task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), &info, &count), KERN_INVALID_ARGUMENT, "no room")
+    }
+
+    // MARK: Descriptors
+
+    func testEveryNumberOfTheTableCanBeAskedQuickly() throws {
+        var ends: [Int32] = [-1, -1]
+        XCTAssertEqual(pipe(&ends), 0)
+        defer { ends.forEach { close($0) } }
+        try make("file")
+        let file = open(path("file"), O_RDONLY)
+        defer { close(file) }
+        XCTAssertGreaterThan(getdtablesize(), max(file, ends[0], ends[1]))
+        func pipes() -> Set<Int32> {
+            Set((0..<getdtablesize()).filter {
+                var info = stat()
+                guard fstat($0, &info) == 0 else {
+                    XCTAssertEqual(errno, EBADF)
+                    return false
+                }
+                return info.st_mode & S_IFMT == S_IFIFO
+            })
+        }
+        let start = ContinuousClock.now
+        let open = pipes()
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
+        XCTAssertTrue(open.isSuperset(of: ends))
+        XCTAssertFalse(open.contains(file))
+        close(ends.removeLast())
+        XCTAssertEqual(pipes().count, open.count - 1)
+    }
+
+    func testAFileIsCutOrGrownByItsPath() throws {
+        try make("file", containing: "0123456789")
+        XCTAssertEqual(truncate(path("file"), 4), 0)
+        XCTAssertEqual(contents("file"), "0123")
+        XCTAssertEqual(truncate(path("file"), 6), 0)
+        XCTAssertEqual(contents("file"), "0123\0\0")
+        // Somebody has it open, and may.
+        let descriptor = open(path("file"), O_RDWR)
+        XCTAssertEqual(truncate(path("file"), 0), 0)
+        XCTAssertEqual(close(descriptor), 0)
+        XCTAssertEqual(contents("file"), "")
+        assertFails(truncate(path("file"), -1), EINVAL)
+        assertFails(truncate(path("none"), 0), ENOENT)
+        assertFails(truncate(path(""), 0), EISDIR)
+        XCTAssertEqual(chmod(path("file"), 0o400), 0)
+        assertFails(truncate(path("file"), 0), EACCES)
+        XCTAssertEqual(chmod(path("file"), 0o600), 0)
+    }
 }
