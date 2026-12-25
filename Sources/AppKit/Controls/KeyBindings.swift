@@ -104,19 +104,27 @@ enum _NSKeyBindings {
         return table[Binding(character: scalar.value, modifiers: modifiers.rawValue)]
     }
 
-    /// What `interpretKeyEvents(_:)` does with one event.
+    /// What a key-down is to a view that takes text.
+    enum Meaning {
+        case command(Selector)
+        case text(String)
+    }
+
+    static func meaning(of event: NSEvent) -> Meaning {
+        if let selector = command(for: event) { return .command(selector) }
+        if event.modifierFlags.isDisjoint(with: [.command, .control]), let text = event.characters, types(text) { return .text(text) }
+        return .command(Selector("noop:"))
+    }
+
+    /// What `interpretKeyEvents(_:)` does with one event for a responder
+    /// that has no input context (Controls/TextInput.swift).
     @MainActor
     static func interpret(_ event: NSEvent, for responder: NSResponder) {
         guard event.type == .keyDown else { return }
-        if let selector = command(for: event) {
-            responder.doCommand(by: selector)
-            return
+        switch meaning(of: event) {
+        case .command(let selector): responder.doCommand(by: selector)
+        case .text(let text): responder.insertText(text)
         }
-        if event.modifierFlags.isDisjoint(with: [.command, .control]), let text = event.characters, types(text) {
-            responder.insertText(text)
-            return
-        }
-        responder.doCommand(by: Selector("noop:"))
     }
 
     /// Whether characters are text: no control characters and none of the

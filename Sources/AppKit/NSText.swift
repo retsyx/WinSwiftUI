@@ -413,9 +413,64 @@ extension NSTextDelegate {
         _textDidChangeSize()
     }
 
+    /// No attribute of marked text is shown.
+    open func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+
+    /// The text of the part of the range that is in the text, or nil when
+    /// none is.
+    open func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        let length = _storage.length
+        guard range.location >= 0, range.location < length || (range.location == length && range.length == 0) else {
+            actualRange?.pointee = NSRange(location: NSNotFound, length: 0)
+            return nil
+        }
+        let inside = NSRange(location: range.location, length: min(max(0, range.length), length - range.location))
+        actualRange?.pointee = inside
+        return _storage.attributedSubstring(from: inside)
+    }
+
+    /// The rectangle, on the screen, of the range's characters on its first
+    /// line; with no width at the insertion point an empty range is.
+    open func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        guard let window, let layoutManager, let container = textContainer else { return .zero }
+        let length = _storage.length
+        let start = min(max(0, range.location), length)
+        let clamped = NSRange(location: start, length: min(max(0, range.length), length - start))
+        var line = NSRect.zero, characters = clamped
+        if clamped.length > 0 {
+            layoutManager.enumerateEnclosingRects(forGlyphRange: clamped, withinSelectedGlyphRange: clamped, in: container) { rect, stop in
+                line = rect
+                stop.pointee = true
+            }
+            layoutManager.enumerateLineFragments(forGlyphRange: clamped) { _, _, _, onLine, stop in
+                characters = NSIntersectionRange(clamped, onLine)
+                stop.pointee = true
+            }
+        } else if start == length, !layoutManager.extraLineFragmentRect.isEmpty {
+            line = layoutManager.extraLineFragmentUsedRect
+            line.size.width = 0
+        } else {
+            let fragment = layoutManager.lineFragmentRect(forGlyphAt: min(start, max(0, length - 1)), effectiveRange: nil)
+            line = NSRect(x: fragment.minX + layoutManager.location(forGlyphAt: start).x, y: fragment.minY, width: 0, height: fragment.height)
+        }
+        actualRange?.pointee = characters.length > 0 ? characters : clamped
+        return window.convertToScreen(convert(line.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y), to: nil))
+    }
+
+    /// The character under a point on the screen, or `NSNotFound`.
+    open func characterIndex(for point: NSPoint) -> Int {
+        guard let window else { return NSNotFound }
+        let index = characterIndexForInsertion(at: convert(window.convertPoint(fromScreen: point), from: nil))
+        // The insertion point nearest is on one side of the character or the other.
+        return [index, index - 1].first { candidate in
+            candidate >= 0 && candidate < _storage.length
+                && firstRect(forCharacterRange: NSRange(location: candidate, length: 1), actualRange: nil).contains(point)
+        } ?? NSNotFound
+    }
+
     /// Puts back what the marked text replaced, which is no longer marked,
     /// registering nothing: Escape during a composition, as an input method
-    /// cancels it.
+    /// cancels it, and its context's `discardMarkedText()`.
     func _discardMarkedText() {
         guard hasMarkedText() else { return }
         let range = _markedRange
@@ -1221,25 +1276,9 @@ extension NSTextDelegate {
         return taken
     }
 
-    /// With marked text, the keys an input method takes while it composes
-    /// mean what they mean to one, since none composes here: Return and
-    /// Enter commit the marked text, Escape removes it, and any other key
-    /// commits it and is then interpreted.
-    open override func keyDown(with event: NSEvent) {
-        if hasMarkedText() {
-            switch event.keyCode {
-            case _NSKey.returnKey, _NSKey.keypadEnter:
-                unmarkText()
-                return
-            case _NSKey.escape:
-                _discardMarkedText()
-                return
-            default:
-                unmarkText()
-            }
-        }
-        interpretKeyEvents([event])
-    }
+    /// Keys go to the view's input context (Controls/TextInput.swift),
+    /// which knows what they are to marked text.
+    open override func keyDown(with event: NSEvent) { interpretKeyEvents([event]) }
 
     /// The delegate may perform the command; if it does not, the view's
     /// method for it does. A command the view has no method for is the

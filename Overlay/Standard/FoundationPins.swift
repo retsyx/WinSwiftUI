@@ -586,3 +586,30 @@ extension XMLParser {
     @discardableResult
     func parse() -> Bool { _wsuParse() }
 }
+
+
+// MARK: Data detectors
+
+// Windows Foundation declares the types of what a data detector finds, all
+// deprecated, since it has no detector. FoundationCompat has one
+// (FoundationCompat/DataDetector.swift).
+
+extension NSTextCheckingResult.CheckingType {
+    static var orthography: Self { Self(rawValue: 1 << 0) }
+    static var spelling: Self { Self(rawValue: 1 << 1) }
+    static var grammar: Self { Self(rawValue: 1 << 2) }
+    static var date: Self { Self(rawValue: 1 << 3) }
+    static var address: Self { Self(rawValue: 1 << 4) }
+    static var link: Self { Self(rawValue: 1 << 5) }
+    static var quote: Self { Self(rawValue: 1 << 6) }
+    static var dash: Self { Self(rawValue: 1 << 7) }
+    static var replacement: Self { Self(rawValue: 1 << 8) }
+    static var correction: Self { Self(rawValue: 1 << 9) }
+    static var phoneNumber: Self { Self(rawValue: 1 << 11) }
+    static var transitInformation: Self { Self(rawValue: 1 << 12) }
+}
+
+extension NSTextCheckingResult {
+    /// The same result, its ranges moved by `offset`.
+    func adjustingRanges(offset: Int) -> NSTextCheckingResult { _wsuAdjustingRanges(offset: offset) }
+}
