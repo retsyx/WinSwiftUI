@@ -322,4 +322,11 @@ let frameworkProtocolRequirements: [String: [String]] = [
     "SCNNodeRendererDelegate": [
         "renderNode(_:renderer:arguments:)",
     ],
+    "WKNavigationDelegate": [
+        "webView(_:decidePolicyFor:decisionHandler:)",
+        "webView(_:didFail:withError:)",
+        "webView(_:didFailProvisionalNavigation:withError:)",
+        "webView(_:didFinish:)",
+        "webViewWebContentProcessDidTerminate(_:)",
+    ],
 ]
