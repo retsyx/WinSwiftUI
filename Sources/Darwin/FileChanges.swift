@@ -175,7 +175,10 @@ public func ftruncate(_ fd: Int32, _ length: off_t) -> Int32 {
 @discardableResult
 public func truncate(_ path: UnsafePointer<CChar>!, _ length: off_t) -> Int32 {
     guard length >= 0 else { return fail(EINVAL) }
-    guard let handle = openItem(AT_FDCWD, path, access: DWORD(FILE_WRITE_DATA | FILE_READ_ATTRIBUTES), followsLink: true) else { return -1 }
+    guard let handle = openItem(AT_FDCWD, path, access: DWORD(FILE_WRITE_DATA | FILE_READ_ATTRIBUTES), followsLink: true) else {
+        // A refusal is the file's mode, not its owner's rights.
+        return errno == EPERM ? fail(EACCES) : -1
+    }
     defer { CloseHandle(handle) }
     guard let kind = FileKind(handle) else { return failWithLastError() }
     guard !kind.isDirectory else { return fail(EISDIR) }

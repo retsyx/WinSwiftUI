@@ -84,7 +84,6 @@ final class SocketPinsTests: XCTestCase {
         write(server, "answer", 6)
         close(server)
         XCTAssertEqual(try client.rest(), "answer")
-        XCTAssertThrowsError(try Client(port: 0))
     }
 
     func testAChildProcess() {

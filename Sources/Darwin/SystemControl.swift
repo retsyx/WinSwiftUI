@@ -42,8 +42,11 @@ public func sysctlbyname(
 }
 
 private enum SystemControl {
-    /// The memory Windows has to work with, as `ProcessInfo.physicalMemory`.
+    /// The memory in the computer, as `ProcessInfo.physicalMemory` gives it,
+    /// or where the firmware does not say, what Windows has to work with.
     static var memory: Int64 {
+        var kilobytes: ULONGLONG = 0
+        if GetPhysicallyInstalledSystemMemory(&kilobytes) { return Int64(clamping: kilobytes) << 10 }
         var status = MEMORYSTATUSEX()
         status.dwLength = DWORD(MemoryLayout<MEMORYSTATUSEX>.size)
         return GlobalMemoryStatusEx(&status) ? Int64(clamping: status.ullTotalPhys) : 0
