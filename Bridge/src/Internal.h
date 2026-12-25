@@ -10,6 +10,7 @@
 //   Canvas.cpp         canvas elements: command lists drawn with Direct2D
 //   SwapChain.cpp      swap-chain elements
 //   Clipboard.cpp      the clipboard
+//   WebView.cpp        web views, on WebView2, each on a thread of its own
 //   Unimplemented.cpp  the rest of the interface, failing cleanly
 #pragma once
 
@@ -107,9 +108,15 @@ void promise_folders_remove_all() noexcept;
 /// `name` as Windows allows a file's name.
 std::wstring safe_file_name(std::wstring name);
 
+// MARK: Web views (WebView.cpp)
+
+/// Ends every web view's processes and removes their data. As the
+/// application ends.
+void web_views_end_all() noexcept;
+
 // MARK: Handles
 
-enum class ObjectType : uint32_t { Window = 1, Element, Path, Font, Image, Menu, DragSession, AlertSession };
+enum class ObjectType : uint32_t { Window = 1, Element, Path, Font, Image, Menu, DragSession, AlertSession, WebView };
 
 /// The base of every handle: a counted reference with a type tag.
 struct Object

@@ -107,6 +107,7 @@ const char *object_type_name(ObjectType type) noexcept
     case ObjectType::Menu: return "menu";
     case ObjectType::DragSession: return "drag session";
     case ObjectType::AlertSession: return "alert session";
+    case ObjectType::WebView: return "web view";
     }
     return "object";
 }
@@ -459,6 +460,7 @@ void send_will_terminate()
     g_will_terminate_sent = true;
     // Before the app's callback, which may end the process.
     promise_folders_remove_all();
+    web_views_end_all();
     if (app().callbacks.will_terminate) app().callbacks.will_terminate(app().callbacks.context);
 }
 
