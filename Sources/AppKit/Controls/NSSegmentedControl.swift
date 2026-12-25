@@ -6,8 +6,8 @@ import WSUPlatform
 /// It is the platform's segmented control, which shows labels, each segment
 /// as wide as its label needs. So the distribution and the widths given to
 /// segments decide the control's size and which segment a point is in, but
-/// not where the platform shows them; and images, menus, tool tips and
-/// several segments selected at once trap by name.
+/// not where the platform shows them; and images, menus, tool tips and any
+/// tracking but one selected segment trap by name.
 @preconcurrency @MainActor open class NSSegmentedControl: NSControl {
     // MARK: Types
 
@@ -199,10 +199,17 @@ import WSUPlatform
         return true
     }
 
-    /// A pressure-sensitive trackpad is what sets the accelerator mode apart
-    /// from the momentary one.
+    /// The platform's control keeps one segment selected: it neither selects
+    /// several nor lets go of one the user chose without choosing again.
     open var trackingMode: SwitchTracking = .selectOne {
-        didSet { if trackingMode == .selectAny { unimplemented("NSSegmentedControl.SwitchTracking.selectAny") } }
+        didSet {
+            switch trackingMode {
+            case .selectOne: break
+            case .selectAny: unimplemented("NSSegmentedControl.SwitchTracking.selectAny")
+            case .momentary: unimplemented("NSSegmentedControl.SwitchTracking.momentary")
+            case .momentaryAccelerator: unimplemented("NSSegmentedControl.SwitchTracking.momentaryAccelerator")
+            }
+        }
     }
 
     // MARK: Look
@@ -341,12 +348,11 @@ import WSUPlatform
     }
 
     /// The user chose a segment: it is the selected one, and then the action
-    /// is sent. A momentary control has none selected again after that.
+    /// is sent.
     private func _userSelected(_ segment: Int) {
         guard isEnabled, _segments.indices.contains(segment), _segments[segment].isEnabled else { return }
         selectedSegment = segment
         sendAction(action, to: target)
-        if trackingMode != .selectOne { selectedSegment = -1 }
     }
 
     /// Every enabled control takes the keyboard focus on Windows, as with

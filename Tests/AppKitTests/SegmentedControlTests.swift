@@ -109,14 +109,11 @@ final class SegmentedControlTests: XCTestCase {
             XCTAssertFalse(element.userSelects(index: 0))
             XCTAssertEqual(target.chosen, [1])
 
-            // A momentary control has a selection only while it tells of it.
+            // From none selected, any is a change.
             control.isEnabled = true
             control.selectedSegment = -1
-            control.trackingMode = .momentary
-            for _ in 0..<2 { XCTAssertTrue(element.userSelects(index: 0)) }
-            XCTAssertEqual(target.chosen, [1, 0, 0])
-            XCTAssertEqual(control.selectedSegment, -1)
-            XCTAssertEqual(element.value, -1)
+            XCTAssertTrue(element.userSelects(index: 0))
+            XCTAssertEqual(target.chosen, [1, 0])
         }
     }
 
