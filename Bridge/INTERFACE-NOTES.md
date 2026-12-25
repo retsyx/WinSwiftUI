@@ -76,8 +76,8 @@ Work package 3.3 implemented the header's first slice without changing it. These
 
 ## Application and run loop
 
-49. **Files and URLs opened after launch are not delivered yet.** At launch the bridge passes command-line arguments that are existing files (as `file:` URLs) or contain `://` to `open_urls`, after `launched`. A second launch of the app is a second process; forwarding its request to the first needs single-instance registration (`AppInstance`), which needs an app key. *Proposal:* add `const char *single_instance_key` to `WSUApplicationOptions`.
-50. **Order at launch.** `launched` runs first, then `open_urls`, then functions posted with `wsu_post` before the loop started. `wsu_watch_event` may be called before `wsu_application_run`; the watch starts at launch.
+49. **Files and URLs opened after launch are not delivered yet.** At launch the bridge passes command-line arguments that are existing files (as `file:` URLs) or contain `://` to `open_urls` (order: note 50). A second launch of the app is a second process; forwarding its request to the first needs single-instance registration (`AppInstance`), which needs an app key. *Proposal:* add `const char *single_instance_key` to `WSUApplicationOptions`.
+50. **Order at launch.** `open_urls` runs first, if there is anything to open, then `launched`, then functions posted with `wsu_post` before the loop started: AppKit hands an application its files before it says that it has launched. `wsu_watch_event` may be called before `wsu_application_run`; the watch starts at launch.
 51. **`appearance_changed`** is called once for a burst of changes to the theme, accent colour, high contrast or animation setting.
 52. **Theme.** `WSUApplicationOptions.theme` is applied at startup; `wsu_application_set_theme` later changes each window's content and title bar, since WinUI fixes the application theme at launch.
 
