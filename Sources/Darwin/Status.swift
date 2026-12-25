@@ -74,7 +74,7 @@ internal func isWindowsProgram(_ handle: HANDLE) -> Bool {
 /// - `st_nlink` is zero for a file that has been removed while open.
 /// - The type is `S_IFLNK` when the handle is on a link itself, which is what
 ///   `lstat` opens, and `S_IFIFO` for a pipe and for the marker file of a
-///   FIFO made by `mkfifo`.
+///   FIFO made by `mkfifo`, in this process or another.
 internal func fileStatus(of handle: HANDLE, into buf: UnsafeMutablePointer<stat>) -> Int32 {
     var result = stat()
     result.st_blksize = 4096
@@ -104,7 +104,9 @@ internal func fileStatus(of handle: HANDLE, into buf: UnsafeMutablePointer<stat>
         format = S_IFLNK
     } else if information.dwFileAttributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0 {
         format = S_IFDIR
-    } else if FIFO.find(markerOpenAs: handle) != nil {
+    } else if FIFO.find(markerOpenAs: handle) != nil
+        || (information.nFileSizeLow == 0 && information.nFileSizeHigh == 0 && FIFO.isMarker(handle)) {
+        // A FIFO's marker, this process's or another's (FIFO.swift).
         format = S_IFIFO
     }
 

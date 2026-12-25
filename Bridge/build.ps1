@@ -31,8 +31,10 @@ function Find-Dependencies {
         $packages = Join-Path $bridge 'packages'
         $generated = Join-Path $bridge 'generated'
         $sdk = Get-ChildItem $packages -Directory -Filter 'microsoft.windowsappsdk.*' -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($sdk -and (Test-Path (Join-Path $generated 'winrt\base.h'))) {
-            return @{ Sdk = $sdk.FullName; Generated = $generated }
+        # WebView2's interfaces and its loader, which web views are made with (WebView.cpp).
+        $webView = Get-ChildItem $packages -Directory -Filter 'microsoft.web.webview2.*' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($sdk -and $webView -and (Test-Path (Join-Path $generated 'winrt\base.h'))) {
+            return @{ Sdk = $sdk.FullName; Generated = $generated; WebView = (Join-Path $webView.FullName 'build\native') }
         }
     }
     throw 'Windows App SDK packages or generated headers not found; run Bridge\fetch-dependencies.ps1'
@@ -72,7 +74,7 @@ New-Item -ItemType Directory -Force $obj | Out-Null
 
 $common = @('/nologo', '/std:c++20', '/EHsc', '/permissive-', '/bigobj', '/utf-8', '/W3', '/WX', '/Z7',
     '/DUNICODE', '/D_UNICODE', '/DNOMINMAX', '/DWIN32_LEAN_AND_MEAN',
-    "/I$($deps.Generated)", "/I$(Join-Path $deps.Sdk 'include')", "/I$include")
+    "/I$($deps.Generated)", "/I$(Join-Path $deps.Sdk 'include')", "/I$(Join-Path $deps.WebView 'include')", "/I$include")
 if ($Configuration -eq 'Debug') {
     $common += @('/Od', '/MDd', '/D_DEBUG', '/DWSU_DEBUG')
 } else {
@@ -139,7 +141,10 @@ $objects = @($pchObj) + ($sources | ForEach-Object { Join-Path $obj ($_.BaseName
 # start_windows_app_runtime), so a packaged app need not have it.
 $systemLibs = @('WindowsApp.lib', 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'ole32.lib', 'oleaut32.lib',
     'shell32.lib', 'shlwapi.lib', 'shcore.lib', 'comctl32.lib', 'dwmapi.lib', 'd2d1.lib', 'dwrite.lib',
-    'windowscodecs.lib', 'd3d11.lib', 'dxgi.lib', 'CoreMessaging.lib')
+    'windowscodecs.lib', 'd3d11.lib', 'dxgi.lib', 'CoreMessaging.lib',
+    # WebView2's loader, linked in: it finds the installed runtime, and the
+    # bridge needs no WebView2Loader.dll beside it.
+    (Join-Path $deps.WebView 'x64\WebView2LoaderStatic.lib'), 'advapi32.lib', 'version.lib')
 if (-not (Test-Path $dll) -or (Newest $objects) -gt (Get-Item $dll).LastWriteTimeUtc) {
     Invoke-Tool 'link.exe' (@('/nologo', '/DLL', '/WX', '/DEBUG', '/INCREMENTAL:NO', "/OUT:$dll", "/IMPLIB:$lib", "/PDB:$(Join-Path $out 'WSUBridge.pdb')") +
         $objects + $systemLibs) 'link WSUBridge.dll'

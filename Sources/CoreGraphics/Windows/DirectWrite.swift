@@ -79,6 +79,7 @@ package enum DWrite {
     static let alignmentLeading: UInt32 = 0              // DWRITE_TEXT_ALIGNMENT_LEADING
     static let alignmentTrailing: UInt32 = 1             // DWRITE_TEXT_ALIGNMENT_TRAILING
     static let alignmentCenter: UInt32 = 2               // DWRITE_TEXT_ALIGNMENT_CENTER
+    static let readingRightToLeft: UInt32 = 1            // DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
     static let wrappingWrap: UInt32 = 0                  // DWRITE_WORD_WRAPPING_WRAP
     static let wrappingNone: UInt32 = 1                  // DWRITE_WORD_WRAPPING_NO_WRAP
     static let wrappingEmergencyBreak: UInt32 = 2        // DWRITE_WORD_WRAPPING_EMERGENCY_BREAK
@@ -248,6 +249,20 @@ extension COMPointer where Interface == DWrite.FontFace {
     }
 }
 
+extension COMPointer where Interface == DWrite.FontFace {
+    /// IDWriteFontFace::GetGlyphIndices, slot 11: the glyph each character
+    /// has by itself, 0 for one the font has none for.
+    func glyphIndices(_ characters: [UInt32]) throws -> [UInt16] {
+        typealias Method = @convention(c) (UnsafeMutableRawPointer, UnsafePointer<UInt32>, UInt32,
+                                           UnsafeMutablePointer<UInt16>) -> HRESULT
+        guard !characters.isEmpty else { return [] }
+        var glyphs = [UInt16](repeating: 0, count: characters.count)
+        try comCheck(comMethod(raw, 11, Method.self)(raw, characters, UInt32(characters.count), &glyphs),
+                     "IDWriteFontFace::GetGlyphIndices")
+        return glyphs
+    }
+}
+
 // MARK: IDWriteTextFormat
 
 extension COMPointer where Interface == DWrite.TextFormat {
@@ -261,6 +276,12 @@ extension COMPointer where Interface == DWrite.TextFormat {
     func setWordWrapping(_ wrapping: UInt32) throws {
         typealias Method = @convention(c) (UnsafeMutableRawPointer, UInt32) -> HRESULT
         try comCheck(comMethod(raw, 5, Method.self)(raw, wrapping), "IDWriteTextFormat::SetWordWrapping")
+    }
+
+    /// IDWriteTextFormat::SetReadingDirection, slot 6.
+    func setReadingDirection(_ direction: UInt32) throws {
+        typealias Method = @convention(c) (UnsafeMutableRawPointer, UInt32) -> HRESULT
+        try comCheck(comMethod(raw, 6, Method.self)(raw, direction), "IDWriteTextFormat::SetReadingDirection")
     }
 }
 
@@ -398,13 +419,24 @@ extension COMPointer where Interface == DWrite.TextLayout {
     /// IDWriteTextLayout::HitTestTextPosition, slot 65: where the caret is
     /// at the leading or the trailing edge of a character.
     func caret(at position: Int, trailing: Bool) throws -> (x: Float, y: Float) {
+        let (x, y, _) = try hitTest(position: position, trailing: trailing)
+        return (x, y)
+    }
+
+    /// The box of the character at a position, or of the characters it
+    /// shares one with, and its level: IDWriteTextLayout::HitTestTextPosition.
+    func box(at position: Int) throws -> DWrite.HitTestMetrics {
+        try hitTest(position: position, trailing: false).metrics
+    }
+
+    private func hitTest(position: Int, trailing: Bool) throws -> (x: Float, y: Float, metrics: DWrite.HitTestMetrics) {
         typealias Method = @convention(c) (UnsafeMutableRawPointer, UInt32, Int32, UnsafeMutablePointer<Float>,
                                            UnsafeMutablePointer<Float>, UnsafeMutableRawPointer) -> HRESULT
         var x: Float = 0, y: Float = 0
         var metrics = DWrite.HitTestMetrics()
         try comCheck(comMethod(raw, 65, Method.self)(raw, UInt32(position), trailing ? 1 : 0, &x, &y, &metrics),
                      "IDWriteTextLayout::HitTestTextPosition")
-        return (x, y)
+        return (x, y, metrics)
     }
 
     /// IDWriteTextLayout::HitTestTextRange, slot 66, at the layout's origin.

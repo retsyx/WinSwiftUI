@@ -31,6 +31,8 @@ let shims: [Shim] = [
 
     // Leaf frameworks.
     Shim(apple: "simd"),
+    // vImage's histogram of an 8-bit plane.
+    Shim(apple: "Accelerate"),
     Shim(apple: "CoreGraphics", dependencies: ["ShimSupport"]),
     Shim(apple: "UniformTypeIdentifiers", dependencies: ["ShimSupport"]),
     // Launch Services' quarantine keys.
@@ -78,6 +80,8 @@ let shims: [Shim] = [
         shim("AppKit"), shim("Combine"), shim("CoreGraphics"), shim("UniformTypeIdentifiers"),
         shim("ObjectiveC"), "FoundationCompat", "WSUPlatform", "ShimSupport",
     ]),
+    // Web pages, shown by the platform seam's engine.
+    Shim(apple: "WebKit", dependencies: [shim("AppKit"), "WSUPlatform", "ShimSupport"]),
 ]
 
 /// Modules that carry their own names: nothing on macOS is called this.
@@ -93,6 +97,8 @@ let support: [Target] = [
         dependencies: [
             shim("ObjectiveC"), shim("CoreFoundation"), shim("Darwin"), shim("Combine"),
             shim("UniformTypeIdentifiers"), "ShimSupport",
+            // NSData's compression.
+            "CWSULZFSE", "CWSUZlib",
             .product(name: "cmark-gfm", package: "swift-cmark"),
             .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
         ],
@@ -125,6 +131,9 @@ let support: [Target] = [
             .define("_CRT_NONSTDC_NO_WARNINGS"),
         ]
     ),
+    // LZFSE 1.0, Apple's reference implementation, vendored unmodified
+    // without its command-line tool.
+    .target(name: "CWSULZFSE", exclude: ["LICENSE"]),
 ]
 
 /// The Apple modules the app-shaped test below imports under Apple's names.
@@ -218,9 +227,9 @@ let package = Package(
     swiftLanguageModes: [.v5]
 )
 
-// A warning in our own code fails the build. Vendored zlib is left as it is.
+// A warning in our own code fails the build. Vendored C is left as it is.
 let ourCTargets: Set = ["CWSUBridge", "wsu-launch-probe"]
-for target in package.targets where target.name != "CWSUZlib" {
+for target in package.targets where !["CWSUZlib", "CWSULZFSE"].contains(target.name) {
     if ourCTargets.contains(target.name) {
         target.cSettings = (target.cSettings ?? []) + [.unsafeFlags(["-Werror"])]
     } else {

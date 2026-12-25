@@ -15,6 +15,11 @@
 // after where the tab starts, aligned as the stop says on the text that
 // follows the tab on its line; a line broken differently after the
 // stretching is stretched again.
+//
+// A paragraph with right-to-left text in it, or that runs from right to left
+// itself, is laid out by its direction (TextDirection.swift). In one that runs
+// from right to left, everything is from the other side: the lines start at
+// its right edge, and its starts, end and tab stops are measured from there.
 
 import WinSDK
 import ShimSupport
@@ -23,10 +28,11 @@ import ShimSupport
 package struct CGTextTab: Equatable, Sendable {
     package enum Alignment: Sendable { case left, right, center }
 
-    /// From the left edge of the paragraph's space.
+    /// From the edge of the paragraph's space its lines start at.
     package var location: CGFloat
     /// How the text after the tab sits on the stop: starting at it, ending
-    /// at it, or centred on it.
+    /// at it, or centred on it (its left, right and middle in a paragraph
+    /// that runs from left to right).
     package var alignment: Alignment
 
     package init(location: CGFloat, alignment: Alignment) {
@@ -37,11 +43,32 @@ package struct CGTextTab: Equatable, Sendable {
 
 /// Where a paragraph's lines go and how they are spaced.
 package struct CGTextParagraphOptions: Equatable, Sendable {
-    package var alignment: CGTextOptions.Alignment
+    package enum Alignment: Sendable {
+        /// Where the paragraph's lines start: left, or right in one that
+        /// runs from right to left.
+        case natural
+        case left, center, right
+    }
+
+    /// Which way the paragraph runs.
+    package enum Direction: Sendable {
+        /// As its first strong letter does.
+        case natural
+        case leftToRight, rightToLeft
+    }
+
+    package var alignment: Alignment
+    package var direction: Direction
+    /// The width of the paragraph's space, which places a paragraph that
+    /// runs from right to left: its lines start from the right edge.
+    /// Infinite for a space with none, where such lines have the places of
+    /// left-to-right ones.
+    package var width: CGFloat
     /// Extra space between lines, in points.
     package var lineSpacing: CGFloat
     /// Where the first line starts and where the lines after it start, from
-    /// the left edge of the paragraph's space.
+    /// the left edge of the paragraph's space (from its right edge in a
+    /// paragraph that runs from right to left, and so on for the rest).
     package var firstLineStart: CGFloat
     package var lineStart: CGFloat
     /// Where every line ends: lines wrap there. Infinite for no wrapping.
@@ -52,10 +79,12 @@ package struct CGTextParagraphOptions: Equatable, Sendable {
     /// zero for none, when a tab past them is as wide as a space.
     package var defaultTabInterval: CGFloat
 
-    package init(alignment: CGTextOptions.Alignment = .leading, lineSpacing: CGFloat = 0, firstLineStart: CGFloat = 0,
-                 lineStart: CGFloat = 0, lineEnd: CGFloat = .infinity, tabStops: [CGTextTab] = [],
-                 defaultTabInterval: CGFloat = 0) {
+    package init(alignment: Alignment = .natural, direction: Direction = .natural, width: CGFloat = .infinity,
+                 lineSpacing: CGFloat = 0, firstLineStart: CGFloat = 0, lineStart: CGFloat = 0,
+                 lineEnd: CGFloat = .infinity, tabStops: [CGTextTab] = [], defaultTabInterval: CGFloat = 0) {
         self.alignment = alignment
+        self.direction = direction
+        self.width = width
         self.lineSpacing = lineSpacing
         self.firstLineStart = firstLineStart
         self.lineStart = lineStart
@@ -80,7 +109,9 @@ package final class CGTextParagraph {
         /// The line break at its end, in UTF-16 units: none, a line or
         /// paragraph separator, or a carriage return and line feed.
         package var newlineLength: Int
-        /// Where the line's text starts, with its alignment.
+        /// Where its trailing white space starts, or its line break.
+        package var visibleEnd: Int
+        /// The left edge of the line's text, with its alignment.
         package var x: CGFloat
         /// The width of its text without its trailing white space.
         package var width: CGFloat
@@ -110,11 +141,31 @@ package final class CGTextParagraph {
     }
 
     private let pieces: [Piece]
+    /// Set for a paragraph with text that runs from right to left, or that
+    /// does itself.
+    let directions: CGTextDirections?
+    /// What the lines asked about show, in such a paragraph.
+    private var clustersByLine: [Int: [CGTextCluster]] = [:]
 
-    fileprivate init(lines: [Line], length: Int, pieces: [Piece]) {
+    fileprivate init(lines: [Line], length: Int, pieces: [Piece], directions: CGTextDirections? = nil) {
         self.lines = lines
         self.length = length
         self.pieces = pieces
+        self.directions = directions
+    }
+
+    /// What a line shows, in a bidirectional paragraph: the clusters of its
+    /// characters but its line break, in the order of the text.
+    func clusters(of index: Int) -> [CGTextCluster] {
+        guard let directions, let piece = piece(of: index) else { return [] }
+        if let known = clustersByLine[index] { return known }
+        let line = lines[index]
+        let clusters = Engine.run {
+            try Engine.clusters(of: line.range.lowerBound..<(line.range.upperBound - line.newlineLength),
+                                visibleEnd: line.visibleEnd, in: piece.layout, offset: piece.offset, directions: directions)
+        }
+        clustersByLine[index] = clusters
+        return clusters
     }
 
     /// From the first line's top to the last line's bottom.
@@ -140,19 +191,23 @@ package final class CGTextParagraph {
     /// paragraph's end, is after the line's last character.
     package func caretOffset(at position: Int) -> CGFloat {
         guard !lines.isEmpty else { return 0 }
+        if isBidirectional { return bidirectionalCaretOffset(at: position) }
         let index = lineIndex(containing: position)
         let line = lines[index]
         guard let piece = piece(of: index) else { return line.x }
         let contentEnd = line.range.upperBound - line.newlineLength
-        let edge: Float
-        if position < contentEnd {
-            edge = Engine.run { try piece.layout.caret(at: max(0, position - piece.offset), trailing: false).x }
-        } else if contentEnd > line.range.lowerBound {
-            edge = Engine.run { try piece.layout.caret(at: contentEnd - 1 - piece.offset, trailing: true).x }
-        } else {
-            return line.x
-        }
-        return line.x + CGFloat(edge)
+        guard position < contentEnd else { return endOffset(of: index) }
+        return line.x + CGFloat(Engine.run { try piece.layout.caret(at: max(0, position - piece.offset), trailing: false).x })
+    }
+
+    /// Where a line ends, after its last character but a line break: right of
+    /// its text, or left of it in a paragraph that runs from right to left.
+    package func endOffset(of index: Int) -> CGFloat {
+        let line = lines[index]
+        let contentEnd = line.range.upperBound - line.newlineLength
+        guard let piece = piece(of: index), contentEnd > line.range.lowerBound else { return line.x }
+        if isBidirectional { return runsRightToLeft ? extent(of: index).left : extent(of: index).right }
+        return line.x + CGFloat(Engine.run { try piece.layout.caret(at: contentEnd - 1 - piece.offset, trailing: true).x })
     }
 
     /// The character on a line nearest `x`, and how far `x` is through it,
@@ -160,6 +215,7 @@ package final class CGTextParagraph {
     /// a line that ends in a line break, the line break, at 0.
     package func character(atX x: CGFloat, line index: Int) -> (position: Int, fraction: CGFloat) {
         guard lines.indices.contains(index) else { return (length, 0) }
+        if isBidirectional { return bidirectionalCharacter(atX: x, line: index) }
         let line = lines[index]
         let contentEnd = line.range.upperBound - line.newlineLength
         guard let piece = piece(of: index), contentEnd > line.range.lowerBound else {
@@ -206,6 +262,27 @@ extension CGContext {
     }
 }
 
+extension CGContext {
+    /// The glyph of a font for each UTF-16 unit of a text by itself, before
+    /// any shaping: 0 for a character the font has no glyph for, and for the
+    /// second unit of a surrogate pair, whose first has the pair's.
+    package static func nominalGlyphs(_ text: [UInt16], font: CGTextFont) -> [CGGlyph] {
+        var characters: [UInt32] = []
+        var positions: [Int] = []
+        var position = 0
+        for scalar in String(decoding: text, as: UTF16.self).unicodeScalars {
+            characters.append(scalar.value)
+            positions.append(position)
+            position += UTF16.width(scalar)
+        }
+        var result = [CGGlyph](repeating: 0, count: text.count)
+        for (position, glyph) in zip(positions, Engine.run({ try Engine.fontFace(Engine.face(font)).glyphIndices(characters) })) {
+            result[position] = glyph
+        }
+        return result
+    }
+}
+
 extension Engine {
     fileprivate static func paragraph(_ runs: [CGTextRun], _ options: CGTextParagraphOptions) throws -> CGTextParagraph {
         // Every character keeps its place: a run with no usable size is laid
@@ -233,6 +310,9 @@ extension Engine {
             terminator = 1
         }
         let bodyLength = text.count - terminator
+        let body = Array(text.prefix(bodyLength))
+        let directions = try directions(of: body, base: options.direction)
+        let runsRightToLeft = directions?.baseLevel == 1
         let spacing = options.lineSpacing.isFinite ? max(0, options.lineSpacing) : 0
 
         /// The height and baseline of a line holding `range`: as high as
@@ -248,21 +328,22 @@ extension Engine {
         var pieces: [CGTextParagraph.Piece] = []
         if bodyLength == 0 {
             lines.append(CGTextParagraph.Line(range: 0..<text.count, trailingWhitespaceLength: 0, newlineLength: terminator,
-                                              x: aligned(options.firstLineStart, width: 0, end: options.lineEnd,
-                                                         options.alignment),
+                                              visibleEnd: 0,
+                                              x: leftEdge(options.firstLineStart, width: 0, end: options.lineEnd, options,
+                                                          runsRightToLeft: runsRightToLeft),
                                               width: 0, top: 0, baseline: 0, height: 0))
         } else {
-            let body = Array(text.prefix(bodyLength))
             let firstWidth = options.lineEnd - options.firstLineStart
             var first = try piece(body, runs: specRuns, offset: 0, width: firstWidth, start: options.firstLineStart,
-                                  options: options)
+                                  options: options, directions: directions)
             let firstMetrics = try first.layout.lineMetrics()
             var restOffset = bodyLength
             if options.firstLineStart != options.lineStart, firstMetrics.count > 1 {
                 restOffset = Int(firstMetrics[0].length)
             }
             var laidOut = try add(first, metrics: restOffset < bodyLength ? [firstMetrics[0]] : firstMetrics,
-                                  start: options.firstLineStart, width: firstWidth, options: options, to: &lines)
+                                  start: options.firstLineStart, width: firstWidth, options: options,
+                                  runsRightToLeft: runsRightToLeft, to: &lines)
             first.lines = laidOut.lines
             first.layoutTops = laidOut.tops
             first.layoutHeights = laidOut.heights
@@ -270,9 +351,9 @@ extension Engine {
             if restOffset < bodyLength {
                 let restWidth = options.lineEnd - options.lineStart
                 var rest = try piece(Array(body[restOffset...]), runs: specRuns, offset: restOffset, width: restWidth,
-                                     start: options.lineStart, options: options)
+                                     start: options.lineStart, options: options, directions: directions)
                 laidOut = try add(rest, metrics: try rest.layout.lineMetrics(), start: options.lineStart,
-                                  width: restWidth, options: options, to: &lines)
+                                  width: restWidth, options: options, runsRightToLeft: runsRightToLeft, to: &lines)
                 rest.lines = laidOut.lines
                 rest.layoutTops = laidOut.tops
                 rest.layoutHeights = laidOut.heights
@@ -292,7 +373,21 @@ extension Engine {
             lines[index].height = height
             top += height + spacing
         }
-        return CGTextParagraph(lines: lines, length: text.count, pieces: pieces)
+        return CGTextParagraph(lines: lines, length: text.count, pieces: pieces, directions: directions)
+    }
+
+    /// The left edge of a line of `width`, aligned between `start` and `end`.
+    private static func leftEdge(_ start: CGFloat, width: CGFloat, end: CGFloat, _ options: CGTextParagraphOptions,
+                                 runsRightToLeft: Bool) -> CGFloat {
+        let alignment: CGTextOptions.Alignment
+        switch options.alignment {
+        case .natural: alignment = .leading
+        case .left: alignment = runsRightToLeft ? .trailing : .leading
+        case .right: alignment = runsRightToLeft ? .leading : .trailing
+        case .center: alignment = .center
+        }
+        let x = aligned(start, width: width, end: end, alignment)
+        return runsRightToLeft && options.width.isFinite ? options.width - x - width : x
     }
 
     /// Where a line of `width` starts, aligned between `start` and `end`.
@@ -309,7 +404,7 @@ extension Engine {
     /// A DirectWrite layout of `text`, the paragraph's from `offset`, broken
     /// at `width`, its tabs stretched to their stops.
     private static func piece(_ text: [WCHAR], runs: [Spec.Run], offset: Int, width: CGFloat, start: CGFloat,
-                              options: CGTextParagraphOptions) throws -> CGTextParagraph.Piece {
+                              options: CGTextParagraphOptions, directions: CGTextDirections?) throws -> CGTextParagraph.Piece {
         let factory = try DWrite.factory()
         // The runs' parts in this text.
         var pieceRuns: [Spec.Run] = []
@@ -326,7 +421,14 @@ extension Engine {
         let firstFace = pieceRuns[0].face
         let format = try factory.makeTextFormat(family: firstFace.family, weight: firstFace.weight,
                                                 italic: firstFace.isItalic, size: Float(firstFace.size), locale: locale)
-        try format.setTextAlignment(DWrite.alignmentLeading)
+        if directions?.baseLevel == 1 {
+            // From right to left, against the layout's left edge: where a
+            // line's text shows from 0, as it does from left to right.
+            try format.setReadingDirection(DWrite.readingRightToLeft)
+            try format.setTextAlignment(DWrite.alignmentTrailing)
+        } else {
+            try format.setTextAlignment(DWrite.alignmentLeading)
+        }
         // As XAML's Wrap does, a word that does not fit a line by itself is broken.
         try format.setWordWrapping(DWrite.wrappingEmergencyBreak)
         let maxWidth = width.isFinite ? Float(max(0.01, width)) : 1.0e7
@@ -337,16 +439,22 @@ extension Engine {
         try setRuns(pieceRuns, on: layout, length: laidOutText.count)
         let tabs = text.indices.filter { text[$0] == 9 }
         if !tabs.isEmpty, let layout1 = layout.asLayout1() {
-            try stretch(tabs, in: layout, layout1, start: start, options: options)
+            try stretch(tabs, in: layout, layout1, start: start, options: options, isBidirectional: directions != nil)
         }
         return CGTextParagraph.Piece(layout: layout, offset: offset, length: text.count, lines: 0..<0, layoutTops: [],
                                      layoutHeights: [])
     }
 
-    /// Stretches each tab, laid out as a space, to its tab stop.
+    /// Stretches each tab, laid out as a space, to its tab stop. Across a
+    /// bidirectional line, the text between two tabs, which separate it, is
+    /// as wide as its characters together, whatever their order.
     private static func stretch(_ tabs: [Int], in layout: COMPointer<DWrite.TextLayout>,
                                 _ layout1: COMPointer<DWrite.TextLayout>, start: CGFloat,
-                                options: CGTextParagraphOptions) throws {
+                                options: CGTextParagraphOptions, isBidirectional: Bool) throws {
+        func advance(_ range: Range<Int>) throws -> CGFloat {
+            guard !range.isEmpty else { return 0 }
+            return try layout.hitTest(start: range.lowerBound, length: range.count).reduce(0) { $0 + CGFloat($1.width) }
+        }
         for tab in tabs { try layout1.setCharacterSpacing1(trailing: 0, start: tab, length: 1) }
         var natural: [Int: CGFloat] = [:]
         for tab in tabs { natural[tab] = CGFloat(try layout.hitTest(start: tab, length: 1).first?.width ?? 0) }
@@ -373,12 +481,15 @@ extension Engine {
                 }
                 let segmentEnd = tabs.first { $0 > tab && $0 < contentEnd } ?? contentEnd
                 var segment: CGFloat = 0
-                if segmentEnd > tab + 1 {
+                if isBidirectional {
+                    segment = try advance((tab + 1)..<max(tab + 1, segmentEnd))
+                } else if segmentEnd > tab + 1 {
                     let from = try layout.caret(at: tab + 1, trailing: false).x
                     let to = try layout.caret(at: segmentEnd - 1, trailing: true).x
                     segment = CGFloat(max(0, to - from))
                 }
-                let x = start + CGFloat(try layout.caret(at: tab, trailing: false).x)
+                let x = start + (isBidirectional ? try advance(lineStart..<tab)
+                                                 : CGFloat(try layout.caret(at: tab, trailing: false).x))
                 let width: CGFloat
                 if let stop = stop(after: x) {
                     switch stop.alignment {
@@ -401,7 +512,8 @@ extension Engine {
     /// Adds the lines of a piece to `lines`: their ranges in the
     /// paragraph's text, widths and places along the line.
     private static func add(_ piece: CGTextParagraph.Piece, metrics: [DWrite.LineMetrics], start: CGFloat,
-                            width: CGFloat, options: CGTextParagraphOptions, to lines: inout [CGTextParagraph.Line])
+                            width: CGFloat, options: CGTextParagraphOptions, runsRightToLeft: Bool,
+                            to lines: inout [CGTextParagraph.Line])
         throws -> (lines: Range<Int>, tops: [CGFloat], heights: [CGFloat]) {
         let first = lines.count
         var tops: [CGFloat] = [], heights: [CGFloat] = []
@@ -419,7 +531,9 @@ extension Engine {
             lines.append(CGTextParagraph.Line(
                 range: (piece.offset + position)..<(piece.offset + position + length),
                 trailingWhitespaceLength: Int(metric.trailingWhitespaceLength), newlineLength: Int(metric.newlineLength),
-                x: aligned(start, width: used, end: start + width, options.alignment), width: used,
+                visibleEnd: piece.offset + position + visible,
+                x: leftEdge(start, width: used, end: start + width, options, runsRightToLeft: runsRightToLeft),
+                width: used,
                 top: 0, baseline: 0, height: 0))
             tops.append(top)
             heights.append(CGFloat(metric.height))

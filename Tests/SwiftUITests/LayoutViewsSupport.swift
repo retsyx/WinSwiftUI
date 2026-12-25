@@ -94,3 +94,10 @@ extension _ViewHost {
 func layoutRect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
     CGRect(x: x, y: y, width: width, height: height)
 }
+
+/// Replaces the host's root view and runs one pass.
+@MainActor
+func layoutViewsShow<V: View>(_ view: V, in host: _ViewHost) {
+    host.setRoot(view)
+    host.update()
+}

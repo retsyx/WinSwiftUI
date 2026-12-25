@@ -9,6 +9,8 @@ enum _NSKey {
     static let escape: UInt16 = 53
     static let returnKey: UInt16 = 36
     static let keypadEnter: UInt16 = 76
+    static let leftArrow: UInt16 = 123
+    static let rightArrow: UInt16 = 124
     /// What `keyCode` is for a key the Mac keyboard has no code for. Zero
     /// would be the A key.
     static let unknown: UInt16 = 0xFFFF

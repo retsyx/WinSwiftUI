@@ -218,10 +218,20 @@ typedef struct WSUBridgeFunctions {
     __typeof__(wsu_drag_read) *_Nonnull wsu_drag_read;
     __typeof__(wsu_element_set_drop_callbacks) *_Nonnull wsu_element_set_drop_callbacks;
     __typeof__(wsu_drag_begin) *_Nonnull wsu_drag_begin;
+    __typeof__(wsu_web_view_create) *_Nonnull wsu_web_view_create;
+    __typeof__(wsu_web_view_set_size) *_Nonnull wsu_web_view_set_size;
+    __typeof__(wsu_web_view_set_theme) *_Nonnull wsu_web_view_set_theme;
+    __typeof__(wsu_web_view_navigate) *_Nonnull wsu_web_view_navigate;
+    __typeof__(wsu_web_view_stop) *_Nonnull wsu_web_view_stop;
+    __typeof__(wsu_web_view_decide) *_Nonnull wsu_web_view_decide;
+    __typeof__(wsu_web_view_respond) *_Nonnull wsu_web_view_respond;
+    __typeof__(wsu_web_view_call_devtools) *_Nonnull wsu_web_view_call_devtools;
+    __typeof__(wsu_web_view_capture) *_Nonnull wsu_web_view_capture;
+    __typeof__(wsu_web_view_browser_process) *_Nonnull wsu_web_view_browser_process;
     __typeof__(wsu_element_render) *_Nonnull wsu_element_render;
 } WSUBridgeFunctions;
 
-/// How many functions the table has: 208.
+/// How many functions the table has: 218.
 int32_t WSUBridgeFunctionCount(void);
 /// The name of the table's function at `index`, or NULL past the end.
 const char *_Nullable WSUBridgeFunctionName(int32_t index);

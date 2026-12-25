@@ -128,7 +128,7 @@ final class TextParagraphTests: XCTestCase {
     func testAlignmentAndFonts() {
         let centred = CGContext.layoutParagraph(runs("Centred"), options: CGTextParagraphOptions(alignment: .center, lineEnd: 200))
         XCTAssertEqual(centred.lines[0].x, (200 - centred.lines[0].width) / 2, accuracy: 1e-3)
-        let trailing = CGContext.layoutParagraph(runs("Right"), options: CGTextParagraphOptions(alignment: .trailing, lineEnd: 200))
+        let trailing = CGContext.layoutParagraph(runs("Right"), options: CGTextParagraphOptions(alignment: .right, lineEnd: 200))
         XCTAssertEqual(trailing.lines[0].x + trailing.lines[0].width, 200, accuracy: 1e-3)
 
         // A line is as high as the tallest font on it.

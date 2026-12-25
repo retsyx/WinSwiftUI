@@ -24,6 +24,8 @@ internal class _WrapperNode: _ViewNode {
     var affectsLayout: Bool { false }
 
     override var hasLayoutOfItsOwn: Bool { affectsLayout }
+    // A modifier's content, and what it puts around it, are the view's.
+    override var passesOnItsValue: Bool { true }
 
     override func appendItems(to items: inout [any _LayoutItem]) {
         guard affectsLayout else {
@@ -538,6 +540,7 @@ internal final class _LayoutContainerNode<L: Layout>: _ViewNode {
     }
 
     override var children: [_ViewNode] { content.map { [$0] } ?? [] }
+    override var passesOnItsValue: Bool { true }
 
     // A container draws its items back to front by z-index.
     override var drawingChildren: [_ViewNode] { content.map { _drawingOrder(of: $0) } ?? [] }

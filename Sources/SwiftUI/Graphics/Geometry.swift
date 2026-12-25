@@ -439,6 +439,18 @@ extension CoordinateSpaceProtocol where Self == NamedCoordinateSpace {
     public static func named(_ name: some Hashable) -> NamedCoordinateSpace {
         NamedCoordinateSpace(_name: AnyHashable(name))
     }
+
+    /// The space of the innermost scroll view around the view, which the
+    /// system adds: its bounds are the scroll view's visible area.
+    public static var scrollView: NamedCoordinateSpace {
+        NamedCoordinateSpace(_name: AnyHashable(_ScrollViewSpaceName(axis: nil)))
+    }
+
+    /// The space of the innermost scroll view around the view that scrolls
+    /// along `axis`.
+    public static func scrollView(axis: Axis) -> NamedCoordinateSpace {
+        NamedCoordinateSpace(_name: AnyHashable(_ScrollViewSpaceName(axis: axis)))
+    }
 }
 
 extension CoordinateSpaceProtocol where Self == LocalCoordinateSpace {

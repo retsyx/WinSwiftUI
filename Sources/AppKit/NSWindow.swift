@@ -1040,6 +1040,7 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     /// the views of a popover shown in the window is the popover window's,
     /// and stays.
     func _syncPlatformFocus() {
+        NSTextInputContext._followFirstResponder()
         guard let platformWindow = _displayingPlatformWindow else { return }
         let view = _firstResponder as? NSView
         if let old = _focusedView, old !== view { old._element?.isFocusable = false }

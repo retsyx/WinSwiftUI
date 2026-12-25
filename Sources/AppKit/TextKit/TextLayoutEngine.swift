@@ -8,7 +8,8 @@ import ShimSupport
 // breaks them as the platform's text elements break theirs, at the width the
 // paragraph's style leaves: the container's (or its innermost text block's
 // layout rectangle's) less the line fragment padding at each end, less the
-// head and tail indents, the first line from its own indent. A line's
+// head and tail indents, the first line from its own indent; in a paragraph
+// that runs from right to left, from the right edge. A line's
 // fragment spans that rectangle; its height is the line's, from the fonts
 // on it (with the style's line height multiple, minimum and maximum), plus
 // the paragraph spacing before the paragraph's first line, and after every
@@ -89,6 +90,41 @@ final class _NSLaidOutText {
     func caretX(_ glyph: Int, in fragment: Fragment) -> CGFloat {
         let paragraph = paragraphs[fragment.paragraph]
         return paragraph.left + paragraph.text.caretOffset(at: glyph - paragraph.range.location)
+    }
+
+    /// The x of a glyph's left edge, in the container.
+    func glyphX(_ glyph: Int, in fragment: Fragment) -> CGFloat {
+        let paragraph = paragraphs[fragment.paragraph]
+        return paragraph.left + paragraph.text.glyphOffset(at: glyph - paragraph.range.location)
+    }
+
+    /// Where a fragment's text ends, in the container: on its left in a
+    /// paragraph that runs from right to left.
+    func endX(of fragment: Fragment) -> CGFloat {
+        let paragraph = paragraphs[fragment.paragraph]
+        return paragraph.left + paragraph.text.endOffset(of: fragment.line)
+    }
+
+    /// Where the glyph before `glyph` ends, in the container: after a wrapped
+    /// line's last one, whose caret is at the start of the next line, the end
+    /// of the line.
+    func trailingX(_ glyph: Int, in fragment: Fragment) -> CGFloat {
+        glyph == NSMaxRange(fragment.range) ? endX(of: fragment) : caretX(glyph, in: fragment)
+    }
+
+    /// Where glyphs of a fragment show across it, in the container, from
+    /// left to right: in one place, unless its paragraph holds text that
+    /// runs from right to left.
+    func stretches(of range: NSRange, in fragment: Fragment) -> [(left: CGFloat, right: CGFloat)] {
+        let paragraph = paragraphs[fragment.paragraph]
+        guard paragraph.text.isBidirectional else {
+            let atEnd = NSMaxRange(range) >= NSMaxRange(fragment.range)
+            return [(caretX(range.location, in: fragment), atEnd ? endX(of: fragment) : caretX(NSMaxRange(range), in: fragment))]
+        }
+        let start = range.location - paragraph.range.location
+        return paragraph.text.stretches(of: start..<(start + range.length), line: fragment.line).map {
+            (paragraph.left + $0.left, paragraph.left + $0.right)
+        }
     }
 }
 
@@ -396,11 +432,18 @@ struct _NSTextLayoutBuilder {
     /// The paragraph's style as Core Graphics lays a paragraph out, in a
     /// space `space` wide.
     static func options(_ style: NSParagraphStyle, space: CGFloat) -> CGTextParagraphOptions {
-        let alignment: CGTextOptions.Alignment
+        let alignment: CGTextParagraphOptions.Alignment
         switch style.alignment {
+        case .left: alignment = .left
         case .center: alignment = .center
-        case .right: alignment = .trailing
-        case .left, .natural, .justified: alignment = .leading
+        case .right: alignment = .right
+        case .natural, .justified: alignment = .natural
+        }
+        let direction: CGTextParagraphOptions.Direction
+        switch style.baseWritingDirection {
+        case .leftToRight: direction = .leftToRight
+        case .rightToLeft: direction = .rightToLeft
+        case .natural: direction = .natural
         }
         let tail = style.tailIndent
         let end = tail > 0 ? tail : space + tail
@@ -411,7 +454,8 @@ struct _NSTextLayoutBuilder {
             case .left, .natural, .justified: return CGTextTab(location: tab.location, alignment: .left)
             }
         }
-        return CGTextParagraphOptions(alignment: alignment, lineSpacing: max(0, style.lineSpacing),
+        return CGTextParagraphOptions(alignment: alignment, direction: direction, width: space,
+                                      lineSpacing: max(0, style.lineSpacing),
                                       firstLineStart: style.firstLineHeadIndent, lineStart: style.headIndent,
                                       lineEnd: max(style.headIndent, style.firstLineHeadIndent, end), tabStops: tabs,
                                       defaultTabInterval: style.defaultTabInterval)
@@ -507,6 +551,7 @@ struct _NSTextLayoutBuilder {
         let unbounded = !(width < CGFloat.greatestFiniteMagnitude / 2)
         let indent = style.firstLineHeadIndent
         let rect = NSRect(x: 0, y: y, width: unbounded ? indent + 2 * padding : width, height: height)
-        result.extraFragment = (rect, NSRect(x: indent, y: y, width: 2 * padding, height: height))
+        let start = style.baseWritingDirection == .rightToLeft && !unbounded ? width - indent - 2 * padding : indent
+        result.extraFragment = (rect, NSRect(x: start, y: y, width: 2 * padding, height: height))
     }
 }

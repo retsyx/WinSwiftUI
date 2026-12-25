@@ -25,6 +25,7 @@ internal final class _ViewThatFitsNode<Content: View>: _ViewNode {
     private(set) var shownIndex: Int?
 
     override var children: [_ViewNode] { content.map { [$0] } ?? [] }
+    override var passesOnItsValue: Bool { true }
 
     override func update(_ view: any View) {
         guard let fitting = view as? ViewThatFits<Content> else { return }
@@ -121,6 +122,7 @@ internal final class _SplitViewNode: _ViewNode {
     }
 
     override var children: [_ViewNode] { content.map { [$0] } ?? [] }
+    override var passesOnItsValue: Bool { true }
 
     override func update(_ view: any View) {
         guard let contentView = read(view) else { return }

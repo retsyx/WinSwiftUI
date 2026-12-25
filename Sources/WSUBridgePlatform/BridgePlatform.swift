@@ -644,7 +644,10 @@ public final class BridgePlatform: PlatformServices {
 /// Called by CWSUBridge's initializer before `main`, on the main thread.
 @_cdecl("wsu_bridge_platform_install")
 public func wsuBridgePlatformInstall() {
-    MainActor.assumeIsolated { BridgePlatform.installAsDefault() }
+    MainActor.assumeIsolated {
+        BridgePlatform.installAsDefault()
+        BridgeWebEngine.installAsDefault()
+    }
 }
 
 /// An alert shown without waiting, which the app can close: the bridge's

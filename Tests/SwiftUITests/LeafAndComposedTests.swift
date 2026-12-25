@@ -156,6 +156,18 @@ final class ComposedViewTests: XCTestCase {
         XCTAssertEqual(host.layoutTexts, ["More"])
     }
 
+    func testASearchThatFoundNothing() {
+        let named = layoutViewsHost(ContentUnavailableView.search(text: "bolt"), width: 600)
+        XCTAssertEqual(named.layoutTexts, ["No Results for \u{201C}bolt\u{201D}", "Check the spelling or try a new search."])
+        XCTAssertEqual(layoutViewsHost(ContentUnavailableView.search).layoutTexts.first, "No Results")
+        XCTAssertEqual(layoutViewsHost(ContentUnavailableView.search(text: "")).layoutTexts.first, "No Results")
+        // The symbol is above the title, and both are centred.
+        let title = named.layoutFrame(ofText: named.layoutTexts[0])!
+        let symbol = named.layoutNodes(of: _ImageNode.self)[0].frame
+        XCTAssertLessThanOrEqual(symbol.maxY, title.minY)
+        XCTAssertEqual(symbol.midX, title.midX)
+    }
+
     func testContentUnavailableViewCentresItsParts() {
         let host = layoutViewsHost(ContentUnavailableView("Nothing", systemImage: "tray", description: Text("Try again")))
         // The label stands its large symbol (25) above its title (70 by 20),

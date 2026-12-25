@@ -263,11 +263,7 @@ enum Engine {
         let known = lineMetricsByFont[key]
         lock.unlock()
         if let known { return known }
-        let collection = try DWrite.factory().systemFontCollection()
-        guard let index = try collection.findFamily(face.family) else {
-            throw COMError(result: HResult.invalidArgument, call: "the font family \(face.family) is not installed")
-        }
-        let font = try collection.family(at: index).firstMatchingFont(weight: face.weight, italic: face.isItalic)
+        let font = try systemFont(face)
         let metrics: LineMetrics
         if try hasOpticalSizeAxis(font.makeFace()) {
             metrics = LineMetrics(ascent: 0.9, descent: 0.3)
@@ -282,6 +278,16 @@ enum Engine {
         lock.unlock()
         return metrics
     }
+
+    private static func systemFont(_ face: Face) throws -> COMPointer<DWrite.Font> {
+        let collection = try DWrite.factory().systemFontCollection()
+        guard let index = try collection.findFamily(face.family) else {
+            throw COMError(result: HResult.invalidArgument, call: "the font family \(face.family) is not installed")
+        }
+        return try collection.family(at: index).firstMatchingFont(weight: face.weight, italic: face.isItalic)
+    }
+
+    static func fontFace(_ face: Face) throws -> COMPointer<DWrite.FontFace> { try systemFont(face).makeFace() }
 
     /// Whether the font's variation axes (its `fvar` table) include optical
     /// size.

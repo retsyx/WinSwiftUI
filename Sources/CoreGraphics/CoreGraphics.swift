@@ -33,6 +33,11 @@ public typealias CGDirectDisplayID = UInt32
 /// A window's identifier.
 public typealias CGWindowID = UInt32
 
+/// The index of a glyph in a font.
+public typealias CGFontIndex = UInt16
+/// A glyph of a font, by its index.
+public typealias CGGlyph = CGFontIndex
+
 /// How colours are mapped when they fall outside the destination's gamut.
 public enum CGColorRenderingIntent: Int32, Sendable {
     case defaultIntent = 0

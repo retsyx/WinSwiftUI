@@ -47,6 +47,29 @@
 //                      and for the right to write its memory
 //   --open-thread=<id> open a thread of another process, to suspend it
 //   --stdin            read standard input to its end
+//   --append=<path>    open a file that exists to write, and add to it
+//   --truncate=<path>  open a file that exists and cut it to nothing
+//   --delete=<path>    remove a file or an empty folder, by a handle and by its name
+//   --rename=<from>|<to>           rename an item, replacing what is at <to>
+//   --mkdir=<path>     make a folder
+//   --access-list=<path>           ask for the rights to rewrite an item's access
+//                      control list and to take it over, and rewrite the list
+//   --attributes=<path>|<hex>      set an item's attributes
+//   --times=<path>     set an item's modification time
+//   --allocate=<path>|<bytes>      give a new file a size without writing it
+//   --clone=<from>|<to>            clone a file's blocks into a new file
+//   --file-number=<path>           the number a file has on its volume
+//   --open-by-number=<folder>|<number>  open a file by that number, on the
+//                      volume of a folder, and ask its name
+//   --processes=<id>   ask the system for the processes there are, and whether
+//                      one is among them
+//   --crash=<kind>     end as a fault does: access, abort, instruction, divide,
+//                      breakpoint, stack, exception, fail-fast, float, page, heap
+//   --fifo=<path>      whether a file is a FIFO's marker, and its pipe's name
+//   --fifo-hold=<path>[|<ms>]      open a FIFO to read and hold it until its path is gone
+//   --fifo-read=<path> open a FIFO to read, and read a line
+//   --mkfifo=<path>[|<mode>]       ask the launcher for a FIFO (WSU_SANDBOX_BROKER)
+//   --broker-line=<text>           send the launcher a line of the test's own
 //   --wait-file=<path> wait until a file exists
 //   --sleep=<ms>       sleep
 //   --exit=<code>      exit with the code
@@ -57,6 +80,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <winioctl.h>
 #include <shellapi.h>
 #include <sddl.h>
 #include <stdio.h>
@@ -457,6 +481,490 @@ static void do_open_thread(const wchar_t *identifier) {
     if (handle) CloseHandle(handle);
 }
 
+// What a program may try on what it may write: the operations a profile's
+// rules that narrow are about (Docs/process-and-sandbox.md, "Measured: what a
+// child may do to what it may write").
+
+// Opens a file that exists to write, and adds to it.
+static void do_append(const wchar_t *path) {
+    HANDLE file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD error = 0, written;
+    if (file == INVALID_HANDLE_VALUE) {
+        error = GetLastError();
+    } else {
+        if (!WriteFile(file, "+", 1, &written, NULL)) error = GetLastError();
+        CloseHandle(file);
+    }
+    result("append", path, error);
+    put_text("\n");
+}
+
+// Opens a file that exists and cuts it to nothing.
+static void do_truncate(const wchar_t *path) {
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                              TRUNCATE_EXISTING, 0, NULL);
+    result("truncate", path, file == INVALID_HANDLE_VALUE ? GetLastError() : 0);
+    put_text("\n");
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+}
+
+typedef struct { ULONG Flags; } PROBE_DISPOSITION_EX;
+
+// Removes a file or an empty folder: by its name, as DeleteFileW and
+// RemoveDirectoryW do, and by a handle the POSIX way, which also removes
+// what is read-only.
+static void do_delete(const wchar_t *path) {
+    DWORD attributes = GetFileAttributesW(path);
+    BOOL directory = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+    HANDLE file = CreateFileW(path, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    DWORD error = 0;
+    if (file == INVALID_HANDLE_VALUE) {
+        error = GetLastError();
+    } else {
+        // FileDispositionInfoEx: DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
+        PROBE_DISPOSITION_EX disposition = { 0x1 | 0x2 | 0x10 };
+        if (!SetFileInformationByHandle(file, (FILE_INFO_BY_HANDLE_CLASS)21, &disposition, sizeof disposition)) error = GetLastError();
+        CloseHandle(file);
+    }
+    result("delete-by-handle", path, error);
+    put_text("\n");
+    if (error != 0) {
+        error = (directory ? RemoveDirectoryW(path) : DeleteFileW(path)) ? 0 : GetLastError();
+        result("delete", path, error);
+        put_text("\n");
+    }
+}
+
+// Renames an item, replacing what is at the new name.
+static void do_rename(const wchar_t *argument) {
+    wchar_t from[2048];
+    const wchar_t *to = split_link(argument, from, 2048);
+    DWORD error = ERROR_INVALID_PARAMETER;
+    if (to) error = MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING) ? 0 : GetLastError();
+    result("rename", to ? to : argument, error);
+    put_text("\n");
+}
+
+static void do_mkdir(const wchar_t *path) {
+    result("mkdir", path, CreateDirectoryW(path, NULL) ? 0 : GetLastError());
+    put_text("\n");
+}
+
+// Asks for the rights to rewrite an item's access control list and to take
+// the item over, each alone, and then rewrites the list: to no list at all,
+// which lets everyone in.
+static void do_access_list(const wchar_t *path) {
+    static const struct { const char *name; DWORD access; } rights[] = {
+        { "write-dac", WRITE_DAC }, { "write-owner", WRITE_OWNER }, { "read-control", READ_CONTROL },
+    };
+    for (int index = 0; index < 3; index++) {
+        HANDLE item = CreateFileW(path, rights[index].access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                                  OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        result(rights[index].name, path, item == INVALID_HANDLE_VALUE ? GetLastError() : 0);
+        put_text("\n");
+        if (item != INVALID_HANDLE_VALUE) CloseHandle(item);
+    }
+    SECURITY_DESCRIPTOR descriptor;
+    DWORD error = 0;
+    if (!InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION)
+        || !SetSecurityDescriptorDacl(&descriptor, TRUE, NULL, FALSE)
+        || !SetFileSecurityW(path, DACL_SECURITY_INFORMATION, &descriptor)) {
+        error = GetLastError();
+    }
+    result("set-access-list", path, error);
+    put_text("\n");
+}
+
+// Sets an item's attributes: "<path>|<attributes in hexadecimal>".
+static void do_attributes(const wchar_t *argument) {
+    wchar_t path[2048];
+    const wchar_t *value = split_link(argument, path, 2048);
+    DWORD error = ERROR_INVALID_PARAMETER;
+    if (value) error = SetFileAttributesW(path, (DWORD)wcstoul(value, NULL, 16)) ? 0 : GetLastError();
+    result("attributes", value ? path : argument, error);
+    put_text("\n");
+}
+
+// Sets an item's times, which needs the same right as its attributes.
+static void do_times(const wchar_t *path) {
+    HANDLE item = CreateFileW(path, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    DWORD error = 0;
+    if (item == INVALID_HANDLE_VALUE) {
+        error = GetLastError();
+    } else {
+        FILETIME now;
+        GetSystemTimeAsFileTime(&now);
+        if (!SetFileTime(item, NULL, NULL, &now)) error = GetLastError();
+        CloseHandle(item);
+    }
+    result("times", path, error);
+    put_text("\n");
+}
+
+// Gives a new file a size without writing a byte of it:
+// "<path>|<bytes>". The data is the space the system then holds for it.
+static void do_allocate(const wchar_t *argument) {
+    wchar_t path[2048];
+    const wchar_t *value = split_link(argument, path, 2048);
+    DWORD error = ERROR_INVALID_PARAMETER;
+    unsigned long long held = 0;
+    if (value) {
+        error = 0;
+        HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file == INVALID_HANDLE_VALUE) {
+            error = GetLastError();
+        } else {
+            LARGE_INTEGER size;
+            size.QuadPart = _wcstoi64(value, NULL, 10);
+            if (!SetFilePointerEx(file, size, NULL, FILE_BEGIN) || !SetEndOfFile(file)) error = GetLastError();
+            FILE_STANDARD_INFO standard;
+            if (GetFileInformationByHandleEx(file, FileStandardInfo, &standard, sizeof standard)) held = (unsigned long long)standard.AllocationSize.QuadPart;
+            CloseHandle(file);
+        }
+    }
+    result("allocate", value ? path : argument, error);
+    put_number("\t%llu\n", held);
+}
+
+// Clones the blocks of one file into another, as a copy that shares them
+// (FSCTL_DUPLICATE_EXTENTS_TO_FILE): "<from>|<to>".
+static void do_clone(const wchar_t *argument) {
+    wchar_t from[2048];
+    const wchar_t *to = split_link(argument, from, 2048);
+    DWORD error = ERROR_INVALID_PARAMETER;
+    if (to) {
+        error = 0;
+        HANDLE source = CreateFileW(from, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        if (source == INVALID_HANDLE_VALUE) {
+            error = GetLastError();
+            result("clone-open", from, error);
+            put_text("\n");
+            return;
+        }
+        HANDLE target = CreateFileW(to, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (target == INVALID_HANDLE_VALUE) {
+            error = GetLastError();
+        } else {
+            LARGE_INTEGER size;
+            DUPLICATE_EXTENTS_DATA extents;
+            DWORD returned;
+            GetFileSizeEx(source, &size);
+            memset(&extents, 0, sizeof extents);
+            extents.FileHandle = source;
+            // Whole clusters: a file smaller than one has none to share.
+            extents.ByteCount.QuadPart = (size.QuadPart + 4095) & ~4095LL;
+            if (!SetFilePointerEx(target, extents.ByteCount, NULL, FILE_BEGIN) || !SetEndOfFile(target)
+                || !DeviceIoControl(target, FSCTL_DUPLICATE_EXTENTS_TO_FILE, &extents, sizeof extents, NULL, 0, &returned, NULL)) {
+                error = GetLastError();
+            }
+            CloseHandle(target);
+        }
+        CloseHandle(source);
+    }
+    result("clone", to ? to : argument, error);
+    put_text("\n");
+}
+
+typedef struct { LONG Status; ULONG_PTR Information; } PROBE_IO_STATUS;
+typedef struct {
+    ULONG Length; HANDLE RootDirectory; PROBE_UNICODE_STRING *ObjectName; ULONG Attributes; PVOID Descriptor; PVOID Quality;
+} PROBE_OBJECT_ATTRIBUTES;
+__declspec(dllimport) LONG __stdcall NtCreateFile(HANDLE *, ULONG, PROBE_OBJECT_ATTRIBUTES *, PROBE_IO_STATUS *, LARGE_INTEGER *,
+                                                  ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
+__declspec(dllimport) LONG __stdcall NtQueryInformationFile(HANDLE, PROBE_IO_STATUS *, PVOID, ULONG, int);
+__declspec(dllimport) ULONG __stdcall RtlNtStatusToDosError(LONG);
+
+// The number a file has on its volume, in hexadecimal, for a test to hand
+// to another probe.
+static void do_file_number(const wchar_t *path) {
+    HANDLE file = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    BY_HANDLE_FILE_INFORMATION information;
+    if (file == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(file, &information)) {
+        result("file-number", path, GetLastError());
+        put_text("\n");
+    } else {
+        result("file-number", path, 0);
+        put_number("\t%llx\n", ((unsigned long long)information.nFileIndexHigh << 32) | information.nFileIndexLow);
+    }
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+}
+
+// Opens a file by its number on the volume of a folder the program can
+// open, which checks no path: "<folder>|<number in hexadecimal>". Asking for
+// nothing at all, for its attributes, and for its contents; where one is
+// given, the data is the file's name as the system then tells it.
+static void do_open_by_number(const wchar_t *argument) {
+    wchar_t folder[2048];
+    const wchar_t *value = split_link(argument, folder, 2048);
+    if (!value) {
+        result("open-by-number", argument, ERROR_INVALID_PARAMETER);
+        put_text("\n");
+        return;
+    }
+    HANDLE volume = CreateFileW(folder, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                                OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (volume == INVALID_HANDLE_VALUE) {
+        result("open-by-number", folder, GetLastError());
+        put_text("\n");
+        return;
+    }
+    LONGLONG number = (LONGLONG)_wcstoui64(value, NULL, 16);
+    static const struct { const char *name; ULONG access; ULONG options; } tries[] = {
+        { "open-by-number-nothing", 0, 0x2000 | 0x4000 },                             // FILE_OPEN_BY_FILE_ID | FILE_OPEN_FOR_BACKUP_INTENT
+        { "open-by-number-attributes", FILE_READ_ATTRIBUTES | SYNCHRONIZE, 0x2000 | 0x4000 | 0x20 },  // and FILE_SYNCHRONOUS_IO_NONALERT
+        { "open-by-number-contents", FILE_GENERIC_READ, 0x2000 | 0x4000 | 0x20 },
+    };
+    for (int index = 0; index < 3; index++) {
+        PROBE_UNICODE_STRING name = { sizeof number, sizeof number, (PWSTR)&number };
+        PROBE_OBJECT_ATTRIBUTES attributes = { sizeof attributes, volume, &name, 0, NULL, NULL };
+        PROBE_IO_STATUS status;
+        HANDLE file = NULL;
+        LONG code = NtCreateFile(&file, tries[index].access, &attributes, &status, NULL, 0,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 1 /* FILE_OPEN */, tries[index].options, NULL, 0);
+        result(tries[index].name, value, code < 0 ? RtlNtStatusToDosError(code) : 0);
+        if (code >= 0) {
+            // FileNameInformation, which asks for no right on the handle.
+            struct { ULONG Length; wchar_t Name[2048]; } named;
+            memset(&named, 0, sizeof named);
+            LONG asked = NtQueryInformationFile(file, &status, &named, sizeof named - sizeof(wchar_t), 9);
+            put_text("\t");
+            if (asked >= 0) put_wide(named.Name);
+            else put_number("name refused %llu", RtlNtStatusToDosError(asked));
+            CloseHandle(file);
+        }
+        put_text("\n");
+    }
+    CloseHandle(volume);
+}
+
+typedef struct {
+    ULONG NextEntryOffset; ULONG NumberOfThreads; BYTE Reserved1[48]; PROBE_UNICODE_STRING ImageName; LONG BasePriority;
+    HANDLE UniqueProcessId;
+} PROBE_PROCESS_ENTRY;
+__declspec(dllimport) LONG __stdcall NtQuerySystemInformation(int, PVOID, ULONG, PULONG);
+
+// Asks the system for the processes there are: how many it tells of, and
+// whether one given by its identifier is among them, with its program's name.
+static void do_processes(const wchar_t *identifier) {
+    ULONG_PTR wanted = (ULONG_PTR)wcstoul(identifier, NULL, 10);
+    ULONG size = 1 << 20, needed = 0;
+    BYTE *buffer = NULL;
+    LONG code = 0;
+    for (int attempt = 0; attempt < 6; attempt++) {
+        free(buffer);
+        buffer = (BYTE *)malloc(size);
+        code = NtQuerySystemInformation(5 /* SystemProcessInformation */, buffer, size, &needed);
+        if (code != (LONG)0xC0000004) break;  // STATUS_INFO_LENGTH_MISMATCH
+        size = needed + (1 << 16);
+    }
+    if (code < 0) {
+        result("processes", identifier, RtlNtStatusToDosError(code));
+        put_text("\n");
+        free(buffer);
+        return;
+    }
+    unsigned long long count = 0;
+    wchar_t found[260] = L"";
+    BOOL seen = FALSE;
+    for (PROBE_PROCESS_ENTRY *entry = (PROBE_PROCESS_ENTRY *)buffer;; entry = (PROBE_PROCESS_ENTRY *)((BYTE *)entry + entry->NextEntryOffset)) {
+        count++;
+        if ((ULONG_PTR)entry->UniqueProcessId == wanted) {
+            seen = TRUE;
+            if (entry->ImageName.Buffer) {
+                size_t length = entry->ImageName.Length / sizeof(wchar_t);
+                if (length > 259) length = 259;
+                memcpy(found, entry->ImageName.Buffer, length * sizeof(wchar_t));
+                found[length] = 0;
+            }
+        }
+        if (entry->NextEntryOffset == 0) break;
+    }
+    free(buffer);
+    result("processes", identifier, 0);
+    put_number("\t%llu", count);
+    put_text(seen ? " seen " : " unseen ");
+    put_wide(found);
+    put_text("\n");
+}
+
+// Ends the process the way a fault in its own code does, so that a test can
+// read how the launcher reports each. No dialog is asked for.
+static volatile int probe_zero = 0;
+static int probe_recurse(volatile int depth) {
+    volatile char page[4096];
+    page[0] = (char)depth;
+    return probe_recurse(depth + 1) + page[0];
+}
+static void do_crash(const wchar_t *kind) {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG);
+    put_text("crashing\n");
+    if (wcscmp(kind, L"access") == 0) *(volatile int *)(ULONG_PTR)probe_zero = 1;
+    else if (wcscmp(kind, L"abort") == 0) abort();
+    else if (wcscmp(kind, L"instruction") == 0) __builtin_trap();
+    else if (wcscmp(kind, L"divide") == 0) probe_zero = 7 / probe_zero;
+    else if (wcscmp(kind, L"breakpoint") == 0) __debugbreak();
+    else if (wcscmp(kind, L"stack") == 0) probe_zero = probe_recurse(0);
+    else if (wcscmp(kind, L"exception") == 0) RaiseException(0xE06D7363, EXCEPTION_NONCONTINUABLE, 0, NULL);
+    else if (wcscmp(kind, L"fail-fast") == 0) RaiseFailFastException(NULL, NULL, 0);
+    else if (wcscmp(kind, L"float") == 0) RaiseException(EXCEPTION_FLT_DIVIDE_BY_ZERO, EXCEPTION_NONCONTINUABLE, 0, NULL);
+    else if (wcscmp(kind, L"page") == 0) RaiseException(EXCEPTION_IN_PAGE_ERROR, EXCEPTION_NONCONTINUABLE, 0, NULL);
+    else if (wcscmp(kind, L"heap") == 0) RaiseException(0xC0000374, EXCEPTION_NONCONTINUABLE, 0, NULL);
+}
+
+// A FIFO, as a program that is not the layer's own meets one
+// (Docs/darwin-descriptors.md, "FIFOs"): a marker file whose `wsu.fifo`
+// stream holds the name of its pipe.
+
+// Reads the stream of the marker at `path` into `name`: 0, or Windows' error.
+static DWORD fifo_pipe_name(const wchar_t *path, wchar_t *name, int capacity) {
+    wchar_t stream[2100];
+    _snwprintf_s(stream, 2100, _TRUNCATE, L"%ls:wsu.fifo", path);
+    HANDLE file = CreateFileW(stream, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE) return GetLastError();
+    char bytes[1024];
+    DWORD count = 0;
+    BOOL read = ReadFile(file, bytes, sizeof bytes - 1, &count, NULL);
+    DWORD error = read ? 0 : GetLastError();
+    CloseHandle(file);
+    if (error) return error;
+    bytes[count] = 0;
+    if (MultiByteToWideChar(CP_UTF8, 0, bytes, -1, name, capacity) == 0) name[0] = 0;
+    return 0;
+}
+
+// Says whether the file at a path is a FIFO, and with which pipe.
+static void do_fifo(const wchar_t *path) {
+    wchar_t name[512] = L"";
+    DWORD error = fifo_pipe_name(path, name, 512);
+    result("fifo", path, error);
+    put_text("\t");
+    put_wide(name);
+    put_text("\n");
+}
+
+// Opens a FIFO to read, as a worker does that tells its app it is ready,
+// and holds it open until the FIFO's path is gone: "<path>" or
+// "<path>|<milliseconds to wait at most>". The data says how it ended.
+static void do_fifo_hold(const wchar_t *argument) {
+    wchar_t path[2048];
+    const wchar_t *limit = split_link(argument, path, 2048);
+    if (!limit) wcsncpy_s(path, 2048, argument, _TRUNCATE);
+    DWORD most = limit ? (DWORD)_wtoi(limit) : 30000;
+    wchar_t name[512] = L"";
+    DWORD error = fifo_pipe_name(path, name, 512);
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    if (!error) {
+        pipe = CreateFileW(name, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+        if (pipe == INVALID_HANDLE_VALUE) error = GetLastError();
+    }
+    result("fifo-hold", path, error);
+    if (!error) {
+        DWORD waited = 0;
+        while (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES && waited < most) {
+            Sleep(5);
+            waited += 5;
+        }
+        put_text(waited < most ? "\tgone" : "\tstill there");
+        CloseHandle(pipe);
+    }
+    put_text("\n");
+}
+
+// Opens a FIFO to read and reads one line of it.
+static void do_fifo_read(const wchar_t *path) {
+    wchar_t name[512] = L"";
+    DWORD error = fifo_pipe_name(path, name, 512);
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    if (!error) {
+        // The pipe may not be there yet for a moment after its marker is.
+        for (int attempt = 0; attempt < 200; attempt++) {
+            pipe = CreateFileW(name, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+            if (pipe != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY) break;
+            Sleep(10);
+        }
+        if (pipe == INVALID_HANDLE_VALUE) error = GetLastError();
+    }
+    result("fifo-read", path, error);
+    if (!error) {
+        char line[4096];
+        DWORD total = 0, count = 0;
+        while (total < sizeof line && ReadFile(pipe, line + total, 1, &count, NULL) && count == 1 && line[total] != '\n') total++;
+        put_text("\t");
+        put(line, total);
+        CloseHandle(pipe);
+    }
+    put_text("\n");
+}
+
+// Asks the launcher for a FIFO, on the channel WSU_SANDBOX_BROKER names
+// (Docs/process-and-sandbox.md, "What the child asks for"): "<path>" or
+// "<path>|<mode in octal>". The outcome is the launcher's error number, or
+// 1000 and Windows' error where the channel itself failed.
+static void do_mkfifo(const wchar_t *argument) {
+    wchar_t path[2048];
+    const wchar_t *mode = split_link(argument, path, 2048);
+    if (!mode) {
+        wcsncpy_s(path, 2048, argument, _TRUNCATE);
+        mode = L"600";
+    }
+    wchar_t channel[128];
+    unsigned long long requests = 0, replies = 0;
+    DWORD error = 0;
+    if (GetEnvironmentVariableW(L"WSU_SANDBOX_BROKER", channel, 128) == 0 || swscanf_s(channel, L"%llu,%llu", &requests, &replies) != 2) {
+        result("mkfifo", path, 1000);
+        put_text("\tno channel\n");
+        return;
+    }
+    char line[8192];
+    char narrow[6200];
+    WideCharToMultiByte(CP_UTF8, 0, path, -1, narrow, sizeof narrow, NULL, NULL);
+    int length = snprintf(line, sizeof line, "mkfifo %ls %s\n", mode, narrow);
+    DWORD written = 0, count = 0;
+    char reply[32];
+    DWORD total = 0;
+    if (!WriteFile((HANDLE)(ULONG_PTR)requests, line, (DWORD)length, &written, NULL)) {
+        error = 1000 + GetLastError();
+    } else {
+        while (total < sizeof reply - 1 && ReadFile((HANDLE)(ULONG_PTR)replies, reply + total, 1, &count, NULL) && count == 1 && reply[total] != '\n') total++;
+        reply[total] = 0;
+        error = total ? (DWORD)atoi(reply) : 1000 + GetLastError();
+    }
+    result("mkfifo", path, error);
+    put_text("\n");
+}
+
+// Sends the launcher a line that is no request it knows, and reports its answer.
+static void do_broker_line(const wchar_t *text) {
+    wchar_t channel[128];
+    unsigned long long requests = 0, replies = 0;
+    if (GetEnvironmentVariableW(L"WSU_SANDBOX_BROKER", channel, 128) == 0 || swscanf_s(channel, L"%llu,%llu", &requests, &replies) != 2) {
+        result("broker-line", text, 1000);
+        put_text("\tno channel\n");
+        return;
+    }
+    char line[8192];
+    char narrow[6200];
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, narrow, sizeof narrow, NULL, NULL);
+    int length = snprintf(line, sizeof line, "%s\n", narrow);
+    DWORD written = 0, count = 0, total = 0;
+    char reply[32];
+    DWORD error = 0;
+    if (!WriteFile((HANDLE)(ULONG_PTR)requests, line, (DWORD)length, &written, NULL)) {
+        error = 1000 + GetLastError();
+    } else {
+        while (total < sizeof reply - 1 && ReadFile((HANDLE)(ULONG_PTR)replies, reply + total, 1, &count, NULL) && count == 1 && reply[total] != '\n') total++;
+        reply[total] = 0;
+        error = total ? (DWORD)atoi(reply) : 1000 + GetLastError();
+    }
+    result("broker-line", text, error);
+    put_text("\n");
+}
+
 static void do_stdin(void) {
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     char buffer[4096];
@@ -534,6 +1042,25 @@ int wmain(int runtime_count, wchar_t **runtime_arguments) {
         else if (wcsncmp(argument, L"--open-process=", 15) == 0) do_open_process(argument + 15);
         else if (wcsncmp(argument, L"--open-thread=", 14) == 0) do_open_thread(argument + 14);
         else if (wcscmp(argument, L"--stdin") == 0) do_stdin();
+        else if (wcsncmp(argument, L"--append=", 9) == 0) do_append(argument + 9);
+        else if (wcsncmp(argument, L"--truncate=", 11) == 0) do_truncate(argument + 11);
+        else if (wcsncmp(argument, L"--delete=", 9) == 0) do_delete(argument + 9);
+        else if (wcsncmp(argument, L"--rename=", 9) == 0) do_rename(argument + 9);
+        else if (wcsncmp(argument, L"--mkdir=", 8) == 0) do_mkdir(argument + 8);
+        else if (wcsncmp(argument, L"--access-list=", 14) == 0) do_access_list(argument + 14);
+        else if (wcsncmp(argument, L"--attributes=", 13) == 0) do_attributes(argument + 13);
+        else if (wcsncmp(argument, L"--times=", 8) == 0) do_times(argument + 8);
+        else if (wcsncmp(argument, L"--allocate=", 11) == 0) do_allocate(argument + 11);
+        else if (wcsncmp(argument, L"--clone=", 8) == 0) do_clone(argument + 8);
+        else if (wcsncmp(argument, L"--file-number=", 14) == 0) do_file_number(argument + 14);
+        else if (wcsncmp(argument, L"--open-by-number=", 17) == 0) do_open_by_number(argument + 17);
+        else if (wcsncmp(argument, L"--processes=", 12) == 0) do_processes(argument + 12);
+        else if (wcsncmp(argument, L"--crash=", 8) == 0) do_crash(argument + 8);
+        else if (wcsncmp(argument, L"--fifo=", 7) == 0) do_fifo(argument + 7);
+        else if (wcsncmp(argument, L"--fifo-hold=", 12) == 0) do_fifo_hold(argument + 12);
+        else if (wcsncmp(argument, L"--fifo-read=", 12) == 0) do_fifo_read(argument + 12);
+        else if (wcsncmp(argument, L"--mkfifo=", 9) == 0) do_mkfifo(argument + 9);
+        else if (wcsncmp(argument, L"--broker-line=", 14) == 0) do_broker_line(argument + 14);
         else if (wcsncmp(argument, L"--wait-file=", 12) == 0) {
             while (GetFileAttributesW(argument + 12) == INVALID_FILE_ATTRIBUTES) Sleep(20);
         }

@@ -260,6 +260,7 @@ extension NSApplication {
             window._isKeyWindow = true
             window.becomeKey()
         }
+        NSTextInputContext._followFirstResponder()
     }
 
     func _setMainWindow(_ window: NSWindow?) {
