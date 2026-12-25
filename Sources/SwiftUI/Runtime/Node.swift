@@ -175,8 +175,10 @@ internal class _ViewNode: _LayoutItem {
     private(set) var isMounted = false
     /// Distance from the root, so that dirty nodes are updated parents first.
     private(set) var depth = 0
-    /// The host update round in which the node last took a value.
-    fileprivate var updatedInRound = -1
+    /// The host update round in which the node last took a value. One that
+    /// brings only a new environment does not count, so that the node is
+    /// still refreshed if it is waiting to be.
+    fileprivate(set) var updatedInRound = -1
     /// The node's frame in the host's coordinates, set by layout.
     private(set) var frame: CGRect = .zero
 
@@ -232,10 +234,13 @@ internal class _ViewNode: _LayoutItem {
     final func apply(_ view: any View, environment: EnvironmentValues) {
         viewType = type(of: view)
         self.environment = environment
-        updatedInRound = host?.updateRound ?? -1
         if _UpdateTrace.isOn { _UpdateTrace.applied += 1 }
         keepsLayout = false
-        update(view)
+        if takesOnlyEnvironment, passesOnItsValue {
+            update(view)
+        } else {
+            takingNewValue { update(view) }
+        }
         // A node's first value is new to its container whatever it is.
         if !hasTakenValue || (hasLayoutOfItsOwn && !keepsLayout) { invalidateLayout() }
         hasTakenValue = true
@@ -245,6 +250,26 @@ internal class _ViewNode: _LayoutItem {
     /// Takes a new value of the node's view: stores what it needs and
     /// reconciles its children. `environment` is already set.
     func update(_ view: any View) {}
+
+    /// Whether the views the node gives its children are those of its own
+    /// value, whatever its environment, so that an update that brings only a
+    /// new environment (see EquatableNodes.swift) is one for them as well.
+    /// False by default: the children then take what they are given as new.
+    var passesOnItsValue: Bool { false }
+
+    /// Whether the update under way brings a new environment, and otherwise
+    /// the value the node already has.
+    final var takesOnlyEnvironment: Bool { host?.updatesOnlyEnvironment ?? false }
+
+    /// Runs an update of the node in which what its children are given
+    /// counts as new.
+    final func takingNewValue(_ update: () -> Void) {
+        updatedInRound = host?.updateRound ?? -1
+        guard let host, host.updatesOnlyEnvironment else { return update() }
+        host.updatesOnlyEnvironment = false
+        update()
+        host.updatesOnlyEnvironment = true
+    }
 
     /// Runs the update again with the value the node already has, because
     /// something it depends on changed. Only nodes that evaluate a body
@@ -475,12 +500,41 @@ internal final class _ViewHost {
     private var rootView: (any View)?
     private var dirty: [_ViewNode] = []
     private var isScheduled = false
-    private var isUpdating = false
+    private(set) var isUpdating = false
     private var updateObservers: [_ViewNode] = []
     private var layoutObservers: [_ViewNode] = []
     private(set) var needsLayout = true
     private(set) var layoutPass = 0
     private(set) var updateRound = 0
+    /// How many times `update()` has run.
+    private(set) var updateCount = 0
+
+    /// Set while nodes are given a new environment with the values they
+    /// already have. See EquatableNodes.swift.
+    fileprivate(set) var updatesOnlyEnvironment = false
+    /// The environments compared last, and whether they were the same: many
+    /// nodes under one are given the same two.
+    private var comparedEnvironments: (old: EnvironmentValues, new: EnvironmentValues, areSame: Bool)?
+
+    /// Runs an update that gives nodes a new environment and nothing else new.
+    func updatingOnlyEnvironment(_ update: () -> Void) {
+        let outer = updatesOnlyEnvironment
+        updatesOnlyEnvironment = true
+        update()
+        updatesOnlyEnvironment = outer
+    }
+
+    /// Whether every value of two environments is the same, as far as can be
+    /// told.
+    func isSameEnvironment(_ old: EnvironmentValues, _ new: EnvironmentValues) -> Bool {
+        if _isSameInMemory(old, new) { return true }
+        if let last = comparedEnvironments, _isSameInMemory(last.old, old), _isSameInMemory(last.new, new) {
+            return last.areSame
+        }
+        let areSame = old._isSame(as: new)
+        comparedEnvironments = (old, new, areSame)
+        return areSame
+    }
 
     /// The space the content is laid out in.
     var size: CGSize = .zero {
@@ -602,6 +656,7 @@ internal final class _ViewHost {
         guard !isUpdating else { return }
         isScheduled = false
         isUpdating = true
+        updateCount += 1
         defer { isUpdating = false }
         let traceStart = _UpdateTrace.isOn ? _UpdateTrace.now() : 0
         if _UpdateTrace.isOn { _UpdateTrace.reset() }
@@ -626,6 +681,7 @@ internal final class _ViewHost {
                 if _UpdateTrace.isOn { _UpdateTrace.layoutNanoseconds += _UpdateTrace.now() - layoutStart }
             }
         } while !dirty.isEmpty || needsLayout
+        comparedEnvironments = nil
         let commitStart = _UpdateTrace.isOn ? _UpdateTrace.now() : 0
         commit()
         if _UpdateTrace.isOn { _UpdateTrace.report(started: traceStart, commitNanoseconds: _UpdateTrace.now() - commitStart) }

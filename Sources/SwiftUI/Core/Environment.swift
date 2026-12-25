@@ -48,7 +48,8 @@ internal final class _EnvironmentBox {
 public struct Environment<Value>: DynamicProperty {
     internal enum Content {
         case keyPath(KeyPath<EnvironmentValues, Value>)
-        case object((EnvironmentValues) -> Value)
+        /// An observable object, by its type.
+        case object(ObjectIdentifier, (EnvironmentValues) -> Value)
     }
 
     internal let _content: Content
@@ -64,7 +65,7 @@ public struct Environment<Value>: DynamicProperty {
         let values = _box.values ?? EnvironmentValues()
         switch _content {
         case .keyPath(let keyPath): return values[keyPath: keyPath]
-        case .object(let read): return read(values)
+        case .object(_, let read): return read(values)
         }
     }
 }
@@ -73,7 +74,7 @@ extension Environment {
     /// Reads an observable object set with `environment(_:)`. Reading the
     /// property traps if no object of the type has been set.
     public init(_ objectType: Value.Type) where Value: AnyObject, Value: Observable {
-        _content = .object { values in
+        _content = .object(ObjectIdentifier(objectType)) { values in
             guard let object = values[objectType] else {
                 fatalError("No Observable object of type \(objectType) found. A View.environment(_:) for \(objectType) may be missing as an ancestor of this view.")
             }
@@ -83,7 +84,7 @@ extension Environment {
 
     /// Reads an observable object set with `environment(_:)`, or nil if none has been set.
     public init<T>(_ objectType: T.Type) where Value == T?, T: AnyObject, T: Observable {
-        _content = .object { $0[objectType] }
+        _content = .object(ObjectIdentifier(objectType)) { $0[objectType] }
     }
 }
 

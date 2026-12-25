@@ -395,12 +395,32 @@ public struct GeometryProxy {
         guard let node = _node else { unimplemented("the position of a GeometryProxy made without a view") }
         let size = _size
         // Proxies are handed to view content, which runs on the main actor.
-        return MainActor.assumeIsolated { _frame(of: node, size: size, in: coordinateSpace) }
+        return MainActor.assumeIsolated {
+            let frame = _frame(of: node, size: size, in: coordinateSpace)
+            // The reader itself follows its frame in the global space.
+            if case .named = coordinateSpace {
+                (node as? any _GeometryReadingNode)?.note(_GeometryRead(question: .frame(coordinateSpace), answer: frame))
+            }
+            return frame
+        }
     }
 
     /// The container's frame in a coordinate space.
     public func frame(in coordinateSpace: some CoordinateSpaceProtocol) -> CGRect {
         frame(in: coordinateSpace.coordinateSpace)
+    }
+
+    /// The bounds of a named coordinate space around the container, such as a
+    /// scroll view's visible area, in the container's own coordinates; nil
+    /// when the container is in no such space.
+    public func bounds(of coordinateSpace: NamedCoordinateSpace) -> CGRect? {
+        guard let node = _node else { unimplemented("the position of a GeometryProxy made without a view") }
+        let space = coordinateSpace.coordinateSpace
+        return MainActor.assumeIsolated {
+            let bounds = _bounds(of: space, for: node)
+            (node as? any _GeometryReadingNode)?.note(_GeometryRead(question: .bounds(space), answer: bounds))
+            return bounds
+        }
     }
 
     /// Resolves an anchor to a value in the container's coordinate space.
