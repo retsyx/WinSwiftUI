@@ -985,7 +985,7 @@ open class NSLayoutManager: NSObject {
                 continue
             }
             var left = laidOut.caretX(min(start, contentEnd), in: fragment)
-            var right = end > start ? laidOut.caretX(end, in: fragment) : left
+            var right = end > start ? laidOut.trailingX(end, in: fragment) : left
             if wholeEmptyLines, contentEnd == fragment.range.location {
                 left = fragment.usedRect.minX
                 right = fragment.usedRect.maxX
@@ -1012,7 +1012,7 @@ open class NSLayoutManager: NSObject {
             let contentEnd = NSMaxRange(fragment.range) - line.newlineLength
             let start = max(range.location, fragment.range.location)
             let left = laidOut.caretX(min(start, contentEnd), in: fragment)
-            let right = NSMaxRange(range) > contentEnd ? fragment.rect.maxX : laidOut.caretX(NSMaxRange(range), in: fragment)
+            let right = NSMaxRange(range) > contentEnd ? fragment.rect.maxX : laidOut.trailingX(NSMaxRange(range), in: fragment)
             guard right > left else { continue }
             rects.append(NSRect(x: left, y: fragment.rect.minY, width: right - left, height: fragment.rect.height))
         }

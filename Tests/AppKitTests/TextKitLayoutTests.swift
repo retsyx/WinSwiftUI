@@ -56,6 +56,28 @@ final class TextKitLayoutTests: XCTestCase {
         }
     }
 
+    func testARangeOverWrappedLinesIsMeasuredOnEachOfThem() {
+        let (storage, manager, container) = lay(text("Some words that wrap onto two lines, or three"), width: 100)
+        var lines: [(rect: NSRect, used: NSRect, glyphs: NSRange)] = []
+        manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: storage.length)) { rect, used, _, glyphs, _ in
+            lines.append((rect, used, glyphs))
+        }
+        XCTAssertGreaterThan(lines.count, 2)
+        for line in lines {
+            let bounds = manager.boundingRect(forGlyphRange: line.glyphs, in: container)
+            XCTAssertEqual(bounds.minX, line.used.minX, accuracy: 1e-3)
+            XCTAssertGreaterThanOrEqual(bounds.maxX, line.used.maxX - 1e-3, "\(line.glyphs)")
+            var selected: [NSRect] = []
+            manager.enumerateEnclosingRects(forGlyphRange: line.glyphs, withinSelectedGlyphRange: line.glyphs, in: container) { rect, _ in
+                selected.append(rect)
+            }
+            XCTAssertEqual(selected.count, 1, "\(line.glyphs)")
+            XCTAssertEqual(selected.first?.width ?? 0, bounds.width, accuracy: 1e-3)
+        }
+        let all = manager.boundingRect(forGlyphRange: NSRange(location: 0, length: storage.length), in: container)
+        XCTAssertGreaterThanOrEqual(all.maxX, lines.map(\.used.maxX).max()! - 1e-3)
+    }
+
     func testTheTextIsLaidOutWholeWhenFirstAskedAbout() {
         let storage = NSTextStorage(attributedString: text("Some words\nand more"))
         let manager = NSLayoutManager()
