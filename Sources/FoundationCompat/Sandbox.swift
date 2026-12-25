@@ -210,13 +210,15 @@ internal enum AccessList {
     }
 
     /// Rewrites the list of an open object: entries of its own for the
-    /// identifiers `removing` picks are dropped, and one allowing `adding`
-    /// is put after the explicit entries that stay. Entries the object
-    /// inherits are left to the system, which works them out again.
-    /// Returns a Windows error code, 0 for success.
+    /// identifiers `removing` picks are dropped, one denying `denying` is put
+    /// before the explicit entries that stay, where Windows reads a denial
+    /// before anything that allows, and one allowing `adding` is put after
+    /// them. Entries the object inherits are left to the system, which works
+    /// them out again. Returns a Windows error code, 0 for success.
     static func edit(
         _ handle: HANDLE, type: SE_OBJECT_TYPE = SE_FILE_OBJECT, removing: (UnsafeMutableRawPointer) -> Bool,
-        adding: (identifier: SecurityIdentifier, mask: DWORD, flags: UInt8)?
+        adding: (identifier: SecurityIdentifier, mask: DWORD, flags: UInt8)?,
+        denying: (identifier: SecurityIdentifier, mask: DWORD)? = nil
     ) -> DWORD {
         var list: PACL?
         var descriptor: PSECURITY_DESCRIPTOR?
@@ -242,11 +244,15 @@ internal enum AccessList {
         }
         var size = MemoryLayout<ACL>.size + kept.reduce(0) { $0 + $1.size }
         if let adding { size += 8 + Int(GetLengthSid(adding.identifier.pointer)) }
+        if let denying { size += 8 + Int(GetLengthSid(denying.identifier.pointer)) }
         let storage = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
         defer { storage.deallocate() }
         let rewritten = storage.assumingMemoryBound(to: ACL.self)
         let listRevision = DWORD(list.pointee.AclRevision)
         guard InitializeAcl(rewritten, DWORD(size), listRevision) else { return GetLastError() }
+        if let denying {
+            guard AddAccessDeniedAceEx(rewritten, listRevision, 0, denying.mask, denying.identifier.pointer) else { return GetLastError() }
+        }
         for entry in kept {
             guard AddAce(rewritten, listRevision, DWORD.max, entry.pointer, DWORD(entry.size)) else { return GetLastError() }
         }
@@ -606,6 +612,16 @@ internal enum Sandbox {
         try removeProfileFolders(named: name)
         try removeRegistryStorage(named: name)
         return copy
+    }
+
+    /// The identity of the AppContainer of a name, registered or not: Windows
+    /// derives it from the name alone.
+    static func derivedIdentity(named name: String) -> SecurityIdentifier? {
+        guard let functions, isProfileName(name) else { return nil }
+        var identifier: UnsafeMutableRawPointer?
+        guard name.withCString(encodedAs: UTF16.self, { functions.derive($0, &identifier) }) >= 0, let identifier else { return nil }
+        defer { FreeSid(identifier) }
+        return SecurityIdentifier(copying: identifier)
     }
 
     // MARK: The profile's registry storage
