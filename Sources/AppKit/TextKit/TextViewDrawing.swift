@@ -200,7 +200,7 @@ extension NSTextView {
         let around = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
         layoutManager.ensureLayout(forBoundingRect: around.insetBy(dx: 0, dy: -max(1, around.height)), in: container)
         let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        let x = _verticalMoveX ?? line.minX + layoutManager.location(forGlyphAt: caret).x
+        let x = _verticalMoveX ?? layoutManager._insertionPointX(at: caret)
         var target: Int
         if !down, line.minY <= 0 {
             target = 0
@@ -323,7 +323,7 @@ extension NSTextView {
         var x: CGFloat = 0, offset: CGFloat = 0
         if length > 0 {
             let line = layoutManager.lineFragmentRect(forGlyphAt: min(caret, length - 1), effectiveRange: nil)
-            x = _verticalMoveX ?? line.minX + layoutManager.location(forGlyphAt: caret).x
+            x = _verticalMoveX ?? layoutManager._insertionPointX(at: caret)
             offset = line.midY + origin.y - before.minY
         }
         _scrollByPage(down: down)

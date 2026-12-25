@@ -9,6 +9,11 @@ import WSUPlatform
 /// of a text view it tracks. A glyph is a UTF-16 unit of the text, so glyph
 /// and character ranges and indexes are the same.
 ///
+/// Text that runs from right to left shows where the Unicode Bidirectional
+/// Algorithm puts it (`getGlyphs(in:glyphs:properties:characterIndexes:bidiLevels:)`
+/// gives its levels), so the glyphs of a range can show in several places on
+/// a line: wherever rectangles are asked for or filled, each is one of them.
+///
 /// The container of a text view that shows the platform's editor has the
 /// editor's lines instead (`usedRect(for:)`, the line fragment rectangles):
 /// the editor holds and lays out that text itself.
@@ -17,8 +22,9 @@ import WSUPlatform
 /// borders through each block's `drawBackground(withFrame:in:characterRange:layoutManager:)`,
 /// background colours (the text's, or temporary ones in their place) and a
 /// text view's selection through `fillBackgroundRectArray(_:count:forCharacterRange:color:)`,
-/// and the glyphs as string drawing, a stretch between tabs at a time, each
-/// at its place on its line.
+/// and the glyphs as string drawing, a stretch between tabs at a time (or, in
+/// text that runs from right to left, a stretch in one direction), each at
+/// its place on its line.
 open class NSLayoutManager: NSObject {
     public override init() { super.init() }
 
@@ -284,6 +290,74 @@ open class NSLayoutManager: NSObject {
     open func glyphIndexForCharacter(at charIndex: Int) -> Int { min(max(0, charIndex), numberOfGlyphs) }
     open func isValidGlyphIndex(_ glyphIndex: Int) -> Bool { glyphIndex >= 0 && glyphIndex < numberOfGlyphs }
 
+    /// What a glyph is besides one that shows a character.
+    public struct GlyphProperty: OptionSet, Sendable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+
+        /// A glyph that is not there: neither shown nor given any room.
+        public static let null = GlyphProperty(rawValue: 1 << 0)
+        /// A glyph of a control character, such as a tab or a line break.
+        public static let controlCharacter = GlyphProperty(rawValue: 1 << 1)
+        /// A glyph that can be made wider or narrower, such as a space's.
+        public static let elastic = GlyphProperty(rawValue: 1 << 2)
+        /// A glyph that combines with the one before it, such as an accent's.
+        public static let nonBaseCharacter = GlyphProperty(rawValue: 1 << 3)
+    }
+
+    /// Fills buffers, each as long as the range, with what is known of its
+    /// glyphs, and returns how many there are. A buffer that is not wanted
+    /// is nil.
+    ///
+    /// A glyph's code is the one its character has in its font by itself: 0
+    /// where the font has none and another font shows it, and for the second
+    /// half of a surrogate pair, a null glyph. The bidirectional levels are
+    /// those of the Unicode Bidirectional Algorithm on the lines as they are
+    /// laid out: even for glyphs that run to the right, odd for those that
+    /// run to the left, and 0 only in a paragraph that runs to the right.
+    @discardableResult
+    open func getGlyphs(in glyphRange: NSRange, glyphs glyphBuffer: UnsafeMutablePointer<CGGlyph>?,
+                        properties props: UnsafeMutablePointer<NSLayoutManager.GlyphProperty>?,
+                        characterIndexes charIndexBuffer: UnsafeMutablePointer<Int>?,
+                        bidiLevels bidiLevelBuffer: UnsafeMutablePointer<UInt8>?) -> Int {
+        let range = _clamped(glyphRange)
+        guard range.length > 0, let storage = _textStorage else { return 0 }
+        if let charIndexBuffer { for index in 0..<range.length { charIndexBuffer[index] = range.location + index } }
+        if glyphBuffer != nil || props != nil {
+            let units = Array((storage.string as NSString).substring(with: range).utf16)
+            if let props { for index in units.indices { props[index] = NSLayoutManager._property(of: index, in: units) } }
+            if let glyphBuffer {
+                storage.enumerateAttribute(.font, in: range, options: []) { font, fontRange, _ in
+                    let start = fontRange.location - range.location
+                    let glyphs = CGContext.nominalGlyphs(Array(units[start..<(start + fontRange.length)]),
+                                                         font: (font as? NSFont ?? NSLayoutManager._defaultFont).cgTextFont)
+                    for (index, glyph) in glyphs.enumerated() { glyphBuffer[start + index] = glyph }
+                }
+            }
+        }
+        if let bidiLevelBuffer, let laidOut = _layout(for: range), let first = laidOut.fragmentIndex(containing: range.location) {
+            for fragment in laidOut.fragments[first...] {
+                let shown = NSIntersectionRange(fragment.range, range)
+                guard shown.length > 0 else { break }
+                let paragraph = laidOut.paragraphs[fragment.paragraph]
+                for glyph in shown.location..<NSMaxRange(shown) {
+                    bidiLevelBuffer[glyph - range.location] = paragraph.text.bidiLevel(at: glyph - paragraph.range.location)
+                }
+            }
+        }
+        return range.length
+    }
+
+    private static func _property(of index: Int, in units: [UInt16]) -> GlyphProperty {
+        guard let scalar = Unicode.Scalar(units[index]) else { return UTF16.isTrailSurrogate(units[index]) ? .null : [] }
+        switch scalar.properties.generalCategory {
+        case .control, .lineSeparator, .paragraphSeparator: return .controlCharacter
+        case .spaceSeparator: return .elastic
+        case .nonspacingMark, .enclosingMark: return .nonBaseCharacter
+        default: return []
+        }
+    }
+
     open func textContainer(forGlyphAt glyphIndex: Int, effectiveRange effectiveGlyphRange: NSRangePointer?) -> NSTextContainer? {
         guard let container = _textContainers.first, isValidGlyphIndex(glyphIndex) else { return nil }
         effectiveGlyphRange?.pointee = NSRange(location: 0, length: numberOfGlyphs)
@@ -413,8 +487,8 @@ open class NSLayoutManager: NSObject {
     }
 
     /// Calls `block` with the rectangles a selection of the range takes on
-    /// each line: from its first glyph to its last, or to the end of the
-    /// line fragment where it goes on to the next line.
+    /// each line: where its glyphs show, and on to the end of the line
+    /// fragment where it goes on to the next line.
     open func enumerateEnclosingRects(forGlyphRange glyphRange: NSRange, withinSelectedGlyphRange selectedRange: NSRange,
                                       in textContainer: NSTextContainer,
                                       using block: (NSRect, UnsafeMutablePointer<ObjCBool>) -> Void) {
@@ -426,12 +500,58 @@ open class NSLayoutManager: NSObject {
         }
     }
 
-    /// Where a glyph is on its line: across from the line fragment's left
-    /// edge, and down from its top to the baseline.
+    /// The rectangles that enclose the glyphs of a range on each line, as
+    /// high as its fragment. Within a selection they are the rectangles that
+    /// show it, which go on to the end of the line fragment where the
+    /// selection goes on to the next line; `NSNotFound` as the selection's
+    /// location is for none. The array is the layout manager's own, and
+    /// holds until this or `rectArray(forGlyphRange:…)` is called again.
+    open func rectArray(forCharacterRange charRange: NSRange, withinSelectedCharacterRange selCharRange: NSRange,
+                        in container: NSTextContainer, rectCount: UnsafeMutablePointer<Int>) -> UnsafeMutablePointer<NSRect>? {
+        func glyphs(_ range: NSRange) -> NSRange {
+            range.location == NSNotFound ? range : glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        }
+        return rectArray(forGlyphRange: glyphs(charRange), withinSelectedGlyphRange: glyphs(selCharRange), in: container,
+                         rectCount: rectCount)
+    }
+
+    /// `rectArray(forCharacterRange:withinSelectedCharacterRange:in:rectCount:)`
+    /// of a range of glyphs.
+    open func rectArray(forGlyphRange glyphRange: NSRange, withinSelectedGlyphRange selGlyphRange: NSRange,
+                        in container: NSTextContainer, rectCount: UnsafeMutablePointer<Int>) -> UnsafeMutablePointer<NSRect>? {
+        rectCount.pointee = 0
+        guard container === _textContainers.first, glyphRange.location != NSNotFound,
+              let laidOut = _layout(for: glyphRange) else { return nil }
+        let selection = selGlyphRange.location == NSNotFound ? nil : _clamped(selGlyphRange)
+        let range = _clamped(glyphRange)
+        var rects: [NSRect] = []
+        if range.length > 0, let first = laidOut.fragmentIndex(containing: range.location) {
+            for fragment in laidOut.fragments[first...] {
+                if fragment.range.location >= NSMaxRange(range) { break }
+                rects += _enclosingRects(range, within: selection, on: fragment, laidOut)
+            }
+        }
+        _rectArray = _RectArray(rects)
+        rectCount.pointee = _rectArray.count
+        return _rectArray.pointer
+    }
+
+    private var _rectArray = _RectArray([])
+
+    /// Where a glyph is on its line: its left edge, across from the line
+    /// fragment's, and the baseline, down from the fragment's top. The
+    /// spaces that end a line of a paragraph that runs from right to left
+    /// hang where its leftmost glyph is.
     open func location(forGlyphAt glyphIndex: Int) -> NSPoint {
         guard let (laidOut, index) = _fragment(at: glyphIndex) else { return .zero }
         let fragment = laidOut.fragments[index]
-        return NSPoint(x: laidOut.caretX(glyphIndex, in: fragment) - fragment.rect.minX, y: fragment.baseline)
+        return NSPoint(x: laidOut.glyphX(glyphIndex, in: fragment) - fragment.rect.minX, y: fragment.baseline)
+    }
+
+    /// The x of the insertion point before a character, in the container.
+    func _insertionPointX(at charIndex: Int) -> CGFloat {
+        guard let (laidOut, index) = _fragment(at: charIndex) else { return 0 }
+        return laidOut.caretX(charIndex, in: laidOut.fragments[index])
     }
 
     /// The empty line after a final line break, or of empty text; zero when
@@ -445,7 +565,7 @@ open class NSLayoutManager: NSObject {
     private func _layoutOfEnd() -> _NSLaidOutText? { _layout(for: NSRange(location: numberOfGlyphs, length: 0)) }
 
     /// The rectangle around the glyphs of a range: on each of their lines,
-    /// from the first glyph's leading edge to the last one's trailing edge,
+    /// from the leftmost one's left edge to the rightmost one's right edge,
     /// as high as the line.
     open func boundingRect(forGlyphRange glyphRange: NSRange, in container: NSTextContainer) -> NSRect {
         guard container === _textContainers.first, let laidOut = _layout(for: glyphRange) else { return .zero }
@@ -743,8 +863,13 @@ open class NSLayoutManager: NSObject {
             var pieceStart = start
             for index in start...end where index == end || text.character(at: index) == 0x09 {
                 if index > pieceStart {
-                    _draw(NSRange(location: pieceStart, length: index - pieceStart), on: fragment, laidOut, origin: origin,
-                          style: style)
+                    let piece = NSRange(location: pieceStart, length: index - pieceStart)
+                    let paragraph = laidOut.paragraphs[fragment.paragraph]
+                    if paragraph.text.isBidirectional {
+                        _drawDirectionalRuns(of: piece, on: fragment, paragraph, origin: origin, style: style)
+                    } else {
+                        _draw(piece, at: laidOut.caretX(pieceStart, in: fragment), on: fragment, origin: origin, style: style)
+                    }
                 }
                 pieceStart = index + 1
             }
@@ -777,9 +902,21 @@ open class NSLayoutManager: NSObject {
         .strikethroughColor,
     ]
 
-    /// Draws a stretch of a line, which holds no tab.
-    private func _draw(_ range: NSRange, on fragment: _NSLaidOutText.Fragment, _ laidOut: _NSLaidOutText,
-                       origin: NSPoint, style: _DrawingStyle) {
+    /// Draws a stretch of a line of a bidirectional paragraph: what runs one
+    /// way at a time, each where the layout has it.
+    private func _drawDirectionalRuns(of range: NSRange, on fragment: _NSLaidOutText.Fragment,
+                                      _ paragraph: _NSLaidOutText.Paragraph, origin: NSPoint, style: _DrawingStyle) {
+        let start = range.location - paragraph.range.location
+        for run in paragraph.text.directionalRuns(of: start..<(start + range.length), line: fragment.line) where run.width > 0 {
+            _draw(NSRange(location: paragraph.range.location + run.range.lowerBound, length: run.range.count),
+                  at: paragraph.left + run.x, on: fragment, origin: origin, style: style, marks: paragraph.text.marks(around: run))
+        }
+    }
+
+    /// Draws a stretch of a line, which holds no tab, with its left edge at
+    /// `x` in the container, between invisible marks.
+    private func _draw(_ range: NSRange, at x: CGFloat, on fragment: _NSLaidOutText.Fragment, origin: NSPoint,
+                       style: _DrawingStyle, marks: (before: String, after: String) = ("", "")) {
         guard let storage = _textStorage else { return }
         let temporary = _temporary
         let text = storage.string as NSString
@@ -812,17 +949,21 @@ open class NSLayoutManager: NSObject {
                                             attributes: drawn))
             location = end
         }
-        let x = laidOut.caretX(range.location, in: fragment)
+        // Each mark in the font of the text beside it, and nothing else of its.
+        for (mark, index) in [(marks.before, 0), (marks.after, shown.length - 1)] where !mark.isEmpty {
+            let font = shown.attribute(.font, at: index, effectiveRange: nil) ?? NSLayoutManager._defaultFont
+            shown.insert(NSAttributedString(string: mark, attributes: [.font: font]), at: index == 0 ? 0 : shown.length)
+        }
         let top = fragment.rect.minY + fragment.baseline - ascent
         shown.draw(at: NSPoint(x: origin.x + x, y: origin.y + top))
     }
 
     // MARK: Rectangles of glyphs
 
-    /// On each line holding glyphs of the range, the rectangle from the
-    /// first one's leading edge to the last one's trailing edge (a line's
-    /// closing line break has no width), as high as the line's text. An
-    /// empty line counts as wide as its fragment when `wholeEmptyLines`.
+    /// On each line holding glyphs of the range, the rectangles around them
+    /// (a line's closing line break has no width), as high as the line's
+    /// text: one, unless they show in several places. An empty line counts
+    /// as wide as its fragment when `wholeEmptyLines`.
     func _glyphRects(_ range: NSRange, in laidOut: _NSLaidOutText, wholeEmptyLines: Bool) -> [NSRect] {
         guard range.length > 0, let first = laidOut.fragmentIndex(containing: range.location) else { return [] }
         var rects: [NSRect] = []
@@ -832,6 +973,17 @@ open class NSLayoutManager: NSObject {
             let contentEnd = NSMaxRange(fragment.range) - line.newlineLength
             let start = max(range.location, fragment.range.location)
             let end = min(NSMaxRange(range), contentEnd)
+            if laidOut.paragraphs[fragment.paragraph].text.isBidirectional, contentEnd > fragment.range.location {
+                var stretches = laidOut.stretches(of: NSRange(location: start, length: max(0, end - start)), in: fragment)
+                if stretches.isEmpty, wholeEmptyLines {
+                    let x = laidOut.glyphX(min(start, contentEnd), in: fragment)
+                    stretches = [(x, x)]
+                }
+                rects += stretches.map {
+                    NSRect(x: $0.left, y: fragment.textTop, width: $0.right - $0.left, height: fragment.lineHeight)
+                }
+                continue
+            }
             var left = laidOut.caretX(min(start, contentEnd), in: fragment)
             var right = end > start ? laidOut.caretX(end, in: fragment) : left
             if wholeEmptyLines, contentEnd == fragment.range.location {
@@ -845,13 +997,17 @@ open class NSLayoutManager: NSObject {
     }
 
     /// The rectangles a selection of the range takes: on each of its lines,
-    /// the whole line fragment's height, from the first glyph to the last,
-    /// or to the fragment's end where the selection goes on past the line.
+    /// the whole line fragment's height, where its glyphs show, and on to
+    /// the fragment's end where the selection goes on past the line.
     func _selectionRects(_ range: NSRange, in laidOut: _NSLaidOutText) -> [NSRect] {
         guard range.length > 0, let first = laidOut.fragmentIndex(containing: range.location) else { return [] }
         var rects: [NSRect] = []
         for fragment in laidOut.fragments[first...] {
             if fragment.range.location >= NSMaxRange(range) { break }
+            if laidOut.paragraphs[fragment.paragraph].text.isBidirectional {
+                rects += _enclosingRects(range, within: range, on: fragment, laidOut)
+                continue
+            }
             let line = laidOut.paragraphs[fragment.paragraph].text.lines[fragment.line]
             let contentEnd = NSMaxRange(fragment.range) - line.newlineLength
             let start = max(range.location, fragment.range.location)
@@ -861,5 +1017,50 @@ open class NSLayoutManager: NSObject {
             rects.append(NSRect(x: left, y: fragment.rect.minY, width: right - left, height: fragment.rect.height))
         }
         return rects
+    }
+
+    /// The rectangles that enclose the glyphs of a range that are on a line,
+    /// as high as its fragment; within a selection that goes on past the
+    /// line, from the end of the line on to the fragment's end as well,
+    /// which is its left end in a paragraph that runs from right to left.
+    private func _enclosingRects(_ range: NSRange, within selection: NSRange?, on fragment: _NSLaidOutText.Fragment,
+                                 _ laidOut: _NSLaidOutText) -> [NSRect] {
+        let text = laidOut.paragraphs[fragment.paragraph].text
+        let contentEnd = NSMaxRange(fragment.range) - text.lines[fragment.line].newlineLength
+        let start = min(max(range.location, fragment.range.location), contentEnd), end = min(NSMaxRange(range), contentEnd)
+        var stretches: [(left: CGFloat, right: CGFloat)] = []
+        if end > start { stretches = laidOut.stretches(of: NSRange(location: start, length: end - start), in: fragment) }
+        if NSMaxRange(range) >= contentEnd, let selection, NSMaxRange(selection) > contentEnd {
+            let edge = laidOut.endX(of: fragment)
+            if text.runsRightToLeft {
+                let joins = stretches.first.map { $0.left <= edge + 0.01 } ?? false
+                let right = joins ? stretches.removeFirst().right : edge
+                stretches.insert((fragment.rect.minX, right), at: 0)
+            } else {
+                let joins = stretches.last.map { $0.right >= edge - 0.01 } ?? false
+                let left = joins ? stretches.removeLast().left : edge
+                stretches.append((left, fragment.rect.maxX))
+            }
+        }
+        return stretches.filter { $0.right > $0.left }.map {
+            NSRect(x: $0.left, y: fragment.rect.minY, width: $0.right - $0.left, height: fragment.rect.height)
+        }
+    }
+}
+
+/// Rectangles at an address of their own.
+private final class _RectArray {
+    let pointer: UnsafeMutablePointer<NSRect>
+    let count: Int
+
+    init(_ rects: [NSRect]) {
+        count = rects.count
+        pointer = .allocate(capacity: max(1, rects.count))
+        pointer.initialize(from: rects, count: rects.count)
+    }
+
+    deinit {
+        pointer.deinitialize(count: count)
+        pointer.deallocate()
     }
 }
