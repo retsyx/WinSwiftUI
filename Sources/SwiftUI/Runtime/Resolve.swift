@@ -458,6 +458,20 @@ internal struct _ResolvedText: Equatable {
 
     /// All the characters, without their attributes.
     var string: String { runs.map(\.text).joined() }
+
+    /// The text up to a number of characters.
+    func prefix(_ count: Int) -> _ResolvedText {
+        var result = self
+        var rest = count
+        result.runs = runs.compactMap { run in
+            guard rest > 0 else { return nil }
+            var run = run
+            run.text = String(run.text.prefix(rest))
+            rest -= run.text.count
+            return run
+        }
+        return result
+    }
 }
 
 /// The attributes text is drawn with, as an environment and then a `Text`'s

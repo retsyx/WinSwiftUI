@@ -97,10 +97,12 @@ internal protocol _ResponderControlNode: _FocusableControlNode {
 }
 
 /// The first control at or under `node`, in drawing order, that can take
-/// focus. Menu and picker content is not drawn and is not searched.
+/// focus. Menu and picker content is not drawn and is not searched; nor is
+/// what stands for a view to assistive technology.
 @MainActor
 internal func _firstFocusableControl(at node: _ViewNode) -> (any _FocusableControlNode)? {
     if let control = node as? any _FocusableControlNode, control.acceptsElementFocus { return control }
+    if node is any _AnyAccessibilityRepresentationNode { return nil }
     for child in node.drawingChildren {
         if let found = _firstFocusableControl(at: child) { return found }
     }

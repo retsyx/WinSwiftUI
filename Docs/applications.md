@@ -36,9 +36,25 @@ The seam is `PlatformServices`' Applications part (`Sources/WSUPlatform/Applicat
 
 `NSWorkspace.open(_:withApplicationAt:configuration:)`, in both forms, asks the shell's handler for the program to open the files (`IAssocHandler::Invoke` with the files as a data object): exactly what choosing it under Open With does, for classic and packaged programs alike, with Windows' own checks. When the shell lists no handler for the program and the first file's extension, or the configuration has arguments, the program is started itself: `ShellExecuteExW` with the arguments and the files, or `IApplicationActivationManager` for a packaged app. The `NSRunningApplication` returned has the bundle's identifier, URL and name; its process identifier is -1 unless Windows started a process and said which.
 
-`NSWorkspace.OpenConfiguration` is declared as Apple documents it, less `appleEvent`. `arguments` are honoured for a classic program. `activates`, `addsToRecentItems`, `promptsUserIfNeeded` and `allowsRunningApplicationSubstitution` are the shell's to decide. An open that asks for `hides`, `hidesOthers`, `createsNewApplicationInstance`, `isForPrinting`, an `environment`, an `architecture` or `requiresUniversalLinks` stops with the option's name.
+`NSWorkspace.OpenConfiguration` is declared as Apple documents it, less `appleEvent`. `arguments` are honoured for a classic program. `activates`, `addsToRecentItems`, `promptsUserIfNeeded` and `allowsRunningApplicationSubstitution` are the shell's to decide. `createsNewApplicationInstance` and `environment` are carried out for the application itself (below), and for another stop with the option's name, as `hides`, `hidesOthers`, `isForPrinting`, an `architecture` or `requiresUniversalLinks` do for any.
+
+**The application itself**, by `Bundle.main.bundleURL` (the folder of its executable) or its executable: the instance that runs opens the files, or with none does what a click on its Dock icon does. With `createsNewApplicationInstance` the program is started again (`CreateProcessW`), with this process's environment and what `environment` adds, the files before the `arguments`.
 
 An `NSOpenPanel` whose allowed types include an application's shows programs (`*.exe`) and returns the bundle of the one chosen.
+
+## What an application is started with
+
+Files and URLs on the command line, which is also how Explorer hands them over, reach `application(_:open:)` as on a Mac: between `applicationWillFinishLaunching` and `applicationDidFinishLaunching`, in one call. SwiftUI keeps back those a scene takes (`handlesExternalEvents(matching:)`) until the windows are open; the rest go to the delegate. An app that opens documents itself needs `openWindow` before it has a window, and learns it from its `Commands`, which a Mac evaluates for the menu bar as the app launches: so the first scene's commands are evaluated once before `applicationDidFinishLaunching`, with no window and no menu bar.
+
+## Running applications
+
+Windows does not tell an application from another program, so `NSRunningApplication(processIdentifier:)` finds any program of the user's session (`Sources/WSUBridgePlatform/WindowsPrograms.swift`). Its name is its executable's, its bundle the executable's folder. It is terminated once no process has its identifier and its start time.
+
+**Activation.** Windows activates windows, and lets only the program the user is working with say which. `activate(options:)` and `activate(from:options:)` of another application bring its front window forward, and return false when it has none or Windows refuses. `NSApp.yieldActivation(to:)` is `AllowSetForegroundWindow`: it lets the other come forward by itself. `NSApp.activate` with no window on screen activates a hidden window of the platform's, so that an application the user has just started is active before it has a window, as on a Mac.
+
+**Apple events** do not exist here. `NSAppleEventDescriptor` carries only what an application sends itself, and of those only `kAEReopenApplication`, which does what a Dock click does. Any other event, or another target, stops with its name.
+
+**Disks.** `NSWorkspace.didMountNotification` and `didUnmountNotification` are posted on the workspace's own notification center when a drive letter comes or goes (`WM_DEVICECHANGE`). A volume mounted in a folder has none and is not told of.
 
 ## Icons
 
@@ -58,11 +74,11 @@ The bundle is the program's, as `NSWorkspace` gives it: its identifier, name and
 
 The headless platform's programs are a fixed list a test can replace; by default a few every Mac has (TextEdit, Preview, Safari, QuickTime Player, Script Editor, Terminal) with Apple's identifiers, because the tests of a Mac app expect them. It records opens and starts nothing, and keeps its bundles in a folder of its own in the temporary directory. `WSUBridgePlatformTests.WindowsApplicationsTests` reads this machine's real associations for `.txt` and prepares an open as far as the handler, without invoking it.
 
-**Opening for real is not tested**, by rule: no test starts a program. The code from `IAssocHandler::Invoke` on, `ShellExecuteExW` and `IApplicationActivationManager` have never run.
+**Opening for real is not tested**, by rule: no test starts a program but its own. The code from `IAssocHandler::Invoke` on, `ShellExecuteExW` and `IApplicationActivationManager` have never run. Nor is activation of another program, `yieldActivation` or activation without a window: a test may not take the foreground.
 
 ## Not covered
 
 - Mac paths of applications a Mac does not come with, and Apple's bundle identifiers on Windows (`urlForApplication(withBundleIdentifier: "com.apple.TextEdit")`), name nothing.
-- `NSRunningApplication` of another program: only what the open returned; no activation, termination or lookup.
+- `NSRunningApplication` of another program: its icon, hiding, terminating it, its activation policy, and `runningApplications(withBundleIdentifier:)`.
 - A program registered for a type only through `OpenWithProgids` is known to open it once the system has been asked about that type.
 - The panel for applications opens where the dialog last was: a Mac's `/Applications` names nothing.

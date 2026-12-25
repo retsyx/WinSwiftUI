@@ -110,8 +110,63 @@ final class LoweringTests: XCTestCase {
     }
 
     func testUnknownUnlabelledSelectorIsAnError() {
-        let (_, module) = lowerOne("final class C { func f() { _ = #selector(mystery) } }")
-        XCTAssertEqual(module.diagnostics.count, 1)
+        // Named by itself, or through an object: nothing says whose it is.
+        for selector in ["mystery", "object.mystery", "self.mystery"] {
+            let (_, module) = lowerOne("final class C { func f() { _ = #selector(\(selector)) } }")
+            XCTAssertEqual(module.diagnostics.count, 1, selector)
+        }
+    }
+
+    func testAnUnlabelledSelectorOfAnotherModulesTypeIsLeftForTheCompilerToCheck() {
+        let (text, module) = lowerOne("""
+            final class Mine: NSView { @objc func refresh(_ sender: Any?) {} }
+            final class C {
+                func f() {
+                    _ = #selector(NSTextInputContext.discardMarkedText)
+                    _ = #selector(NSTextInputContext.handleEvent(_:))
+                    _ = #selector(getter: NSPasteboard.general)
+                    _ = #selector(NSResponder.insertNewline)
+                    _ = #selector(Mine.refresh)
+                    _ = #selector(Mine.displayIfNeeded)
+                    _ = #selector(AppKit.NSHostingView<Text>.layout)
+                }
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        // Its name is its selector only if it takes no arguments: the
+        // method unapplied is of the type `_objcSelector` takes only then.
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("discardMarkedText", __objcLoweredModule, NSTextInputContext.discardMarkedText)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("displayIfNeeded", __objcLoweredModule, Mine.displayIfNeeded)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("layout", __objcLoweredModule, AppKit.NSHostingView<Text>.layout)\#n"#), text)
+        // Labels that are written, a property, an action every responder
+        // has, and a method the module declares need no such check.
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("handleEvent:", __objcLoweredModule)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("general", __objcLoweredModule)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("insertNewline:", __objcLoweredModule)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("refresh:", __objcLoweredModule)\#n"#), text)
+    }
+
+    func testTheBlockConventionGoes() {
+        let source = """
+            let commit: @convention(block) (AnyObject) -> Void = { _ in }
+            typealias Query = @convention(c) (AnyObject) -> Bool
+            func take(_ body: @escaping @convention(block) @Sendable (Int) -> Void, _ other: @convention( block ) () -> Void) {}
+            let blocks: [@convention(block) () -> Void] = [], thin: @convention(swift) () -> Void = {}
+
+            """
+        let (text, module) = lowerOne(source)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        // In place, so that nothing after it on the line moves. A block is a
+        // closure here, escaping or not as its type was; the other
+        // conventions and the attributes beside it stay.
+        func blank(_ count: Int) -> String { String(repeating: " ", count: count) }
+        XCTAssertEqual(text, "import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n" + """
+            let commit: \(blank(18)) (AnyObject) -> Void = { _ in }
+            typealias Query = @convention(c) (AnyObject) -> Bool
+            func take(_ body: @escaping \(blank(18)) @Sendable (Int) -> Void, _ other: \(blank(20)) () -> Void) {}
+            let blocks: [\(blank(18)) () -> Void] = [], thin: @convention(swift) () -> Void = {}
+
+            """)
     }
 
     // MARK: Registration
@@ -429,7 +484,7 @@ final class LoweringTests: XCTestCase {
         for source in [
             "final class C { @objc func load() async {} }",
             "final class C { @objc func load() throws {} }",
-            "final class G<T> { @objc func go() {} }",
+            "final class G<T> { @objc static func make() {} }",
             "func outer() { final class Local { @objc func go() {} } }",
             "@objc protocol P { @objc optional func maybe() }",
             "final class C { @NSManaged var name: String }",
@@ -451,6 +506,47 @@ final class LoweringTests: XCTestCase {
         XCTAssertTrue(text.contains("@NSApplicationDelegateAdaptor(AppDelegate.self, _make: { AppDelegate() }) private var delegate"), text)
         XCTAssertTrue(text.contains("@NSApplicationDelegateAdaptor(Other.Delegate.self, _make: { Other.Delegate() }) var other: Other.Delegate"), text)
         XCTAssertTrue(text.contains("@NSApplicationDelegateAdaptor(Kept.self, _make: { Kept() }) var kept"), text)
+    }
+
+    func testEntriesGetTheirKeys() {
+        let (text, module) = lowerOne("""
+            extension EnvironmentValues {
+                @Entry fileprivate(set) var looksOff = false
+                @Entry public var act: @Sendable () -> Void = {
+                    print("none")
+                }
+                @Entry var note: String?
+            }
+            private extension SwiftUI.FocusedValues {
+                @Entry var chosen: Binding<Int>?
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        func property(_ name: String) -> String {
+            "{ get { self[__Key_\(name).self] } set { self[__Key_\(name).self] = newValue } }"
+        }
+        XCTAssertEqual(Array(text.components(separatedBy: "\n").dropFirst(2)), [
+            "extension EnvironmentValues {",
+            "           fileprivate(set) var looksOff: __Key_looksOff.Value \(property("looksOff")); struct __Key_looksOff: EnvironmentKey { static let defaultValue = false }",
+            "           public var act: @Sendable () -> Void \(property("act")); public struct __Key_act: EnvironmentKey { public static var defaultValue: @Sendable () -> Void  { {",
+            #"        print("none")"#,
+            "    } } }",
+            "           var note: String? \(property("note")); struct __Key_note: EnvironmentKey { static var defaultValue: String? { nil } }",
+            "}",
+            "private extension SwiftUI.FocusedValues {",
+            "           var chosen: Binding<Int>? \(property("chosen")); struct __Key_chosen: FocusedValueKey { typealias Value = Binding<Int> }",
+            "}",
+        ])
+    }
+
+    func testEntriesThatCannotBeLoweredAreReported() {
+        let (_, module) = lowerOne("""
+            extension ContainerValues { @Entry var a = 1 }
+            extension EnvironmentValues { @Entry var b: Int }
+            extension FocusedValues { @Entry var c: Int = 1 }
+            @Entry var d = 1
+            """)
+        XCTAssertEqual(module.diagnostics.map(\.line), [1, 2, 3, 4], "\(module.diagnostics)")
     }
 
     func testEmptyAttributedStringsGetTheirArgument() {

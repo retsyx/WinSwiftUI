@@ -460,3 +460,50 @@ nonisolated extension ContentUnavailableView where Label == WSUSwiftUI.Label<Tex
         self.init(label: { WSUSwiftUI.Label(title, systemImage: name) }, description: { description })
     }
 }
+
+/// The parts of the `ContentUnavailableView` that says a search found nothing.
+nonisolated public struct SearchUnavailableContent {
+    /// What was searched for, or nil when it is not told.
+    internal static func title(for query: String?) -> String {
+        guard let query, !query.isEmpty else { return "No Results" }
+        return "No Results for \u{201C}\(query)\u{201D}"
+    }
+
+    /// The magnifying glass, and that there are no results.
+    nonisolated public struct Label: View {
+        internal let _query: String?
+
+        public var body: some View {
+            WSUSwiftUI.Label {
+                Text(verbatim: title(for: _query))
+            } icon: {
+                Image(systemName: "magnifyingglass")
+            }
+        }
+    }
+
+    /// What the user can do about it.
+    nonisolated public struct Description: View {
+        public var body: some View { Text(verbatim: "Check the spelling or try a new search.") }
+    }
+
+    /// There is nothing to press.
+    nonisolated public struct Actions: View {
+        public var body: some View { EmptyView() }
+    }
+}
+
+nonisolated extension ContentUnavailableView
+where Label == SearchUnavailableContent.Label, Description == SearchUnavailableContent.Description,
+      Actions == SearchUnavailableContent.Actions {
+    /// Says that a search found nothing. In a `searchable` view, which this
+    /// layer does not have yet, SwiftUI names what was searched for as well.
+    public static var search: ContentUnavailableView { search(text: "") }
+
+    /// Says that a search for `text` found nothing.
+    public static func search(text: String) -> ContentUnavailableView {
+        ContentUnavailableView(label: { SearchUnavailableContent.Label(_query: text) },
+                               description: { SearchUnavailableContent.Description() },
+                               actions: { SearchUnavailableContent.Actions() })
+    }
+}

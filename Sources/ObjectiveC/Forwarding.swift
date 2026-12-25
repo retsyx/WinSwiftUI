@@ -81,11 +81,11 @@ public struct _ObjCRootObject {
 // class: the tool says so with `_objcRegisterKnownClass` for a class of the
 // app that hangs from NSObject. For an object whose every class up to the
 // root is known, no registration means no method. For any other object (a
-// framework class, an app class below one, a generic or local class) the
-// runtime cannot tell a method it was not told about from one that is
-// absent, so the message goes to the object, and the shim's default
-// implementation, which does what the framework does when the method is
-// absent, answers in place of nil.
+// framework class, an app class below one, a local class) the runtime cannot
+// tell a method it was not told about from one that is absent, so the
+// message goes to the object, and the shim's default implementation, which
+// does what the framework does when the method is absent, answers in place
+// of nil.
 
 private let knownClasses = Mutex(Set<ObjectIdentifier>())
 

@@ -227,6 +227,12 @@ Task scenario_controls()
     check(take() == "picker:value=2" && wsu_control_value(picker) == 2, "choosing an item calls value_changed(index)");
     operate(segmented, 1, 0);
     check(take() == "segmented:value=0", "selecting a segment calls value_changed(index)");
+    wsu_control_set_value(segmented, -1);
+    wsu_control_set_value(picker, -1);
+    check(take().empty() && wsu_control_value(segmented) == -1, "a call can leave no segment selected");
+    operate(segmented, 1, 0);
+    operate(picker, 1, 0);
+    check(take() == "segmented:value=0,picker:value=0", "from none selected, the first is a change");
     // A real click on a segment: WinUI's item leaves the press unhandled and
     // selects on the release, which it hears only if the root did not capture
     // the pointer on the press. So the root leaves that press to the control.

@@ -189,6 +189,11 @@ extension AppStorage: _NodeLinkedProperty {
         }
         storage = _AppStorageObserver(defaults: defaults, key: _key, node: node)
     }
+
+    func _takeEnvironment(_ new: EnvironmentValues, after old: EnvironmentValues) -> Bool {
+        _environmentStore.store = new._defaultAppStorage
+        return new._defaultAppStorage !== old._defaultAppStorage
+    }
 }
 
 // MARK: - SceneStorage

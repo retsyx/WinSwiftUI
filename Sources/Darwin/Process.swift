@@ -132,6 +132,12 @@ public func getuid() -> uid_t {
     Identity.currentUserNumber
 }
 
+/// The process's identifier: the Windows process ID, which Foundation's
+/// `Process` and `ProcessInfo` report too.
+public func getpid() -> pid_t {
+    pid_t(bitPattern: GetCurrentProcessId())
+}
+
 /// Suspends the calling thread for a number of seconds. Returns the time left
 /// unslept, which is always zero here because nothing interrupts the wait.
 @discardableResult
@@ -146,9 +152,8 @@ public func strerror(_ errnum: Int32) -> UnsafeMutablePointer<CChar>! {
     errorMessages.withLock { messages in
         if let known = messages[errnum] { return known }
         var buffer = [CChar](repeating: 0, count: 256)
-        if errnum == ENOATTR {
-            // The C runtime does not know this one.
-            buffer = Array("Attribute not found".utf8CString)
+        if let own = ownErrorMessages[errnum] {
+            buffer = Array(own.utf8CString)
         } else if strerror_s(&buffer, buffer.count, errnum) != 0 {
             buffer = Array("Unknown error: \(errnum)".utf8CString)
         }
@@ -156,6 +161,16 @@ public func strerror(_ errnum: Int32) -> UnsafeMutablePointer<CChar>! {
         messages[errnum] = message
         return message
     }
+}
+
+/// Darwin's messages for the errors the C runtime does not know.
+private let ownErrorMessages: [Int32: String] = [
+    ENOATTR: "Attribute not found", EDQUOT: "Disc quota exceeded", ESTALE: "Stale NFS file handle", EHOSTDOWN: "Host is down",
+]
+
+/// A copy of a string, in memory from `malloc`, for the caller to free.
+public func strdup(_ s1: UnsafePointer<CChar>!) -> UnsafeMutablePointer<CChar>! {
+    _strdup(s1)
 }
 
 /// Messages handed out by `strerror`, one allocation per error number.

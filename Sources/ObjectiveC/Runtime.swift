@@ -193,6 +193,25 @@ private func _objcRegisteredClassMethod(_ cls: AnyClass, _ selector: Selector) -
     }
 }
 
+/// The class whose registration a lookup of `selector` on `cls` finds: `cls`
+/// or its nearest superclass that registered an instance method, or a class
+/// method, under it. A class in that line that resolves class methods has
+/// registered them by then.
+func _objcRegisteringClass(_ cls: AnyClass, _ selector: Selector, ofClassMethod: Bool) -> AnyClass? {
+    if ofClassMethod, _objcLookupClassMethod(cls, selector) == nil { return nil }
+    return runtime.withLock { state in
+        var current: AnyClass? = cls
+        while let candidate = current {
+            let key = ObjectIdentifier(candidate)
+            let isRegistered = ofClassMethod ? state.classMethods[key]?[selector] != nil
+                : state.instanceMethods[key]?[selector] != nil
+            if isRegistered { return candidate }
+            current = _getSuperclass(candidate)
+        }
+        return nil
+    }
+}
+
 /// Whether `object` responds to `selector`, as `respondsToSelector:` answers:
 /// its class's own `responds(to:)` when it overrides it (Forwarding.swift),
 /// otherwise whether it has an implementation.

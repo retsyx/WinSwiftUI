@@ -116,6 +116,7 @@ internal func fileStatus(of handle: HANDLE, into buf: UnsafeMutablePointer<stat>
     result.st_uid = ownership.user
     result.st_gid = ownership.group
     result.st_mode = format | ownership.permissions
+    result.st_flags = FileFlags.flags(attributes: information.dwFileAttributes) | (format == S_IFDIR ? ownership.folderFlags : 0)
     result.st_dev = dev_t(bitPattern: information.dwVolumeSerialNumber)
     result.st_ino = ino_t(information.nFileIndexHigh) << 32 | ino_t(information.nFileIndexLow)
     result.st_nlink = nlink_t(clamping: information.nNumberOfLinks)

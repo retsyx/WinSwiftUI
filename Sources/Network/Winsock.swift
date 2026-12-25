@@ -270,35 +270,11 @@ extension NWError {
     /// case for every socket error. On Windows the type is the C runtime's,
     /// which stops at the classic codes: it has no `EADDRINUSE`, `ECANCELED`,
     /// `ECONNREFUSED` or `ECONNRESET`, and no raw value can stand for them,
-    /// because it is a Swift enumeration. Until the general layer gives apps
-    /// a Darwin-complete `POSIXErrorCode`, each socket error is reported as
-    /// the nearest classic code, listed here; the Darwin name each stands for
-    /// is the case of `PosixName`, so the table is the one place to change.
+    /// because it is a Swift enumeration. So each socket error is reported as
+    /// the nearest classic code (`PosixName.code`), and Darwin's name for it
+    /// is that code to an app too (POSIXErrorCodes.swift).
     internal init(posixName name: PosixName) {
-        switch name {
-        case .EINTR: self = .posix(.EINTR)
-        case .EBADF: self = .posix(.EBADF)
-        case .EACCES: self = .posix(.EACCES)
-        case .EFAULT: self = .posix(.EFAULT)
-        case .EINVAL: self = .posix(.EINVAL)
-        case .EMFILE: self = .posix(.EMFILE)
-        case .EAGAIN: self = .posix(.EAGAIN)
-        case .ENAMETOOLONG: self = .posix(.ENAMETOOLONG)
-        case .ENOMEM: self = .posix(.ENOMEM)
-        case .EPIPE: self = .posix(.EPIPE)
-        // Socket errors the C runtime's type cannot name.
-        case .EADDRINUSE: self = .posix(.EBUSY)
-        case .EADDRNOTAVAIL: self = .posix(.ENXIO)
-        case .ECANCELED: self = .posix(.EINTR)
-        case .ECONNREFUSED: self = .posix(.ENXIO)
-        case .ECONNRESET, .ECONNABORTED, .ENOTCONN, .ESHUTDOWN: self = .posix(.EPIPE)
-        case .ENOBUFS: self = .posix(.ENOMEM)
-        case .EAFNOSUPPORT, .EPROTONOSUPPORT, .EOPNOTSUPP: self = .posix(.ENOSYS)
-        case .EMSGSIZE: self = .posix(.E2BIG)
-        case .ENOTSOCK: self = .posix(.EBADF)
-        case .EISCONN, .EALREADY, .EINPROGRESS: self = .posix(.EBUSY)
-        case .ETIMEDOUT, .ENETDOWN, .ENETUNREACH, .ENETRESET, .EHOSTDOWN, .EHOSTUNREACH, .EIO: self = .posix(.EIO)
-        }
+        self = .posix(name.code)
     }
 
     /// Darwin's names for the POSIX errors this module reports.
@@ -307,6 +283,34 @@ extension NWError {
         case EADDRINUSE, EADDRNOTAVAIL, ECANCELED, ECONNREFUSED, ECONNRESET, ECONNABORTED, ENOTCONN, ESHUTDOWN
         case ENOBUFS, EAFNOSUPPORT, EPROTONOSUPPORT, EOPNOTSUPP, EMSGSIZE, ENOTSOCK, EISCONN, EALREADY, EINPROGRESS
         case ETIMEDOUT, ENETDOWN, ENETUNREACH, ENETRESET, EHOSTDOWN, EHOSTUNREACH
+
+        /// The code that stands for the error here.
+        var code: POSIXErrorCode {
+            switch self {
+            case .EINTR: return .EINTR
+            case .EBADF: return .EBADF
+            case .EACCES: return .EACCES
+            case .EFAULT: return .EFAULT
+            case .EINVAL: return .EINVAL
+            case .EMFILE: return .EMFILE
+            case .EAGAIN: return .EAGAIN
+            case .ENAMETOOLONG: return .ENAMETOOLONG
+            case .ENOMEM: return .ENOMEM
+            case .EPIPE: return .EPIPE
+            // Socket errors the C runtime's type cannot name.
+            case .EADDRINUSE: return .EBUSY
+            case .EADDRNOTAVAIL: return .ENXIO
+            case .ECANCELED: return .EINTR
+            case .ECONNREFUSED: return .ENXIO
+            case .ECONNRESET, .ECONNABORTED, .ENOTCONN, .ESHUTDOWN: return .EPIPE
+            case .ENOBUFS: return .ENOMEM
+            case .EAFNOSUPPORT, .EPROTONOSUPPORT, .EOPNOTSUPP: return .ENOSYS
+            case .EMSGSIZE: return .E2BIG
+            case .ENOTSOCK: return .EBADF
+            case .EISCONN, .EALREADY, .EINPROGRESS: return .EBUSY
+            case .ETIMEDOUT, .ENETDOWN, .ENETUNREACH, .ENETRESET, .EHOSTDOWN, .EHOSTUNREACH, .EIO: return .EIO
+            }
+        }
 
         /// The POSIX error a Winsock error corresponds to. Winsock numbers
         /// its errors as Berkeley sockets did, plus 10000.

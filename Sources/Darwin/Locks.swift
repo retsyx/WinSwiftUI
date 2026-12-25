@@ -85,6 +85,11 @@ internal enum LockMarker {
         }
     }
 
+    /// Whether either marker is there.
+    static func isPresent(_ names: Names) -> Bool {
+        [names.shared, names.exclusive].contains { if case .present = presence(of: $0) { true } else { false } }
+    }
+
     /// What taking a marker came to.
     enum Outcome {
         /// The lock may be held, and this is the handle that marks it.
@@ -115,24 +120,75 @@ internal enum LockMarker {
         }
 
         let name = mode == LOCK_EX ? names.exclusive : names.shared
-        // Any user may hold the marker beside its maker, which is how two
-        // users share a lock; nobody but its maker and the system may do
-        // anything else with it.
-        return withMarkerSecurity { security in
-            SetLastError(DWORD(NO_ERROR))
-            if let made = name.withCString(encodedAs: UTF16.self, { CreateEventW(security, true, false, $0) }) {
-                let existed = GetLastError() == DWORD(ERROR_ALREADY_EXISTS)
-                if mode == LOCK_EX, existed {
-                    CloseHandle(made)
-                    return .conflict
-                }
-                return .marked(made)
+        return withMarkerSecurity { security in make(name, mode, security) }
+    }
+
+    /// Makes the marker `name`, or for a shared lock joins the one there is.
+    ///
+    /// Any user may hold the marker beside its maker, which is how two users
+    /// share a lock; nobody but its maker and the system may do anything else
+    /// with it.
+    private static func make(_ name: String, _ mode: Int32, _ security: UnsafeMutablePointer<SECURITY_ATTRIBUTES>?) -> Outcome {
+        SetLastError(DWORD(NO_ERROR))
+        if let made = name.withCString(encodedAs: UTF16.self, { CreateEventW(security, true, false, $0) }) {
+            let existed = GetLastError() == DWORD(ERROR_ALREADY_EXISTS)
+            if mode == LOCK_EX, existed {
+                CloseHandle(made)
+                return .conflict
             }
-            // Somebody else's marker, which lets others hold it and no more.
-            if mode == LOCK_SH, let joined = name.withCString(encodedAs: UTF16.self, { OpenEventW(DWORD(SYNCHRONIZE), false, $0) }) {
-                return .marked(joined)
+            return .marked(made)
+        }
+        // Somebody else's marker, which lets others hold it and no more.
+        if mode == LOCK_SH, let joined = name.withCString(encodedAs: UTF16.self, { OpenEventW(DWORD(SYNCHRONIZE), false, $0) }) {
+            return .marked(joined)
+        }
+        return mode == LOCK_EX && presence(of: name) == .present ? .conflict : .unmarked
+    }
+
+    /// What taking a lock on a directory came to.
+    enum DirectoryOutcome {
+        case held(HANDLE)
+        case conflict
+        /// The namespace of the markers is out of reach.
+        case unavailable
+    }
+
+    /// Takes the lock on a directory, which has no byte to lock: the marker
+    /// alone is the lock. Whoever locks a directory by the same steps takes
+    /// part, whatever program it is.
+    ///
+    /// - Exclusive: make the exclusive marker, which must not have been
+    ///   there; then look for a shared one, and if there is one, close the
+    ///   marker just made.
+    /// - Shared: look for the exclusive marker; make or join the shared one;
+    ///   look for the exclusive marker again, and if there is one now, close
+    ///   the shared one.
+    ///
+    /// Each makes its own marker before it looks for the other's for the last
+    /// time, so of two that conflict at least one sees the other. Both may:
+    /// then neither has the lock, and a request that may wait tries again.
+    static func takeDirectory(_ mode: Int32, for names: Names) -> DirectoryOutcome {
+        if mode == LOCK_SH {
+            switch presence(of: names.exclusive) {
+            case .present: return .conflict
+            case .unknown: return .unavailable
+            case .absent: break
             }
-            return mode == LOCK_EX && presence(of: name) == .present ? .conflict : .unmarked
+        }
+        let made = withMarkerSecurity { security in make(mode == LOCK_EX ? names.exclusive : names.shared, mode, security) }
+        switch made {
+        case .conflict: return .conflict
+        case .unmarked: return .unavailable
+        case .marked(let marker):
+            switch presence(of: mode == LOCK_EX ? names.shared : names.exclusive) {
+            case .absent: return .held(marker)
+            case .present:
+                CloseHandle(marker)
+                return .conflict
+            case .unknown:
+                CloseHandle(marker)
+                return .unavailable
+            }
         }
     }
 
@@ -182,7 +238,7 @@ extension OpenFile {
     func lock(_ operation: Int32) -> Int32 {
         let wanted = operation & ~LOCK_NB
         guard wanted == LOCK_SH || wanted == LOCK_EX || wanted == LOCK_UN else { return fail(EINVAL) }
-        guard kind == .regularFile else { return fail(ENOTSUP) }
+        guard kind == .regularFile || kind == .directory else { return fail(ENOTSUP) }
         // A descriptor that a file handle owned and has closed is dead, and
         // its lock must not outlive it; nothing tells the table when that
         // happens, so it looks now.
@@ -200,6 +256,7 @@ extension OpenFile {
         if wanted == LOCK_UN { return 0 }
 
         let names = LockMarker.names(for: handle)
+        if kind == .directory { return lockDirectory(wanted, names, waits: operation & LOCK_NB == 0) }
         var flags: DWORD = wanted == LOCK_EX ? DWORD(LOCKFILE_EXCLUSIVE_LOCK) : 0
         if operation & LOCK_NB != 0 { flags |= DWORD(LOCKFILE_FAIL_IMMEDIATELY) }
         let started = monotonicMilliseconds()
@@ -230,12 +287,31 @@ extension OpenFile {
         }
     }
 
+    /// `flock` on a directory. `LockFileEx` locks only a file's bytes, so the
+    /// marker is the whole lock (`LockMarker.takeDirectory`).
+    private func lockDirectory(_ wanted: Int32, _ names: LockMarker.Names?, waits: Bool) -> Int32 {
+        guard let names else { return fail(ENOTSUP) }
+        let started = monotonicMilliseconds()
+        while true {
+            switch LockMarker.takeDirectory(wanted, for: names) {
+            case .held(let marker):
+                description.holdLock(wanted, marker: marker)
+                return 0
+            case .unavailable: return fail(ENOTSUP)
+            case .conflict:
+                guard waits else { return fail(EWOULDBLOCK) }
+                Sleep(DWORD(min(1 + (monotonicMilliseconds() - started) / 64, 10)))
+            }
+        }
+    }
+
     /// Lets go of the lock held through this entry's description.
     private func unlock() {
         // The marker first and the byte after. So a marker whose holder is
         // alive never exists without that holder's byte being locked, and a
         // marker found with the byte free is known to be a child's.
         if let marker = description.dropLock() { CloseHandle(marker) }
+        guard kind == .regularFile else { return }
         var range = lockRange
         UnlockFileEx(handle, 0, 1, 0, &range)
     }

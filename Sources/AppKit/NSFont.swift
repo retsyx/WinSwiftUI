@@ -20,6 +20,16 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
         public static let bold = Weight(0.4)
         public static let heavy = Weight(0.56)
         public static let black = Weight(0.62)
+
+        /// How AppKit names the system font's nearest weight in the font's
+        /// name; the regular one not at all.
+        var _systemName: String {
+            let names: [(Weight, String)] = [
+                (.ultraLight, "UltraLight"), (.thin, "Thin"), (.light, "Light"), (.regular, ""), (.medium, "Medium"),
+                (.semibold, "Demi"), (.bold, "Bold"), (.heavy, "Heavy"), (.black, "Black"),
+            ]
+            return names.min { abs($0.0.rawValue - rawValue) < abs($1.0.rawValue - rawValue) }?.1 ?? ""
+        }
     }
 
     /// A role that text plays, which the system maps to a font.
@@ -141,7 +151,24 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
 
     // MARK: Inspecting a font
 
-    open var fontName: String { unimplemented() }
+    /// The font's PostScript name. A system font's is the one AppKit gives
+    /// it, whose family its descriptor names too; a font that is not
+    /// installed keeps the name it was asked for by.
+    open var fontName: String {
+        switch _face {
+        case .system, .systemMonospacedDigit:
+            // The bold system font in italics is the emphasised one.
+            let weight = _isItalic && _weight.rawValue >= Weight.semibold.rawValue ? "Emphasized" : _weight._systemName
+            return NSFontDescriptor._systemFamily + weight + (_isItalic ? "Italic" : "")
+        case .systemMonospaced:
+            let weight = _weight._systemName
+            return NSFontDescriptor._monospacedSystemFamily + "-" + (weight.isEmpty ? "Regular" : weight == "Demi" ? "Semibold" : weight)
+                + (_isItalic ? "Italic" : "")
+        case .named(let name):
+            return CGContext.isInstalled(cgTextFont) ? _facts.postScriptName ?? name : name
+        }
+    }
+
     open var familyName: String? { unimplemented() }
     open var displayName: String? { unimplemented() }
     // The ascender, descender and leading are those of a line of the font as
@@ -158,17 +185,27 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
     open var leading: CGFloat { 0 }
     open var capHeight: CGFloat { CGFloat(_platformMetrics.capHeight) }
     open var xHeight: CGFloat { CGFloat(_platformMetrics.xHeight) }
-    open var underlinePosition: CGFloat { unimplemented() }
-    open var underlineThickness: CGFloat { unimplemented() }
-    open var boundingRectForFont: NSRect { unimplemented() }
+    // These are the font's own, from the tables of the face text is laid
+    // out in.
 
-    open var isFixedPitch: Bool {
-        switch _face {
-        case .systemMonospaced: return true
-        case .system, .systemMonospacedDigit: return false
-        case .named: unimplemented()
-        }
+    private var _facts: CGFontFacts { CGContext.fontFacts(cgTextFont) }
+
+    /// Where the underline goes, below the baseline and so negative.
+    open var underlinePosition: CGFloat { _facts.underlinePosition * pointSize }
+    open var underlineThickness: CGFloat { _facts.underlineThickness * pointSize }
+
+    /// The union of the bounding rectangles of every glyph of the font.
+    open var boundingRectForFont: NSRect {
+        let box = _facts.boundingBox
+        return NSRect(x: box.minX * pointSize, y: box.minY * pointSize, width: box.width * pointSize, height: box.height * pointSize)
     }
+
+    /// The longest advance of any glyph of the font, which is horizontal: a
+    /// column's width in a fixed-pitch font.
+    open var maximumAdvancement: NSSize { NSSize(width: _facts.maximumAdvance * pointSize, height: 0) }
+
+    /// Whether every glyph of the font has the same advance.
+    open var isFixedPitch: Bool { _facts.isFixedPitch }
 
     /// The same face at another size.
     open func withSize(_ fontSize: CGFloat) -> NSFont {

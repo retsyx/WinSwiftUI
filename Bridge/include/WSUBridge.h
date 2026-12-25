@@ -1,7 +1,7 @@
 // WSUBridge.h: the interface between the Swift shim modules and the native
 // Windows bridge (a C++/WinRT DLL hosting WinUI 3 and Direct3D 11).
 //
-// Status: version 4. Version 0 was written from the findings of spike 3.1
+// Status: version 11. Version 0 was written from the findings of spike 3.1
 // (Docs/winui-bridge-spike.md) and implemented in part by work package 3.3.
 // Version 1 rules on the questions that implementation raised
 // (Bridge/INTERFACE-NOTES.md; the rulings are in Bridge/INTERFACE-RULINGS.md)
@@ -85,6 +85,11 @@
 // another app's dragged data is read when the drag comes in, before any
 // target hears `entered`, and can be read from then on.
 //
+// Version 11 adds web views (Bridge/INTERFACE-RULINGS.md, "Version 11"):
+// pages shown off screen by Microsoft Edge WebView2, each on a thread of its
+// own, which run without the application loop (`wsu_web_view_create` and
+// the rest of "Web views").
+//
 // Versions. The bridge is not a public interface: the DLL and the shim that
 // loads it are built from this one header and shipped together. So there is
 // no compatibility between versions, in either direction. Every change to
@@ -147,7 +152,7 @@ extern "C" {
 // MARK: Basic types
 
 /// The version of this header. See "Versions" above for when it changes.
-#define WSU_BRIDGE_VERSION 10
+#define WSU_BRIDGE_VERSION 11
 
 typedef int32_t WSUStatus;
 
@@ -245,8 +250,8 @@ typedef struct WSUApplicationOptions {
 
 /// Starts WinUI and runs the UI loop on the calling thread. Does not return:
 /// the process exits when the app terminates. Call exactly once.
-/// Order at launch: `launched`, then `open_urls` if there is anything to
-/// open, then functions posted with `wsu_post` before the loop started.
+/// Order at launch: `open_urls` if there is anything to open, then `launched`,
+/// then functions posted with `wsu_post` before the loop started.
 WSU_API WSUStatus wsu_application_run(const WSUApplicationOptions *options,
                                       const WSUApplicationCallbacks *callbacks);
 /// Asks the app to quit, consulting `should_terminate` unless `force`.
@@ -2060,6 +2065,173 @@ typedef struct WSUFilePromises {
 WSU_API WSUStatus wsu_drag_begin(WSUElement source, const WSUDataItem *items, int32_t count,
                                  const WSUFilePromises *promises, WSUImage preview, uint32_t allowed,
                                  void (*completed)(void *context, uint32_t operation), void *context);
+
+// MARK: Web views
+//
+// A web page shown by Microsoft Edge WebView2, off screen: it is in no
+// window, shows nothing on the desktop and never takes the focus, and what
+// it draws is read with `wsu_web_view_capture`. Its browser is a set of
+// processes of its own, with its data in a folder of its own in the
+// process's temporary folder, in Edge's InPrivate mode: nothing is written to
+// the user's profile, and the folder is removed when the view is released.
+//
+// * Any thread, with or without the application loop: no function here needs
+//   `wsu_application_run`, WinUI or the Windows App Runtime. Each view has a
+//   thread of its own. Every function returns at once and takes effect on
+//   that thread, in the order of the calls; calls made before the engine has
+//   started wait for it.
+// * Callbacks arrive on the view's own thread, never inside a call. The
+//   shim takes them to wherever it works.
+// * Releasing the last reference ends the view: its processes are ended at
+//   once, whatever they are doing, then `closed` is called and nothing
+//   after it. The processes end with the program in any case.
+// * Where the WebView2 Runtime is not installed (it is part of Windows 11,
+//   and of Windows 10 with Edge), `ready` reports it and nothing else comes.
+// * What would put a window on the desktop is refused: new windows, script
+//   dialogs, downloads, permission requests, sign-in and certificate
+//   prompts, and other programs a link would start.
+
+typedef struct WSUWebViewRef *WSUWebView;
+
+typedef struct WSUWebViewOptions {
+    /// The view's size in pixels, and how many of them make one of the
+    /// page's CSS pixels.
+    int32_t width, height;
+    double scale;
+    /// URL schemes of the app's own, such as "app" for "app://host/path":
+    /// every request for one is given to `resource_requested`. A scheme's
+    /// URLs have a host, and its pages are secure contexts.
+    const char *const *schemes;
+    int32_t scheme_count;
+    /// False stops the scripts a page brings: script elements, event handler
+    /// attributes and javascript: URLs. Functions called through the DevTools
+    /// protocol run all the same.
+    bool page_scripts_enabled;
+    /// The colour scheme pages are told the user prefers; System is the
+    /// system's.
+    WSUTheme theme;
+} WSUWebViewOptions;
+
+/// A navigation that is about to start.
+typedef struct WSUWebNavigation {
+    /// The engine's number for the navigation: the same when it is asked
+    /// about again for a redirect, and in `navigation_finished`.
+    uint64_t id;
+    /// The token of the `wsu_web_view_navigate` that began it; 0 for one the
+    /// page began.
+    uint64_t token;
+    const char *url;
+    /// Of the page itself; false for a frame in it.
+    bool main_frame;
+    /// A server redirected an earlier request of this navigation here.
+    bool redirected;
+} WSUWebNavigation;
+
+typedef enum WSUWebError {
+    WSUWebErrorNone = 0,
+    WSUWebErrorUnknown = 1,
+    WSUWebErrorCertificate = 2,
+    WSUWebErrorUnreachable = 3,
+    WSUWebErrorTimeout = 4,
+    WSUWebErrorInvalidResponse = 5,
+    WSUWebErrorConnectionLost = 6,
+    WSUWebErrorCannotConnect = 7,
+    WSUWebErrorHostNotFound = 8,
+    WSUWebErrorCanceled = 9,
+    WSUWebErrorRedirectFailed = 10,
+    WSUWebErrorAuthenticationRequired = 11,
+} WSUWebError;
+
+/// How a navigation of the page itself ended.
+typedef struct WSUWebNavigationEnd {
+    uint64_t id;
+    uint64_t token;
+    /// The page was loaded. A page the server sent with an error status
+    /// (404) is a page: it succeeded.
+    bool succeeded;
+    /// The new page had replaced the old one when it failed.
+    bool committed;
+    WSUWebError error;
+    /// The response's HTTP status; 0 without one.
+    int32_t http_status;
+} WSUWebNavigationEnd;
+
+/// A request for a URL of one of the view's schemes.
+typedef struct WSUWebRequest {
+    const char *url;
+    const char *method;
+    const char *const *header_names;
+    const char *const *header_values;
+    int32_t header_count;
+    const uint8_t *body;
+    size_t body_length;
+} WSUWebRequest;
+
+typedef enum WSUWebProcess {
+    /// The process that draws the page and runs its scripts ended: it
+    /// crashed, ran out of memory or was ended.
+    WSUWebProcessContent = 0,
+    /// The browser itself ended; the view can do nothing more.
+    WSUWebProcessBrowser = 1,
+} WSUWebProcess;
+
+typedef struct WSUWebViewCallbacks {
+    void *context;
+    /// Once, first: the engine has started (`status` 0), or it could not,
+    /// and `message` says why. After a failure only `closed` comes.
+    void (*ready)(void *context, WSUStatus status, const char *message);
+    /// A navigation of the page or of a frame is about to load `url`; a
+    /// redirect asks again. Nothing is requested until
+    /// `wsu_web_view_decide` answers for `decision`, from any thread; the
+    /// view's thread waits for it.
+    void (*navigation_starting)(void *context, uint64_t decision, const WSUWebNavigation *navigation);
+    /// A navigation of the page itself ended. One that `wsu_web_view_decide`
+    /// refused is not reported.
+    void (*navigation_finished)(void *context, const WSUWebNavigationEnd *end);
+    /// The page asks for a URL of one of the view's schemes. It waits until
+    /// `wsu_web_view_respond` answers for `request`, from any thread, now or
+    /// later.
+    void (*resource_requested)(void *context, uint64_t request, const WSUWebRequest *details);
+    /// The answer to `wsu_web_view_call_devtools`: the method's result as
+    /// JSON when `status` is 0, else the engine's description of the error.
+    void (*devtools_finished)(void *context, uint64_t call, WSUStatus status, const char *json);
+    /// The answer to `wsu_web_view_capture`: a PNG file's bytes, or NULL
+    /// when the view could not be read.
+    void (*captured)(void *context, uint64_t capture, const uint8_t *png, size_t length);
+    void (*process_ended)(void *context, WSUWebProcess process);
+    /// Last: the view was released, its processes have ended and its data
+    /// is removed. `context` is not used again.
+    void (*closed)(void *context);
+} WSUWebViewCallbacks;
+
+/// Makes a web view and starts its engine. `ready` reports how that went.
+/// Fails only for options that make no sense.
+WSU_API WSUWebView wsu_web_view_create(const WSUWebViewOptions *options, const WSUWebViewCallbacks *callbacks);
+/// The view's size in pixels and its scale, as in `WSUWebViewOptions`.
+WSU_API void wsu_web_view_set_size(WSUWebView view, int32_t width, int32_t height, double scale);
+WSU_API void wsu_web_view_set_theme(WSUWebView view, WSUTheme theme);
+/// Loads `url` in the page. The navigation it begins carries `token`.
+WSU_API void wsu_web_view_navigate(WSUWebView view, const char *url, uint64_t token);
+/// Stops loading: navigations under way end as cancelled.
+WSU_API void wsu_web_view_stop(WSUWebView view);
+/// Answers `navigation_starting`: false cancels the navigation before
+/// anything is requested.
+WSU_API void wsu_web_view_decide(WSUWebView view, uint64_t decision, bool allow);
+/// Answers `resource_requested` with a response: `headers` are lines of
+/// "Name: value" separated by "\n", `body` its `length` bytes. A `status`
+/// of 0 fails the request instead, as a network error would.
+WSU_API void wsu_web_view_respond(WSUWebView view, uint64_t request, int32_t status, const char *reason,
+                                  const char *headers, const uint8_t *body, size_t length);
+/// Calls a method of the Chrome DevTools protocol with its parameters as
+/// JSON; `devtools_finished` gets the result for `call`.
+WSU_API void wsu_web_view_call_devtools(WSUWebView view, uint64_t call, const char *method, const char *parameters);
+/// Reads what the view shows now, changes made by calls before this one
+/// included: `captured` gets a PNG of the view's size in pixels for
+/// `capture`.
+WSU_API void wsu_web_view_capture(WSUWebView view, uint64_t capture);
+/// The identifier of the view's browser process; 0 until the engine has
+/// started and after it has ended.
+WSU_API uint32_t wsu_web_view_browser_process(WSUWebView view);
 
 // MARK: Verification
 

@@ -125,6 +125,7 @@ Sources/
   Metal/  SceneKit/  AppKit/  SwiftUI/  Quartz/  Network/
   Combine/  CryptoKit/        re-exports
   zlib/                       vendored C library
+  CWSULZFSE/                  vendored C library, for NSData's compression
   WSUPlatform/                Swift face of the native bridge
   ObjCLowering/, objc-lower/  the lowering tool: library and executable
 Overlay/Standard/             name pins compiled into every app module

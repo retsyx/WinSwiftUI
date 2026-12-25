@@ -24,12 +24,25 @@ internal class _ForwardingNode: _ViewNode {
 @MainActor
 internal final class _CompositeNode<V: View>: _ForwardingNode {
     private var view: V?
+    /// The body last evaluated, and the environment it was evaluated in.
+    private var body: (any View)?
+    private var bodyEnvironment = EnvironmentValues()
     /// Storage for the view's state wrappers, in declaration order.
     private var slots: [Any?] = []
 
+    override var passesOnItsValue: Bool { true }
+
     override func update(_ newView: any View) {
-        view = newView as? V
-        evaluate()
+        if takesOnlyEnvironment, let view, let body,
+           !_takeEnvironment(environment, after: bodyEnvironment, in: view) {
+            bodyEnvironment = environment
+            child = reconcile(child, with: body, environment: environment)
+            return
+        }
+        takingNewValue {
+            view = newView as? V
+            evaluate()
+        }
     }
 
     override func refresh() {
@@ -45,6 +58,8 @@ internal final class _CompositeNode<V: View>: _ForwardingNode {
         } onChange: { [weak self] in
             self?.invalidate()
         }
+        self.body = body
+        bodyEnvironment = environment
         child = reconcile(child, with: body, environment: environment)
     }
 
@@ -68,6 +83,17 @@ internal func _makeCompositeNode<V: View>(_ view: V) -> _ViewNode {
 @MainActor
 internal protocol _NodeLinkedProperty {
     func _link(to node: _ViewNode, storage: inout Any?)
+
+    /// Takes a new environment without the body that reads the property
+    /// being evaluated, for what is read later, by an action, and returns
+    /// whether the property reads something else from it than from `old`, so
+    /// that the body has to be evaluated after all. A property that reads
+    /// nothing from the environment has the default, which returns false.
+    func _takeEnvironment(_ new: EnvironmentValues, after old: EnvironmentValues) -> Bool
+}
+
+extension _NodeLinkedProperty {
+    func _takeEnvironment(_ new: EnvironmentValues, after old: EnvironmentValues) -> Bool { false }
 }
 
 /// Links every state wrapper stored in `value` (a view or a modifier) to
@@ -117,6 +143,14 @@ extension Environment: _NodeLinkedProperty {
     func _link(to node: _ViewNode, storage: inout Any?) {
         _box.values = node.environment
     }
+
+    func _takeEnvironment(_ new: EnvironmentValues, after old: EnvironmentValues) -> Bool {
+        _box.values = new
+        switch _content {
+        case .keyPath(let keyPath): return !_isSameEnvironmentValue(old[keyPath: keyPath], new[keyPath: keyPath])
+        case .object(let type, _): return old._objects[type] !== new._objects[type]
+        }
+    }
 }
 
 /// A node's subscription to one observable object.
@@ -152,6 +186,12 @@ extension EnvironmentObject: _NodeLinkedProperty {
         if let object = node.environment._objects[ObjectIdentifier(ObjectType.self)] as? ObjectType {
             _observe(object, for: node, storage: &storage)
         }
+    }
+
+    func _takeEnvironment(_ new: EnvironmentValues, after old: EnvironmentValues) -> Bool {
+        _box.values = new
+        let type = ObjectIdentifier(ObjectType.self)
+        return old._objects[type] !== new._objects[type]
     }
 }
 
@@ -203,13 +243,33 @@ internal final class _CustomModifierNode<M: ViewModifier>: _ForwardingNode {
     /// The view the modifier is applied to, which the placeholder in the
     /// modifier's body stands for.
     fileprivate var contentView: (any View)?
+    /// The nodes of the placeholders in the modifier's body.
+    fileprivate var placeholders: [_WeakNode] = []
+    /// The body last evaluated, and the environment it was evaluated in.
+    private var body: (any View)?
+    private var bodyEnvironment = EnvironmentValues()
     private var slots: [Any?] = []
+
+    override var passesOnItsValue: Bool { true }
 
     override func update(_ view: any View) {
         guard let modified = view as? any _AnyModifiedContent else { return }
-        modifier = modified._anyModifier as? M
-        contentView = modified._anyContent
-        evaluate()
+        if takesOnlyEnvironment, let modifier, let body,
+           !_takeEnvironment(environment, after: bodyEnvironment, in: modifier) {
+            bodyEnvironment = environment
+            child = reconcile(child, with: body, environment: environment)
+            return
+        }
+        takingNewValue {
+            modifier = modified._anyModifier as? M
+            contentView = modified._anyContent
+            evaluate()
+            // A placeholder that an equatable view in the body kept from
+            // being updated shows the new content all the same.
+            for placeholder in placeholders._mounted where placeholder.updatedInRound != updatedInRound {
+                placeholder.invalidate()
+            }
+        }
     }
 
     override func refresh() {
@@ -224,6 +284,8 @@ internal final class _CustomModifierNode<M: ViewModifier>: _ForwardingNode {
         } onChange: { [weak self] in
             self?.invalidate()
         }
+        self.body = body
+        bodyEnvironment = environment
         child = reconcile(child, with: body, environment: environment)
     }
 
@@ -234,10 +296,18 @@ internal final class _CustomModifierNode<M: ViewModifier>: _ForwardingNode {
 /// the view that the nearest enclosing modifier of its type is applied to.
 @MainActor
 internal final class _ModifierContentNode<M: ViewModifier>: _ForwardingNode {
-    override func update(_ view: any View) {
+    override var passesOnItsValue: Bool { true }
+
+    override func update(_ view: any View) { showContent() }
+
+    /// The modifier's content changed and its body did not.
+    override func refresh() { showContent() }
+
+    private func showContent() {
         var ancestor = parent
         while let node = ancestor {
             if let owner = node as? _CustomModifierNode<M> {
+                owner.placeholders._insert(self)
                 if let content = owner.contentView {
                     child = reconcile(child, with: content, environment: environment)
                 }

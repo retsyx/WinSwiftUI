@@ -69,7 +69,10 @@ let frameworkProtocolRequirements: [String: [String]] = [
     "NSFilePresenter": [
         "accommodatePresentedItemDeletion(completionHandler:)",
         "presentedItemDidChange()",
+        "presentedItemDidGain(_:)",
+        "presentedItemDidLose(_:)",
         "presentedItemDidMove(to:)",
+        "presentedItemDidResolveConflict(_:)",
         "relinquishPresentedItem(toReader:)",
         "relinquishPresentedItem(toWriter:)",
         "savePresentedItemChanges(completionHandler:)",

@@ -1,4 +1,4 @@
-// Run-loop observers.
+// Run loops and their observers. Sources are in RunLoopSource.swift.
 //
 // Foundation on Windows has a run loop but does not expose its Core
 // Foundation side, so the observer API cannot be attached to it. This file
@@ -93,14 +93,18 @@ public final class CFRunLoopObserver: @unchecked Sendable {
     }
 }
 
-/// A thread's run loop, as far as observers are concerned.
+/// A thread's run loop, as far as observers and sources are concerned.
 public final class CFRunLoop: @unchecked Sendable {
     private let lock = NSLock()
     private var observers: [CFRunLoopMode: [CFRunLoopObserver]] = [:]
+    /// Foundation's loop for the same thread.
+    internal let foundation: RunLoop
 
-    fileprivate init() {}
+    fileprivate init(_ foundation: RunLoop) {
+        self.foundation = foundation
+    }
 
-    fileprivate static let main = CFRunLoop()
+    fileprivate static let main = CFRunLoop(.main)
     fileprivate static let threadKey = "WSUCoreFoundation.CFRunLoop"
 
     fileprivate func add(_ observer: CFRunLoopObserver, mode: CFRunLoopMode) {
@@ -154,7 +158,7 @@ public func CFRunLoopGetCurrent() -> CFRunLoop! {
     if Thread.isMainThread { return CFRunLoop.main }
     let storage = Thread.current.threadDictionary
     if let existing = storage[CFRunLoop.threadKey] as? CFRunLoop { return existing }
-    let created = CFRunLoop()
+    let created = CFRunLoop(.current)
     storage[CFRunLoop.threadKey] = created
     return created
 }

@@ -355,6 +355,43 @@ internal final class _CommandsRootNode: _ViewNode, _FocusedValuePublisher {
     override var debugName: String { "Commands" }
 }
 
+// MARK: - Commands before there is a window
+
+/// A scene's commands as the app launches, evaluated with no window and shown
+/// nowhere: Windows has no menu bar without one. On a Mac commands are
+/// evaluated by then, and an app may use that, to learn how to open a window
+/// before it has any (`openWindow`).
+@MainActor
+internal final class _LaunchCommands {
+    private let host: _ViewHost
+    private var isClosed = false
+
+    init(_ commands: [any Commands], runtime: _AppRuntime) {
+        let platform = Platform.current
+        host = _ViewHost(services: platform)
+        host.scheduleUpdate = { [weak self] in
+            platform.post { [weak self] in
+                guard let self, !self.isClosed else { return }
+                self.host.update()
+            }
+        }
+        var environment = EnvironmentValues()
+        let opener = _RuntimeWindowOpener(runtime: runtime, origin: nil)
+        environment.openWindow = OpenWindowAction(_opener: opener)
+        environment.dismissWindow = DismissWindowAction(_opener: opener)
+        host.environment = environment
+        host.setRoot(_CommandsRoot(commands: commands, focusedValues: { FocusedValues() }))
+        host.update()
+    }
+
+    func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        host.scheduleUpdate = nil
+        host.setRoot(EmptyView())
+    }
+}
+
 // MARK: - A window's commands and menu bar
 
 /// The commands of one window, evaluated in a host of their own, and the

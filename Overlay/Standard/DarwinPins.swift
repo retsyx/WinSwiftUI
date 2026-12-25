@@ -10,20 +10,43 @@
 // that names every public declaration of the shim next to Foundation; when
 // the shim gains a declaration the C runtime also has, add it here.
 //
-// `stat` is the structure. Swift cannot declare a type and a function of one
-// name in a module, so the function `stat(_:_:)` is not available to apps.
+// `stat` is a structure and a function on a Mac. Swift cannot declare both in
+// a module, so here both of its uses in an expression are functions: `stat()`
+// makes an empty structure and `stat(path, &information)` asks. In a type
+// (`var information: stat`) the name is ambiguous with the C runtime's, and
+// `Darwin.stat` says which.
 
 import Darwin
 
 // MARK: Types
 
-typealias stat = Darwin.stat
 typealias timespec = Darwin.timespec
 typealias off_t = Darwin.off_t
 typealias ino_t = Darwin.ino_t
 typealias dev_t = Darwin.dev_t
 
 // MARK: Functions
+
+@inline(__always)
+func stat() -> Darwin.stat { Darwin.stat() }
+
+@inline(__always) @discardableResult
+func stat(_ path: UnsafePointer<CChar>!, _ buf: UnsafeMutablePointer<Darwin.stat>!) -> Int32 { Darwin._wsuStat(path, buf) }
+
+@inline(__always) @discardableResult
+func access(_ path: UnsafePointer<CChar>!, _ mode: Int32) -> Int32 { Darwin.access(path, mode) }
+
+@inline(__always) @discardableResult
+func chmod(_ path: UnsafePointer<CChar>!, _ mode: mode_t) -> Int32 { Darwin.chmod(path, mode) }
+
+@_disfavoredOverload @inline(__always) @discardableResult
+func chmod(_ path: UnsafePointer<CChar>!, _ mode: Int32) -> Int32 { Darwin.chmod(path, mode_t(truncatingIfNeeded: mode)) }
+
+@inline(__always)
+func getpid() -> Int32 { Darwin.getpid() }
+
+@inline(__always)
+func strdup(_ s1: UnsafePointer<CChar>!) -> UnsafeMutablePointer<CChar>! { Darwin.strdup(s1) }
 
 @inline(__always) @discardableResult
 func close(_ fd: Int32) -> Int32 { Darwin.close(fd) }
@@ -61,7 +84,7 @@ func write(_ fd: Int32, _ buf: UnsafeRawPointer!, _ nbyte: UInt32) -> Int32 {
 }
 
 @inline(__always) @discardableResult
-func fstat(_ fd: Int32, _ buf: UnsafeMutablePointer<stat>!) -> Int32 { Darwin.fstat(fd, buf) }
+func fstat(_ fd: Int32, _ buf: UnsafeMutablePointer<Darwin.stat>!) -> Int32 { Darwin.fstat(fd, buf) }
 
 @inline(__always) @discardableResult
 func rename(_ old: UnsafePointer<CChar>!, _ new: UnsafePointer<CChar>!) -> Int32 { Darwin.rename(old, new) }

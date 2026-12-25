@@ -18,6 +18,9 @@ final class _NSApplicationPlatformDelegate: PlatformApplicationDelegate {
     func applicationAppearanceDidChange() { NSApplication.shared._effectiveAppearanceDidChange() }
     func applicationWillWait() { NSApplication.shared._platformWillWait() }
     func applicationDidChangeActive(_ isActive: Bool) { NSApplication.shared._setActive(isActive) }
+    func applicationVolumesDidChange(mounted: [URL], unmounted: [URL]) {
+        NSWorkspace.shared._volumesDidChange(mounted: mounted, unmounted: unmounted)
+    }
 }
 
 extension NSApplication {
@@ -78,8 +81,13 @@ extension NSApplication {
 
     /// The application is asked to open URLs: files chosen in Explorer, or
     /// what another launch of the application was given. A scene layer takes
-    /// what its scenes handle; the delegate gets the rest.
+    /// what its scenes handle; the delegate gets the rest. What the
+    /// application was itself started to open waits for `finishLaunching()`.
     func _platformOpen(_ urls: [URL]) {
+        guard _didFinishLaunching else {
+            _launchURLs += urls
+            return
+        }
         let remaining = NSApplication._sceneOpenURLs?(urls) ?? urls
         if !remaining.isEmpty { _delegate(for: "application:open:")?.application(self, open: remaining) }
     }
@@ -252,6 +260,7 @@ extension NSApplication {
             window._isKeyWindow = true
             window.becomeKey()
         }
+        NSTextInputContext._followFirstResponder()
     }
 
     func _setMainWindow(_ window: NSWindow?) {
@@ -374,6 +383,7 @@ extension NSApplication {
         _isRunning = false
         _didStartPlatform = false
         _didFinishLaunching = false
+        _launchURLs = []
         _isAwaitingTerminationReply = false
         _lastWindowCheckScheduled = false
         _eventsSinceUpdate = false
