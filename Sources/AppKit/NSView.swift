@@ -603,6 +603,10 @@ import WSUPlatform
         didSet { if menu !== oldValue { _syncContextMenu() } }
     }
 
+    /// The menu the platform shows as the view's context menu: the view's,
+    /// except where that is a menu of another kind.
+    var _contextMenu: NSMenu? { menu }
+
     /// The menu to show for a context click. The default is the view's menu.
     open func menu(for event: NSEvent) -> NSMenu? { menu }
 

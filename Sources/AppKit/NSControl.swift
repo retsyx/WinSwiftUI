@@ -422,7 +422,7 @@ extension NSControlTextEditingDelegate {
         self.title = title
         self.target = target as AnyObject?
         self.action = action
-        cell = NSButtonCell()
+        if cell == nil { cell = NSButtonCell() }
     }
 
     public convenience init(image: NSImage, target: Any?, action: Selector?) {
@@ -431,7 +431,7 @@ extension NSControlTextEditingDelegate {
         self.target = target as AnyObject?
         self.action = action
         imagePosition = .imageOnly
-        cell = NSButtonCell()
+        if cell == nil { cell = NSButtonCell() }
     }
 
     public convenience init(title: String, image: NSImage, target: Any?, action: Selector?) {
