@@ -119,10 +119,26 @@ final class MessagePortTests: XCTestCase {
     }
 
     func testAPortThatGoesAwayBeforeItAnswers() throws {
+        var result = kCFMessagePortIsInvalid
+        // On a busy machine the port can be gone before the message is there.
+        for delay in [0.2, 0.5, 1, 2, 4, 8] where result == kCFMessagePortIsInvalid {
+            let port = try makePort(Notes(), on: nil)
+            let remote = try XCTUnwrap(CFMessagePortCreateRemote(nil, portName))
+            DispatchQueue.global().asyncAfter(deadline: .now() + delay) { CFMessagePortInvalidate(port) }
+            result = CFMessagePortSendRequest(remote, 0, nil, 20, 20, CFRunLoopMode.defaultMode.rawValue, nil)
+        }
+        XCTAssertEqual(result, kCFMessagePortBecameInvalidError)
+    }
+
+    func testAReceiverThatEndsItsPortWhileItAnswersHasTheMessage() throws {
         let notes = Notes()
-        let port = try makePort(notes, on: nil)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { CFMessagePortInvalidate(port) }
-        XCTAssertEqual(try send(Data([1])).result, kCFMessagePortBecameInvalidError)
+        let port = try makePort(notes)
+        notes.onMessage = { CFMessagePortInvalidate(port) }
+        let (result, reply) = try send(Data([1]))
+        XCTAssertEqual(result, kCFMessagePortSuccess)
+        XCTAssertNil(reply)
+        XCTAssertEqual(notes.messages.count, 1)
+        XCTAssertNil(CFMessagePortCreateRemote(nil, portName))
     }
 
     func testOneLocalPortOfAName() throws {

@@ -135,7 +135,7 @@ public final class CFMessagePort: @unchecked Sendable {
         guard let server, let (message, hasMore) = server.next() else { return }
         if hasMore { source?.signal() }
         let answer = callback?(self, message.id, message.data as CFData?, info)
-        message.reply(with: answer.map { $0.takeRetainedValue() as Data })
+        server.answer(message, with: answer.map { $0.takeRetainedValue() as Data })
     }
 
     // MARK: Both

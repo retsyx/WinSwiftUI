@@ -331,17 +331,25 @@ internal final class MessageServer: @unchecked Sendable {
         let id: Int32
         let data: Data?
         fileprivate let answered = PipeEvent()
-        fileprivate var answer: Data?
+        /// Set when the sender has been told, or has gone.
+        fileprivate let isOver = PipeEvent()
+        private let lock = NSLock()
+        private var given: Data?
+        fileprivate var answer: Data? { lock.withLock { given } }
 
         fileprivate init(id: Int32, data: Data?) {
             self.id = id
             self.data = data
         }
 
-        /// Gives the sender its reply, if it wants one and still waits.
+        /// Gives the sender its reply, if it wants one and still waits. The
+        /// first reply counts.
         func reply(with data: Data?) {
-            answer = data
-            answered.set()
+            lock.withLock {
+                guard !answered.isSet else { return }
+                given = data
+                answered.set()
+            }
         }
     }
 
@@ -350,6 +358,8 @@ internal final class MessageServer: @unchecked Sendable {
     private let threads = DispatchGroup()
     private let lock = NSLock()
     private var messages: [Message] = []
+    /// Those the receiver has taken and not answered yet.
+    private var taken: [Message] = []
     private var arrival: (() -> Void)?
 
     /// Nil if the name is taken.
@@ -393,6 +403,7 @@ internal final class MessageServer: @unchecked Sendable {
     private func serve(_ client: PipeEnd) {
         guard let frame = MessageFrame.read(from: client), frame.kind == .message || frame.kind == .request else { return }
         let message = Message(id: frame.id, data: frame.data)
+        defer { message.isOver.set() }
         let arrival: (() -> Void)? = lock.withLock {
             messages.append(message)
             return self.arrival
@@ -420,12 +431,28 @@ internal final class MessageServer: @unchecked Sendable {
 
     /// Takes the next message, and says whether there are more.
     func next() -> (message: Message, hasMore: Bool)? {
-        lock.withLock { messages.isEmpty ? nil : (messages.removeFirst(), messages.count > 0) }
+        lock.withLock {
+            guard !messages.isEmpty else { return nil }
+            let message = messages.removeFirst()
+            taken.append(message)
+            return (message, !messages.isEmpty)
+        }
+    }
+
+    /// Answers a message `next` gave.
+    func answer(_ message: Message, with data: Data?) {
+        message.reply(with: data)
+        lock.withLock { taken.removeAll { $0 === message } }
     }
 
     /// Gives up the name. It is free when this returns.
     func stop() {
         onArrival(nil)
+        // A receiver that ends its port while it answers a message has the
+        // message, so its sender is told so. The reply itself would be late.
+        let taken = lock.withLock { self.taken }
+        for message in taken { message.reply(with: nil) }
+        for message in taken { _ = message.isOver.wait(milliseconds: 1000) }
         cancel.set()
         threads.wait()
         lock.withLock { messages = [] }
