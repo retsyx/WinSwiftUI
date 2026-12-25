@@ -682,6 +682,17 @@ open class Process: NSObject, @unchecked Sendable {
         }
     }
 
+    /// Lets go of an unsandboxed child's job the way the system does when
+    /// the app is killed: the handle closes, and nothing else happens. For
+    /// tests, which cannot kill the process they run in.
+    internal func abandonGroup() {
+        state.lock()
+        let job = group
+        group = nil
+        state.unlock()
+        if let job { CloseHandle(job) }
+    }
+
     /// Suspends the process.
     open func suspend() -> Bool {
         unimplemented()

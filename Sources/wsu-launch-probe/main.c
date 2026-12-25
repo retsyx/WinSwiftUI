@@ -65,6 +65,11 @@
 //                      one is among them
 //   --crash=<kind>     end as a fault does: access, abort, instruction, divide,
 //                      breakpoint, stack, exception, fail-fast, float, page, heap
+//   --fifo=<path>      whether a file is a FIFO's marker, and its pipe's name
+//   --fifo-hold=<path>[|<ms>]      open a FIFO to read and hold it until its path is gone
+//   --fifo-read=<path> open a FIFO to read, and read a line
+//   --mkfifo=<path>[|<mode>]       ask the launcher for a FIFO (WSU_SANDBOX_BROKER)
+//   --broker-line=<text>           send the launcher a line of the test's own
 //   --wait-file=<path> wait until a file exists
 //   --sleep=<ms>       sleep
 //   --exit=<code>      exit with the code
@@ -811,6 +816,155 @@ static void do_crash(const wchar_t *kind) {
     else if (wcscmp(kind, L"heap") == 0) RaiseException(0xC0000374, EXCEPTION_NONCONTINUABLE, 0, NULL);
 }
 
+// A FIFO, as a program that is not the layer's own meets one
+// (Docs/darwin-descriptors.md, "FIFOs"): a marker file whose `wsu.fifo`
+// stream holds the name of its pipe.
+
+// Reads the stream of the marker at `path` into `name`: 0, or Windows' error.
+static DWORD fifo_pipe_name(const wchar_t *path, wchar_t *name, int capacity) {
+    wchar_t stream[2100];
+    _snwprintf_s(stream, 2100, _TRUNCATE, L"%ls:wsu.fifo", path);
+    HANDLE file = CreateFileW(stream, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE) return GetLastError();
+    char bytes[1024];
+    DWORD count = 0;
+    BOOL read = ReadFile(file, bytes, sizeof bytes - 1, &count, NULL);
+    DWORD error = read ? 0 : GetLastError();
+    CloseHandle(file);
+    if (error) return error;
+    bytes[count] = 0;
+    if (MultiByteToWideChar(CP_UTF8, 0, bytes, -1, name, capacity) == 0) name[0] = 0;
+    return 0;
+}
+
+// Says whether the file at a path is a FIFO, and with which pipe.
+static void do_fifo(const wchar_t *path) {
+    wchar_t name[512] = L"";
+    DWORD error = fifo_pipe_name(path, name, 512);
+    result("fifo", path, error);
+    put_text("\t");
+    put_wide(name);
+    put_text("\n");
+}
+
+// Opens a FIFO to read, as a worker does that tells its app it is ready,
+// and holds it open until the FIFO's path is gone: "<path>" or
+// "<path>|<milliseconds to wait at most>". The data says how it ended.
+static void do_fifo_hold(const wchar_t *argument) {
+    wchar_t path[2048];
+    const wchar_t *limit = split_link(argument, path, 2048);
+    if (!limit) wcsncpy_s(path, 2048, argument, _TRUNCATE);
+    DWORD most = limit ? (DWORD)_wtoi(limit) : 30000;
+    wchar_t name[512] = L"";
+    DWORD error = fifo_pipe_name(path, name, 512);
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    if (!error) {
+        pipe = CreateFileW(name, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+        if (pipe == INVALID_HANDLE_VALUE) error = GetLastError();
+    }
+    result("fifo-hold", path, error);
+    if (!error) {
+        DWORD waited = 0;
+        while (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES && waited < most) {
+            Sleep(5);
+            waited += 5;
+        }
+        put_text(waited < most ? "\tgone" : "\tstill there");
+        CloseHandle(pipe);
+    }
+    put_text("\n");
+}
+
+// Opens a FIFO to read and reads one line of it.
+static void do_fifo_read(const wchar_t *path) {
+    wchar_t name[512] = L"";
+    DWORD error = fifo_pipe_name(path, name, 512);
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    if (!error) {
+        // The pipe may not be there yet for a moment after its marker is.
+        for (int attempt = 0; attempt < 200; attempt++) {
+            pipe = CreateFileW(name, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+            if (pipe != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY) break;
+            Sleep(10);
+        }
+        if (pipe == INVALID_HANDLE_VALUE) error = GetLastError();
+    }
+    result("fifo-read", path, error);
+    if (!error) {
+        char line[4096];
+        DWORD total = 0, count = 0;
+        while (total < sizeof line && ReadFile(pipe, line + total, 1, &count, NULL) && count == 1 && line[total] != '\n') total++;
+        put_text("\t");
+        put(line, total);
+        CloseHandle(pipe);
+    }
+    put_text("\n");
+}
+
+// Asks the launcher for a FIFO, on the channel WSU_SANDBOX_BROKER names
+// (Docs/process-and-sandbox.md, "What the child asks for"): "<path>" or
+// "<path>|<mode in octal>". The outcome is the launcher's error number, or
+// 1000 and Windows' error where the channel itself failed.
+static void do_mkfifo(const wchar_t *argument) {
+    wchar_t path[2048];
+    const wchar_t *mode = split_link(argument, path, 2048);
+    if (!mode) {
+        wcsncpy_s(path, 2048, argument, _TRUNCATE);
+        mode = L"600";
+    }
+    wchar_t channel[128];
+    unsigned long long requests = 0, replies = 0;
+    DWORD error = 0;
+    if (GetEnvironmentVariableW(L"WSU_SANDBOX_BROKER", channel, 128) == 0 || swscanf_s(channel, L"%llu,%llu", &requests, &replies) != 2) {
+        result("mkfifo", path, 1000);
+        put_text("\tno channel\n");
+        return;
+    }
+    char line[8192];
+    char narrow[6200];
+    WideCharToMultiByte(CP_UTF8, 0, path, -1, narrow, sizeof narrow, NULL, NULL);
+    int length = snprintf(line, sizeof line, "mkfifo %ls %s\n", mode, narrow);
+    DWORD written = 0, count = 0;
+    char reply[32];
+    DWORD total = 0;
+    if (!WriteFile((HANDLE)(ULONG_PTR)requests, line, (DWORD)length, &written, NULL)) {
+        error = 1000 + GetLastError();
+    } else {
+        while (total < sizeof reply - 1 && ReadFile((HANDLE)(ULONG_PTR)replies, reply + total, 1, &count, NULL) && count == 1 && reply[total] != '\n') total++;
+        reply[total] = 0;
+        error = total ? (DWORD)atoi(reply) : 1000 + GetLastError();
+    }
+    result("mkfifo", path, error);
+    put_text("\n");
+}
+
+// Sends the launcher a line that is no request it knows, and reports its answer.
+static void do_broker_line(const wchar_t *text) {
+    wchar_t channel[128];
+    unsigned long long requests = 0, replies = 0;
+    if (GetEnvironmentVariableW(L"WSU_SANDBOX_BROKER", channel, 128) == 0 || swscanf_s(channel, L"%llu,%llu", &requests, &replies) != 2) {
+        result("broker-line", text, 1000);
+        put_text("\tno channel\n");
+        return;
+    }
+    char line[8192];
+    char narrow[6200];
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, narrow, sizeof narrow, NULL, NULL);
+    int length = snprintf(line, sizeof line, "%s\n", narrow);
+    DWORD written = 0, count = 0, total = 0;
+    char reply[32];
+    DWORD error = 0;
+    if (!WriteFile((HANDLE)(ULONG_PTR)requests, line, (DWORD)length, &written, NULL)) {
+        error = 1000 + GetLastError();
+    } else {
+        while (total < sizeof reply - 1 && ReadFile((HANDLE)(ULONG_PTR)replies, reply + total, 1, &count, NULL) && count == 1 && reply[total] != '\n') total++;
+        reply[total] = 0;
+        error = total ? (DWORD)atoi(reply) : 1000 + GetLastError();
+    }
+    result("broker-line", text, error);
+    put_text("\n");
+}
+
 static void do_stdin(void) {
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     char buffer[4096];
@@ -902,6 +1056,11 @@ int wmain(int runtime_count, wchar_t **runtime_arguments) {
         else if (wcsncmp(argument, L"--open-by-number=", 17) == 0) do_open_by_number(argument + 17);
         else if (wcsncmp(argument, L"--processes=", 12) == 0) do_processes(argument + 12);
         else if (wcsncmp(argument, L"--crash=", 8) == 0) do_crash(argument + 8);
+        else if (wcsncmp(argument, L"--fifo=", 7) == 0) do_fifo(argument + 7);
+        else if (wcsncmp(argument, L"--fifo-hold=", 12) == 0) do_fifo_hold(argument + 12);
+        else if (wcsncmp(argument, L"--fifo-read=", 12) == 0) do_fifo_read(argument + 12);
+        else if (wcsncmp(argument, L"--mkfifo=", 9) == 0) do_mkfifo(argument + 9);
+        else if (wcsncmp(argument, L"--broker-line=", 14) == 0) do_broker_line(argument + 14);
         else if (wcsncmp(argument, L"--wait-file=", 12) == 0) {
             while (GetFileAttributesW(argument + 12) == INVALID_FILE_ATTRIBUTES) Sleep(20);
         }
