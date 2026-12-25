@@ -1,8 +1,10 @@
 // `UserDefaults` as Mac code uses it: compiled the way an app is, with the
-// standard overlay in its module, so each member below is a pin
-// (FoundationCompat/UserDefaultsPersistence.swift): a store is saved moments
+// standard overlay in its module, so `standard`, `init?(suiteName:)` and the
+// persistent-domain members below are pins, which give a store of the shim's
+// class (FoundationCompat/UserDefaultsPersistence.swift): it is saved moments
 // after it changes, and is kept in the local application data folder the
-// environment names.
+// environment names. The setters are Foundation's own, which an app's
+// subclass can override.
 //
 // The test points `LOCALAPPDATA` at a folder of its own in the temporary
 // directory, so that every store it makes, and every real save, stays there.
@@ -11,6 +13,22 @@
 import Foundation
 import WinSDK
 import XCTest
+
+/// An app's own subclass, as LAD's tests have one to keep their preferences
+/// in memory, written as `objc-lower` leaves it: a subclass of the shim's
+/// class where the app wrote `UserDefaults`.
+private final class MemoryDefaults: _WSUUserDefaults {
+    private let lock = NSLock()
+    private var values: [String: Any] = [:]
+
+    init() { super.init(suiteName: nil)! }
+
+    override func object(forKey key: String) -> Any? { lock.withLock { values[key] } }
+    override func set(_ value: Any?, forKey key: String) { lock.withLock { values[key] = value } }
+    override func removeObject(forKey key: String) { lock.withLock { values[key] = nil } }
+
+    var keys: Set<String> { lock.withLock { Set(values.keys) } }
+}
 
 final class UserDefaultsPinsTests: XCTestCase {
     private final class Record: @unchecked Sendable {
@@ -44,6 +62,61 @@ final class UserDefaultsPinsTests: XCTestCase {
 
     func testTheStandardStoreIsTheShims() {
         XCTAssertTrue(UserDefaults.standard === _wsuStandardDefaults)
+    }
+
+    func testEveryStoreAnAppMakesIsOfTheShimsClass() throws {
+        let name = "WSUMade-\(UUID().uuidString.prefix(8))"
+        let suite = try XCTUnwrap(UserDefaults(suiteName: name))
+        let inferred: UserDefaults? = .init(suiteName: name)
+        let make: (String?) -> UserDefaults? = UserDefaults.init(suiteName:)
+        for store in [suite, try XCTUnwrap(inferred), try XCTUnwrap(make(name)), UserDefaults.standard] {
+            XCTAssertTrue(type(of: store) == _WSUUserDefaults.self, "\(type(of: store))")
+        }
+        XCTAssertFalse(suite === inferred, "a new object each time")
+
+        // No suite name is the standard store, as on a Mac.
+        let unnamed = try XCTUnwrap(UserDefaults(suiteName: nil))
+        XCTAssertFalse(unnamed === UserDefaults.standard)
+        let key = "wsu.unnamed-\(UUID().uuidString.prefix(8))"
+        unnamed.set("shared", forKey: key)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: key), "shared")
+        UserDefaults.standard.removeObject(forKey: key)
+        XCTAssertNil(unnamed.object(forKey: key))
+    }
+
+    func testAnAppsOwnSubclassKeepsWhatItIsGivenAndNothingOfItIsSaved() throws {
+        let persistence = _WSUDefaultsPersistence.shared
+        let record = Record()
+        let previous = persistence.replaceSave { record.add($0) }
+        persistence.setEnabled(true)
+        defer {
+            persistence.setEnabled(false)
+            persistence.replaceSave(previous)
+        }
+
+        let memory = MemoryDefaults()
+        let defaults: UserDefaults = memory
+        let place = URL(fileURLWithPath: NSTemporaryDirectory())
+        defaults.set(1, forKey: "wsu.count")
+        defaults.set(true, forKey: "wsu.flag")
+        defaults.set(place, forKey: "wsu.folder")
+        defaults.set("Claude", forKey: "wsu.text")
+        defaults.set(1.25, forKey: "wsu.scale")
+        XCTAssertEqual(memory.keys, ["wsu.count", "wsu.flag", "wsu.folder", "wsu.text", "wsu.scale"], "through its own set(_:forKey:)")
+        XCTAssertTrue(defaults.bool(forKey: "wsu.flag"), "through its own object(forKey:)")
+        XCTAssertEqual(defaults.string(forKey: "wsu.text"), "Claude")
+        XCTAssertEqual(defaults.integer(forKey: "wsu.count"), 1)
+        XCTAssertEqual(defaults.url(forKey: "wsu.folder")?.lastPathComponent, place.lastPathComponent)
+        defaults.removeObject(forKey: "wsu.count")
+        XCTAssertEqual(memory.keys, ["wsu.flag", "wsu.folder", "wsu.text", "wsu.scale"], "through its own removeObject(forKey:)")
+        XCTAssertNil(defaults.object(forKey: "wsu.count"))
+
+        // The standard store, whose name it was made with, has none of it,
+        // and the object is not saved.
+        XCTAssertNil(UserDefaults.standard.object(forKey: "wsu.text"))
+        _wsuSynchronizeDefaults()
+        XCTAssertEqual(record.count(of: memory), 0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [], "nothing is written where the app's stores are kept")
     }
 
     func testASuiteIsKeptInTheFolderTheEnvironmentNames() throws {

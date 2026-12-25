@@ -541,8 +541,9 @@ extension Thread {
 // apps do not call `synchronize()`; Windows Foundation saves only when it is
 // called. And the app's stores are kept in the local application data folder
 // the environment names, where Windows Foundation takes the account's
-// whatever the environment says. See
-// FoundationCompat/UserDefaultsPersistence.swift.
+// whatever the environment says. Both are the work of the class of the store
+// these two give, so the setters are not pinned, and an app's own subclass
+// can override them. See FoundationCompat/UserDefaultsPersistence.swift.
 extension UserDefaults {
     class var standard: UserDefaults { _wsuStandardDefaults }
 
@@ -560,34 +561,6 @@ extension UserDefaults {
 
     func removePersistentDomain(forName domainName: String) {
         _wsuRemovePersistentDomain(forName: domainName)
-    }
-
-    func set(_ value: Any?, forKey defaultName: String) {
-        _wsuSet(value, forKey: defaultName)
-    }
-
-    func set(_ value: Int, forKey defaultName: String) {
-        _wsuSet(value, forKey: defaultName)
-    }
-
-    func set(_ value: Float, forKey defaultName: String) {
-        _wsuSet(value, forKey: defaultName)
-    }
-
-    func set(_ value: Double, forKey defaultName: String) {
-        _wsuSet(value, forKey: defaultName)
-    }
-
-    func set(_ value: Bool, forKey defaultName: String) {
-        _wsuSet(value, forKey: defaultName)
-    }
-
-    func set(_ url: URL?, forKey defaultName: String) {
-        _wsuSet(url, forKey: defaultName)
-    }
-
-    func removeObject(forKey defaultName: String) {
-        _wsuRemoveObject(forKey: defaultName)
     }
 }
 

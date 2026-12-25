@@ -7,11 +7,20 @@
 // launch). Here a store that changed is synchronized moments later, on a
 // queue of its own, and the standard store once more as the app ends.
 //
-// A change is seen where it is made: the standard overlay pins
-// `UserDefaults`'s setters in app modules (`set(_:forKey:)` in its six forms,
-// `removeObject(forKey:)`) and forwards them to the `_wsu` members below, and
-// the shim's own writers call `_wsuDefaultsChanged(_:)`. A write made
-// elsewhere to the standard store is saved as the app ends.
+// A change is seen where it is made: by the store. Every store an app has is
+// a `_WSUUserDefaults`, a subclass that overrides the two members every
+// setter of Foundation's goes through, `set(_: Any?, forKey:)` and
+// `removeObject(forKey:)`, to save the store after them. The standard overlay
+// pins `UserDefaults.standard` and `init?(suiteName:)` in app modules so that
+// they give such a store, and `objc-lower` writes `UserDefaults()` as
+// `UserDefaults(suiteName: nil)!`, which is the same store on a Mac. The
+// setters themselves are not pinned: a pin is a member of an extension, which
+// no subclass can override, and an app may have a subclass of its own (LAD's
+// tests keep preferences in memory in one). `objc-lower` makes such a class a
+// subclass of `_WSUUserDefaults`, whose `init?(suiteName:)` it can call as a
+// designated initializer, where the pin, an extension's, is a convenience
+// one. What that class overrides is then the app's own business: a store that
+// keeps its values itself is never saved, and one that calls `super` is.
 //
 // Saving is off until the application's runtime turns it on at launch, which
 // AppKit does on every platform but the headless one: tests run there, and a
@@ -29,8 +38,11 @@
 // file, so the standard overlay pins `UserDefaults.standard` to
 // `_wsuStandardDefaults`, a store named by its path, and
 // `init?(suiteName:)` and the persistent-domain members to name a suite by
-// its path; the shim's own code uses `_wsuStandardDefaults` too. `UserDefaults()` is not pinned: it is
-// Foundation's standard store, kept where Windows Foundation keeps it.
+// its path; the shim's own code uses `_wsuStandardDefaults` too. `init()`
+// cannot be pinned (an extension cannot override `NSObject`'s), which is why
+// `objc-lower` writes it as the initializer that can; where the tool does not
+// see it (`.init()`), it is Foundation's standard store, kept where Windows
+// Foundation keeps it and saved only by `synchronize()`.
 
 import Foundation
 import WinSDK
@@ -40,8 +52,47 @@ import WinSDK
 public var _wsuStandardDefaults: UserDefaults { _WSUStandardDefaults.store }
 
 private enum _WSUStandardDefaults {
-    nonisolated(unsafe) static let store = UserDefaults(suiteName: _wsuDefaultsPath(forSuite: nil))!
+    nonisolated(unsafe) static let store: UserDefaults = _WSUUserDefaults(suiteName: nil)!
 }
+
+/// The class of an app's stores: `UserDefaults` kept in the local application
+/// data folder the environment names, and saved moments after it changes.
+/// `UserDefaults.standard` and `UserDefaults(suiteName:)` give one in an app
+/// module, and an app's own subclass of `UserDefaults` is a subclass of it.
+open class _WSUUserDefaults: UserDefaults {
+    /// A suite kept in the local application data folder the environment
+    /// names; the standard store for nil, as on a Mac.
+    public override init?(suiteName suitename: String?) {
+        super.init(suiteName: _wsuDefaultsPath(forSuite: suitename))
+    }
+
+    // Foundation's other setters, for an integer, a URL and the rest, call
+    // these two, as a Mac's do.
+
+    open override func set(_ value: Any?, forKey defaultName: String) {
+        super.set(value, forKey: defaultName)
+        _wsuDefaultsChanged(self)
+    }
+
+    open override func removeObject(forKey defaultName: String) {
+        super.removeObject(forKey: defaultName)
+        _wsuDefaultsChanged(self)
+    }
+}
+
+/// Lets an initializer give an object of another class for the one it was
+/// asked to make: an initializer of a protocol extension may assign `self`,
+/// and a class's convenience initializer may delegate to it.
+internal protocol _WSUReplaceableInstance {}
+
+extension _WSUReplaceableInstance {
+    init?(_wsuInstance object: Self?) {
+        guard let object else { return nil }
+        self = object
+    }
+}
+
+extension UserDefaults: _WSUReplaceableInstance {}
 
 /// The name, an absolute path without `.plist`, under which Core Foundation
 /// keeps a store: a suite's name in the local application data folder the
@@ -100,9 +151,15 @@ private func withoutTrailingSeparators(_ path: String) -> String {
 
 extension UserDefaults {
     /// A suite kept in the local application data folder the environment
-    /// names. The standard overlay pins `init?(suiteName:)` to it.
+    /// names, which saves itself: a `_WSUUserDefaults` where `UserDefaults`
+    /// itself is asked for, as `UserDefaults(suiteName:)` asks. The standard
+    /// overlay pins `init?(suiteName:)` to it.
     public convenience init?(_wsuSuiteName suitename: String?) {
-        self.init(suiteName: _wsuDefaultsPath(forSuite: suitename))
+        if Self.self == UserDefaults.self {
+            self.init(_wsuInstance: _WSUUserDefaults(suiteName: suitename) as? Self)
+        } else {
+            self.init(suiteName: _wsuDefaultsPath(forSuite: suitename))
+        }
     }
 
     // A persistent domain is the suite of its name, as on a Mac: Foundation
@@ -139,46 +196,6 @@ public func _wsuDefaultsChanged(_ defaults: UserDefaults) {
 /// process ends.
 public func _wsuSynchronizeDefaults() {
     _WSUDefaultsPersistence.shared.synchronizeNow()
-}
-
-extension UserDefaults {
-    // Foundation's members, then the store saved. The standard overlay's pins
-    // forward here: a pin cannot call the member it pins.
-
-    public func _wsuSet(_ value: Any?, forKey defaultName: String) {
-        set(value, forKey: defaultName)
-        _wsuDefaultsChanged(self)
-    }
-
-    public func _wsuSet(_ value: Int, forKey defaultName: String) {
-        set(value, forKey: defaultName)
-        _wsuDefaultsChanged(self)
-    }
-
-    public func _wsuSet(_ value: Float, forKey defaultName: String) {
-        set(value, forKey: defaultName)
-        _wsuDefaultsChanged(self)
-    }
-
-    public func _wsuSet(_ value: Double, forKey defaultName: String) {
-        set(value, forKey: defaultName)
-        _wsuDefaultsChanged(self)
-    }
-
-    public func _wsuSet(_ value: Bool, forKey defaultName: String) {
-        set(value, forKey: defaultName)
-        _wsuDefaultsChanged(self)
-    }
-
-    public func _wsuSet(_ url: URL?, forKey defaultName: String) {
-        set(url, forKey: defaultName)
-        _wsuDefaultsChanged(self)
-    }
-
-    public func _wsuRemoveObject(forKey defaultName: String) {
-        removeObject(forKey: defaultName)
-        _wsuDefaultsChanged(self)
-    }
 }
 
 /// The stores waiting to be saved. Core Foundation locks its preferences
