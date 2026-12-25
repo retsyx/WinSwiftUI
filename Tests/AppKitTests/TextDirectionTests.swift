@@ -219,6 +219,8 @@ final class TextDirectionTests: XCTestCase {
                 (hanging, "את H", 110, [2, 0, 0, 0]),
                 (hanging, " לדלת הציר ב־ 5", 110, [0, 1, 0, 0]),
                 ("\t•\tהציר (abc) לדלת", "(abc)", 300, [1]),
+                ("הזזנו את הציר לדלת החדשה", "את", 90, [1, 0]),
+                ("הזזנו 5 דלתות וציר אחד", "דלתות", 90, [1, 0]),
             ]
             for (string, part, width, places) in cases {
                 for alignment in [NSTextAlignment.natural, .right, .center] {

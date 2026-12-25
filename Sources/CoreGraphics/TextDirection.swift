@@ -31,7 +31,7 @@ struct CGTextDirections {
 struct CGTextCluster {
     /// In the paragraph's text.
     var range: Range<Int>
-    /// From where the line's text starts, as its own `x` is not counted.
+    /// From the left edge of the line's text, `CGTextParagraph.Line.x`.
     var left: CGFloat
     var width: CGFloat
     var level: UInt8
@@ -188,12 +188,14 @@ extension CGTextParagraph {
 
     /// The runs of the characters of a line that are in `range`, in the
     /// order of the text. Every character of a cluster shows where it does.
+    /// Spaces that hang at the end of a line, and take no room there, are a
+    /// run of their own.
     package func directionalRuns(of range: Range<Int>, line index: Int) -> [DirectionalRun] {
-        let x = lines[index].x
+        let x = lines[index].x, hanging = runsRightToLeft ? lines[index].visibleEnd : nil
         var runs: [DirectionalRun] = []
         for cluster in clusters(of: index) where cluster.range.overlaps(range) {
             let characters = cluster.range.clamped(to: range)
-            if let last = runs.last, last.level == cluster.level {
+            if let last = runs.last, last.level == cluster.level, cluster.range.lowerBound != hanging {
                 let left = min(last.x, x + cluster.left)
                 runs[runs.count - 1].width = max(last.x + last.width, x + cluster.right) - left
                 runs[runs.count - 1].x = left
