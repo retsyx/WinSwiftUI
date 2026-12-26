@@ -210,7 +210,8 @@ internal struct _ControlLeaf: View, _PrimitiveView {
 
     var kind: ControlKind
     /// The value the control shows. Read when the node is updated, and again
-    /// after the user changes the control, so that it follows its binding.
+    /// after the user changes the control or a model it was read from
+    /// changes, so that it follows its binding.
     var value: @MainActor () -> Double = { 0 }
     var range: _ControlRange?
     var items: [String] = []
@@ -249,17 +250,17 @@ internal final class _ControlLeafNode: _ViewNode, _ElementNode, _FocusableContro
         guard let leaf = view as? _ControlLeaf else { return }
         let previous = self.leaf.map { (kind: $0.kind, look: look) }
         self.leaf = leaf
-        value = leaf.value()
+        value = observing(leaf.value)
         isEnabled = environment.isEnabled
         size = environment.controlSize._platformSize
         // What it is measured with.
         keepsLayout = previous?.kind == leaf.kind && previous?.look == look
     }
 
-    /// Reads the value again: the user changed the control, and the binding
-    /// may not have taken the change.
+    /// Reads the value again: a model changed, or the user changed the
+    /// control, and the binding may not have taken the change.
     override func refresh() {
-        if let leaf { value = leaf.value() }
+        if let leaf { value = observing(leaf.value) }
     }
 
     private var look: _ControlLook {
@@ -776,8 +777,9 @@ internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _Focu
         pushToView()
     }
 
-    /// Reads the binding again: the user edited the text, or editing ended
-    /// and a formatted field's text is its value's canonical form again.
+    /// Reads the binding again: a model changed, the user edited the text, or
+    /// editing ended and a formatted field's text is its value's canonical
+    /// form again.
     override func refresh() {
         read()
         pushToView()
@@ -786,7 +788,7 @@ internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _Focu
     private func read() {
         guard let source else { return }
         var look = _TextFieldLook()
-        look.text = source.text.wrappedValue
+        look.text = observing { source.text.wrappedValue }
         look.placeholder = source.prompt?._plainString ?? source.title ?? ""
         // The field's text is drawn as a `Text` would be in this environment.
         if let run = Text(verbatim: "M")._resolve(in: environment).runs.first {

@@ -182,6 +182,24 @@ final class URLSessionBytesTests: XCTestCase {
         try await wait("the connection closes") { server.isClosedByClient }
     }
 
+    /// The request is one of its session's: invalidating that cancels it.
+    @MainActor
+    func testInvalidatingTheSessionCancelsTheRequest() async throws {
+        let server = StreamServer()
+        let url = try await server.start()
+        let session = makeSession()
+        defer { server.stop() }
+        let (bytes, _) = try await session.bytes(from: url)
+        session.invalidateAndCancel()
+        do {
+            for try await _ in bytes {}
+            XCTFail("A cancelled request throws.")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .cancelled)
+        }
+        try await wait("the connection closes") { server.isClosedByClient }
+    }
+
     /// Nothing can read the bytes any more, so the request goes too.
     @MainActor
     func testBytesNobodyReadsAreNotLoaded() async throws {

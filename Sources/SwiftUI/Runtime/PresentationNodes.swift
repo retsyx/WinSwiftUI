@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import WSUAppKit
 import WSUPlatform
 
@@ -68,6 +69,23 @@ private struct _UnidentifiedItem: Hashable {}
 internal final class _PostedReference<Node: AnyObject>: @unchecked Sendable {
     weak var node: Node?
     init(_ node: Node) { self.node = node }
+}
+
+/// Something a presenter reads itself, outside a body: its binding, or the
+/// closure that makes its content. When what was read of an observable model
+/// changes, the presenter is refreshed. It is refreshed for each change of the
+/// content it shows as well, and reads again only what has changed.
+@MainActor
+internal final class _PresenterReading {
+    private(set) var hasChanged = false
+
+    func read<Value>(for node: _ViewNode, _ body: () -> Value) -> Value {
+        hasChanged = false
+        return withObservationTracking(body) { [weak self, weak node] in
+            _onMainActor { self?.hasChanged = true }
+            node?.invalidate()
+        }
+    }
 }
 
 // MARK: - Presentations
@@ -162,6 +180,8 @@ internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner, _AnyPre
     /// What is shown now; nil when nothing is.
     private(set) var presentation: _Presentation?
     private var reconcileIsPosted = false
+    private let itemReading = _PresenterReading()
+    private let contentReading = _PresenterReading()
 
     var presentedViewHost: _ViewHost? { presentation?.content.viewHost }
     var presentationIsModal: Bool { false }
@@ -205,13 +225,23 @@ internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner, _AnyPre
         host?.observeLayout(self)
     }
 
-    override func modifierDidChange(from previous: M?) {
-        // New content for the same item. A different item is the posted
-        // reconciliation's business.
-        guard let presentation, let item = currentItem, _presentationIdentity(of: item) == presentation.identity else {
-            return
-        }
-        presentation.content.setContent(contentView(for: item), environment: presentedEnvironment(for: presentation))
+    override func refresh() {
+        if itemReading.hasChanged || contentReading.hasChanged { readAgain() }
+    }
+
+    override func modifierDidChange(from previous: M?) { readAgain() }
+
+    /// Reads the binding, and gives what is shown new content for the same
+    /// item. A different item is the posted reconciliation's business.
+    private func readAgain() {
+        let item = itemReading.read(for: self) { currentItem }
+        guard let presentation, let item, _presentationIdentity(of: item) == presentation.identity else { return }
+        setContent(of: presentation, for: item)
+    }
+
+    private func setContent(of presentation: _Presentation, for item: Any) {
+        presentation.content.setContent(contentReading.read(for: self) { contentView(for: item) },
+                                        environment: presentedEnvironment(for: presentation))
     }
 
     /// The presenter's environment, with what presented content adds.
@@ -267,7 +297,7 @@ internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner, _AnyPre
         let reference = _PostedReference(self)
         let content = _PresentedHost(services: platform) { reference.node?.invalidate() }
         let presentation = _Presentation(identity: identity, content: content, owner: self)
-        content.setContent(contentView(for: item), environment: presentedEnvironment(for: presentation))
+        setContent(of: presentation, for: item)
         willShow(presentation)
         content.update()
         guard let root = content.rootElement, let size = content.size,
@@ -758,6 +788,7 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
     private(set) var messageNode: _ViewNode?
     private(set) var shown: _ShownAlert?
     private var reconcileIsPosted = false
+    private let bindingReading = _PresenterReading()
 
     override var children: [_ViewNode] { [content, actionsNode, messageNode].compactMap { $0 } }
     override var drawingChildren: [_ViewNode] { content.map { [$0] } ?? [] }
@@ -770,7 +801,18 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
         host?.observeLayout(self)
     }
 
+    override func refresh() {
+        if bindingReading.hasChanged { readBinding() }
+    }
+
+    /// Read so that a change of it brings a pass, whose end compares it with
+    /// what is shown.
+    private func readBinding() {
+        _ = bindingReading.read(for: self) { modifier.isPresented.wrappedValue }
+    }
+
     override func modifierDidChange(from previous: _AlertModifier<Actions, Message>?) {
+        readBinding()
         var detached = environment
         detached._isMenuContent = true
         actionsNode = reconcile(actionsNode, with: modifier.actions, environment: detached)

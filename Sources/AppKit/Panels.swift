@@ -110,11 +110,26 @@ extension NSAlertDelegate {
     public func alertShowHelp(_ alert: NSAlert) -> Bool { false }
 }
 
+/// Gives `NSSavePanel` the title Apple declares for it, an implicitly
+/// unwrapped optional, over `NSWindow.title`, which is not one. A class cannot
+/// redeclare a property with another type, but a protocol it adopts can add
+/// one: `panel.title ?? ""` takes this one, and code that wants a string the
+/// window's. They are one title.
+@preconcurrency @MainActor public protocol _NSSavePanelTitle: AnyObject {}
+
+extension _NSSavePanelTitle where Self: NSSavePanel {
+    /// The panel's title. Setting nil gives it its standard one again.
+    public var title: String! {
+        get { (self as NSWindow).title }
+        set { (self as NSWindow).title = newValue ?? "" }
+    }
+}
+
 /// The system's dialog for choosing where to save a file.
 ///
 /// The panel's settings are stored here; the dialog itself is the platform's
 /// (Panels/FileDialogs.swift).
-@preconcurrency @MainActor open class NSSavePanel: NSPanel {
+@preconcurrency @MainActor open class NSSavePanel: NSPanel, _NSSavePanelTitle {
     /// The panel's delegate. It shares one slot with `NSWindow.delegate`, as
     /// on macOS, where the same property is redeclared with this type.
     open var delegate: (any NSOpenSavePanelDelegate)? {
