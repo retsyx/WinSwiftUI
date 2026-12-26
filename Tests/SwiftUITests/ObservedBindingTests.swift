@@ -123,13 +123,13 @@ final class ObservedBindingTests: XCTestCase {
     /// The button style draws its label for the state, and so follows too.
     func testAToggleButtonsLabelFollowsTheModel() throws {
         let stage = stage { Toggle("Grid", isOn: $0.isOn).toggleStyle(.button) }
-        let off = try stage.text("Grid").color
+        let off = try stage.text("Grid").runs.first?.color
         model.isOn = true
         stage.update()
-        XCTAssertNotEqual(try stage.text("Grid").color, off)
+        XCTAssertNotEqual(try stage.text("Grid").runs.first?.color, off)
         model.isOn = false
         stage.update()
-        XCTAssertEqual(try stage.text("Grid").color, off)
+        XCTAssertEqual(try stage.text("Grid").runs.first?.color, off)
     }
 
     func testADisclosureGroupFollowsTheModel() {
