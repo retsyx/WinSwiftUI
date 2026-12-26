@@ -18,9 +18,6 @@ import WSUPlatform
 //   written by a helper that runs around it in the same call: JSON has no
 //   date, no undefined and no number that is not finite, so those are marked
 //   (`WebValues`).
-// * Where the page's own scripts are not allowed the engine runs no timer
-//   for anyone. A world then gets `setTimeout` and `setInterval` of its own,
-//   kept on the timeout of an abort signal, which the engine does deliver.
 // * The colour scheme pages see is the protocol's emulated media feature.
 //
 // The bridge calls back on the view's thread; everything here happens on the
@@ -47,7 +44,6 @@ public final class BridgeWebEngine: PlatformWebEngine {
 final class BridgeWebPage: PlatformWebPage {
     private weak var delegate: (any PlatformWebPageDelegate)?
     private let view = WebViewHandle()
-    private let allowsPageScripts: Bool
     /// Why the page can do nothing: its engine did not start, or has ended.
     private var unavailable: String?
     private var lastIdentifier: UInt64 = 0
@@ -71,7 +67,6 @@ final class BridgeWebPage: PlatformWebPage {
 
     init(_ options: WebPageOptions, delegate: any PlatformWebPageDelegate) {
         self.delegate = delegate
-        allowsPageScripts = options.allowsPageScripts
         let functions: WSUBridgeFunctions
         do {
             functions = try BridgeLoader.shared().functions
@@ -257,12 +252,8 @@ final class BridgeWebPage: PlatformWebPage {
                 guard let self, case .success(let answer) = result, let context = answer["executionContextId"] as? Int else {
                     return completion(.failure(failure(result)))
                 }
-                let found = {
-                    if self.document == document { self.worlds[world] = context }
-                    completion(.success(context))
-                }
-                guard !self.allowsPageScripts else { return found() }
-                self.devtools("Runtime.evaluate", ["expression": WebValues.timers, "contextId": context]) { _ in found() }
+                if self.document == document { self.worlds[world] = context }
+                completion(.success(context))
             }
         }
         if let frame { return make(in: frame) }
@@ -485,6 +476,7 @@ private final class WebViewRelay: @unchecked Sendable {
         case WSUWebErrorCanceled: return .canceled
         case WSUWebErrorRedirectFailed: return .redirectFailed
         case WSUWebErrorAuthenticationRequired: return .authenticationRequired
+        case WSUWebErrorScriptsNotStopped: return .scriptsNotStopped
         default: return .unknown
         }
     }
@@ -609,33 +601,5 @@ enum WebValues {
                 return JSON.stringify({ unsupported: true });
             }
         }
-        """
-
-    /// Timers for a world of a page whose own scripts are not allowed: the
-    /// engine then runs no timer's code, but it does tell a listener that an
-    /// abort signal has timed out.
-    static let timers = """
-        (() => {
-            let last = 0;
-            const live = new Map();
-            const start = (code, delay, repeats, parameters) => {
-                if (typeof code !== "function") throw new TypeError("A timer's code must be a function.");
-                const identifier = ++last, wait = Math.max(repeats ? 4 : 0, Number(delay) || 0);
-                const arm = () => {
-                    const signal = AbortSignal.timeout(wait);
-                    live.set(identifier, signal);
-                    signal.addEventListener("abort", () => {
-                        if (live.get(identifier) !== signal) return;
-                        if (repeats) arm(); else live.delete(identifier);
-                        code(...parameters);
-                    });
-                };
-                arm();
-                return identifier;
-            };
-            globalThis.setTimeout = (code, delay, ...parameters) => start(code, delay, false, parameters);
-            globalThis.setInterval = (code, delay, ...parameters) => start(code, delay, true, parameters);
-            globalThis.clearTimeout = globalThis.clearInterval = identifier => { live.delete(identifier); };
-        })()
         """
 }

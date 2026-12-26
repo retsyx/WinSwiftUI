@@ -80,6 +80,10 @@ import ShimSupport
     /// Whether the scripts a page brings may run: its script elements, its
     /// event handler attributes and javascript: URLs. What the app runs in a
     /// world of its own is not the page's.
+    ///
+    /// On Windows a web view that does not allow them loads only pages of
+    /// the app's own URL schemes, whose scripts it can stop; a load of any
+    /// other page fails with an error.
     open var allowsContentJavaScript = true
 }
 

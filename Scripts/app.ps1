@@ -399,8 +399,9 @@ let appleModules = [$all]
 
 let shims: [Target.Dependency] = imported.map { .product(name: "WSU" + `$0, package: "WinSwiftUI") } + [
     .product(name: "FoundationCompat", package: "WinSwiftUI"),
-    // The platform over the native bridge, which makes WinUI the default;
-    // with WSU_PLATFORM=headless it is not used and WSUBridge.dll not loaded.
+    // The platform over the native bridge, which makes WinUI the default.
+    // With WSU_PLATFORM=headless it is not used, and WSUBridge.dll is loaded
+    // only for a web view, whose engine is the bridge's on every platform.
     .product(name: "WSUBridgePlatform", package: "WinSwiftUI"),
 ]
 let aliases: [SwiftSetting] = [.unsafeFlags(appleModules.flatMap { ["-module-alias", "`\(`$0)=WSU`\(`$0)"] })]

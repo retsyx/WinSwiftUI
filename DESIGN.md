@@ -168,6 +168,7 @@ These compile but misbehave unless intercepted:
 │  SwiftUI · AppKit · SceneKit · Metal · QuartzCore · CoreGraphics     │
 │  ImageIO · UniformTypeIdentifiers · Quartz · Network · Darwin · simd │
 │  Combine (→ OpenCombine) · CryptoKit (→ swift-crypto) · zlib         │
+│  WebKit · Accelerate                                                 │
 ├───────────────────────────┬──────────────────────────────────────────┤
 │ UI core (pure Swift)      │ Graphics core (pure Swift)               │
 │ view graph, state, layout,│ Metal object model, shader translator,   │
@@ -175,7 +176,7 @@ These compile but misbehave unless intercepted:
 ├───────────────────────────┴──────────────────────────────────────────┤
 │ Platform bridge: one C++ DLL with a flat C interface                 │
 │  WinUI 3 windows and controls · Direct3D 11 · DirectWrite · WIC      │
-│  file dialogs · clipboard · drag and drop · UI Automation            │
+│  file dialogs · clipboard · drag and drop · UI Automation · WebView2 │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -362,6 +363,18 @@ Rules for the plugin:
 Beyond either option, because they are run-time systems and not syntax: Core Data, nib and storyboard loading, and Cocoa bindings.
 
 The actor-isolation handling needs a prototype before the design is relied on. LAD's `@objc` methods are mostly main-actor isolated, and the generated registry entries must call them without tripping the concurrency checker.
+
+### 6.8 Web pages
+
+`WKWebView` shows its page with Microsoft Edge WebView2, the browser engine Windows 11 comes with (Windows 10 has it with Edge), through the bridge. The engine is reached through the seam (`WebEngine` in WSUPlatform) but belongs to no platform: a page is drawn off screen in the engine's own processes, so the bridge's engine also serves the headless platform, on which an app's tests run.
+
+- **Off screen.** A web view's page lives in a message-only window: never on screen, never active. The app sizes it, loads it, calls scripts in it and takes snapshots of it. A web view placed in a window is not offered yet.
+- **What keeps a page apart.** Browser processes and a data folder of the web view's own (in the temporary folder, InPrivate), ended and removed when the web view is let go, and ended with the app. The navigation delegate is asked before a document is requested or a connection made. Requests for the app's URL schemes go to its `WKURLSchemeHandler`. A page's own scripts can be stopped while the app's run in a world the page cannot see. The browser asks nothing on its own account, and nothing a page does opens a window.
+- **Not offered.** The persistent data store; pages from the network with their scripts stopped (only pages of the app's own schemes load then); scripts in the page's own world or in a frame; snapshots of a part of the view. Each traps, or fails the load with an error that says so.
+- **Where it is not WebKit.** Chromium draws the page. One difference shows in LAD: an SVG `<image>` whose file was not loaded is drawn as a broken-image mark, where WebKit draws nothing.
+- **Without the WebView2 Runtime** a load fails with an error.
+
+The measurements and rules are in `Bridge/INTERFACE-NOTES.md` (172 to 176) and `Bridge/INTERFACE-RULINGS.md` (versions 11 and 12).
 
 ## 7. Milestones
 

@@ -1,7 +1,7 @@
 // WSUBridge.h: the interface between the Swift shim modules and the native
 // Windows bridge (a C++/WinRT DLL hosting WinUI 3 and Direct3D 11).
 //
-// Status: version 11. Version 0 was written from the findings of spike 3.1
+// Status: version 12. Version 0 was written from the findings of spike 3.1
 // (Docs/winui-bridge-spike.md) and implemented in part by work package 3.3.
 // Version 1 rules on the questions that implementation raised
 // (Bridge/INTERFACE-NOTES.md; the rulings are in Bridge/INTERFACE-RULINGS.md)
@@ -90,6 +90,11 @@
 // own, which run without the application loop (`wsu_web_view_create` and
 // the rest of "Web views").
 //
+// Version 12 changes how a web view stops a page's scripts
+// (Bridge/INTERFACE-RULINGS.md, "Version 12"): by a content security policy
+// on the documents of its own schemes, the only ones it then loads
+// (`WSUWebViewOptions.page_scripts_enabled`, `WSUWebErrorScriptsNotStopped`).
+//
 // Versions. The bridge is not a public interface: the DLL and the shim that
 // loads it are built from this one header and shipped together. So there is
 // no compatibility between versions, in either direction. Every change to
@@ -152,7 +157,7 @@ extern "C" {
 // MARK: Basic types
 
 /// The version of this header. See "Versions" above for when it changes.
-#define WSU_BRIDGE_VERSION 11
+#define WSU_BRIDGE_VERSION 12
 
 typedef int32_t WSUStatus;
 
@@ -2108,7 +2113,11 @@ typedef struct WSUWebViewOptions {
     int32_t scheme_count;
     /// False stops the scripts a page brings: script elements, event handler
     /// attributes and javascript: URLs. Functions called through the DevTools
-    /// protocol run all the same.
+    /// protocol run all the same. The view stops them with a content
+    /// security policy on the documents of its own schemes, so only those
+    /// load then, and what they make themselves (about:blank; in a frame
+    /// data: and blob: too): a navigation to any other document ends with
+    /// `WSUWebErrorScriptsNotStopped`, and a frame's is not started.
     bool page_scripts_enabled;
 } WSUWebViewOptions;
 
@@ -2140,6 +2149,9 @@ typedef enum WSUWebError {
     WSUWebErrorCanceled = 9,
     WSUWebErrorRedirectFailed = 10,
     WSUWebErrorAuthenticationRequired = 11,
+    /// Page scripts are off, and the document is none the view can stop
+    /// the scripts of.
+    WSUWebErrorScriptsNotStopped = 12,
 } WSUWebError;
 
 /// How a navigation of the page itself ended.

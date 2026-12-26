@@ -429,14 +429,24 @@ LAD draws an attached SVG file off screen with WebKit, as a page shows an image,
 | W4 decisions | `navigation_starting`, `wsu_web_view_decide`, `navigation_finished` | `PlatformWebPageDelegate` | Asked for the page's navigations and frames', and again for each redirect. The view's thread waits for the answer, since WebView2's event has no deferral. Every request for a document waits for its navigation's answer and is sent only if that was yes (note 173). A refused navigation is not reported as failed. |
 | W5 nothing ahead | | | Network prediction is off in the view's profile, so no connection is made before the answer (note 174); the browser asks nothing on its own account (note 176), and no reputation service about what the page loads. |
 | W6 the app's schemes | `WSUWebViewOptions.schemes`, `resource_requested`, `wsu_web_view_respond` | `WebPageOptions.schemes`, `webPage(_:didRequest:respond:)` | Registered with a host and as secure, for any origin to ask. An answer is a whole response, now or later; status 0 fails the request. |
-| W7 page scripts | `page_scripts_enabled`, `wsu_web_view_call_devtools` | `allowsPageScripts`, `callAsyncFunction` | The setting stops what the page brings; the DevTools protocol still runs functions. The Swift side makes worlds of scripts, values and timers with it (note 175). |
+| W7 page scripts | `page_scripts_enabled`, `wsu_web_view_call_devtools` | `allowsPageScripts`, `callAsyncFunction` | Off stops what the page brings; the DevTools protocol still runs functions, with which the Swift side makes worlds of scripts and carries values. How they are stopped is version 12's. |
 | W8 nothing on the desktop | | | New windows, script dialogs, downloads, permission requests, sign-in and certificate prompts and other programs' URL schemes are refused. |
 | W9 no runtime | `ready` | `WebNavigationFailure.Reason.engineUnavailable` | Where the WebView2 Runtime is not installed `ready` says so, and the Swift side fails every load with that message. |
 
 - **The loader.** `WebView2LoaderStatic.lib` is linked into the bridge: no loader DLL goes beside it. A packaged app carries its licence text.
 - **Headless.** The headless platform has no engine and needs none: the engine is not a part of a platform (`WebEngine` in WSUPlatform), and the bridge's serves whichever platform is in force.
-- **Not offered.** A view shown in a window; data kept between launches; an answer to a request in parts as it comes; word of a request the page itself gave up.
+- **Not offered.** A view shown in a window; data kept between launches; an answer to a request in parts as it comes; word of a request the page itself gave up; pages from the network with their scripts stopped (version 12).
+- **Known difference from WebKit.** An SVG `<image>` whose file could not be loaded is drawn as the engine's broken-image mark, where WebKit draws nothing. In an SVG shown as an image, which loads no file it links to, every linked image is such a mark; no script reaches inside that image and no setting of the engine removes the mark.
 - **Tests.** WebKitTests, in Swift, against the built bridge: they drive the header's functions through the seam and WSUWebKit, under the headless platform.
+
+# Version 12: page scripts in web views
+
+LAD draws on a canvas in a page whose scripts it does not allow, and its picture came out empty: version 11 stopped a page's scripts with WebView2's own switch, which also stops every timer and shows a canvas's fallback content (note 175). No function changes; what `page_scripts_enabled` false does, and one more error.
+
+| Item | Header | Swift | Rule in brief |
+| --- | --- | --- | --- |
+| S1 by policy | `WSUWebViewOptions.page_scripts_enabled` | `WebPageOptions.allowsPageScripts` | Scripting stays on. The view adds `Content-Security-Policy: script-src 'none'` to every document it answers for of its own schemes: the page's script elements, event handler attributes and `javascript:` URLs do not run, and protocol functions, timers and canvases do. Revises W7. |
+| S2 only its own documents | `WSUWebErrorScriptsNotStopped` | `WebNavigationFailure.Reason.scriptsNotStopped` | The view cannot add the policy to a document it does not answer for, so with page scripts off it loads none: a navigation of the page to another scheme ends with this error once the delegate has allowed it, and a frame's is not started. What a document of the view's makes itself has its policy: `about:blank`, and in a frame `data:` and `blob:`. |
 
 ## Not in this revision
 

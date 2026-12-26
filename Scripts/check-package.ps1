@@ -3,7 +3,10 @@
 # the copy through Scripts\snapshot-app.ps1 with a PATH of Windows' own
 # folders only and without any environment variable that names the Swift
 # toolchain or this repository, pictures its windows, and lists the modules
-# the process has loaded: each must come from the copy or from Windows.
+# the process has loaded: each must come from the copy or from Windows. The
+# Microsoft Edge WebView2 Runtime counts as Windows': Windows 11 comes with
+# it, in a folder of its own, and an app that has a web view open has the
+# runtime's client DLL loaded from there.
 #
 #   .\Scripts\check-package.ps1 -Package <folder> -Out <folder> [-Copy <folder>] [-Seconds 15]
 #                               [-Profile <folder>] [-Arguments <argument>, ...] [-Actions <action>, ...]
@@ -91,4 +94,4 @@ if ($elsewhere) {
     $elsewhere
     exit 1
 }
-"every module came from the copy ($Copy) or from Windows ($system)"
+"every module came from the copy ($Copy) or from Windows ($system, and the WebView2 Runtime)"

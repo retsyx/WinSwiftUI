@@ -226,6 +226,19 @@ let package = Package(
         // The bridge platform for its web engine, Microsoft Edge WebView2.
         .testTarget(name: "WebKitTests", dependencies: [shim("WebKit"), shim("AppKit"), "WSUPlatform", "WSUBridgePlatform"]),
         .testTarget(name: "AccelerateTests", dependencies: [shim("Accelerate")]),
+        // A module built the way an app is, with Apple's module names through
+        // aliases: it draws an SVG file off screen with WebKit and measures
+        // the picture with Accelerate, in the shapes LAD does.
+        .testTarget(
+            name: "WebKitAppTests",
+            dependencies: [
+                shim("WebKit"), shim("AppKit"), shim("Accelerate"), shim("os"), shim("ObjectiveC"), "FoundationCompat",
+                "WSUPlatform", "WSUBridgePlatform",
+            ],
+            swiftSettings: [
+                .unsafeFlags(["WebKit", "AppKit", "Accelerate", "os", "ObjectiveC"].flatMap { ["-module-alias", "\($0)=WSU\($0)"] }),
+            ]
+        ),
     ] + systemTests,
     swiftLanguageModes: [.v5]
 )

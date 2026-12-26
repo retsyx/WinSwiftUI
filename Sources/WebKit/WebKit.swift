@@ -14,7 +14,9 @@
 //   web view's own in the temporary folder, removed with it. The persistent
 //   store is not offered, and a web view made with it traps.
 // - `allowsContentJavaScript = false` stops the scripts a page brings, while
-//   `callAsyncJavaScript` in a world of the app's own still runs.
+//   `callAsyncJavaScript` in a world of the app's own still runs. Such a web
+//   view loads only pages of the app's own URL schemes: those are the pages
+//   whose scripts the engine can be told to stop.
 // - The navigation delegate decides on every navigation, of the page and of
 //   its frames, before anything is requested.
 // - Requests for a scheme of the app's own go to its `WKURLSchemeHandler` and

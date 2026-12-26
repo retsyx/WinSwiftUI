@@ -45,7 +45,9 @@ public struct WebPageOptions: Sendable {
     /// a URL of one.
     public var schemes: [String]
     /// False stops the scripts a page brings; functions called with
-    /// `callAsyncFunction` run all the same.
+    /// `callAsyncFunction` run all the same. An engine may then load only
+    /// documents of the page's own schemes
+    /// (`WebNavigationFailure.Reason.scriptsNotStopped`).
     public var allowsPageScripts: Bool
     /// The colour scheme pages are told the user prefers.
     public var theme: PlatformTheme
@@ -84,6 +86,9 @@ public struct WebNavigationFailure: Error, Sendable {
     public enum Reason: Sendable {
         case unknown, certificate, unreachable, timeout, invalidResponse, connectionLost, cannotConnect, hostNotFound,
              canceled, redirectFailed, authenticationRequired
+        /// The page's scripts are not allowed, and the engine cannot stop
+        /// the scripts of this document: it is not of the page's own schemes.
+        case scriptsNotStopped
         /// There is no engine to load with: none in the program, or its
         /// runtime is not installed. The message says which.
         case engineUnavailable
