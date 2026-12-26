@@ -14,6 +14,13 @@ import Synchronization
 // request's place in the caller's session: `invalidateAndCancel()` there
 // cancels it, and the request with it, and `finishTasksAndInvalidate()` waits
 // for it. `getAllTasks` does not list the request.
+//
+// Its own session keeps the configuration (headers, timeouts, cookies,
+// credentials, protocol classes) and is invalid once the request has ended.
+// The delegate given with the request, or else the caller's session's, is
+// asked about challenges, redirections and a new body stream, and told of the
+// body sent and of the end, for the caller's session. It is not told of the
+// response or its data, which the caller has, nor of metrics.
 
 extension URLSession {
     /// Loads a URL, and returns once the response's headers have come, with
@@ -243,6 +250,12 @@ private final class Arrivals: NSObject, URLSessionDataDelegate, Sendable {
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard let delegate else { return completionHandler(.performDefaultHandling, nil) }
         delegate.urlSession(caller, task: task, didReceive: challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let delegate = caller.delegate else { return completionHandler(.performDefaultHandling, nil) }
+        delegate.urlSession(caller, didReceive: challenge, completionHandler: completionHandler)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, needNewBodyStream completionHandler: @escaping (InputStream?) -> Void) {
