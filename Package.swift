@@ -162,7 +162,7 @@ let systemTests: [Target] = [
     .testTarget(name: "CoreFoundationTests", dependencies: [shim("CoreFoundation")]),
     .testTarget(name: "FoundationCompatTests", dependencies: ["FoundationCompat"]),
     .testTarget(name: "UniformTypeIdentifiersTests", dependencies: [shim("UniformTypeIdentifiers")]),
-    .testTarget(name: "NetworkTests", dependencies: [shim("Network")]),
+    .testTarget(name: "NetworkTests", dependencies: [shim("Network"), "FoundationCompat"]),
     .testTarget(name: "ZlibTests", dependencies: [shim("zlib")]),
     .testTarget(name: "CombineCryptoTests", dependencies: [shim("Combine"), shim("CryptoKit")]),
 ]
