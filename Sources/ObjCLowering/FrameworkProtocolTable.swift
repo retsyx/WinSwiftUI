@@ -69,7 +69,10 @@ let frameworkProtocolRequirements: [String: [String]] = [
     "NSFilePresenter": [
         "accommodatePresentedItemDeletion(completionHandler:)",
         "presentedItemDidChange()",
+        "presentedItemDidGain(_:)",
+        "presentedItemDidLose(_:)",
         "presentedItemDidMove(to:)",
+        "presentedItemDidResolveConflict(_:)",
         "relinquishPresentedItem(toReader:)",
         "relinquishPresentedItem(toWriter:)",
         "savePresentedItemChanges(completionHandler:)",
@@ -321,5 +324,12 @@ let frameworkProtocolRequirements: [String: [String]] = [
     ],
     "SCNNodeRendererDelegate": [
         "renderNode(_:renderer:arguments:)",
+    ],
+    "WKNavigationDelegate": [
+        "webView(_:decidePolicyFor:decisionHandler:)",
+        "webView(_:didFail:withError:)",
+        "webView(_:didFailProvisionalNavigation:withError:)",
+        "webView(_:didFinish:)",
+        "webViewWebContentProcessDidTerminate(_:)",
     ],
 ]

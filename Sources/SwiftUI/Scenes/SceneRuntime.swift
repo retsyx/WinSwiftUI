@@ -255,6 +255,11 @@ internal final class _AppRuntime {
     private var closedWindows: [_RestorableWindow] = []
     private var lastSavedWindows: [_RestorableWindow]?
     private var hasLaunched = false
+    /// What the app was started to open that a scene takes, until the windows
+    /// of the launch are there.
+    private var launchURLs: [URL] = []
+    /// The app's commands before it has a window (`_LaunchCommands`).
+    private var launchCommands: _LaunchCommands?
     private var isTerminating = false
     private var isSaveScheduled = false
 
@@ -275,6 +280,13 @@ internal final class _AppRuntime {
     func start() {
         let application = NSApplication.shared
         if let delegate = delegate as? any NSApplicationDelegate { application.delegate = delegate }
+        // A Mac has the app's menu bar before the app has launched, whether
+        // or not it has a window then, so commands have been evaluated once.
+        observers.append(NotificationCenter.default.addObserver(
+            forName: NSApplication.willFinishLaunchingNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.evaluateLaunchCommands() }
+        })
         observers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didFinishLaunchingNotification, object: nil, queue: nil
         ) { [weak self] _ in
@@ -313,7 +325,15 @@ internal final class _AppRuntime {
     /// SwiftUI's behaviour on macOS, and is why apps write the modifier.) A
     /// condition matches when it is "*" or is contained in the URL's string.
     /// The window's `onOpenURL` actions are then called.
+    ///
+    /// What the app is started to open comes before its windows. A URL that
+    /// a scene takes waits for them; the app's delegate has the others before
+    /// the app has launched, as on a Mac.
     func open(_ urls: [URL]) -> [URL] {
+        guard hasLaunched else {
+            launchURLs += urls.filter { sceneIndex(forExternalEvent: $0) != nil }
+            return urls.filter { sceneIndex(forExternalEvent: $0) == nil }
+        }
         var remaining: [URL] = []
         for url in urls {
             if let window = openWindowTaking(url) {
@@ -371,6 +391,16 @@ internal final class _AppRuntime {
         if !restorable.contains(where: { scenes[$0.1].kind != .settings }) { openInitialWindow() }
         for (window, index) in restorable { restore(window, ofSceneAt: index) }
         windowsDidChange()
+        let urls = launchURLs
+        launchURLs = []
+        _ = open(urls)
+    }
+
+    /// Evaluates the commands of the first scene with windows, whose menu bar
+    /// is the one a Mac shows as the app launches.
+    private func evaluateLaunchCommands() {
+        guard !hasLaunched, launchCommands == nil, let scene = scenes.first(where: { $0.kind != .settings }) else { return }
+        launchCommands = _LaunchCommands(scene.commands, runtime: self)
     }
 
     /// The scene a kept window belongs to: the one with its identifier, or
@@ -502,6 +532,11 @@ internal final class _AppRuntime {
         let window = _SceneWindow(runtime: self, scene: scenes[index], sceneIndex: index, value: value,
                                   restoring: kept)
         windows.append(window)
+        if scenes[index].kind != .settings {
+            // The window has the commands, in a menu bar.
+            launchCommands?.close()
+            launchCommands = nil
+        }
         // A window that opens means the app goes on running.
         closedWindows = []
         window.window.makeKeyAndOrderFront(nil)
@@ -530,8 +565,9 @@ internal final class _RuntimeWindowOpener: _WindowOpener {
     private weak var runtime: _AppRuntime?
     private weak var origin: _SceneWindow?
 
+    /// `origin` is nil for commands evaluated before there is a window.
     @MainActor
-    init(runtime: _AppRuntime, origin: _SceneWindow) {
+    init(runtime: _AppRuntime, origin: _SceneWindow?) {
         self.runtime = runtime
         self.origin = origin
         super.init()
@@ -749,7 +785,7 @@ internal final class _SceneWindow {
     /// when none of them covers the URL.
     func interest(inExternalEvent url: URL) -> _ExternalEventInterest? {
         var interest: _ExternalEventInterest?
-        hosting._core.host.root.walk { node in
+        hosting._core.host.root.walkShown { node in
             guard let node = node as? _ExternalEventsNode else { return }
             if _externalEvent(url, matches: node.preferring) {
                 interest = .preferred

@@ -114,6 +114,10 @@ public final class HeadlessPlatform: PlatformServices {
     public private(set) var theme: PlatformTheme = .system
     private var isRunning = false
 
+    /// What the app is started to open, if anything: given to the delegate
+    /// before it hears that the app has launched.
+    public var launchURLs: [URL] = []
+
     /// The first half of `run`: records the options and delegate and calls
     /// `applicationDidLaunch`, then returns.
     public func launch(_ options: ApplicationOptions = ApplicationOptions(displayName: "Headless"),
@@ -123,6 +127,7 @@ public final class HeadlessPlatform: PlatformServices {
         self.delegate = delegate
         theme = options.theme
         isLaunched = true
+        if !launchURLs.isEmpty { delegate.application(open: launchURLs) }
         delegate.applicationDidLaunch()
     }
 
@@ -164,21 +169,25 @@ public final class HeadlessPlatform: PlatformServices {
     /// As set; empty is kept as given.
     public var badgeLabel: String?
 
-    /// The app is active: one of its windows is the active window.
-    public var isApplicationActive: Bool { activeWindow != nil }
+    /// The app is active: one of its windows is the active window, or it was
+    /// activated without one.
+    public var isApplicationActive: Bool { activeWindow != nil || isActiveWithoutWindow }
+    /// Whether the app is active through `activateWithoutWindow()`.
+    var isActiveWithoutWindow = false
 
     /// Activation moves from `previous` (or none) to `next` (or none): the
     /// old window's loss, the app's change if there is one, the new
     /// window's gain, in the order the seam states.
     func moveActivation(to next: HeadlessWindow?) {
-        let previous = activeWindow
-        guard previous !== next else { return }
+        let previous = activeWindow, wasActive = isApplicationActive
+        guard previous !== next || isActiveWithoutWindow else { return }
         activeWindow = next
+        isActiveWithoutWindow = false
         if let previous {
             previous.dismissPopoversOnDeactivation()
             previous.delegate?.window(previous, didChangeActivation: false)
         }
-        if previous == nil || next == nil { delegate?.applicationDidChangeActive(next != nil) }
+        if wasActive != isApplicationActive { delegate?.applicationDidChangeActive(next != nil) }
         if let next { next.delegate?.window(next, didChangeActivation: true) }
     }
 
@@ -236,6 +245,11 @@ public final class HeadlessPlatform: PlatformServices {
         delegate?.applicationDidReopen()
     }
 
+    /// Disks arrive or go, by the paths they are or were mounted at.
+    public func simulateVolumes(mounted: [URL] = [], unmounted: [URL] = []) {
+        delegate?.applicationVolumesDidChange(mounted: mounted, unmounted: unmounted)
+    }
+
     /// The system's appearance changes: records it and calls
     /// `applicationAppearanceDidChange`.
     public func simulateAppearanceChange(to appearance: SystemAppearance) {
@@ -285,6 +299,20 @@ public final class HeadlessPlatform: PlatformServices {
     public var programExtensions: Set<String> = [".command", ".sh", ".tool", ".scpt", ".exe", ".com", ".bat", ".cmd"]
     /// Every request to open files with a program, in order.
     public internal(set) var openings: [HeadlessOpening] = []
+
+    /// The other programs that run (HeadlessPrograms.swift): none unless a
+    /// test says so.
+    public var programs: [PlatformProgram] = []
+    /// The one of `programs` that is in front when this app is not.
+    public var activeProgram: Int32?
+    /// The programs this app let come forward, in order.
+    public internal(set) var programsAllowedToActivate: [Int32] = []
+    /// Whether the app may become active with no window, as one the user
+    /// started may.
+    public var activatesWithoutWindow = true
+    /// Every request to start this program again, in order.
+    public internal(set) var instances: [HeadlessInstance] = []
+    let startDate = Date()
     /// Where the bundles that stand for `applications` are kept: a folder of
     /// this platform's own in the temporary directory, made by whoever
     /// writes the first. A test that looks at them gives a folder of its own.

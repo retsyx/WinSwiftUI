@@ -15,16 +15,26 @@ import Foundation
 /// documented rule. The choice depends only on the proposal, so measuring
 /// stays a pure function of it.
 ///
-/// Every candidate keeps its node; only the one shown is placed.
-/// `shownIndex` tells the drawing layer which one that is.
+/// Every candidate keeps its node; only the one shown is placed, and the
+/// others are left out (`_ViewNode.isLeftOut`), as they all are until the
+/// first layout chooses.
 @MainActor
 internal final class _ViewThatFitsNode<Content: View>: _ViewNode {
     private var content: _ViewNode?
     private var axes: Axis.Set = [.horizontal, .vertical]
     /// The index among the content's items of the candidate placed last.
     private(set) var shownIndex: Int?
+    /// The layout stamp for which the nodes of the candidates were last told
+    /// which of them is shown, and that one's index.
+    private var told: (stamp: Int, index: Int)?
 
     override var children: [_ViewNode] { content.map { [$0] } ?? [] }
+    override var passesOnItsValue: Bool { true }
+
+    override init() {
+        super.init()
+        showChoosingAmongChildren()
+    }
 
     override func update(_ view: any View) {
         guard let fitting = view as? ViewThatFits<Content> else { return }
@@ -32,6 +42,49 @@ internal final class _ViewThatFitsNode<Content: View>: _ViewNode {
         keepsLayout = content != nil && axes == fitting._axes
         axes = fitting._axes
         content = reconcile(content, with: fitting._content, environment: environment)
+        // Never laid out: the first candidate is the item or the label.
+        if environment._isMenuContent { showOnly(0) }
+    }
+
+    /// The candidates are left out with the view. When it is shown again,
+    /// its next layout chooses.
+    override func leaveOutContent(_ leavesOut: Bool) {
+        told = nil
+        showChoosingAmongChildren()
+        if leavesOut { super.leaveOutContent(true) }
+    }
+
+    /// Shows the candidate at `index` and leaves out the others.
+    private func showOnly(_ index: Int) {
+        guard let content, told?.stamp != layoutStamp || told?.index != index else { return }
+        told = (layoutStamp, index)
+        _ = tell(content, whoseItemsStartAt: 0, shown: index)
+    }
+
+    /// Tells `node` which of its items, counted among all the candidates, is
+    /// shown, and returns how many it has. A node with one item is that
+    /// candidate, modifiers included. One with several gives its container
+    /// the items of its children in order, whether it only gives structure
+    /// or is a modifier of a group, and the children are told one by one.
+    private func tell(_ node: _ViewNode, whoseItemsStartAt first: Int, shown: Int) -> Int {
+        var items: [any _LayoutItem] = []
+        node.appendItems(to: &items)
+        let end = first + items.count
+        guard (first..<end).contains(shown) else {
+            node.leaveOut(true)
+            return items.count
+        }
+        guard items.count > 1 else {
+            node.leaveOut(false)
+            return items.count
+        }
+        node.showChoosingAmongChildren()
+        var next = first
+        for child in node.children {
+            // What is left over is the modifier's own: a background, say.
+            if next < end { next += tell(child, whoseItemsStartAt: next, shown: shown) } else { child.leaveOut(false) }
+        }
+        return items.count
     }
 
     private func candidates() -> [any _LayoutItem] {
@@ -70,6 +123,7 @@ internal final class _ViewThatFitsNode<Content: View>: _ViewNode {
         let proposal = ProposedViewSize(size)
         shownIndex = choice(among: candidates, for: proposal)
         guard let shownIndex else { return }
+        showOnly(shownIndex)
         let shown = candidates[shownIndex]
         let shownSize = shown.sizeThatFits(proposal)
         shown.place(at: _alignedOrigin(of: shownSize, in: CGRect(origin: origin, size: size), alignment: .center),
@@ -121,6 +175,7 @@ internal final class _SplitViewNode: _ViewNode {
     }
 
     override var children: [_ViewNode] { content.map { [$0] } ?? [] }
+    override var passesOnItsValue: Bool { true }
 
     override func update(_ view: any View) {
         guard let contentView = read(view) else { return }

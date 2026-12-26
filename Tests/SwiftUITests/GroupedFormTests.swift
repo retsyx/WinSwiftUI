@@ -23,6 +23,9 @@ private struct Shown {
         return frames
     }
 
+    /// Every platform control under the root, in tree order.
+    var controls: [HeadlessControl] { root.subtree.compactMap { $0 as? HeadlessControl } }
+
     /// The frame of the text node showing `string`.
     func frame(ofText string: String) -> CGRect? {
         var found: CGRect?
@@ -94,9 +97,11 @@ final class GroupedFormTests: XCTestCase {
         let key = try XCTUnwrap(shown.frame(ofText: "Key"))
         XCTAssertEqual(key.origin, CGPoint(x: leading, y: box.minY + 7))
         XCTAssertEqual(try XCTUnwrap(shown.frame(ofText: "v")).maxX, trailing)
-        // The toggle: its label first, its check box at the end.
+        // The toggle: its label first, its switch at the end.
         let controls = shown.frames(of: _ControlLeafNode.self)
         XCTAssertEqual(controls.count, 2)
+        XCTAssertEqual(shown.controls.map(\.controlKind), [.toggle, .picker])
+        XCTAssertEqual(shown.controls.first?.value, 1)
         XCTAssertEqual(try XCTUnwrap(shown.frame(ofText: "Flag")).minX, leading)
         XCTAssertEqual(controls[0].maxX, trailing)
         // The picker: likewise.
@@ -107,6 +112,24 @@ final class GroupedFormTests: XCTestCase {
         XCTAssertEqual(controls[0].midY, box.minY + 34 + 7 + second / 2)
         let third = max(controls[1].height, 20)
         XCTAssertEqual(box.height, 34 + (second + 14) + (third + 14), "the box holds its rows and their insets")
+    }
+
+    /// A toggle of the automatic style is a switch anywhere in a grouped
+    /// form. One given a style has that style.
+    func testAnAutomaticToggleIsASwitch() {
+        let shown = show(Form {
+            Toggle("Outside a section", isOn: .constant(true))
+            Section {
+                Toggle("None", isOn: .constant(true))
+                Toggle("Automatic", isOn: .constant(true)).toggleStyle(.automatic)
+                Toggle("Check box", isOn: .constant(true)).toggleStyle(.checkbox)
+                Toggle("Button", isOn: .constant(true)).toggleStyle(.button)
+                VStack { Toggle("Inside a row", isOn: .constant(false)) }
+            }
+        }
+        .formStyle(.grouped))
+        XCTAssertEqual(shown.controls.map(\.controlKind), [.toggle, .toggle, .toggle, .checkBox, .toggleButton, .toggle])
+        XCTAssertEqual(shown.controls.map(\.value), [1, 1, 1, 1, 1, 0])
     }
 
     func testTheBoxIsFilledOutlinedAndRuledBetweenRows() throws {
@@ -156,6 +179,7 @@ final class GroupedFormTests: XCTestCase {
             // The check box before its label, as outside a form.
             let box = shown.frames(of: _ControlLeafNode.self)
             XCTAssertEqual(box.count, 1)
+            XCTAssertEqual(shown.controls.map(\.controlKind), [.checkBox])
             XCTAssertLessThan(box[0].maxX, shown.frame(ofText: "Flag")?.minX ?? 0)
         }
     }

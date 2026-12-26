@@ -147,6 +147,75 @@ final class WindowRuntimeTests: XCTestCase {
         }
     }
 
+    /// A titled window placed on screen, or resized by `setFrame`, is kept
+    /// on its screen: its top edge on it, and the height of a resizable one
+    /// no more than the screen's.
+    func testATitledWindowIsKeptOnItsScreen() {
+        onMainActor {
+            let platform = installHeadlessPlatform()
+            func window(_ style: NSWindow.StyleMask, _ frame: NSRect) -> NSWindow {
+                let window = NSWindow(contentRect: rect(0, 0, 400, 300), styleMask: style, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.setFrameOrigin(NSPoint(x: 100, y: 200))
+                window.setFrame(frame, display: false)
+                return window
+            }
+            // The headless screen, 1920 by 1080 with a task bar of 40 at the
+            // bottom: a frame may be as tall as the screen, over the task bar.
+            XCTAssertEqual(window([.titled, .resizable], rect(-50, -900, 3000, 2500)).frame, rect(-50, 0, 3000, 1080))
+            XCTAssertEqual(window([.titled, .resizable], rect(100, 600, 500, 700)).frame, rect(100, 380, 500, 700))
+            XCTAssertEqual(window([.titled, .resizable], rect(100, -650, 500, 680)).frame, rect(100, 68 - 680, 500, 680))
+            XCTAssertEqual(window([.titled], rect(100, -900, 500, 2500)).frame, rect(100, 1080 - 2500, 500, 2500),
+                           "A window that is not resizable keeps its size.")
+            XCTAssertEqual(window([.borderless, .resizable], rect(100, -900, 500, 2500)).frame, rect(100, -900, 500, 2500))
+            XCTAssertEqual(window([.titled, .resizable], rect(100, -5000, 500, 2500)).frame, rect(100, -5000, 500, 2500),
+                           "A frame off every screen is left there.")
+
+            // A move alone is constrained when the window is shown.
+            let moved = window([.titled, .resizable], rect(100, 200, 500, 400))
+            moved.setFrameOrigin(NSPoint(x: 100, y: 900))
+            XCTAssertEqual(moved.frame, rect(100, 900, 500, 400))
+            moved.orderFront(nil)
+            XCTAssertEqual(moved.frame, rect(100, 680, 500, 400))
+            XCTAssertEqual(moved.headless.frame, CGRect(x: 100, y: 0, width: 500, height: 400))
+            moved.close()
+
+            // The minimum of the window's size goes before the screen's.
+            let tall = window([.titled, .resizable], rect(100, 200, 500, 400))
+            tall.minSize = NSSize(width: 100, height: 1200)
+            tall.setFrame(rect(100, -300, 500, 1500), display: false)
+            XCTAssertEqual(tall.frame, rect(100, -120, 500, 1200))
+
+            // The bar at the top of a screen, as the menu bar on a Mac.
+            platform.screens = [ScreenInfo(frame: CGRect(x: 0, y: 0, width: 1000, height: 600),
+                                           workArea: CGRect(x: 0, y: 30, width: 1000, height: 570), scale: 1, isPrimary: true)]
+            XCTAssertEqual(window([.titled, .resizable], rect(10, -100, 300, 900)).frame, rect(10, 0, 300, 570))
+        }
+    }
+
+    /// A subclass decides what its windows are constrained to.
+    func testASubclassConstrainsItsWindowsOtherwise() {
+        final class FreeWindow: NSWindow {
+            var asked: [NSScreen?] = []
+            override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+                asked.append(screen)
+                return frameRect
+            }
+        }
+        onMainActor {
+            installHeadlessPlatform()
+            let window = FreeWindow(contentRect: rect(100, 100, 400, 300), styleMask: [.titled, .resizable], backing: .buffered,
+                                    defer: false)
+            window.isReleasedWhenClosed = false
+            window.setFrame(rect(100, -900, 500, 2500), display: true)
+            XCTAssertEqual(window.asked, [NSScreen.screens.first])
+            window.makeKeyAndOrderFront(nil)
+            XCTAssertEqual(window.frame, rect(100, -900, 500, 2500))
+            XCTAssertEqual(window.asked.count, 2)
+            window.close()
+        }
+    }
+
     /// A rectangle aligned to the backing store's pixels: whole points at a
     /// scale of 1, half points at 2, by the options Foundation's
     /// `NSIntegralRectWithOptions` takes.

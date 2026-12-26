@@ -11,7 +11,8 @@
 #
 #   <Product>.exe   the app, a windowed program (no console), with its
 #                   application manifest and its icon embedded
-#   WSUBridge.dll   the native bridge
+#   WSUBridge.dll   the native bridge, with WebView2's loader in it; the
+#                   WebView2 Runtime itself is Windows' (see CONTENTS.txt)
 #   the Swift runtime, Foundation and the Visual C++ runtime: exactly the DLLs
 #                   the executable, the bridge and the Windows App Runtime
 #                   import, transitively, found by reading their import tables
@@ -484,6 +485,16 @@ $general.Add(@{ Component = "Windows App Runtime $($msix.BaseName -replace '^Mic
     Files = "$(@($runtimeFiles).Count) files: Microsoft.*.dll and the runtime's other DLLs, *.pri, *.winmd, Microsoft.UI.Xaml\, NpuDetect\ and the language folders"
     Licence = 'Microsoft Software License Terms for the Windows App SDK (redistributable), with its third-party notices'
     Texts = @(Add-Texts 'Windows App SDK' $sdkTexts) })
+# The loader of Microsoft Edge WebView2, which finds the installed runtime
+# for the app's web views: linked into the bridge (Bridge\build.ps1), from
+# the package beside the Windows App SDK's.
+$webViewSdk = Get-ChildItem (Split-Path -Parent $sdk) -Directory -Filter 'microsoft.web.webview2.*' | Select-Object -First 1
+if (-not $webViewSdk) { throw 'The WebView2 SDK package was not found; run Bridge\fetch-dependencies.ps1' }
+$webViewTexts = @(Get-ChildItem $webViewSdk.FullName -File | Where-Object { $_.Name -match '^(license|notice)\.txt$' } | ForEach-Object FullName)
+$general.Add(@{ Component = "Microsoft Edge WebView2 SDK $($webViewSdk.Name -replace '^microsoft\.web\.webview2\.', ''), its loader"
+    Files = 'WSUBridge.dll, which it is linked into'
+    Licence = 'BSD-style licence of the WebView2 SDK (Microsoft)'
+    Texts = @(Add-Texts 'WebView2 SDK' $webViewTexts) })
 
 # Swift packages linked into the executable: the targets in its link list,
 # matched to the package checkouts and to this repository's own targets.
@@ -532,6 +543,12 @@ if ($folderExtensions) {
 $lines.Add("Run $product.exe from this folder; it needs nothing installed. install.ps1 copies the folder to")
 $lines.Add("%LOCALAPPDATA%\Programs\$($application.Name) and adds a Start menu shortcut$folderCommand.")
 $lines.Add('uninstall.ps1 removes them. Neither needs administrator rights.')
+if ($linkedTargets.ContainsKey('WSUWebKit')) {
+    $lines.Add('')
+    $lines.Add('What the app shows or draws as a web page is drawn by the Microsoft Edge WebView2 Runtime, which is part of')
+    $lines.Add('Windows 11 and comes to Windows 10 with Microsoft Edge. It is not in this folder. Without it the app runs,')
+    $lines.Add('and what needs a web page fails with a message.')
+}
 $lines.Add('')
 $lines.Add('WHAT IS HERE')
 $lines.Add('')

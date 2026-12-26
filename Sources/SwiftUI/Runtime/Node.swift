@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import WSUAppKit
 import WSUPlatform
 
@@ -175,8 +176,10 @@ internal class _ViewNode: _LayoutItem {
     private(set) var isMounted = false
     /// Distance from the root, so that dirty nodes are updated parents first.
     private(set) var depth = 0
-    /// The host update round in which the node last took a value.
-    fileprivate var updatedInRound = -1
+    /// The host update round in which the node last took a value. One that
+    /// brings only a new environment does not count, so that the node is
+    /// still refreshed if it is waiting to be.
+    fileprivate(set) var updatedInRound = -1
     /// The node's frame in the host's coordinates, set by layout.
     private(set) var frame: CGRect = .zero
 
@@ -204,14 +207,56 @@ internal class _ViewNode: _LayoutItem {
     final var keepsLayout = false
     private var hasTakenValue = false
 
+    /// Whether the node's sizes and guides are the same whatever it
+    /// contains, so that a change of layout inside it is none for the nodes
+    /// above it.
+    var layoutIgnoresContent: Bool { false }
+
     /// Notes that the node's layout may have changed, and so that of every
-    /// node above it.
+    /// node above it, as far as one whose layout ignores its content.
     final func invalidateLayout() {
         var node: _ViewNode? = self
         while let current = node {
             current.layoutStamp &+= 1
+            if current.layoutIgnoresContent, current.hasTakenValue { return }
             node = current.parent
         }
+    }
+
+    /// Whether the node is in a view that its container holds and does not
+    /// show: a candidate a `ViewThatFits` has not chosen. It is measured,
+    /// and its state is kept, but it is not in the picture: it has nothing
+    /// on screen, takes no input or focus, and sends nothing up the tree.
+    private(set) final var isLeftOut = false
+    /// Whether the node's children are told apart as shown and left out, so
+    /// that a new one is left out until it is told.
+    private final var choosesAmongChildren = false
+
+    /// Leaves the node out, with everything under it, or shows it again.
+    final func leaveOut(_ leavesOut: Bool) {
+        guard isLeftOut != leavesOut || choosesAmongChildren else { return }
+        choosesAmongChildren = false
+        setLeftOut(leavesOut)
+        leaveOutContent(leavesOut)
+    }
+
+    /// Shows the node, whose children the caller then shows or leaves out
+    /// one by one.
+    final func showChoosingAmongChildren() {
+        choosesAmongChildren = true
+        setLeftOut(false)
+    }
+
+    /// Does for the node's children what `leaveOut(_:)` did for the node. A
+    /// node that chooses among them overrides this.
+    func leaveOutContent(_ leavesOut: Bool) {
+        for child in children { child.leaveOut(leavesOut) }
+    }
+
+    private func setLeftOut(_ leavesOut: Bool) {
+        guard isLeftOut != leavesOut else { return }
+        isLeftOut = leavesOut
+        host?.leftOutDidChange(self)
     }
 
     /// The node's platform element, once the commit step has made it. Only
@@ -232,10 +277,13 @@ internal class _ViewNode: _LayoutItem {
     final func apply(_ view: any View, environment: EnvironmentValues) {
         viewType = type(of: view)
         self.environment = environment
-        updatedInRound = host?.updateRound ?? -1
         if _UpdateTrace.isOn { _UpdateTrace.applied += 1 }
         keepsLayout = false
-        update(view)
+        if takesOnlyEnvironment, passesOnItsValue {
+            update(view)
+        } else {
+            takingNewValue { update(view) }
+        }
         // A node's first value is new to its container whatever it is.
         if !hasTakenValue || (hasLayoutOfItsOwn && !keepsLayout) { invalidateLayout() }
         hasTakenValue = true
@@ -245,6 +293,30 @@ internal class _ViewNode: _LayoutItem {
     /// Takes a new value of the node's view: stores what it needs and
     /// reconciles its children. `environment` is already set.
     func update(_ view: any View) {}
+
+    /// Whether the views the node gives its children are those of its own
+    /// value, whatever its environment, so that an update that brings only a
+    /// new environment (see EquatableNodes.swift) is one for them as well.
+    /// False by default: the children then take what they are given as new.
+    var passesOnItsValue: Bool { false }
+
+    /// Whether the update under way brings a new environment, and otherwise
+    /// the value the node already has.
+    final var takesOnlyEnvironment: Bool { host?.updatesOnlyEnvironment ?? false }
+
+    /// Runs an update of the node in which what its children are given
+    /// counts as new.
+    final func takingNewValue(_ update: () -> Void) {
+        updatedInRound = host?.updateRound ?? -1
+        guard let host, host.updatesOnlyEnvironment else { return update() }
+        host.updatesOnlyEnvironment = false
+        update()
+        host.updatesOnlyEnvironment = true
+    }
+
+    /// Called on every node above one that was refreshed: what is shown
+    /// under it may be new though it was given nothing.
+    func contentDidChange() {}
 
     /// Runs the update again with the value the node already has, because
     /// something it depends on changed. Only nodes that evaluate a body
@@ -279,6 +351,7 @@ internal class _ViewNode: _LayoutItem {
         node.parent = self
         node.host = host
         node.depth = depth + 1
+        node.isLeftOut = isLeftOut || choosesAmongChildren
         // Mounted before its first update, so that state changed while the
         // tree under it is being built (by a descendant's `didMount`, say)
         // marks it for another update instead of being dropped.
@@ -316,6 +389,14 @@ internal class _ViewNode: _LayoutItem {
             guard let self, self.isMounted else { return }
             self.host?.invalidate(self)
         }
+    }
+
+    /// Reads what the node shows of a binding, in the node's own update. When
+    /// what it read of an observable model changes, the node is refreshed.
+    /// Making a binding (`$model.isOn`) reads nothing, so the body that made
+    /// it is not evaluated again, and only the reader learns of the change.
+    final func observing<Value>(_ read: () -> Value) -> Value {
+        withObservationTracking(read) { [weak self] in self?.invalidate() }
     }
 
     // MARK: Layout
@@ -374,9 +455,9 @@ internal class _ViewNode: _LayoutItem {
 
     /// Folds the preference values set at or under this node into `value`, in
     /// view order. Nodes that write or transform a preference override this;
-    /// the default visits the children.
+    /// the default visits the children that are shown.
     func reducePreference<K: PreferenceKey>(_ key: K.Type, into value: inout K.Value) {
-        for child in children { child.reducePreference(key, into: &value) }
+        for child in children where !child.isLeftOut { child.reducePreference(key, into: &value) }
     }
 
     /// The value of a preference for the tree under this node.
@@ -408,6 +489,12 @@ internal class _ViewNode: _LayoutItem {
     final func walk(_ visit: (_ViewNode) -> Void) {
         visit(self)
         for child in children { child.walk(visit) }
+    }
+
+    /// Visits this node and every node under it that it shows, parents first.
+    final func walkShown(_ visit: (_ViewNode) -> Void) {
+        visit(self)
+        for child in children where isLeftOut || !child.isLeftOut { child.walkShown(visit) }
     }
 
     fileprivate final func markMountedAsRoot(host: _ViewHost) {
@@ -475,12 +562,41 @@ internal final class _ViewHost {
     private var rootView: (any View)?
     private var dirty: [_ViewNode] = []
     private var isScheduled = false
-    private var isUpdating = false
+    private(set) var isUpdating = false
     private var updateObservers: [_ViewNode] = []
     private var layoutObservers: [_ViewNode] = []
     private(set) var needsLayout = true
     private(set) var layoutPass = 0
     private(set) var updateRound = 0
+    /// How many times `update()` has run.
+    private(set) var updateCount = 0
+
+    /// Set while nodes are given a new environment with the values they
+    /// already have. See EquatableNodes.swift.
+    fileprivate(set) var updatesOnlyEnvironment = false
+    /// The environments compared last, and whether they were the same: many
+    /// nodes under one are given the same two.
+    private var comparedEnvironments: (old: EnvironmentValues, new: EnvironmentValues, areSame: Bool)?
+
+    /// Runs an update that gives nodes a new environment and nothing else new.
+    func updatingOnlyEnvironment(_ update: () -> Void) {
+        let outer = updatesOnlyEnvironment
+        updatesOnlyEnvironment = true
+        update()
+        updatesOnlyEnvironment = outer
+    }
+
+    /// Whether every value of two environments is the same, as far as can be
+    /// told.
+    func isSameEnvironment(_ old: EnvironmentValues, _ new: EnvironmentValues) -> Bool {
+        if _isSameInMemory(old, new) { return true }
+        if let last = comparedEnvironments, _isSameInMemory(last.old, old), _isSameInMemory(last.new, new) {
+            return last.areSame
+        }
+        let areSame = old._isSame(as: new)
+        comparedEnvironments = (old, new, areSame)
+        return areSame
+    }
 
     /// The space the content is laid out in.
     var size: CGSize = .zero {
@@ -570,6 +686,32 @@ internal final class _ViewHost {
         schedule()
     }
 
+    /// Set when what is left out (`_ViewNode.isLeftOut`) changed since it was
+    /// last acted on, with the nodes among it that show an AppKit view.
+    private var leftOutChanged = false
+    private var leftOutViews: [any _HostedViewNode] = []
+
+    fileprivate func leftOutDidChange(_ node: _ViewNode) {
+        leftOutChanged = true
+        if let node = node as? any _HostedViewNode { leftOutViews.append(node) }
+    }
+
+    /// Follows a layout that changed what is left out: the AppKit views in
+    /// it leave their containers, or come back to them, focus in it ends,
+    /// and the focused values are gathered again. The observers that then
+    /// run find what they are to do from the nodes.
+    private func settleLeftOut() {
+        guard leftOutChanged else { return }
+        leftOutChanged = false
+        let views = leftOutViews
+        leftOutViews = []
+        for node in views where node.isMounted {
+            if node.isLeftOut { node.detachHostedView() } else { node.attachHostedView() }
+        }
+        dataFlow.validateFocus()
+        dataFlow.publisherDidChange()
+    }
+
     func forget(_ node: _ViewNode) {
         dirty.removeAll { $0 === node }
         updateObservers.removeAll { $0 === node }
@@ -602,6 +744,7 @@ internal final class _ViewHost {
         guard !isUpdating else { return }
         isScheduled = false
         isUpdating = true
+        updateCount += 1
         defer { isUpdating = false }
         let traceStart = _UpdateTrace.isOn ? _UpdateTrace.now() : 0
         if _UpdateTrace.isOn { _UpdateTrace.reset() }
@@ -612,9 +755,11 @@ internal final class _ViewHost {
                 assertionFailure("WinSwiftUI: the view tree did not settle after 20 passes")
                 dirty.removeAll()
                 needsLayout = false
+                leftOutChanged = false
                 break
             }
             let updateStart = _UpdateTrace.isOn ? _UpdateTrace.now() : 0
+            settleLeftOut()
             refreshDirtyNodes()
             for observer in updateObservers where observer.isMounted { observer.treeDidUpdate() }
             if _UpdateTrace.isOn { _UpdateTrace.updateNanoseconds += _UpdateTrace.now() - updateStart }
@@ -625,7 +770,8 @@ internal final class _ViewHost {
                 for observer in layoutObservers where observer.isMounted { observer.treeDidLayout() }
                 if _UpdateTrace.isOn { _UpdateTrace.layoutNanoseconds += _UpdateTrace.now() - layoutStart }
             }
-        } while !dirty.isEmpty || needsLayout
+        } while !dirty.isEmpty || needsLayout || leftOutChanged
+        comparedEnvironments = nil
         let commitStart = _UpdateTrace.isOn ? _UpdateTrace.now() : 0
         commit()
         if _UpdateTrace.isOn { _UpdateTrace.report(started: traceStart, commitNanoseconds: _UpdateTrace.now() - commitStart) }
@@ -656,6 +802,11 @@ internal final class _ViewHost {
                 // A body evaluated again changes layout only through the
                 // values its children take.
                 if node.hasLayoutOfItsOwn { node.invalidateLayout() }
+                var ancestor = node.parent
+                while let current = ancestor {
+                    current.contentDidChange()
+                    ancestor = current.parent
+                }
                 setNeedsLayout()
             }
         }

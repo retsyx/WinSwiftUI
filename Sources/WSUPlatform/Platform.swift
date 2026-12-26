@@ -89,7 +89,8 @@ public protocol PlatformApplicationDelegate: AnyObject {
     func applicationShouldTerminate() -> Bool
     /// Last call before the process exits.
     func applicationWillTerminate()
-    /// The app was asked to open files or URLs, at launch or later.
+    /// The app was asked to open files or URLs. What it was started to open
+    /// comes before `applicationDidLaunch`, all at once.
     func application(open urls: [URL])
     /// The system theme, accent colour or contrast setting changed.
     func applicationAppearanceDidChange()
@@ -101,11 +102,14 @@ public protocol PlatformApplicationDelegate: AnyObject {
     /// app does what a macOS app does when its Dock icon is clicked.
     func applicationDidReopen()
     /// The app became active (true) or stopped being active (false). The
-    /// app is active while one of its windows is the active window. Becoming
+    /// app is active while one of its windows is the active window, or since
+    /// `activateWithoutWindow()` until another program is. Becoming
     /// active is reported before the window's activation; stopping, after
     /// its deactivation. Moving activation between the app's own windows
     /// reports nothing.
     func applicationDidChangeActive(_ isActive: Bool)
+    /// Disks arrived or went, each by the path it is or was mounted at.
+    func applicationVolumesDidChange(mounted: [URL], unmounted: [URL])
 }
 
 extension PlatformApplicationDelegate {
@@ -113,6 +117,8 @@ extension PlatformApplicationDelegate {
     public func applicationDidReopen() {}
     /// A delegate that does not care is not required to say so.
     public func applicationDidChangeActive(_ isActive: Bool) {}
+    /// A delegate that does not care is not required to say so.
+    public func applicationVolumesDidChange(mounted: [URL], unmounted: [URL]) {}
 }
 
 // MARK: Images, clipboard, menus
@@ -681,6 +687,25 @@ public protocol PlatformServices: AnyObject {
     /// (Docs/applications.md): the user's own cache, or for a platform
     /// whose programs are made up, a folder of its own.
     var applicationBundlesFolder: URL { get }
+
+    // MARK: Running programs (RunningPrograms.swift; not part of the C interface)
+
+    /// The program that runs as a process of the user's session, or nil.
+    func program(withProcessIdentifier identifier: Int32) -> PlatformProgram?
+    /// Whether the active window is one of a program's.
+    func isProgramActive(_ identifier: Int32) -> Bool
+    /// Brings the front window of another program forward. False when it has
+    /// none on screen or the system does not let this app do it: only the
+    /// program the user is working with may.
+    func activateProgram(_ identifier: Int32) -> Bool
+    /// Lets another program come forward by itself, while this one may.
+    func allowActivation(ofProgram identifier: Int32)
+    /// Makes this app the active one with no window of its own on screen, if
+    /// the system lets it. The delegate hears it as any change.
+    func activateWithoutWindow()
+    /// Starts this program again beside this one, with this process's
+    /// environment and what `environment` adds. Nil when it could not be.
+    func startAnotherInstance(arguments: [String], environment: [String: String]) -> PlatformLaunch?
 
     // MARK: Making things
 

@@ -100,8 +100,9 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
         _representations = [bitmap]
     }
 
-    /// An image the platform made: a decoded file, a file's icon.
-    init(_platformImage image: any PlatformImage) {
+    /// An image the platform made: a decoded file, a file's icon. Also for
+    /// the SwiftUI runtime.
+    public init(_platformImage image: any PlatformImage) {
         _size = _onMain { image.size }
         _platformSource = image
         super.init()

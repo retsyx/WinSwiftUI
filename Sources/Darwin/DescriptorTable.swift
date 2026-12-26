@@ -142,6 +142,8 @@ internal final class OpenFile: @unchecked Sendable {
         /// The writing end of a FIFO made by `mkfifo`: the server end of a named pipe.
         case fifoServer
         case characterDevice
+        /// A Winsock socket (Sockets.swift), whose handle is the entry's.
+        case socket
     }
 
     /// Who closes the Win32 handle.
@@ -172,8 +174,13 @@ internal final class OpenFile: @unchecked Sendable {
     let description: Description
     /// The FIFO this entry writes to, for `Kind.fifoServer`.
     let fifo: FIFO?
+    /// For `Kind.socket`.
+    let socketOptions: SocketOptions?
 
-    // The table's lock guards these two.
+    // The table's lock guards these.
+    /// Whether a descriptor still names the entry. A call that waits on a
+    /// socket looks at it, so that `close` ends the wait.
+    fileprivate var isOpen = true
     fileprivate(set) var owner: Owner
     /// `FD_CLOEXEC`. It is recorded and reported and has no other effect:
     /// no handle this module makes is inheritable, so a child process gets
@@ -182,7 +189,7 @@ internal final class OpenFile: @unchecked Sendable {
 
     init(
         handle: HANDLE, kind: Kind, access: Int32, description: Description, owner: Owner = .table,
-        closeOnExec: Bool = false, fifo: FIFO? = nil
+        closeOnExec: Bool = false, fifo: FIFO? = nil, socketOptions: SocketOptions? = nil
     ) {
         self.handle = handle
         self.kind = kind
@@ -191,13 +198,16 @@ internal final class OpenFile: @unchecked Sendable {
         self.owner = owner
         self.closeOnExec = closeOnExec
         self.fifo = fifo
+        self.socketOptions = socketOptions
     }
 
     /// The handle closes when the last reference goes: the table's, and that
     /// of any call still working on the entry, so a `close` on one thread
     /// never pulls the handle from under a `read` on another.
     deinit {
-        if case .table = owner { CloseHandle(handle) }
+        if case .table = owner {
+            if kind == .socket { OpenFile.closeSocket(handle) } else { CloseHandle(handle) }
+        }
         fifo?.descriptorClosed()
     }
 
@@ -288,6 +298,7 @@ internal final class DescriptorTable: @unchecked Sendable {
     private func vacate(_ index: Int) -> OpenFile? {
         guard let file = entries[index] else { return nil }
         entries[index] = nil
+        file.isOpen = false
         if descriptors[Self.key(file.handle)] == Int32(index) { descriptors[Self.key(file.handle)] = nil }
         return file
     }
@@ -413,6 +424,11 @@ internal final class DescriptorTable: @unchecked Sendable {
         withExtendedLifetime(dead) {}
     }
 
+    /// Whether a descriptor still names an entry that a call works on.
+    func isOpen(_ file: OpenFile) -> Bool {
+        lock.withLock { file.isOpen }
+    }
+
     /// Whether the table owns the handle of a live entry.
     func owns(_ file: OpenFile) -> Bool {
         lock.withLock {
@@ -451,6 +467,11 @@ internal final class DescriptorTable: @unchecked Sendable {
 public func _wsuHandle(forDescriptor descriptor: Int32) -> (handle: UnsafeMutableRawPointer, isOwned: Bool)? {
     guard let reference = DescriptorTable.shared.find(descriptor) else { return nil }
     return (reference.file.handle, DescriptorTable.shared.owns(reference.file))
+}
+
+/// Whether a descriptor names a socket, whose handle only Winsock's calls take.
+public func _wsuIsSocket(descriptor: Int32) -> Bool {
+    DescriptorTable.shared.find(descriptor)?.file.kind == .socket
 }
 
 /// The descriptor for a Win32 handle that `lender` owns.

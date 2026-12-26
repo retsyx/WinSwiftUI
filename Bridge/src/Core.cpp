@@ -107,6 +107,7 @@ const char *object_type_name(ObjectType type) noexcept
     case ObjectType::Menu: return "menu";
     case ObjectType::DragSession: return "drag session";
     case ObjectType::AlertSession: return "alert session";
+    case ObjectType::WebView: return "web view";
     }
     return "object";
 }
@@ -431,9 +432,11 @@ struct BridgeApp : mux::ApplicationT<BridgeApp, mux::Markup::IXamlMetadataProvid
         }
         app().launched = true;
 
+        // First, so that the app can open them before it says it has launched,
+        // as AppKit does.
+        deliver_open_urls(launch_urls());
         if (app().callbacks.launched) app().callbacks.launched(app().callbacks.context);
 
-        deliver_open_urls(launch_urls());
         // Posts made before launch run after the launch callback, in order.
         for (auto &post : posts)
             app().queue.TryEnqueue([post] {
@@ -459,6 +462,7 @@ void send_will_terminate()
     g_will_terminate_sent = true;
     // Before the app's callback, which may end the process.
     promise_folders_remove_all();
+    web_views_end_all();
     if (app().callbacks.will_terminate) app().callbacks.will_terminate(app().callbacks.context);
 }
 

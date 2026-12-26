@@ -20,6 +20,11 @@ public func close(_ fd: Int32) -> Int32 {
     DescriptorTable.shared.remove(fd) == nil ? -1 : 0
 }
 
+/// One more than the highest number a descriptor can have.
+public func getdtablesize() -> Int32 {
+    Int32(DescriptorTable.limit)
+}
+
 /// Reads up to `nbyte` bytes at the descriptor's position.
 @discardableResult
 public func read(_ fd: Int32, _ buf: UnsafeMutableRawPointer!, _ nbyte: Int) -> Int {
@@ -80,7 +85,9 @@ public func pipe(_ fds: UnsafeMutablePointer<Int32>!) -> Int32 {
 @discardableResult
 public func fstat(_ fd: Int32, _ buf: UnsafeMutablePointer<stat>!) -> Int32 {
     guard let reference = DescriptorTable.shared.find(fd) else { return -1 }
-    return withExtendedLifetime(reference) { fileStatus(of: reference.file.handle, into: buf) }
+    return withExtendedLifetime(reference) {
+        reference.file.kind == .socket ? reference.file.socketStatus(into: buf) : fileStatus(of: reference.file.handle, into: buf)
+    }
 }
 
 /// Performs a control operation that takes no argument, such as `F_GETFL`.
@@ -108,7 +115,8 @@ public func fcntl(_ fd: Int32, _ cmd: Int32, _ ptr: UnsafeMutableRawPointer) -> 
 ///
 /// A regular file or a directory is always ready. A pipe is readable when it
 /// holds bytes; when its writer has gone it reports `POLLHUP`, and so does
-/// the writing end of a pipe whose reader has gone, as on Darwin.
+/// the writing end of a pipe whose reader has gone, as on Darwin. A socket
+/// is Winsock's to answer for (`socketReadiness`).
 ///
 /// Windows cannot wait on an anonymous pipe: its handle is not an object a
 /// wait function accepts, and Foundation's pipes are not opened for
@@ -191,9 +199,13 @@ private func control(_ fd: Int32, _ command: Int32, _ value: Int32) -> Int32 {
             guard value >= 0, value < DescriptorTable.limit else { return fail(EINVAL) }
             let process = GetCurrentProcess()
             var duplicate: HANDLE?
-            guard DuplicateHandle(process, file.handle, process, &duplicate, 0, false, DWORD(DUPLICATE_SAME_ACCESS)),
-                  let duplicate
-            else { return failWithLastError() }
+            if file.kind == .socket {
+                duplicate = file.duplicateSocket()
+                guard duplicate != nil else { return -1 }
+            } else if !DuplicateHandle(process, file.handle, process, &duplicate, 0, false, DWORD(DUPLICATE_SAME_ACCESS)) {
+                return failWithLastError()
+            }
+            guard let duplicate else { return fail(EBADF) }
             // The new descriptor has a handle of its own, which the table
             // owns even where the original was borrowed. It shares the
             // status flags and the lock, as a duplicate does on POSIX.
@@ -201,7 +213,7 @@ private func control(_ fd: Int32, _ command: Int32, _ value: Int32) -> Int32 {
             return table.insert(
                 OpenFile(
                     handle: duplicate, kind: file.kind, access: file.access, description: file.description,
-                    closeOnExec: command == F_DUPFD_CLOEXEC, fifo: file.fifo),
+                    closeOnExec: command == F_DUPFD_CLOEXEC, fifo: file.fifo, socketOptions: file.socketOptions),
                 atLeast: value)
         case F_SETNOSIGPIPE:
             // There is no SIGPIPE on Windows: a write to a pipe whose reader
@@ -235,6 +247,7 @@ extension OpenFile {
     fileprivate func read(_ buffer: UnsafeMutableRawPointer?, _ count: Int, at offset: off_t? = nil) -> Int {
         guard canRead, kind != .fifoServer else { return Int(fail(EBADF)) }
         guard kind != .directory else { return Int(fail(EISDIR)) }
+        if kind == .socket { return offset == nil ? receive(buffer, count, 0) : Int(fail(ESPIPE)) }
         if let offset { return read(buffer, count, atOffset: offset) }
         // A read of nothing must not wait for a pipe to have something.
         guard count > 0 else { return 0 }
@@ -298,12 +311,22 @@ extension OpenFile {
 
     fileprivate func write(_ buffer: UnsafeRawPointer?, _ count: Int) -> Int {
         guard canWrite, kind != .directory else { return Int(fail(EBADF)) }
+        if kind == .socket { return send(buffer, count, 0) }
         guard count > 0 else { return 0 }
         var length = DWORD(min(count, Int(Int32.max)))
         var done: DWORD = 0
         let written: Bool
 
         if isPipe {
+            // A FIFO's descriptor may be there before its reader: what is
+            // written then is kept for the reader (FIFO.swift).
+            if kind == .fifoServer, let fifo {
+                switch fifo.writeEarly(buffer, count, nonBlocking: description.isNonBlocking) {
+                case .proceed: break
+                case .kept(let taken): return taken
+                case .failed(let number): return Int(fail(number))
+                }
+            }
             let nonBlocking = description.isNonBlocking && waitModeApplied
             // In no-wait mode a pipe takes what its waiting readers ask for
             // and then the rest only if all of the rest fits; it never takes
@@ -386,6 +409,8 @@ extension OpenFile {
                 result |= reading
             }
             return result
+        case .socket:
+            return socketReadiness(reading: reading, writing: writing)
         case .pipe, .fifoServer:
             var result: Int32 = 0
             if canRead, kind == .pipe {

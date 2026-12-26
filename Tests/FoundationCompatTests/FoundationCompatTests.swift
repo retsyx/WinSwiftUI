@@ -218,7 +218,7 @@ final class FoundationCompatTests: XCTestCase {
         let inside = DispatchSemaphore(value: 0), finished = DispatchSemaphore(value: 0)
 
         DispatchQueue.global().async {
-            NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forReplacing, error: nil) { _ in
+            NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: nil) { _ in
                 inside.signal()
                 Thread.sleep(forTimeInterval: 0.2)
                 order.withLock { $0.append("first writer done") }

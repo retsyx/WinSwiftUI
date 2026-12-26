@@ -1,5 +1,6 @@
 import Foundation
 import WSUAppKit
+import WSUObjectiveC
 import WSUPlatform
 
 // One AppKit view at each SwiftUI control (Docs/design/swiftui-seen-from-appkit.md,
@@ -16,8 +17,9 @@ import WSUPlatform
 //
 // **The rule: one stand-in per control SwiftUI shows, and none for anything
 // else.** The controls are a `Button` of every style, a `Toggle`, a `Slider`,
-// a `Picker`, a `Menu` and a `DisclosureGroup`'s indicator (and `Stepper`,
-// `Link`, `ColorPicker` and `DatePicker` when the runtime shows them). Text,
+// a `Picker`, a `Menu`, a `ProgressView`'s indicator and a
+// `DisclosureGroup`'s (and `Stepper`, `Link`, `ColorPicker` and `DatePicker`
+// when the runtime shows them). Text,
 // images, shapes, backgrounds and rows have none; text fields, secure fields
 // and editors have none either, because they are to be real `NSTextField`s.
 // Classes particular to one macOS release, focus-ring views and row-wide
@@ -26,15 +28,19 @@ import WSUPlatform
 //
 // A stand-in:
 //
-// - is an `NSView`, or for a button in the borderless and link styles an
-//   `NSButton` (those two are `NSButton`s on every release), with the label's
-//   text as its `title` and `performClick(_:)` performing the button;
+// - is an `NSView`, or of the AppKit class that Mac code finds there: an
+//   `NSButton` for a button in the borderless and link styles, an `NSSwitch`
+//   for a toggle shown as a switch, an `NSProgressIndicator` for a progress
+//   view (those are the same on every release), an `NSPopUpButton` for a menu
+//   and for a picker in the menu style. It says what the control shows (a
+//   title, a state, a value), and `performClick(_:)` does what a click does;
 // - has no platform element (`_ownsPlatformElement` false): it draws nothing,
 //   takes no pointer input from the platform, adds nothing to what assistive
 //   technology sees (the control's own element is already named by its
 //   label), and is not an accessibility element to AppKit either;
 // - covers what the Mac's AppKit control would: a button's whole frame, its
-//   label included; a toggle with its label; a slider's track only;
+//   label included; a check box with its label; a switch, a slider's track
+//   or a progress indicator without its labels;
 // - is a subview of the control's AppKit container (the owner view, or the
 //   document view of the scroll view the control is in), in that container's
 //   coordinates, kept in step by the commit step and in drawing order among
@@ -63,12 +69,60 @@ internal protocol _ControlStandInNode: _ViewNode {
     /// been laid out.
     var standInFrame: CGRect? { get }
 
-    /// Whether the stand-in is an `NSButton`.
-    var standInIsButton: Bool { get }
+    /// What the stand-in is.
+    var standInKind: _StandInKind { get }
 }
 
 extension _ControlStandInNode {
-    var standInIsButton: Bool { false }
+    var standInKind: _StandInKind { .view }
+}
+
+/// The class of a stand-in. The node of a control with one of the last three
+/// conforms to the protocol that says what the view shows.
+internal enum _StandInKind {
+    /// A plain view.
+    case view
+    /// `NSButton`, for a `_KeyShortcutTarget`.
+    case button
+    /// `NSSwitch`, for a `_SwitchStandInNode`.
+    case toggleSwitch
+    /// `NSProgressIndicator`, for a `_ProgressStandInNode`.
+    case progress
+    /// `NSPopUpButton`, for a `_PopUpStandInNode`.
+    case popUpButton
+}
+
+@MainActor
+internal protocol _SwitchStandInNode: _ControlStandInNode {
+    var isOn: Bool { get }
+    /// Turns it on or off, as a click does.
+    func flip()
+}
+
+@MainActor
+internal protocol _ProgressStandInNode: _ControlStandInNode {
+    /// How much is done, from 0 to 1, or nil when that is not known.
+    var fraction: Double? { get }
+}
+
+extension _ProgressStandInNode {
+    var standInKind: _StandInKind { .progress }
+}
+
+@MainActor
+internal protocol _PopUpStandInNode: _ControlStandInNode {
+    var standInPullsDown: Bool { get }
+    var standInTitle: String { get }
+    /// The menu's items as they are now.
+    func standInMenu() -> _StandInMenuContent
+    /// Opens the menu, as a click does.
+    func openStandInMenu()
+}
+
+/// The items of a menu, and what choosing one by its tag does.
+internal struct _StandInMenuContent {
+    var items: [MenuItem] = []
+    var choose: @MainActor (UInt64) -> Void = { _ in }
 }
 
 /// The first node under `control`, in view order, that `matches`; nodes
@@ -100,25 +154,52 @@ internal func _controlParts(of control: _ViewNode, where matches: (_ViewNode) ->
 
 /// A menu is a stock button that drops the menu; its stand-in covers the
 /// button, label included. An item of another menu has none.
-extension _MenuNode: _ControlStandInNode {
+extension _MenuNode: _PopUpStandInNode {
     var standInFrame: CGRect? { isMenuItem ? nil : display?.layoutBounds }
+    var standInKind: _StandInKind { .popUpButton }
+    var standInPullsDown: Bool { true }
+
+    /// The label's text as shown.
+    var standInTitle: String { _textTitle(of: display) }
+
+    func standInMenu() -> _StandInMenuContent {
+        guard let platform = _controlPlatform else { return _StandInMenuContent() }
+        let menu = controller.menu(on: platform)
+        controller.rebuild()
+        return _StandInMenuContent(items: menu.items, choose: { menu.chosen?($0) })
+    }
+
+    /// Performs the primary action, or drops the menu and waits until it
+    /// closes.
+    func openStandInMenu() {
+        guard let button = display as? _SystemButtonNode<Label>, let platform = _controlPlatform else { return }
+        if let action = button.button?.action {
+            action()
+        } else if let element = button.element {
+            _ = controller.menu(on: platform).popUpModal(at: CGPoint(x: 0, y: element.frame.height), in: element)
+        }
+    }
 }
 
 // MARK: - The views
 
-/// What the two kinds of stand-in have in common.
+/// What every kind of stand-in has in common.
 @MainActor
 internal protocol _StandInView: NSView {
+    var kind: _StandInKind { get }
     /// The node of the control the view stands in for.
     var control: (any _ControlStandInNode)? { get }
     /// Whether the control's content takes hits; false under
     /// `allowsHitTesting(false)`.
     var takesHits: Bool { get set }
+    /// Shows what the control shows.
+    func update(from control: any _ControlStandInNode)
 }
 
-/// The stand-in of a control that is not an `NSButton` on a Mac.
+/// The stand-in of a control that no AppKit class is found at.
 @MainActor
 internal final class _ControlStandIn: NSView, _StandInView {
+    let kind = _StandInKind.view
     private(set) weak var control: (any _ControlStandInNode)?
     var takesHits = true
 
@@ -144,6 +225,8 @@ internal final class _ControlStandIn: NSView, _StandInView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         takesHits ? super.hitTest(point) : nil
     }
+
+    func update(from control: any _ControlStandInNode) {}
 }
 
 /// The stand-in of a button in the borderless or link style, which is an
@@ -151,6 +234,7 @@ internal final class _ControlStandIn: NSView, _StandInView {
 /// `performClick(_:)` performs the button.
 @MainActor
 internal final class _ButtonStandIn: NSButton, _StandInView {
+    let kind = _StandInKind.button
     private(set) weak var control: (any _ControlStandInNode)?
     var takesHits = true
 
@@ -190,6 +274,244 @@ internal final class _ButtonStandIn: NSButton, _StandInView {
     }
 }
 
+/// The stand-in of a toggle in the switch style, an `NSSwitch` on every
+/// macOS release: its state is the toggle's.
+@MainActor
+internal final class _SwitchStandIn: NSSwitch, _StandInView {
+    let kind = _StandInKind.toggleSwitch
+    private(set) weak var control: (any _ControlStandInNode)?
+    var takesHits = true
+
+    init(control: any _ControlStandInNode) {
+        self.control = control
+        super.init(frame: .zero)
+        postsFrameChangedNotifications = false
+    }
+
+    /// Made by SwiftUI only, never decoded from an archive.
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("WinSwiftUI: a SwiftUI switch's stand-in view cannot be decoded from an archive")
+    }
+
+    override var _ownsPlatformElement: Bool { false }
+    override var acceptsFirstResponder: Bool { false }
+    override func isAccessibilityElement() -> Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        takesHits ? super.hitTest(point) : nil
+    }
+
+    // A click is the hosting view's to deliver.
+    override func mouseDown(with event: NSEvent) { nextResponder?.mouseDown(with: event) }
+    override func mouseUp(with event: NSEvent) { nextResponder?.mouseUp(with: event) }
+
+    /// Turns the toggle on or off, as a click on it does: not while it is
+    /// disabled.
+    override func performClick(_ sender: Any?) {
+        guard let toggle = control as? any _SwitchStandInNode, isEnabled else { return }
+        toggle.flip()
+        state = toggle.isOn ? .on : .off
+    }
+
+    func update(from control: any _ControlStandInNode) {
+        state = (control as? any _SwitchStandInNode)?.isOn == true ? .on : .off
+        if isEnabled != control.environment.isEnabled { isEnabled = control.environment.isEnabled }
+    }
+}
+
+/// The stand-in of a progress view, an `NSProgressIndicator` on every macOS
+/// release: spinning when how much is done is not known, else a bar.
+@MainActor
+internal final class _ProgressStandIn: NSProgressIndicator, _StandInView {
+    let kind = _StandInKind.progress
+    private(set) weak var control: (any _ControlStandInNode)?
+    var takesHits = true
+
+    init(control: any _ControlStandInNode) {
+        self.control = control
+        super.init(frame: .zero)
+        postsFrameChangedNotifications = false
+        maxValue = 1
+    }
+
+    /// Made by SwiftUI only, never decoded from an archive.
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("WinSwiftUI: a SwiftUI progress view's stand-in view cannot be decoded from an archive")
+    }
+
+    override var _ownsPlatformElement: Bool { false }
+    override var acceptsFirstResponder: Bool { false }
+    override func isAccessibilityElement() -> Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        takesHits ? super.hitTest(point) : nil
+    }
+
+    func update(from control: any _ControlStandInNode) {
+        let fraction = (control as? any _ProgressStandInNode)?.fraction
+        style = fraction == nil ? .spinning : .bar
+        isIndeterminate = fraction == nil
+        doubleValue = fraction ?? 0
+        if fraction == nil { startAnimation(nil) } else { stopAnimation(nil) }
+        switch control.environment.controlSize {
+        case .mini: controlSize = .mini
+        case .small: controlSize = .small
+        case .regular: controlSize = .regular
+        case .large, .extraLarge: controlSize = .large
+        }
+    }
+}
+
+/// The stand-in of a menu, a pull-down button titled by its label, or of a
+/// picker in the menu style, a pop-up button titled by its selected option.
+///
+/// Its menu has the SwiftUI menu's items, as they are when it is asked for:
+/// a menu nobody asks for is not filled. Performing one of them does what
+/// choosing it from the SwiftUI menu does. They have no key equivalents,
+/// which are SwiftUI's to handle.
+@MainActor
+internal final class _PopUpStandIn: NSPopUpButton, NSMenuDelegate, _StandInView {
+    let kind = _StandInKind.popUpButton
+    private(set) weak var control: (any _ControlStandInNode)?
+    var takesHits = true
+    private var isFilling = false
+
+    /// As the delegate that SwiftUI gives such a menu on a Mac has, for code
+    /// that has the menu filled without opening it.
+    private static let registerFill: Void = {
+        _objcRegisterMethod(_PopUpStandIn.self, "popUpButtonCell:willShowMenu:") { button, _ in _ = button.menu }
+    }()
+
+    init(control: any _PopUpStandInNode) {
+        _ = Self.registerFill
+        super.init(frame: .zero, pullsDown: control.standInPullsDown)
+        postsFrameChangedNotifications = false
+        isBordered = false
+        // The title and the marks are the control's, not the menu's.
+        usesItemFromMenu = false
+        altersStateOfSelectedItem = false
+        autoenablesItems = false
+        super.menu?.delegate = self
+        self.control = control
+    }
+
+    /// Made by SwiftUI only, never decoded from an archive.
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("WinSwiftUI: a SwiftUI menu's stand-in view cannot be decoded from an archive")
+    }
+
+    override var _ownsPlatformElement: Bool { false }
+    override var acceptsFirstResponder: Bool { false }
+    override func isAccessibilityElement() -> Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        takesHits ? super.hitTest(point) : nil
+    }
+
+    // A click and a key are the hosting view's to deliver.
+    override func mouseDown(with event: NSEvent) { nextResponder?.mouseDown(with: event) }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
+
+    /// Opens the SwiftUI menu, as a click does: not while it is disabled.
+    override func performClick(_ sender: Any?) {
+        guard isEnabled else { return }
+        (control as? any _PopUpStandInNode)?.openStandInMenu()
+    }
+
+    func update(from control: any _ControlStandInNode) {
+        guard let control = control as? any _PopUpStandInNode else { return }
+        let title = control.standInTitle
+        if self.title != title { self.title = title }
+        if isEnabled != control.environment.isEnabled { isEnabled = control.environment.isEnabled }
+    }
+
+    // MARK: The menu
+
+    override var menu: NSMenu? {
+        get {
+            let menu = super.menu
+            if let menu { fill(menu) }
+            return menu
+        }
+        set { super.menu = newValue }
+    }
+
+    override var selectedItem: NSMenuItem? {
+        _ = menu
+        return super.selectedItem
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) { fill(menu) }
+
+    private func fill(_ menu: NSMenu) {
+        guard !isFilling, let control = control as? any _PopUpStandInNode else { return }
+        isFilling = true
+        defer { isFilling = false }
+        let content = control.standInMenu()
+        Self.fill(menu, with: content.items, choose: content.choose)
+        if !pullsDown { select(menu.items.first { $0.state == .on }) }
+    }
+
+    /// Gives a menu the items. Those it has are kept when they are the same
+    /// ones, as far as their kinds and titles tell, and only brought up to
+    /// date, so that an item found in the menu stays in it.
+    private static func fill(_ menu: NSMenu, with items: [MenuItem], choose: @escaping @MainActor (UInt64) -> Void) {
+        let isSame = menu.items.count == items.count && zip(menu.items, items).allSatisfy { item, shown in
+            item.isSeparatorItem == (shown.isSeparator && !shown.isSectionHeader)
+                && item.isSectionHeader == shown.isSectionHeader && item.title == shown.title
+        }
+        if !isSame {
+            menu.items = items.map { shown in
+                if shown.isSectionHeader { return NSMenuItem.sectionHeader(title: shown.title) }
+                if shown.isSeparator { return NSMenuItem.separator() }
+                return _StandInMenuItem(title: shown.title, action: nil, keyEquivalent: "")
+            }
+        }
+        for (item, shown) in zip(menu.items, items) {
+            guard let item = item as? _StandInMenuItem else { continue }
+            item.isEnabled = shown.isEnabled
+            item.toolTip = shown.tooltip
+            if item.shownImage !== shown.image {
+                item.shownImage = shown.image
+                item.image = shown.image.map { NSImage(_platformImage: $0) }
+            }
+            switch shown.state {
+            case .on: item.state = .on
+            case .off: item.state = .off
+            case .mixed: item.state = .mixed
+            }
+            if let inner = shown.submenu {
+                let submenu = item.submenu ?? NSMenu(title: shown.title)
+                submenu.autoenablesItems = false
+                fill(submenu, with: inner.items, choose: { inner.chosen?($0) })
+                item.submenu = submenu
+                item.action = nil
+            } else {
+                item.submenu = nil
+                item.choose = { choose(shown.tag) }
+                item.target = item
+                item.action = _StandInMenuItem.chosen
+            }
+        }
+    }
+}
+
+/// An item of a SwiftUI menu in its stand-in's `NSMenu`: its action, sent to
+/// itself, does what choosing the SwiftUI menu's item does.
+@MainActor
+private final class _StandInMenuItem: NSMenuItem {
+    var choose: (@MainActor () -> Void)?
+    var shownImage: (any PlatformImage)?
+
+    static let chosen: Selector = {
+        _objcRegisterMethod(_StandInMenuItem.self, "_chooseStandInItem:") { item, _ in item.choose?() }
+        return Selector("_chooseStandInItem:")
+    }()
+}
+
 // MARK: - Which control has which stand-in
 
 /// The stand-ins of the controls, by the node of each.
@@ -223,17 +545,30 @@ internal enum _StandIns {
     static func standIn(for control: any _ControlStandInNode) -> any _StandInView {
         let key = ObjectIdentifier(control)
         if let entry = entries[key], entry.control === control, let view = entry.view {
-            if (view is _ButtonStandIn) == control.standInIsButton { return view }
+            if view.kind == control.standInKind { return view }
             view.removeFromSuperview()
         }
-        let view: any _StandInView = control.standInIsButton
-            ? _ButtonStandIn(control: control) : _ControlStandIn(control: control)
+        let view = makeStandIn(for: control)
         entries[key] = Entry(control: control, view: view)
         if entries.count >= pruneAt {
             entries = entries.filter { $0.value.control != nil && $0.value.view != nil }
             pruneAt = max(256, entries.count * 2)
         }
         return view
+    }
+
+    private static func makeStandIn(for control: any _ControlStandInNode) -> any _StandInView {
+        switch control.standInKind {
+        case .view: return _ControlStandIn(control: control)
+        case .button: return _ButtonStandIn(control: control)
+        case .toggleSwitch: return _SwitchStandIn(control: control)
+        case .progress: return _ProgressStandIn(control: control)
+        case .popUpButton:
+            guard let control = control as? any _PopUpStandInNode else {
+                preconditionFailure("WinSwiftUI: \(control.debugName) has no menu for its NSPopUpButton")
+            }
+            return _PopUpStandIn(control: control)
+        }
     }
 
     /// The stand-in of `control`, if it has one now.
@@ -302,7 +637,7 @@ extension _ViewHost {
         if view.frame != local { view.frame = local }
         if view.isHidden != cursor.hidesStandIns { view.isHidden = cursor.hidesStandIns }
         view.takesHits = cursor.standInsTakeHits
-        (view as? _ButtonStandIn)?.update(from: control)
+        view.update(from: control)
         views.append(view)
     }
 }

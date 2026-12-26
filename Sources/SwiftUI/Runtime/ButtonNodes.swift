@@ -127,9 +127,9 @@ extension Button {
 extension _ButtonNode: _ControlStandInNode {
     var standInFrame: CGRect? { isMenuItem ? nil : layoutBounds }
 
-    var standInIsButton: Bool {
+    var standInKind: _StandInKind {
         let style = environment._buttonStyle
-        return style is BorderlessButtonStyle || style is LinkButtonStyle
+        return style is BorderlessButtonStyle || style is LinkButtonStyle ? .button : .view
     }
 }
 
@@ -160,9 +160,17 @@ extension _BuiltInStyleBody {
 /// the runtime's own views.
 @MainActor
 internal final class _BuiltInStyleNode<Style, Configuration>: _ForwardingNode {
+    private var body: _BuiltInStyleBody<Style, Configuration>?
+
     override func update(_ view: any View) {
-        guard let body = view as? _BuiltInStyleBody<Style, Configuration> else { return }
-        child = reconcile(child, with: compose(body), environment: environment)
+        body = view as? _BuiltInStyleBody<Style, Configuration>
+        refresh()
+    }
+
+    /// The style may draw a toggle's state, read from its binding.
+    override func refresh() {
+        guard let body else { return }
+        child = reconcile(child, with: observing { compose(body) }, environment: environment)
     }
 
     private func compose(_ body: _BuiltInStyleBody<Style, Configuration>) -> any View {
@@ -529,6 +537,7 @@ extension _ViewHost {
     @discardableResult
     func performKeyShortcut(_ event: KeyEvent) -> Bool {
         func search(_ node: _ViewNode) -> (any _KeyShortcutTarget)? {
+            if node.isLeftOut { return nil }
             if let target = node as? any _KeyShortcutTarget, target.isEnabled,
                let shortcut = target.keyboardShortcut, _keyEvent(event, matches: shortcut) {
                 return target

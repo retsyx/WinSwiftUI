@@ -180,7 +180,7 @@ extension _ViewHost {
     /// calls them when the app is asked to open a URL.
     var openURLActions: [(URL) -> Void] {
         var actions: [(URL) -> Void] = []
-        root.walk { if let node = $0 as? _OpenURLNode { actions.append(node.action) } }
+        root.walkShown { if let node = $0 as? _OpenURLNode { actions.append(node.action) } }
         return actions
     }
 }

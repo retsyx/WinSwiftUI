@@ -16,9 +16,9 @@ import ShimSupport
 //
 // The two actions are registered with the selector runtime
 // (StandardActions.swift) and are not public members: Apple's NSWindow has
-// no `undo(_:)` or `redo(_:)` that Swift can call. Validation is registered
-// as `validateMenuItem:` for the same reason; an item for any other action
-// the window answers is enabled, as before.
+// no `undo(_:)` or `redo(_:)` that Swift can call. Validation is the
+// window's `validateMenuItem(_:)`; an item for any other action the window
+// answers is enabled.
 
 extension NSWindow {
     /// The undo manager `undo:` and `redo:` act on: the first responder's.

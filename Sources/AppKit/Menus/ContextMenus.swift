@@ -18,7 +18,7 @@ extension NSView {
     func _syncContextMenu() {
         guard let element = _element, !(self is _NSWindowFrameView) else { return }
         var platformMenu: (any PlatformMenu)?
-        if let menu {
+        if let menu = _contextMenu {
             menu._contextView = self
             platformMenu = menu._ensurePlatformMenu()
         }

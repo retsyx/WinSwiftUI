@@ -31,6 +31,11 @@ typealias stat = WSUDarwin.stat
 }
 @discardableResult func fstat(_ fd: Int32, _ buf: UnsafeMutablePointer<stat>!) -> Int32 { WSUDarwin.fstat(fd, buf) }
 @discardableResult func rename(_ old: UnsafePointer<CChar>!, _ new: UnsafePointer<CChar>!) -> Int32 { WSUDarwin.rename(old, new) }
+@discardableResult func chmod(_ path: UnsafePointer<CChar>!, _ mode: mode_t) -> Int32 { WSUDarwin.chmod(path, mode) }
+@_disfavoredOverload @discardableResult func chmod(_ path: UnsafePointer<CChar>!, _ mode: Int32) -> Int32 {
+    WSUDarwin.chmod(path, mode_t(truncatingIfNeeded: mode))
+}
+@discardableResult func access(_ path: UnsafePointer<CChar>!, _ mode: Int32) -> Int32 { WSUDarwin.access(path, mode) }
 @discardableResult func unlink(_ path: UnsafePointer<CChar>!) -> Int32 { WSUDarwin.unlink(path) }
 @discardableResult func rmdir(_ path: UnsafePointer<CChar>!) -> Int32 { WSUDarwin.rmdir(path) }
 
@@ -155,6 +160,13 @@ class DarwinTestCase: XCTestCase {
 func hasStandardHandle(_ descriptor: Int32) -> Bool {
     guard let handle = GetStdHandle(DWORD(bitPattern: -10 - descriptor)) else { return false }
     return handle != INVALID_HANDLE_VALUE
+}
+
+/// Whether a child process that inherits handles would have a descriptor's.
+func isInherited(_ descriptor: Int32) -> Bool {
+    var flags: DWORD = 0
+    guard let handle = _wsuHandle(forDescriptor: descriptor)?.handle, GetHandleInformation(handle, &flags) else { return true }
+    return flags & DWORD(HANDLE_FLAG_INHERIT) != 0
 }
 
 /// Programs outside this package that tests start: real, unshimmed processes.

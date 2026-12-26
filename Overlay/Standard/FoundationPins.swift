@@ -197,6 +197,14 @@ extension URL {
 
     /// The path as relative to the base URL, in a Mac app's form when it is absolute.
     var relativePath: String { _wsuRelativePath }
+
+    // Windows Foundation makes a relative path of a drive (`C:/`) in these two.
+
+    /// The file URL without `.`, `..` and the like in its path.
+    var standardizedFileURL: URL { _wsuStandardizedFileURL }
+
+    /// The file URL with every symbolic link in its path followed.
+    func resolvingSymlinksInPath() -> URL { _wsuResolvingSymlinksInPath() }
 }
 
 extension FileManager {
@@ -404,9 +412,9 @@ extension URL {
 }
 
 // What a file is, as a Mac says it. Windows Foundation says no file is
-// executable and no folder an application, and keeps no quarantine
-// properties; `resourceValues(forKeys:)` above answers those itself, and
-// these read its answers. See Docs/mac-file-semantics.md, "What a file is",
+// executable and no folder an application, keeps no quarantine properties
+// and knows little of volumes; `resourceValues(forKeys:)` above answers
+// those itself, and these read its answers. See Docs/mac-file-semantics.md, "What a file is",
 // and FoundationCompat/FileFacts.swift.
 
 extension URLResourceValues {
@@ -421,6 +429,17 @@ extension URLResourceValues {
         get { _wsuQuarantineProperties }
         set { _wsuQuarantineProperties = newValue }
     }
+
+    /// The volume the item is on: its place, its name, its identity.
+    var volume: URL? { _wsuVolume }
+    var volumeName: String? { _wsuVolumeName }
+    var volumeLocalizedName: String? { _wsuVolumeLocalizedName }
+    var volumeUUIDString: String? { _wsuVolumeUUIDString }
+    /// Whether the volume is on this computer and not in the network.
+    var volumeIsLocal: Bool? { _wsuVolumeIsLocal }
+
+    /// Whether the item is in iCloud.
+    var isUbiquitousItem: Bool? { _wsuIsUbiquitousItem }
 
     /// Every value, by key.
     var allValues: [URLResourceKey: Any] { _wsuAllValues }
@@ -522,8 +541,9 @@ extension Thread {
 // apps do not call `synchronize()`; Windows Foundation saves only when it is
 // called. And the app's stores are kept in the local application data folder
 // the environment names, where Windows Foundation takes the account's
-// whatever the environment says. See
-// FoundationCompat/UserDefaultsPersistence.swift.
+// whatever the environment says. Both are the work of the class of the store
+// these two give, so the setters are not pinned, and an app's own subclass
+// can override them. See FoundationCompat/UserDefaultsPersistence.swift.
 extension UserDefaults {
     class var standard: UserDefaults { _wsuStandardDefaults }
 
@@ -542,34 +562,6 @@ extension UserDefaults {
     func removePersistentDomain(forName domainName: String) {
         _wsuRemovePersistentDomain(forName: domainName)
     }
-
-    func set(_ value: Any?, forKey defaultName: String) {
-        _wsuSet(value, forKey: defaultName)
-    }
-
-    func set(_ value: Int, forKey defaultName: String) {
-        _wsuSet(value, forKey: defaultName)
-    }
-
-    func set(_ value: Float, forKey defaultName: String) {
-        _wsuSet(value, forKey: defaultName)
-    }
-
-    func set(_ value: Double, forKey defaultName: String) {
-        _wsuSet(value, forKey: defaultName)
-    }
-
-    func set(_ value: Bool, forKey defaultName: String) {
-        _wsuSet(value, forKey: defaultName)
-    }
-
-    func set(_ url: URL?, forKey defaultName: String) {
-        _wsuSet(url, forKey: defaultName)
-    }
-
-    func removeObject(forKey defaultName: String) {
-        _wsuRemoveObject(forKey: defaultName)
-    }
 }
 
 
@@ -585,4 +577,31 @@ extension XMLParser {
     /// Objective-C.
     @discardableResult
     func parse() -> Bool { _wsuParse() }
+}
+
+
+// MARK: Data detectors
+
+// Windows Foundation declares the types of what a data detector finds, all
+// deprecated, since it has no detector. FoundationCompat has one
+// (FoundationCompat/DataDetector.swift).
+
+extension NSTextCheckingResult.CheckingType {
+    static var orthography: Self { Self(rawValue: 1 << 0) }
+    static var spelling: Self { Self(rawValue: 1 << 1) }
+    static var grammar: Self { Self(rawValue: 1 << 2) }
+    static var date: Self { Self(rawValue: 1 << 3) }
+    static var address: Self { Self(rawValue: 1 << 4) }
+    static var link: Self { Self(rawValue: 1 << 5) }
+    static var quote: Self { Self(rawValue: 1 << 6) }
+    static var dash: Self { Self(rawValue: 1 << 7) }
+    static var replacement: Self { Self(rawValue: 1 << 8) }
+    static var correction: Self { Self(rawValue: 1 << 9) }
+    static var phoneNumber: Self { Self(rawValue: 1 << 11) }
+    static var transitInformation: Self { Self(rawValue: 1 << 12) }
+}
+
+extension NSTextCheckingResult {
+    /// The same result, its ranges moved by `offset`.
+    func adjustingRanges(offset: Int) -> NSTextCheckingResult { _wsuAdjustingRanges(offset: offset) }
 }

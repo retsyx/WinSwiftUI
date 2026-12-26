@@ -86,11 +86,13 @@ extension NSMenu {
     /// The items as the platform shows them.
     func _platformItems() -> [MenuItem] {
         let isMainMenu = NSApplication.shared.mainMenu === self
+        // A pull-down button shows its menu's first item as its title.
+        let hidesFirst = _popUpButton?._hidesFirstItem ?? false
         var result: [MenuItem] = []
         // A plain separator, not a section header, which the platform also
         // holds as a separator (with a title).
         func endsWithSeparator() -> Bool { result.last.map { $0.isSeparator && !$0.isSectionHeader } ?? false }
-        for (index, item) in items.enumerated() where item._isShownOnPlatform {
+        for (index, item) in items.enumerated() where item._isShownOnPlatform && !(hidesFirst && index == 0) {
             if item.isSeparatorItem {
                 if !result.isEmpty, !endsWithSeparator() { result.append(.separator) }
                 continue
@@ -139,7 +141,7 @@ extension NSMenu {
     /// of the file.
     func _platformIsEnabled(_ item: NSMenuItem) -> Bool {
         if !autoenablesItems || _isOpen { return item.isEnabled }
-        return item.hasSubmenu || item.action != nil
+        return item.hasSubmenu || item.action != nil || _popUpButton != nil
     }
 
     // MARK: Opening, choosing and closing
@@ -157,6 +159,7 @@ extension NSMenu {
             NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: self)
         }
         _isOpen = true
+        _popUpButton?._menuWillPopUp()
         delegate?.menuNeedsUpdate(self)
         update()
         let validated = _changeCount
@@ -292,9 +295,10 @@ extension NSMenu {
     /// an item with a submenu is; an item with no action, or whose action
     /// nothing would receive, is not; otherwise the receiver decides, with
     /// `validateMenuItem(_:)` if it has it, else `validateUserInterfaceItem(_:)`,
-    /// and is enabled if it has neither.
+    /// and is enabled if it has neither. An item of a pop-up button's menu
+    /// with no action sends the button's, and is enabled.
     func _validate(_ item: NSMenuItem) -> Bool {
-        if item.hasSubmenu { return true }
+        if item.hasSubmenu || item.action == nil && _popUpButton != nil { return true }
         guard let target = _target(for: item) else { return false }
         if let validator = target as? NSMenuItemValidation { return validator.validateMenuItem(item) }
         if case .handled(let answer) = _objcSend(target, "validateMenuItem:", [item]) { return answer as? Bool ?? true }

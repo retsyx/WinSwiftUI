@@ -370,6 +370,34 @@ extension NSWindow {
         return NSEvent(_record: record, window: self)
     }
 
+    /// Offers a key to the views that come before the first responder: those
+    /// of the popovers shown in the window, whose keys it previews, then its
+    /// own. A key that the platform is about to match to a shortcut in the
+    /// window's menu bar is the menu's.
+    private func _viewsTakeKeyBeforeFirstResponder(_ event: NSEvent) -> Bool {
+        if _input.isPreviewingKey, event.type == .keyDown, let key = event._record.platformKey,
+           let bar = _shownMenuBar {
+            let shortcut = KeyShortcut(virtualKey: key.virtualKey, modifiers: key.modifiers.subtracting(.capsLock))
+            if Self._hasItem(bar, for: shortcut) { return false }
+        }
+        return _offerKeyToViews(event)
+    }
+
+    private func _offerKeyToViews(_ event: NSEvent) -> Bool {
+        for case let popover as _NSPopoverWindow in _childWindows.reversed()
+        where popover._isShown && popover._offerKeyToViews(event) {
+            return true
+        }
+        return contentView?._takesKeyBeforeFirstResponder(event) ?? false
+    }
+
+    private static func _hasItem(_ menu: any PlatformMenu, for shortcut: KeyShortcut) -> Bool {
+        menu.items.contains { item in
+            if let submenu = item.submenu { return _hasItem(submenu, for: shortcut) }
+            return item.isEnabled && item.shortcut == shortcut
+        }
+    }
+
     private func _deliverKey(_ event: NSEvent) {
         let responder = firstResponder ?? self
         if event.type == .keyDown { responder.keyDown(with: event) } else { responder.keyUp(with: event) }
@@ -495,6 +523,7 @@ extension NSWindow {
             if event.type == .scrollWheel { target.scrollWheel(with: event) } else { target.magnify(with: event) }
 
         case .keyDown, .keyUp:
+            if _viewsTakeKeyBeforeFirstResponder(event) { return }
             if _input.isPreviewingKey {
                 _input.parkedKeyEvent = event
             } else {

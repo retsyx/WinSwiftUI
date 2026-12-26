@@ -167,6 +167,8 @@ A Mac takes a path of up to 1024 characters (`PATH_MAX`). Win32 takes 259 unless
 
 **One function makes the extended-length form**, `_wsuExtendedPath` (WSUDarwin, `Sources/Darwin/PathForm.swift`). It takes a path in every form the shim takes (`_wsuWin32Path` first: the Mac form, a Mac's `/tmp`), makes it what Windows would have made of it with `GetFullPathNameW` (separators, `.` and `..`, a trailing dot or space, a relative or drive-relative path against the current directory), since the extended form is passed on unparsed, and writes it `\\?\C:\...` or `\\?\UNC\server\share\...`. A path already extended and a device name (`\\.\pipe\x`) are kept. It is used always, not only past 260 characters, so that every test of the layer runs through it.
 
+**An item that is there under the very name given is the one named.** What Windows makes of a name is not always the name: it drops a dot or a space at a name's end and takes `NUL` and its like for devices, while the file system keeps such names, and a program can make them, by the extended form or the native API. A Mac app that lists a folder and removes what it found, name by name, must reach each: LAD deletes a build folder so, whatever the sandboxed program in it left, when `FileManager.removeItem` gives up (`lstat`, `lchflags`, `fchmodat`, `rename`, `unlink`, `rmdir` on each path). Measured before this: files named `ends in a dot.`, `ends in a space `, `...` and `NUL` stayed, and their folder with them. So where a path has a name Windows would rewrite and an item of exactly that name exists, `_wsuExtendedPath` gives that item's path, unrewritten; where none does, the path is what Windows makes of it, as before, which is also the file Foundation, going through Win32, made under the name. Two files `x` and `x.` in one folder are then two files to the layer, as on a Mac. `LeftoverRemovalTests` removes, with the calls LAD makes, read-only, hidden and system items, a tree forty folders deeper than a path can name, such names, and a file with a data stream and forty names.
+
 **What takes it**: every Win32 and native call of the Darwin layer on a path that is absolute or relative to the working directory (`open`, `openat` with `AT_FDCWD`, `lstat`, `realpath`, `copyfile`, `mkfifo` and the FIFO lookups, the extended attributes, `chmod` for `FileManager`, and the parent a `Location` opens for `rename`, `renameat`, `renamex_np`, `unlinkat`, `mkdirat`); a lookup relative to a directory descriptor is a short name below a handle and needs nothing. In FoundationCompat: `replaceItemAt`'s `ReplaceFileW`, `CreateHardLinkW` and `CreateFileW`, and the lookups' `FindFirstFileW` (which had a prefix of its own). Everything behind `_wsuWindowsPath` that reaches Win32 goes through one of those.
 
 **Windows Foundation's three failures**, each already pinned for `/tmp`: the `FileHandle` initialisers open through WSUDarwin's `open`, and so reach the file; `resourceValues(forKeys:)` gives Foundation the item's extended-length path as a URL when its path is 248 characters or more (MAX_PATH less the twelve Win32 keeps for a name below a folder), and the path as given otherwise, so that a key that gives back a path or a URL (`.pathKey`, `.parentDirectoryURLKey`) gives what it gave before for a short path and the extended form for a long one; an error names the URL as it was given. `enumerator(atPath:)` lists through `enumerator(at:...)`, each item by its path relative to the folder with `/` between components, as on a Mac (Windows Foundation's own wrote `\`); `fileAttributes`, `directoryAttributes`, `level` and `skipDescendants()` are as Foundation's. `Sources/FoundationCompat/LongPaths.swift`.
@@ -276,6 +278,8 @@ Mac code asks `URL.resourceValues(forKeys:)` what an item is before it trusts it
 - **`isExecutable`**: as access(2) decides from the mode `lstat` reports (Docs/darwin-descriptors.md): the owner's execute bit for the owner. So a file is executable once `0o755` was set on it, and a new file or a `0o444` one is not.
 - **`isPackage`** and **`isApplication`**: a directory whose extension is a declared package type's, and one whose type is an application's. A file is neither, whatever it is named.
 - **`displayName(atPath:)`** of a directory named `.app` is without the extension.
+- **The volume**: `volume`, `volumeName` (its label, or its drive letter when it has none), `volumeIsLocal`, and `volumeUUIDString`, a UUID made from the serial number Windows gave the file system when it was formatted, which stays with it as a Mac's does; nil for a network volume.
+- **iCloud**: there is none, so nothing is ubiquitous, `ubiquityIdentityToken` is nil and `startDownloadingUbiquitousItem` fails, as for a Mac's user without iCloud.
 
 **Where the answers travel.** Foundation's `URLResourceValues` cannot be made with values of one's own, and `isExecutable` and `isApplication` have no setter. A type of the layer's own under Foundation's name does not work either: a pin of `resourceValues(forKeys:)` that returns another type does not take Foundation's place (the return type is part of the signature), and every call is ambiguous. The one place the struct lets a caller put anything is its quarantine dictionary, which Windows Foundation never fills; the answers travel there under a private key, and the standard overlay pins the members that read them: `isExecutable`, `isApplication`, `quarantineProperties`, `allValues`. `isPackage` has a setter and is simply set. Code in `Sources/` reads `_wsuIsExecutable` and the like.
 
@@ -294,7 +298,21 @@ Reading gives the agent's name and time from the second and the URLs from the fi
 
 **Not covered:** `isAliasFile` (nil, as before; a shortcut is not reported as an alias), `typeIdentifier` and `localizedTypeDescription` (nil), `localizedName` of an application (with `.app`). `Data.write(to:)` over an existing file removes the file's streams on Windows, so a rewritten file loses its quarantine and its remembered mode, where a Mac keeps both.
 
-Tests: `FoundationCompatTests.FileFactsTests`, `StandardOverlayTests.FileFactsPinsTests`.
+Tests: `FoundationCompatTests.FileFactsTests`, `StandardOverlayTests.FileFactsPinsTests`, `StandardOverlayTests.VolumePinsTests`.
+
+## Versions of a file
+
+`NSFileVersion` keeps the versions an app adds itself, under `confstr`'s user folder (Docs/darwin-descriptors.md), by the item's path: an item that is moved leaves them behind. No version is ever in conflict, since only iCloud makes those. The item's presenters in the same process are told of versions added and removed. Tests: `FoundationCompatTests.FileVersionTests`.
+
+## Run-loop sources and message ports
+
+**`CFRunLoopSource`** (version 0, `Sources/CoreFoundation/RunLoopSource.swift`) performs on the run loops it was added to, once however often it was signalled. An app whose loop is the platform's never runs `RunLoop.main`, so a source of the main loop is performed from the main queue too.
+
+**`CFMessagePort`** (`MessagePort.swift`, `MessagePipe.swift`) is a named pipe whose name carries the user, the session and the port's name, open to the user alone; a sender checks that the pipe's owner is the user. A port that exists already gives nil in another process and the same port in this one, and the name is free again when the port is invalidated or its process ends. The port's own threads take messages while its run loop is busy, so `CFMessagePortSendRequest` without a reply returns once the message is there, and a send timeout under a second counts as one second.
+- `CFMessagePortCreateLocal` without a name, and `CFMessagePortSetName`, are not there.
+- A receiver that invalidates its port while it answers gives the sender success and no data.
+
+Tests: `CoreFoundationTests.MessagePortTests`, with a second process of its own.
 
 ## XML
 

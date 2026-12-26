@@ -15,12 +15,20 @@ import WinSDK
 /// - `ri_resident_size`: its working set.
 /// - `ri_diskio_bytesread`, `ri_diskio_byteswritten`: the bytes its reads and
 ///   writes have moved, files and devices together (`IO_COUNTERS`).
+/// - `ri_logical_writes`: the bytes it has written, counted as it writes
+///   them, whatever became of the files since: the same count of its writes.
+///   Windows keeps no other. It counts a write to a pipe or a device as one
+///   to a file, and leaves out what a process puts in a file without a write
+///   call: what it changes through a mapping of the file, and the space a
+///   file takes when its size is set (Docs/process-and-sandbox.md, "What it
+///   does not match").
 public struct rusage_info_v4 {
     public var ri_resident_size: UInt64 = 0
     public var ri_phys_footprint: UInt64 = 0
     public var ri_diskio_bytesread: UInt64 = 0
     public var ri_diskio_byteswritten: UInt64 = 0
     public var ri_lifetime_max_phys_footprint: UInt64 = 0
+    public var ri_logical_writes: UInt64 = 0
 
     public init() {}
 }
@@ -60,6 +68,7 @@ public func proc_pid_rusage(_ pid: Int32, _ flavor: Int32, _ buffer: UnsafeMutab
     info.ri_lifetime_max_phys_footprint = UInt64(memory.PeakPagefileUsage)
     info.ri_diskio_bytesread = io.ReadTransferCount
     info.ri_diskio_byteswritten = io.WriteTransferCount
+    info.ri_logical_writes = io.WriteTransferCount
     // The caller's storage is a `rusage_info_v4` seen as a pointer: its bytes are copied in.
     withUnsafeBytes(of: &info) { bytes in
         UnsafeMutableRawPointer(buffer).copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
@@ -123,6 +132,12 @@ public func getuid() -> uid_t {
     Identity.currentUserNumber
 }
 
+/// The process's identifier: the Windows process ID, which Foundation's
+/// `Process` and `ProcessInfo` report too.
+public func getpid() -> pid_t {
+    pid_t(bitPattern: GetCurrentProcessId())
+}
+
 /// Suspends the calling thread for a number of seconds. Returns the time left
 /// unslept, which is always zero here because nothing interrupts the wait.
 @discardableResult
@@ -137,9 +152,8 @@ public func strerror(_ errnum: Int32) -> UnsafeMutablePointer<CChar>! {
     errorMessages.withLock { messages in
         if let known = messages[errnum] { return known }
         var buffer = [CChar](repeating: 0, count: 256)
-        if errnum == ENOATTR {
-            // The C runtime does not know this one.
-            buffer = Array("Attribute not found".utf8CString)
+        if let own = ownErrorMessages[errnum] {
+            buffer = Array(own.utf8CString)
         } else if strerror_s(&buffer, buffer.count, errnum) != 0 {
             buffer = Array("Unknown error: \(errnum)".utf8CString)
         }
@@ -147,6 +161,16 @@ public func strerror(_ errnum: Int32) -> UnsafeMutablePointer<CChar>! {
         messages[errnum] = message
         return message
     }
+}
+
+/// Darwin's messages for the errors the C runtime does not know.
+private let ownErrorMessages: [Int32: String] = [
+    ENOATTR: "Attribute not found", EDQUOT: "Disc quota exceeded", ESTALE: "Stale NFS file handle", EHOSTDOWN: "Host is down",
+]
+
+/// A copy of a string, in memory from `malloc`, for the caller to free.
+public func strdup(_ s1: UnsafePointer<CChar>!) -> UnsafeMutablePointer<CChar>! {
+    _strdup(s1)
 }
 
 /// Messages handed out by `strerror`, one allocation per error number.

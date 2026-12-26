@@ -22,10 +22,11 @@ extension NSWorkspace {
     ///   brings the program forward, keeps its own list of recent documents,
     ///   shows its own prompts, and hands a document to a running instance
     ///   when the program is made so.
-    /// - `hides`, `hidesOthers`, `createsNewApplicationInstance`,
-    ///   `isForPrinting`, `environment`, `architecture` and
-    ///   `requiresUniversalLinks` have no counterpart yet: an open that asks
-    ///   for one of them stops with its name.
+    /// - `createsNewApplicationInstance` and `environment` are carried out for
+    ///   this application itself, and for another have no counterpart yet: an
+    ///   open that asks for one of them stops with its name.
+    /// - `hides`, `hidesOthers`, `isForPrinting`, `architecture` and
+    ///   `requiresUniversalLinks` have none for any application.
     /// Apple events do not exist here, so there is no `appleEvent`.
     open class OpenConfiguration: NSObject, NSCopying {
         public override init() { super.init() }
@@ -73,12 +74,12 @@ extension NSWorkspace {
         }
 
         /// Stops on an option nothing here carries out.
-        fileprivate func _requireSupported(packaged: Bool) {
+        fileprivate func _requireSupported(packaged: Bool, own: Bool = false) {
             if hides { unimplemented("NSWorkspace.OpenConfiguration.hides") }
             if hidesOthers { unimplemented("NSWorkspace.OpenConfiguration.hidesOthers") }
             if isForPrinting { unimplemented("NSWorkspace.OpenConfiguration.isForPrinting") }
-            if createsNewApplicationInstance { unimplemented("NSWorkspace.OpenConfiguration.createsNewApplicationInstance") }
-            if !environment.isEmpty { unimplemented("NSWorkspace.OpenConfiguration.environment") }
+            if !own, createsNewApplicationInstance { unimplemented("NSWorkspace.OpenConfiguration.createsNewApplicationInstance") }
+            if !own, !environment.isEmpty { unimplemented("NSWorkspace.OpenConfiguration.environment") }
             if architecture != CPU_TYPE_ANY { unimplemented("NSWorkspace.OpenConfiguration.architecture") }
             if requiresUniversalLinks { unimplemented("NSWorkspace.OpenConfiguration.requiresUniversalLinks") }
             if packaged, !arguments.isEmpty { unimplemented("NSWorkspace.OpenConfiguration.arguments for a packaged app") }
@@ -151,6 +152,7 @@ extension NSWorkspace {
     @MainActor
     func _open(_ urls: [URL], withApplicationAt applicationURL: URL, configuration: OpenConfiguration)
         -> Result<NSRunningApplication, any Error> {
+        if _isThisApplication(applicationURL) { return _openWithThisApplication(urls, configuration: configuration) }
         guard let application = _ApplicationBundle.application(at: applicationURL) else {
             let exists = FileManager.default.fileExists(atPath: _target(applicationURL))
             return .failure(CocoaError(exists ? .executableNotLoadable : .fileReadNoSuchFile, userInfo: [NSURLErrorKey: applicationURL]))
@@ -164,6 +166,39 @@ extension NSWorkspace {
         }
         return .success(NSRunningApplication(_application: application, bundleURL: applicationURL,
                                              processIdentifier: launch.processIdentifier))
+    }
+
+    /// Whether a URL is where this application is: its bundle, which on
+    /// Windows is the folder of its executable, or the executable.
+    private func _isThisApplication(_ url: URL) -> Bool {
+        func key(_ url: URL) -> String { _target(url._wsuStandardizedFileURL).lowercased() }
+        guard url.isFileURL else { return false }
+        return [Bundle.main.bundleURL, Bundle.main.executableURL].contains { $0.map(key) == key(url) }
+    }
+
+    /// This application is asked to open something: the instance that runs
+    /// does, as when the system asks it, or with nothing to open does what a
+    /// click on its Dock icon does. With `createsNewApplicationInstance` the
+    /// program is started again, and opens it as it launches.
+    @MainActor
+    private func _openWithThisApplication(_ urls: [URL], configuration: OpenConfiguration) -> Result<NSRunningApplication, any Error> {
+        for url in urls where url.isFileURL && !FileManager.default.fileExists(atPath: _target(url)) {
+            return .failure(CocoaError(.fileReadNoSuchFile, userInfo: [NSURLErrorKey: url]))
+        }
+        configuration._requireSupported(packaged: false, own: true)
+        guard configuration.createsNewApplicationInstance else {
+            Platform.current.post {
+                if urls.isEmpty { NSApplication.shared._platformDidReopen() } else { NSApplication.shared._platformOpen(urls) }
+            }
+            return .success(.current)
+        }
+        // Files first: an argument that begins with a hyphen names a default,
+        // and takes what comes after it for its value.
+        guard let launch = Platform.current.startAnotherInstance(
+            arguments: urls.map(_target) + configuration.arguments, environment: configuration.environment) else {
+            return .failure(CocoaError(.executableLoad, userInfo: [NSURLErrorKey: Bundle.main.bundleURL]))
+        }
+        return .success(NSRunningApplication(_anotherInstance: launch.processIdentifier))
     }
 
     @MainActor
@@ -248,4 +283,22 @@ private enum _TypeIcons {
 /// A call handed to another queue by code that knows it is made once.
 private struct _UncheckedCall: @unchecked Sendable {
     let body: () -> Void
+}
+
+// MARK: Volumes
+
+extension NSWorkspace {
+    /// The platform saw disks arrive or go: observers of the workspace's own
+    /// notification center hear of each.
+    func _volumesDidChange(mounted: [URL], unmounted: [URL]) {
+        for url in mounted {
+            var info: [AnyHashable: Any] = [Self.volumeURLUserInfoKey: url, "NSDevicePath": url._wsuPath]
+            info[Self.localizedVolumeNameUserInfoKey] = try? url._wsuResourceValues(forKeys: [.volumeNameKey])._wsuVolumeName
+            notificationCenter.post(name: Self.didMountNotification, object: self, userInfo: info)
+        }
+        for url in unmounted {
+            notificationCenter.post(name: Self.didUnmountNotification, object: self,
+                                    userInfo: [Self.volumeURLUserInfoKey: url, "NSDevicePath": url._wsuPath])
+        }
+    }
 }

@@ -36,6 +36,11 @@ internal protocol _ElementNode: _ViewNode {
     /// it at the scrolled position.
     var elementContentOrigin: CGPoint? { get }
 
+    /// Whether the commit step passes over the nodes inside the element
+    /// while `committed.contentIsCurrent` holds, which the node then clears
+    /// whenever one of them may have changed.
+    var keepsCommittedContent: Bool { get }
+
     /// Pushes to the element whatever it shows that may have changed since
     /// the last commit. Called on every commit, after the element's frame
     /// is set, so it must compare with what it last pushed and push only
@@ -48,6 +53,7 @@ extension _ElementNode {
     var elementFrame: CGRect? { frame }
     var elementHoldsContent: Bool { false }
     var elementContentOrigin: CGPoint? { nil }
+    var keepsCommittedContent: Bool { false }
 }
 
 /// What the commit step last did for a node, so that the next commit pushes
@@ -59,6 +65,9 @@ internal struct _CommittedState {
     var children: [any PlatformElement] = []
     /// The shadow last given to a leaf's element.
     var shadow: PlatformShadow?
+    /// Whether the content has been committed as it is, for a node that
+    /// keeps track (`_ElementNode.keepsCommittedContent`).
+    var contentIsCurrent = false
 }
 
 /// Where the commit step is in the element tree.
@@ -96,6 +105,7 @@ internal struct _CommitCursor {
     mutating func inherit(from outer: _CommitCursor, through node: _ViewNode?) {
         hidesStandIns = outer.hidesStandIns || node is _HiddenNode
         standInsTakeHits = outer.standInsTakeHits && (node as? _AllowsHitTestingNode)?.allowsHitTesting != false
+            && !(node is any _AnyAccessibilityRepresentationNode)
         shadow = outer.shadow
     }
 }
@@ -115,6 +125,7 @@ extension _ViewHost {
     }
 
     private func commit(_ node: _ViewNode, into cursor: inout _CommitCursor) {
+        if node.isLeftOut { return }
         // A control has its AppKit stand-in at its place in the drawing
         // order, before what it draws (Runtime/StandIns.swift).
         if let control = node as? any _ControlStandInNode {
@@ -161,11 +172,13 @@ extension _ViewHost {
         owner.updateElement(element, size: frame.size)
 
         if owner.elementHoldsContent {
+            if node.committed.contentIsCurrent, owner.keepsCommittedContent { return }
             var inner = _CommitCursor(parent: element, origin: owner.elementContentOrigin ?? frame.origin,
                                       views: cursor.views)
             inner.inherit(from: cursor, through: node)
             for child in node.drawingChildren { commit(child, into: &inner) }
             _arrange(inner.children, in: element, replacing: &node.committed.children)
+            node.committed.contentIsCurrent = true
         } else {
             // What a leaf draws casts the shadow above it, if any.
             if node.committed.shadow != cursor.shadow {

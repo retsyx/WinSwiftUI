@@ -29,6 +29,12 @@ public protocol NSFilePresenter: NSObjectProtocol {
     func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void)
     func presentedItemDidMove(to newURL: URL)
     func presentedItemDidChange()
+    /// The item has another version (`NSFileVersion`).
+    func presentedItemDidGain(_ version: NSFileVersion)
+    /// A version of the item was removed.
+    func presentedItemDidLose(_ version: NSFileVersion)
+    /// Somebody settled a version that was in conflict with the item.
+    func presentedItemDidResolveConflict(_ version: NSFileVersion)
 }
 
 extension NSFilePresenter {
@@ -51,6 +57,12 @@ extension NSFilePresenter {
     public func presentedItemDidMove(to newURL: URL) {}
 
     public func presentedItemDidChange() {}
+
+    public func presentedItemDidGain(_ version: NSFileVersion) {}
+
+    public func presentedItemDidLose(_ version: NSFileVersion) {}
+
+    public func presentedItemDidResolveConflict(_ version: NSFileVersion) {}
 }
 
 /// Coordinates reading and writing of files and directories among the
@@ -98,6 +110,10 @@ open class NSFileCoordinator: NSObject {
     public init(filePresenter filePresenterOrNil: (any NSFilePresenter)?) {
         filePresenter = filePresenterOrNil
         super.init()
+    }
+
+    public override convenience init() {
+        self.init(filePresenter: nil)
     }
 
     // MARK: Presenters
@@ -177,7 +193,7 @@ open class NSFileCoordinator: NSObject {
 
 // MARK: The process-wide state
 
-private final class FileCoordination: @unchecked Sendable {
+internal final class FileCoordination: @unchecked Sendable {
     static let shared = FileCoordination()
 
     private struct WeakPresenter {
@@ -213,17 +229,23 @@ private final class FileCoordination: @unchecked Sendable {
     }
 
     func itemMoved(from oldURL: URL, to newURL: URL, except own: (any NSFilePresenter)?) {
-        let old = Self.key(oldURL)
-        for presenter in presenters where presenter !== own {
-            guard let presented = presenter.presentedItemURL, Self.key(presented) == old else { continue }
-            presenter.presentedItemOperationQueue.addOperation { presenter.presentedItemDidMove(to: newURL) }
+        tellPresenters(of: oldURL, except: own) { $0.presentedItemDidMove(to: newURL) }
+    }
+
+    /// Has every presenter of an item told something of it, on its queue.
+    func tellPresenters(
+        of url: URL, except own: (any NSFilePresenter)? = nil, _ body: @escaping @Sendable (any NSFilePresenter) -> Void
+    ) {
+        let key = Self.key(url)
+        for presenter in presenters where presenter !== own && presenter.presentedItemURL.map(Self.key) == key {
+            presenter.presentedItemOperationQueue.addOperation { body(presenter) }
         }
     }
 
     // Access
 
     /// A path in a form that compares equal for one item.
-    private static func key(_ url: URL) -> String {
+    static func key(_ url: URL) -> String {
         var path = url.standardizedFileURL.path.replacingOccurrences(of: "\\", with: "/").lowercased()
         while path.count > 1, path.hasSuffix("/") { path.removeLast() }
         return path

@@ -15,6 +15,9 @@
 // - `isPackageKey`, `isApplicationKey`: a directory whose extension names a
 //   package type, or an application's.
 // - `quarantinePropertiesKey`: Quarantine.swift.
+// - the volume's name, identity and place, and whether it is local:
+//   VolumeFacts.swift.
+// - `isUbiquitousItemKey`, `ubiquitousItemDownloadingStatusKey`: Ubiquity.swift.
 //
 // Foundation's `URLResourceValues` cannot be made with values of one's own,
 // and the two of these it declares have no setter. The one place it lets a
@@ -22,7 +25,7 @@
 // Windows Foundation itself never fills. So the answers travel there, under
 // a key no quarantine dictionary has, and the standard overlay pins the
 // members that read them (`isExecutable`, `isApplication`,
-// `quarantineProperties`, `allValues`) to the `_wsu` members below, which
+// `quarantineProperties`, `volumeName` and so on, `allValues`) to the `_wsu` members below, which
 // know. Code that reads Foundation's own members sees Foundation's answers,
 // and the carrier in `quarantineProperties`.
 
@@ -46,10 +49,16 @@ struct _WSUFileFacts {
     /// The quarantine properties, when they were asked for or set: nil
     /// inside for none (read) or for their removal (set).
     var quarantine: [String: Any]??
+    var volume: _WSUVolumeFacts?
+    /// Which facts of the volume were asked for.
+    var volumeKeys: Set<URLResourceKey> = []
+    var isUbiquitous: Bool?
 
     /// The keys answered here and not by Foundation.
-    static let keys: Set<URLResourceKey> = [.contentTypeKey, .isExecutableKey, .isApplicationKey, .isPackageKey,
-                                            .quarantinePropertiesKey]
+    static let keys = _WSUVolumeFacts.keys.union([
+        .contentTypeKey, .isExecutableKey, .isApplicationKey, .isPackageKey, .quarantinePropertiesKey, .isUbiquitousItemKey,
+        .ubiquitousItemDownloadingStatusKey,
+    ])
 }
 
 extension URLResourceValues {
@@ -106,6 +115,14 @@ extension URLResourceValues {
         all[.contentTypeKey] = facts.contentType
         all[.isExecutableKey] = facts.isExecutable
         all[.isApplicationKey] = facts.isApplication
+        all[.isUbiquitousItemKey] = facts.isUbiquitous
+        if let volume = facts.volume {
+            let answers: [URLResourceKey: Any?] = [
+                .volumeURLKey: volume.url, .volumeNameKey: volume.name, .volumeLocalizedNameKey: volume.name,
+                .volumeUUIDStringKey: volume.uuid, .volumeIsLocalKey: volume.isLocal,
+            ]
+            for key in facts.volumeKeys { all[key] = answers[key] ?? nil }
+        }
         return all
     }
 }
@@ -120,7 +137,10 @@ extension URL {
         let url = _wsuFileSystemURL(self)
         let own = keys.intersection(_WSUFileFacts.keys)
         guard !own.isEmpty, url.isFileURL else { return try url._wsuLongResourceValues(forKeys: keys) }
+        return try _WSUVolumeFacts.withoutAsking { try _resourceValues(forKeys: keys, own: own, at: url) }
+    }
 
+    private func _resourceValues(forKeys keys: Set<URLResourceKey>, own: Set<URLResourceKey>, at url: URL) throws -> URLResourceValues {
         let path = url.path
         var info = WSUDarwin.stat()
         guard lstat(path, &info) == 0 else {
@@ -152,6 +172,13 @@ extension URL {
         }
         if own.contains(.quarantinePropertiesKey) {
             facts.quarantine = .some(_wsuQuarantineProperties(ofItemAtPath: path))
+        }
+        facts.volumeKeys = own.intersection(_WSUVolumeFacts.keys)
+        if !facts.volumeKeys.isEmpty {
+            facts.volume = _WSUVolumeFacts(ofItemAtPath: path)
+        }
+        if own.contains(.isUbiquitousItemKey) {
+            facts.isUbiquitous = false
         }
         // Whether an item is a package Foundation's own member holds.
         if own != [.isPackageKey] { values._wsuFacts = facts }

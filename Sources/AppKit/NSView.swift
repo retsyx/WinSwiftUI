@@ -570,6 +570,15 @@ import WSUPlatform
         didSet { _element?.tooltip = toolTip }
     }
 
+    private var _inputContext: NSTextInputContext?
+
+    /// The view's text input context, made when it is first asked for; nil
+    /// for a view that is no `NSTextInputClient`.
+    open var inputContext: NSTextInputContext? {
+        if _inputContext == nil, let client = self as? any NSTextInputClient { _inputContext = NSTextInputContext(client: client) }
+        return _inputContext
+    }
+
     /// Offers a key-down to the subviews as a key equivalent. A view that
     /// has key equivalents of its own overrides this and asks `super` last.
     open override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -577,10 +586,26 @@ import WSUPlatform
         return false
     }
 
+    /// Offers a key event to the view and the views in it before the window
+    /// gives it to the first responder, or the platform to the control that
+    /// has focus. True when one of them took it, which ends it. The default
+    /// asks the subviews.
+    ///
+    /// SPI: Apple's AppKit has no such call. SwiftUI's `onKeyPress` actions
+    /// come before what the focused control does with a key.
+    open func _takesKeyBeforeFirstResponder(_ event: NSEvent) -> Bool {
+        for view in _subviews where view._takesKeyBeforeFirstResponder(event) { return true }
+        return false
+    }
+
     /// The view's context menu, which is its element's (Menus/ContextMenus.swift).
     open override var menu: NSMenu? {
         didSet { if menu !== oldValue { _syncContextMenu() } }
     }
+
+    /// The menu the platform shows as the view's context menu: the view's,
+    /// except where that is a menu of another kind.
+    var _contextMenu: NSMenu? { menu }
 
     /// The menu to show for a context click. The default is the view's menu.
     open func menu(for event: NSEvent) -> NSMenu? { menu }
@@ -1104,6 +1129,10 @@ import WSUPlatform
         _accessibility.value = accessibilityValue
         _syncElementAccessibility()
     }
+    open func accessibilitySelectedText() -> String? { _accessibility.selectedText }
+    open func setAccessibilitySelectedText(_ accessibilitySelectedText: String?) { _accessibility.selectedText = accessibilitySelectedText }
+    open func accessibilitySelectedTextRange() -> NSRange { _accessibility.selectedTextRange }
+    open func setAccessibilitySelectedTextRange(_ accessibilitySelectedTextRange: NSRange) { _accessibility.selectedTextRange = accessibilitySelectedTextRange }
     open func accessibilityHelp() -> String? { _accessibility.help }
     open func setAccessibilityHelp(_ accessibilityHelp: String?) {
         _accessibility.help = accessibilityHelp

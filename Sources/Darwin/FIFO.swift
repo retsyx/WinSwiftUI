@@ -7,9 +7,17 @@ import WinSDK
 // with a unique name, and an empty marker file at the path, so that the path
 // exists and goes away with its folder. The pair is remembered here.
 //
-// This covers the one arrangement asked for: this process writes and another
-// process reads. Whoever starts the reader passes it `_wsuPipeName(forFIFO:)`
-// in place of the path.
+// The marker says what it is to every process: it has a data stream of its
+// own name, `wsu.fifo`, which holds the pipe's name. `lstat` in any process
+// that uses this layer reports such a file as a FIFO, and a program that
+// reads the FIFO, which this process cannot be (it is a program of its own),
+// finds the pipe by it. The stream is empty for a FIFO with no pipe: one
+// that is only there, made for a sandboxed child that can make none it could
+// not take back (`_wsuMakeFIFO`).
+//
+// This covers a FIFO that this process writes and another process reads.
+// Whoever starts the reader passes it `_wsuPipeName(forFIFO:)` in place of
+// the path, or has it read the marker.
 
 /// One FIFO made by `mkfifo`.
 internal final class FIFO: @unchecked Sendable {
@@ -37,6 +45,15 @@ internal final class FIFO: @unchecked Sendable {
     /// A FIFO made here carries one conversation. Once its descriptor has
     /// been closed, or its marker removed, there is nothing left to open.
     private var finished = false
+    /// Whether the reader has been seen to have the pipe open. A descriptor
+    /// opened for reading and writing exists before that.
+    private var connected = false
+    /// What was written through such a descriptor before the reader had the
+    /// pipe open: a FIFO keeps what is written to it for whoever reads it
+    /// later, and a Windows pipe takes nothing until its reader is there.
+    private var pending: [UInt8] = []
+    /// Whether the thread that hands `pending` to the reader is running.
+    private var delivering = false
 
     private init(marker: Marker, path: String, pipeName: String, server: HANDLE) {
         self.marker = marker
@@ -73,6 +90,36 @@ internal final class FIFO: @unchecked Sendable {
         return handle
     }
 
+    // MARK: The marker
+
+    /// The marker's stream, relative to the marker's handle.
+    private static let stream = ":wsu.fifo:$DATA"
+
+    /// Whether the empty file open as `handle` is a FIFO's marker, made by
+    /// this process or by any other: it has the stream. A file somebody
+    /// else may write can be given one; what the layer makes of a FIFO then
+    /// follows, and no more (`open` treats it as the empty file it is).
+    static func isMarker(_ handle: HANDLE) -> Bool {
+        guard case .success(let opened) = Native.open(
+            relativeTo: handle, name: stream, access: DWORD(FILE_READ_ATTRIBUTES), disposition: FILE_OPEN,
+            options: FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT, exactAccess: true)
+        else { return false }
+        CloseHandle(opened.handle)
+        return true
+    }
+
+    /// Gives the marker open as `handle` its stream, holding `text`.
+    private static func mark(_ handle: HANDLE, with text: String) -> Bool {
+        guard case .success(let opened) = Native.open(
+            relativeTo: handle, name: stream, access: DWORD(FILE_WRITE_DATA), disposition: FILE_CREATE,
+            options: Native.synchronous | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT)
+        else { return false }
+        defer { CloseHandle(opened.handle) }
+        let bytes = Array(text.utf8)
+        var written: DWORD = 0
+        return bytes.isEmpty || (WriteFile(opened.handle, bytes, DWORD(bytes.count), &written, nil) && Int(written) == bytes.count)
+    }
+
     /// `mkfifo`: makes the marker file and the pipe. Returns 0, or -1 with `errno` set.
     static func make(path: String, mode: mode_t) -> Int32 {
         forgetRemoved()
@@ -81,10 +128,12 @@ internal final class FIFO: @unchecked Sendable {
                 nLength: DWORD(MemoryLayout<SECURITY_ATTRIBUTES>.size), lpSecurityDescriptor: security, bInheritHandle: false)
 
             // The marker comes first: creating it is what fails with `EEXIST`
-            // when the path is taken.
+            // when the path is taken. Its creator may read and rewrite its
+            // list, for a sandboxed child that is to see it (below).
+            let access = DWORD(FILE_READ_ATTRIBUTES) | DWORD(DELETE) | DWORD(READ_CONTROL) | DWORD(WRITE_DAC)
             let file = path.withCString(encodedAs: UTF16.self) {
                 CreateFileW(
-                    $0, DWORD(FILE_READ_ATTRIBUTES) | DWORD(DELETE), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
+                    $0, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
                     &attributes, DWORD(CREATE_NEW), DWORD(FILE_ATTRIBUTE_NORMAL) | DWORD(FILE_FLAG_OPEN_REPARSE_POINT), nil)
             }
             guard let file, file != INVALID_HANDLE_VALUE else { return failWithLastError() }
@@ -101,9 +150,18 @@ internal final class FIFO: @unchecked Sendable {
                 remove(file)
                 return fail(errorNumber(forWindowsError: code))
             }
-            switch Native.createOutboundPipe(name: name, capacity: 65_536, security: security) {
+            switch Native.createOutboundPipe(name: name, capacity: capacity, security: security) {
             case .success(let server):
                 let fifo = FIFO(marker: marker, path: path, pipeName: #"\\.\pipe\"# + name, server: server)
+                // A volume without streams keeps a FIFO this process alone knows.
+                _ = mark(file, with: fifo.pipeName)
+                // A sandboxed child that may write the folder is to see the
+                // FIFO, and to read it: the marker's list, of its own, and
+                // the pipe's let it in for nothing until the launcher says.
+                for launch in SandboxedLaunches.covering(file) {
+                    launch.admit(file, .fifo)
+                    launch.admit(server, .fifoPipe)
+                }
                 lock.withLock { known[marker] = fifo }
                 return 0
             case .failure(let failure):
@@ -112,6 +170,43 @@ internal final class FIFO: @unchecked Sendable {
             }
         }
     }
+
+    /// Makes a FIFO that is only there, with no pipe, named `name` in the
+    /// folder open as `directory`: an errno, 0 for one made.
+    ///
+    /// Its list is the private one of `mode`'s owner bits, of its own
+    /// whatever the mode's other bits and wherever it is, as every marker's
+    /// is; `admit` is then called with a handle that may read and rewrite it.
+    static func makeNode(in directory: HANDLE, named name: String, mode: mode_t, admit: (HANDLE) -> Void) -> Int32 {
+        // What stands if the private list cannot be built: nothing is made.
+        var result = EACCES
+        _ = CreationSecurity.with(mode: mode & 0o700) { security in
+            let access = DWORD(READ_CONTROL) | DWORD(WRITE_DAC) | DWORD(DELETE)
+            switch Native.open(
+                relativeTo: directory, name: name, access: access, disposition: FILE_CREATE,
+                options: Native.synchronous | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT, security: security)
+            {
+            case .success(let created):
+                defer { CloseHandle(created.handle) }
+                // Without its stream it would be an empty file and no FIFO.
+                if mark(created.handle, with: "") {
+                    admit(created.handle)
+                    result = 0
+                } else {
+                    remove(created.handle)
+                    result = ENOTSUP
+                }
+            case .failure(let failure):
+                result = failure.errorNumber
+            }
+            return result == 0 ? 0 : -1
+        }
+        return result
+    }
+
+    /// Room in the pipe, and so in what a descriptor may write before the
+    /// reader has the pipe open.
+    private static let capacity: ULONG = 65_536
 
     /// Removes the file open as `handle`, which must have delete access.
     private static func remove(_ handle: HANDLE) {
@@ -150,14 +245,21 @@ internal final class FIFO: @unchecked Sendable {
     private static let connectInterval: DWORD = 2
 
     /// `open` on the marker's path. Returns a descriptor, or -1 with `errno` set.
+    ///
+    /// For writing, it is there once a reader has the FIFO open. For reading
+    /// and writing it is there at once, as on a Mac, where such a descriptor
+    /// is its own reader: what is written through it before the reader has
+    /// the pipe open is kept for the reader. Reading through it is not
+    /// provided; nor is opening the FIFO to read.
     func open(_ flags: Int32) -> Int32 {
-        // Reading here, or both ends in one process, is not provided.
-        guard flags & O_ACCMODE == O_WRONLY else { return fail(ENOTSUP) }
+        let mode = flags & O_ACCMODE
+        guard mode == O_WRONLY || mode == O_RDWR else { return fail(ENOTSUP) }
         let nonBlocking = flags & O_NONBLOCK != 0
 
         while true {
             var failure: Int32 = ENXIO
             var description: Description?
+            var hasReader = true
             let handle: HANDLE? = FIFO.lock.withLock {
                 guard !finished else { return nil }
                 let process = GetCurrentProcess()
@@ -171,36 +273,44 @@ internal final class FIFO: @unchecked Sendable {
                     }
                     descriptors += 1
                     description = shared
+                    hasReader = connected
                     return duplicate
                 }
                 guard let server = listening else { return nil }
                 // In no-wait mode this returns at once and says where things stand.
-                if ConnectNamedPipe(server, nil) { return nil }
-                switch Int32(bitPattern: GetLastError()) {
-                case ERROR_PIPE_CONNECTED:
-                    listening = nil
-                    DuplicateHandle(process, server, process, &spare, 0, false, DWORD(DUPLICATE_SAME_ACCESS))
-                    descriptors = 1
-                    shared = Description(statusFlags: flags)
-                    description = shared
-                    return server
-                case ERROR_PIPE_LISTENING:
-                    return nil
-                case ERROR_NO_DATA:
-                    // A reader connected and has gone already. Make room for the next.
-                    DisconnectNamedPipe(server)
-                    return nil
-                default:
-                    failure = errorNumber(forWindowsError: GetLastError())
-                    return nil
+                if ConnectNamedPipe(server, nil) { hasReader = false }
+                else {
+                    switch Int32(bitPattern: GetLastError()) {
+                    case ERROR_PIPE_CONNECTED:
+                        break
+                    case ERROR_PIPE_LISTENING:
+                        hasReader = false
+                    case ERROR_NO_DATA:
+                        // A reader connected and has gone already. Make room for the next.
+                        DisconnectNamedPipe(server)
+                        hasReader = false
+                    default:
+                        failure = errorNumber(forWindowsError: GetLastError())
+                        return nil
+                    }
                 }
+                guard hasReader || mode == O_RDWR else { return nil }
+                listening = nil
+                DuplicateHandle(process, server, process, &spare, 0, false, DWORD(DUPLICATE_SAME_ACCESS))
+                descriptors = 1
+                connected = hasReader
+                shared = Description(statusFlags: flags)
+                description = shared
+                return server
             }
             if let handle {
                 let file = OpenFile(
-                    handle: handle, kind: .fifoServer, access: O_WRONLY,
+                    handle: handle, kind: .fifoServer, access: mode,
                     description: description ?? Description(statusFlags: flags), closeOnExec: flags & O_CLOEXEC != 0, fifo: self)
                 // The server end listened in no-wait mode. From here on it
-                // waits or not as the descriptor's flags say.
+                // waits or not as the descriptor's flags say; one that is
+                // there before its reader finds the reader without waiting
+                // (`readerArrived`).
                 file.applyWaitMode()
                 // If the table is full the entry goes, and closes the handle.
                 return DescriptorTable.shared.insert(file)
@@ -209,6 +319,106 @@ internal final class FIFO: @unchecked Sendable {
             // open reports that; a blocking one waits for the reader.
             guard failure == ENXIO, !nonBlocking, !FIFO.lock.withLock({ finished }) else { return fail(failure) }
             Sleep(FIFO.connectInterval)
+        }
+    }
+
+    // MARK: Writing before the reader is there
+
+    private static let listeningState: ULONG = 2
+    private static let connectedState: ULONG = 3
+
+    /// Whether the reader has the pipe open now, and whether it had and has
+    /// gone. Asked of the pipe, which answers at once in either wait mode.
+    /// Under `FIFO.lock`.
+    private func readerArrived() -> (here: Bool, gone: Bool) {
+        if connected { return (true, false) }
+        guard let spare, let pipe = PipeLocalInformation.read(spare) else { return (false, true) }
+        if pipe.namedPipeState == FIFO.connectedState {
+            connected = true
+            return (true, false)
+        }
+        return (false, pipe.namedPipeState != FIFO.listeningState)
+    }
+
+    /// What a write through a descriptor does before the pipe takes it.
+    enum Early {
+        /// The reader has the pipe open and nothing waits for it: write to the pipe.
+        case proceed
+        /// So many bytes were kept for the reader.
+        case kept(Int)
+        case failed(Int32)
+    }
+
+    /// Takes a write made before the reader has the pipe open, or while what
+    /// was written before that is still being handed over.
+    func writeEarly(_ buffer: UnsafeRawPointer?, _ count: Int, nonBlocking: Bool) -> Early {
+        while true {
+            let outcome: Early? = FIFO.lock.withLock {
+                guard !finished else { return .failed(EPIPE) }
+                let reader = readerArrived()
+                if reader.here, pending.isEmpty, !delivering { return .proceed }
+                // A reader that came and went before anything reached it.
+                if reader.gone { return .failed(EPIPE) }
+                let room = Int(FIFO.capacity) - pending.count
+                // Up to PIPE_BUF bytes go whole or not at all, as POSIX promises.
+                let taken = count <= Int(PIPE_BUF) ? (room >= count ? count : 0) : min(room, count)
+                guard taken > 0, let buffer else { return nonBlocking ? .failed(EAGAIN) : nil }
+                pending.append(contentsOf: UnsafeRawBufferPointer(start: buffer, count: taken))
+                startDelivering()
+                return .kept(taken)
+            }
+            if let outcome { return outcome }
+            // A blocking write waits for room, which the reader makes.
+            Sleep(FIFO.connectInterval)
+        }
+    }
+
+    /// Starts the thread that hands `pending` to the reader once it has the
+    /// pipe open. Under `FIFO.lock`.
+    private func startDelivering() {
+        guard !delivering else { return }
+        delivering = true
+        let context = Unmanaged.passRetained(self).toOpaque()
+        let routine: @convention(c) (UnsafeMutableRawPointer?) -> DWORD = { context in
+            guard let context else { return 0 }
+            let fifo = Unmanaged<FIFO>.fromOpaque(context).takeRetainedValue()
+            while fifo.deliver() { Sleep(FIFO.connectInterval) }
+            return 0
+        }
+        guard let thread = CreateThread(nil, 0, routine, context, 0, nil) else {
+            Unmanaged<FIFO>.fromOpaque(context).release()
+            delivering = false
+            return
+        }
+        CloseHandle(thread)
+    }
+
+    /// One look by the delivering thread: whether to look again.
+    private func deliver() -> Bool {
+        FIFO.lock.withLock {
+            guard !finished, let spare else {
+                pending = []
+                delivering = false
+                return false
+            }
+            let reader = readerArrived()
+            if reader.gone {
+                pending = []
+                delivering = false
+                return false
+            }
+            guard reader.here else { return true }
+            // The pipe is empty and has room for all of it: nothing was
+            // written to it before this.
+            var written: DWORD = 0
+            if !pending.isEmpty, WriteFile(spare, pending, DWORD(pending.count), &written, nil) {
+                pending.removeFirst(Int(written))
+            } else if !pending.isEmpty, GetLastError() != DWORD(ERROR_PIPE_LISTENING) {
+                pending = []
+            }
+            guard pending.isEmpty else { return true }
+            delivering = false
+            return false
         }
     }
 
@@ -263,4 +473,29 @@ public func _wsuPipeName(forFIFO path: String) -> String? {
 public func _wsuWithPipe<Result>(forFIFO path: String, _ body: (UnsafeMutableRawPointer) -> Result) -> Result? {
     guard let fifo = path.withCString({ FIFO.find(path: extendedPath($0)) }) else { return nil }
     return fifo.withPipe(body)
+}
+
+/// Whether the file open as `handle` is a FIFO's marker, whoever made the
+/// FIFO. Not Apple API.
+public func _wsuIsFIFO(_ handle: UnsafeMutableRawPointer) -> Bool {
+    var size = LARGE_INTEGER()
+    guard GetFileType(handle) == DWORD(FILE_TYPE_DISK), GetFileSizeEx(handle, &size), size.QuadPart == 0 else { return false }
+    return FIFO.find(markerOpenAs: handle) != nil || FIFO.isMarker(handle)
+}
+
+/// Makes a FIFO named `name` in the folder open as `directory`, for a
+/// sandboxed child that asked the launcher for one. Not Apple API.
+///
+/// A sandboxed child can change no access control list, so nothing it makes
+/// can be kept from itself, and a profile may deny it the removal of a FIFO
+/// (Docs/process-and-sandbox.md, "Kept from the child"). So the launcher
+/// makes the FIFO for it, here: a marker with a list of its own, the private
+/// one of `mode`'s owner bits, and no pipe. It can be seen (`lstat` reports
+/// a FIFO) and not opened. `admit` is called with a handle that may read and
+/// rewrite the marker's list, for the launcher to let the child see it.
+/// Returns 0, or an error number: `EEXIST` when the name is taken.
+public func _wsuMakeFIFO(
+    in directory: UnsafeMutableRawPointer, named name: String, mode: mode_t, _ admit: (UnsafeMutableRawPointer) -> Void
+) -> Int32 {
+    FIFO.makeNode(in: directory, named: name, mode: mode, admit: admit)
 }

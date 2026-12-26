@@ -23,7 +23,9 @@
 # is Open#1, and its combo boxes' drop-down buttons are named Open too).
 #   list                  print the names and kinds of the window's controls
 #   modules               print every module the app has loaded, each marked as
-#                         from the app's folder, from Windows' folder or from
+#                         from the app's folder, from Windows' folder, from the
+#                         Microsoft Edge WebView2 Runtime (which Windows 11
+#                         comes with, in a folder of its own) or from
 #                         elsewhere, and save the list as modules.txt
 #   wait:<milliseconds>
 #   until:<name>[,<milliseconds>]   wait until a control with that name is in the app's windows (30000 at most)
@@ -543,17 +545,24 @@ function Invoke-Action([Diagnostics.Process]$process, $action) {
             $process.Refresh()
             $folder = (Split-Path -Parent (Resolve-Path $Exe).Path).TrimEnd('\') + '\'
             $system = $env:SystemRoot.TrimEnd('\') + '\'
+            # Where the WebView2 Runtime is installed, for the machine or for the user: a
+            # web view loads the runtime's client DLL from there into the app.
+            $webView = @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients', 'HKCU:\Software\Microsoft\EdgeUpdate\Clients' | ForEach-Object {
+                $location = (Get-ItemProperty "$_\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" -ErrorAction SilentlyContinue).location
+                if ($location) { $location.TrimEnd('\') + '\' }
+            })
             $outside = 0
             $lines = foreach ($module in $process.Modules) {
                 $path = $module.FileName
                 if ($path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase)) { $where = 'app' }
                 elseif ($path.StartsWith($system, [StringComparison]::OrdinalIgnoreCase)) { $where = 'windows' }
+                elseif ($webView | Where-Object { $path.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }) { $where = 'webview2' }
                 else { $where = 'ELSEWHERE'; $outside += 1 }
                 '  {0,-9} {1}' -f $where, $path
             }
             $lines = @($lines | Sort-Object)
             [IO.File]::WriteAllLines((Join-Path $Out 'modules.txt'), [string[]]$lines)
-            "action modules: $($lines.Count) loaded, $outside from neither the app's folder ($folder) nor Windows' ($system)"
+            "action modules: $($lines.Count) loaded, $outside from neither the app's folder ($folder) nor Windows' ($system) nor the WebView2 Runtime"
             $lines
             return
         }

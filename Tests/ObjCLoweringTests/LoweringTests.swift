@@ -110,8 +110,63 @@ final class LoweringTests: XCTestCase {
     }
 
     func testUnknownUnlabelledSelectorIsAnError() {
-        let (_, module) = lowerOne("final class C { func f() { _ = #selector(mystery) } }")
-        XCTAssertEqual(module.diagnostics.count, 1)
+        // Named by itself, or through an object: nothing says whose it is.
+        for selector in ["mystery", "object.mystery", "self.mystery"] {
+            let (_, module) = lowerOne("final class C { func f() { _ = #selector(\(selector)) } }")
+            XCTAssertEqual(module.diagnostics.count, 1, selector)
+        }
+    }
+
+    func testAnUnlabelledSelectorOfAnotherModulesTypeIsLeftForTheCompilerToCheck() {
+        let (text, module) = lowerOne("""
+            final class Mine: NSView { @objc func refresh(_ sender: Any?) {} }
+            final class C {
+                func f() {
+                    _ = #selector(NSTextInputContext.discardMarkedText)
+                    _ = #selector(NSTextInputContext.handleEvent(_:))
+                    _ = #selector(getter: NSPasteboard.general)
+                    _ = #selector(NSResponder.insertNewline)
+                    _ = #selector(Mine.refresh)
+                    _ = #selector(Mine.displayIfNeeded)
+                    _ = #selector(AppKit.NSHostingView<Text>.layout)
+                }
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        // Its name is its selector only if it takes no arguments: the
+        // method unapplied is of the type `_objcSelector` takes only then.
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("discardMarkedText", __objcLoweredModule, NSTextInputContext.discardMarkedText)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("displayIfNeeded", __objcLoweredModule, Mine.displayIfNeeded)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("layout", __objcLoweredModule, AppKit.NSHostingView<Text>.layout)\#n"#), text)
+        // Labels that are written, a property, an action every responder
+        // has, and a method the module declares need no such check.
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("handleEvent:", __objcLoweredModule)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("general", __objcLoweredModule)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("insertNewline:", __objcLoweredModule)\#n"#), text)
+        XCTAssertTrue(text.contains(#"_ = WSUObjectiveC._objcSelector("refresh:", __objcLoweredModule)\#n"#), text)
+    }
+
+    func testTheBlockConventionGoes() {
+        let source = """
+            let commit: @convention(block) (AnyObject) -> Void = { _ in }
+            typealias Query = @convention(c) (AnyObject) -> Bool
+            func take(_ body: @escaping @convention(block) @Sendable (Int) -> Void, _ other: @convention( block ) () -> Void) {}
+            let blocks: [@convention(block) () -> Void] = [], thin: @convention(swift) () -> Void = {}
+
+            """
+        let (text, module) = lowerOne(source)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        // In place, so that nothing after it on the line moves. A block is a
+        // closure here, escaping or not as its type was; the other
+        // conventions and the attributes beside it stay.
+        func blank(_ count: Int) -> String { String(repeating: " ", count: count) }
+        XCTAssertEqual(text, "import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n" + """
+            let commit: \(blank(18)) (AnyObject) -> Void = { _ in }
+            typealias Query = @convention(c) (AnyObject) -> Bool
+            func take(_ body: @escaping \(blank(18)) @Sendable (Int) -> Void, _ other: \(blank(20)) () -> Void) {}
+            let blocks: [\(blank(18)) () -> Void] = [], thin: @convention(swift) () -> Void = {}
+
+            """)
     }
 
     // MARK: Registration
@@ -429,7 +484,7 @@ final class LoweringTests: XCTestCase {
         for source in [
             "final class C { @objc func load() async {} }",
             "final class C { @objc func load() throws {} }",
-            "final class G<T> { @objc func go() {} }",
+            "final class G<T> { @objc static func make() {} }",
             "func outer() { final class Local { @objc func go() {} } }",
             "@objc protocol P { @objc optional func maybe() }",
             "final class C { @NSManaged var name: String }",
@@ -453,6 +508,47 @@ final class LoweringTests: XCTestCase {
         XCTAssertTrue(text.contains("@NSApplicationDelegateAdaptor(Kept.self, _make: { Kept() }) var kept"), text)
     }
 
+    func testEntriesGetTheirKeys() {
+        let (text, module) = lowerOne("""
+            extension EnvironmentValues {
+                @Entry fileprivate(set) var looksOff = false
+                @Entry public var act: @Sendable () -> Void = {
+                    print("none")
+                }
+                @Entry var note: String?
+            }
+            private extension SwiftUI.FocusedValues {
+                @Entry var chosen: Binding<Int>?
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        func property(_ name: String) -> String {
+            "{ get { self[__Key_\(name).self] } set { self[__Key_\(name).self] = newValue } }"
+        }
+        XCTAssertEqual(Array(text.components(separatedBy: "\n").dropFirst(2)), [
+            "extension EnvironmentValues {",
+            "           fileprivate(set) var looksOff: __Key_looksOff.Value \(property("looksOff")); struct __Key_looksOff: EnvironmentKey { static let defaultValue = false }",
+            "           public var act: @Sendable () -> Void \(property("act")); public struct __Key_act: EnvironmentKey { public static var defaultValue: @Sendable () -> Void  { {",
+            #"        print("none")"#,
+            "    } } }",
+            "           var note: String? \(property("note")); struct __Key_note: EnvironmentKey { static var defaultValue: String? { nil } }",
+            "}",
+            "private extension SwiftUI.FocusedValues {",
+            "           var chosen: Binding<Int>? \(property("chosen")); struct __Key_chosen: FocusedValueKey { typealias Value = Binding<Int> }",
+            "}",
+        ])
+    }
+
+    func testEntriesThatCannotBeLoweredAreReported() {
+        let (_, module) = lowerOne("""
+            extension ContainerValues { @Entry var a = 1 }
+            extension EnvironmentValues { @Entry var b: Int }
+            extension FocusedValues { @Entry var c: Int = 1 }
+            @Entry var d = 1
+            """)
+        XCTAssertEqual(module.diagnostics.map(\.line), [1, 2, 3, 4], "\(module.diagnostics)")
+    }
+
     func testEmptyAttributedStringsGetTheirArgument() {
         let source = """
             let a = NSAttributedString()
@@ -469,6 +565,89 @@ final class LoweringTests: XCTestCase {
             #"let d = NSAttributedString(string: "x"), e = NSMutableAttributedString(attributedString: d)"#,
             "let f = Foundation.NSAttributedString(), g = MyAttributedString(), h: NSAttributedString = .init()",
         ])
+    }
+
+    func testASubclassOfUserDefaultsDerivesFromTheShimsClass() {
+        let source = """
+            private final class MemoryDefaults: UserDefaults {
+                init() { super.init(suiteName: nil)! }
+                override func set(_ value: Any?, forKey key: String) {}
+            }
+            class Logged: Foundation.UserDefaults, Loggable {}
+            final class Leaf: Logged {}
+            struct Preferences { let defaults: UserDefaults = MemoryDefaults() }
+            extension UserDefaults { func flag() -> Bool { bool(forKey: "flag") } }
+
+            """
+        let (text, module) = lowerOne(source)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        // Where it is the superclass, and nowhere else.
+        XCTAssertEqual(text, "import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n" + """
+            private final class MemoryDefaults: _WSUUserDefaults {
+                init() { super.init(suiteName: nil)! }
+                override func set(_ value: Any?, forKey key: String) {}
+            }
+            class Logged: _WSUUserDefaults, Loggable {}
+            final class Leaf: Logged {}
+            struct Preferences { let defaults: UserDefaults = MemoryDefaults() }
+            extension UserDefaults { func flag() -> Bool { bool(forKey: "flag") } }
+
+            """)
+
+        // A class of that name in the module is the module's.
+        let own = "class UserDefaults {}\nfinal class Mine: UserDefaults {}\nlet made = UserDefaults()\n"
+        XCTAssertTrue(lowerOne(own).text.hasSuffix(own))
+    }
+
+    func testUserDefaultsWithoutArgumentsIsTheInitializerThatIsPinned() {
+        let source = """
+            let a = UserDefaults(), b = UserDefaults.init(), c = Foundation.UserDefaults()
+            let d = UserDefaults().bool(forKey: "flag")
+            let e = UserDefaults(suiteName: "group"), f: UserDefaults = .init(), g = UserDefaults.standard
+
+            """
+        let (text, module) = lowerOne(source)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertEqual(text, "import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n" + """
+            let a = UserDefaults(suiteName: nil)!, b = UserDefaults.init(suiteName: nil)!, c = Foundation.UserDefaults(suiteName: nil)!
+            let d = UserDefaults(suiteName: nil)!.bool(forKey: "flag")
+            let e = UserDefaults(suiteName: "group"), f: UserDefaults = .init(), g = UserDefaults.standard
+
+            """)
+    }
+
+    func testAnImportOfAFrameworksSubmoduleImportsTheModule() {
+        let source = """
+            import IOKit.pwr_mgt
+            @preconcurrency import os.log // logs
+            @testable import IOKit.hid.keys; import IOKit
+            import struct IOKit.IOReturn
+            import WinSDK.WinSock2
+            import Foundation.NSObject
+            import os
+
+            """
+        var options = LoweringOptions()
+        options.frameworks = ["IOKit", "os", "AppKit"]
+        let module = lowerModule([SourceInput(relativePath: "File.swift", displayPath: "/src/File.swift", text: source)],
+                                 options: options)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        // A shim is one Swift module: the rest of the path goes, in place.
+        // A declaration that is imported, and a module that is not one of
+        // the layer's, are as they were.
+        XCTAssertEqual(module.sources[0].text, "import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n" + """
+            import IOKit\(String(repeating: " ", count: 8))
+            @preconcurrency import os\(String(repeating: " ", count: 4)) // logs
+            @testable import IOKit\(String(repeating: " ", count: 9)); import IOKit
+            import struct IOKit.IOReturn
+            import WinSDK.WinSock2
+            import Foundation.NSObject
+            import os
+
+            """)
+
+        // Told of no frameworks, the tool changes no import.
+        XCTAssertTrue(lowerOne(source).text.hasSuffix(source))
     }
 
     func testFileWithNothingToLowerIsOtherwiseUnchanged() {

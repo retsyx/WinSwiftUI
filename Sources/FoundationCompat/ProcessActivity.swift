@@ -11,6 +11,11 @@ import WinSDK
 // the system may not do to the process (terminate it suddenly or
 // automatically), or how urgent its work is, and a Windows process is
 // neither terminated nor throttled for them: they change nothing here.
+//
+// An activity that holds a request is one of the process's power assertions
+// (PowerAssertions.swift), as on a Mac, where IOKit lists it under the
+// activity's reason: the display's kind if it keeps the display on, the
+// system's otherwise.
 
 extension ProcessInfo {
     /// Options for an activity.
@@ -78,6 +83,9 @@ internal final class _ProcessActivity: NSObject, @unchecked Sendable {
     private(set) var request: HANDLE?
     /// The kinds of request set on it.
     private(set) var requestTypes: [POWER_REQUEST_TYPE] = []
+    /// Its number in the process's list of power assertions, while it holds
+    /// a request.
+    private var assertion: UInt32?
     private let lock = NSLock()
 
     init(options: ProcessInfo.ActivityOptions, reason: String) {
@@ -87,18 +95,13 @@ internal final class _ProcessActivity: NSObject, @unchecked Sendable {
         var types: [POWER_REQUEST_TYPE] = []
         if options.contains(.idleSystemSleepDisabled) { types.append(PowerRequestSystemRequired) }
         if options.contains(.idleDisplaySleepDisabled) { types.append(PowerRequestDisplayRequired) }
-        guard !types.isEmpty else { return }
-        // The reason is copied when the request is made.
-        var context = REASON_CONTEXT()
-        context.Version = ULONG(POWER_REQUEST_CONTEXT_VERSION)
-        context.Flags = DWORD(POWER_REQUEST_CONTEXT_SIMPLE_STRING)
-        let made: HANDLE? = reason.withCString(encodedAs: UTF16.self) { text in
-            context.Reason.SimpleReasonString = UnsafeMutablePointer(mutating: text)
-            return PowerCreateRequest(&context)
-        }
-        guard let made, made != INVALID_HANDLE_VALUE else { return }
-        request = made
-        for type in types where PowerSetRequest(made, type) { requestTypes.append(type) }
+        guard !types.isEmpty, let made = _wsuMakePowerRequest(reason: reason, types) else { return }
+        request = made.handle
+        requestTypes = made.types
+        guard !requestTypes.isEmpty else { return }
+        let keepsDisplayOn = requestTypes.contains { $0 == PowerRequestDisplayRequired }
+        assertion = _WSUPowerAssertions.shared.list(keepsDisplayOn ? .preventUserIdleDisplaySleep : .preventUserIdleSystemSleep,
+                                                    named: reason)
     }
 
     /// Takes back the power request, once.
@@ -106,8 +109,9 @@ internal final class _ProcessActivity: NSObject, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let request else { return }
-        for type in requestTypes { PowerClearRequest(request, type) }
-        CloseHandle(request)
+        if let assertion { _WSUPowerAssertions.shared.remove(assertion) }
+        assertion = nil
+        _wsuEndPowerRequest(request, requestTypes)
         self.request = nil
         requestTypes = []
     }

@@ -6,6 +6,7 @@ import ObjCLowering
 //   objc-lower --output <dir> --input <dir> [--input <dir>]...
 //              [--exclude <relative path or file name>]...
 //              [--prelude <module>]... [--runtime <module>]
+//              [--framework <Apple framework the layer has a module for>]...
 //              [--copy <source dir>=<name under output>]...
 //              [--xctest-entry-point <file> --module-name <test module>]
 //
@@ -49,6 +50,7 @@ func parseArguments() -> Arguments {
         case "--exclude": result.excludes.insert(value(for: flag).replacingOccurrences(of: "\\", with: "/"))
         case "--prelude": result.options.preludeImports.append(value(for: flag))
         case "--runtime": result.options.runtimeModule = value(for: flag)
+        case "--framework": result.options.frameworks.insert(value(for: flag))
         case "--xctest-entry-point":
             result.testEntryPoint = URL(fileURLWithPath: value(for: flag))
             result.options.listsTests = true

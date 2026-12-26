@@ -32,7 +32,6 @@ final class FIFOTests: DarwinTestCase {
         assertFails(open(fifo, O_WRONLY | O_NONBLOCK), ENXIO)
         // Reading it here is not provided.
         assertFails(open(fifo, O_RDONLY | O_NONBLOCK), ENOTSUP)
-        assertFails(open(fifo, O_RDWR), ENOTSUP)
 
         // The reader is an ordinary process that is given the pipe's name in
         // place of the path. It reads to the end and reports what it got.

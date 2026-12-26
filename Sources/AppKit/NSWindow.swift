@@ -28,7 +28,7 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 /// window owns a platform window, which shows it and reports what the user
 /// does to it; WindowRuntime.swift keeps the two in step.
 @preconcurrency @MainActor open class NSWindow: NSResponder, NSUserInterfaceItemIdentification,
-    NSAppearanceCustomization, _NSWindowDelegateSlot
+    NSAppearanceCustomization, NSMenuItemValidation, _NSWindowDelegateSlot
 {
     // MARK: Types
 
@@ -526,6 +526,36 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     open weak var windowController: NSWindowController?
     open weak var initialFirstResponder: NSView?
 
+    /// The cell of the button that Return clicks: the first shown button of
+    /// the window whose key equivalent is Return alone. The key equivalents
+    /// are what is kept, so setting a cell gives its button Return and takes
+    /// it from the button that had it.
+    open var defaultButtonCell: NSButtonCell? {
+        get { _defaultButton?.cell as? NSButtonCell }
+        set {
+            if let button = _defaultButton, button.cell !== newValue { button.keyEquivalent = "" }
+            guard let newValue else { return }
+            newValue.keyEquivalent = "\r"
+            newValue.keyEquivalentModifierMask = []
+        }
+    }
+
+    private var _defaultButton: NSButton? {
+        var found: NSButton?
+        _frameView._subtree { view in
+            guard found == nil, let button = view as? NSButton, button.keyEquivalent == "\r",
+                  button.keyEquivalentModifierMask.isDisjoint(with: [.command, .option, .control, .shift]),
+                  !button.isHiddenOrHasHiddenAncestor else { return }
+            found = button
+        }
+        return found
+    }
+
+    /// Whether an item that sends one of the window's actions is enabled.
+    /// Undo and Redo take the titles of the undo manager they act on, the
+    /// first responder's (see Runtime/WindowActions.swift).
+    open func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { _validateWindowMenuItem(menuItem) }
+
     /// Whether windows may be merged into tabs automatically.
     open class var allowsAutomaticWindowTabbing: Bool {
         get { _allowsAutomaticWindowTabbing }
@@ -575,11 +605,59 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     /// bottom-left corner of the primary screen.
     open var frame: NSRect { _frame }
 
-    /// Moves and resizes the window. The platform may give a different frame
-    /// from the one asked for (a size under its minimum, say); `frame` is
-    /// what it gave. Views are redisplayed on the next display pass whatever
-    /// `display` says: drawing never happens inside this call.
+    /// Moves and resizes the window. A titled window whose size changes is
+    /// kept on its screen first (`constrainFrameRect(_:to:)`). The platform
+    /// may give a different frame from the one asked for (a size under its
+    /// minimum, say); `frame` is what it gave. Views are redisplayed on the
+    /// next display pass whatever `display` says: drawing never happens
+    /// inside this call.
     open func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        _applyFrame(frameRect.size == _frame.size ? frameRect : _constrained(frameRect))
+    }
+
+    /// Returns `frameRect` changed so that its top edge is on `screen`: no
+    /// higher than the top of the screen's visible frame, and no lower than
+    /// the bottom, where the title bar could not be reached. The height of a
+    /// resizable window that would be taller than the room from there to the
+    /// bottom of the screen is cut to that room, though not below the
+    /// window's minimum. The width and the horizontal position are kept.
+    ///
+    /// Called when a titled window is placed on screen and when `setFrame`
+    /// changes its size, with the screen that shows most of the window; a
+    /// subclass overrides it to constrain its windows otherwise, or not at
+    /// all. It is not called for a resize by the user, which the platform
+    /// does, nor in full screen or while the window is maximized or
+    /// minimized. Apple does not say what a nil screen means. Here it is
+    /// what a frame that touches no screen has, and leaves the frame as it
+    /// is: an application that puts a window off every screen means to.
+    open func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        guard let screen else { return frameRect }
+        let highest = screen.visibleFrame.maxY, lowest = screen.frame.minY
+        var constrained = frameRect
+        if styleMask.contains(.resizable), frameRect.height > highest - lowest {
+            let insets = _contentInsets
+            let minimum = _minimumContentSize.height + CGFloat(insets.top + insets.bottom)
+            constrained.size.height = min(frameRect.height, max(highest - lowest, minimum))
+        }
+        let titleBar = min(constrained.height, _NSTitlebarContainerView.height)
+        let top = min(max(frameRect.maxY, screen.visibleFrame.minY + titleBar), highest)
+        constrained.origin.y = top - constrained.height
+        return constrained
+    }
+
+    /// What the window makes of a frame it is to have.
+    private func _constrained(_ frameRect: NSRect) -> NSRect {
+        guard styleMask.contains(.titled), !styleMask.contains(.fullScreen), !isZoomed, !isMiniaturized else { return frameRect }
+        return constrainFrameRect(frameRect, to: NSScreen._screen(showing: frameRect))
+    }
+
+    /// Keeps a window that is about to be placed on screen on it.
+    func _constrainFrameForShowing() {
+        let constrained = _constrained(_frame)
+        if constrained != _frame { _applyFrame(constrained) }
+    }
+
+    private func _applyFrame(_ frameRect: NSRect) {
         var target = frameRect
         if let platformWindow = _platformWindow {
             let primary = _NSGeometry.primaryScreenFrame(Platform.current.screens)
@@ -1040,6 +1118,7 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
     /// the views of a popover shown in the window is the popover window's,
     /// and stays.
     func _syncPlatformFocus() {
+        NSTextInputContext._followFirstResponder()
         guard let platformWindow = _displayingPlatformWindow else { return }
         let view = _firstResponder as? NSView
         if let old = _focusedView, old !== view { old._element?.isFocusable = false }

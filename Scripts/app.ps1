@@ -329,6 +329,21 @@ function Get-Lowerer {
     $exe
 }
 
+# The Apple modules the general layer has a shim for, as its manifest lists
+# them.
+function Get-ShimNames {
+    @(Select-String -Path (Join-Path $script:WinSwiftUIRoot 'Package.swift') -Pattern 'Shim\(apple: "(\w+)"' |
+        ForEach-Object { $_.Matches[0].Groups[1].Value })
+}
+
+# What every run of the lowering tool is told: the runtime, the module every
+# file imports, and the frameworks that are one module each.
+function Get-LoweringOptions {
+    $arguments = @('--runtime', 'ObjectiveC', '--prelude', 'FoundationCompat')
+    foreach ($name in Get-ShimNames) { $arguments += @('--framework', $name) }
+    $arguments
+}
+
 # Lowers the app's sources (and its overlays) into Generated\<Product>.
 function Invoke-Lowering($App) {
     $output = Join-Path $App.Work "Generated\$($App.Product)"
@@ -339,7 +354,7 @@ function Invoke-Lowering($App) {
     foreach ($resource in $App.Resources) {
         if (Test-Path $resource.Source -PathType Container) { $arguments += @('--copy', "$($resource.Source)=$($resource.Path)") }
     }
-    $arguments += @('--runtime', 'ObjectiveC', '--prelude', 'FoundationCompat')
+    $arguments += Get-LoweringOptions
     & (Get-Lowerer) @arguments
     if ($LASTEXITCODE -ne 0) { throw 'lowering failed' }
     # A resource that is a single file: the tool copies only folders.
@@ -356,8 +371,7 @@ function Invoke-Lowering($App) {
 # (and tests, once lowered) compiled against the shims they import, each seen
 # under Apple's module name.
 function Write-AdapterManifest($App) {
-    $shims = @(Select-String -Path (Join-Path $script:WinSwiftUIRoot 'Package.swift') -Pattern 'Shim\(apple: "(\w+)"' |
-        ForEach-Object { $_.Matches[0].Groups[1].Value })
+    $shims = @(Get-ShimNames)
     $generated = Join-Path $App.Work 'Generated'
     $testsLowered = $App.Tests -and (Test-Path (Join-Path $generated $App.Tests))
     $folders = @(Join-Path $generated $App.Product)
@@ -399,8 +413,9 @@ let appleModules = [$all]
 
 let shims: [Target.Dependency] = imported.map { .product(name: "WSU" + `$0, package: "WinSwiftUI") } + [
     .product(name: "FoundationCompat", package: "WinSwiftUI"),
-    // The platform over the native bridge, which makes WinUI the default;
-    // with WSU_PLATFORM=headless it is not used and WSUBridge.dll not loaded.
+    // The platform over the native bridge, which makes WinUI the default.
+    // With WSU_PLATFORM=headless it is not used, and WSUBridge.dll is loaded
+    // only for a web view, whose engine is the bridge's on every platform.
     .product(name: "WSUBridgePlatform", package: "WinSwiftUI"),
 ]
 let aliases: [SwiftSetting] = [.unsafeFlags(appleModules.flatMap { ["-module-alias", "`\(`$0)=WSU`\(`$0)"] })]

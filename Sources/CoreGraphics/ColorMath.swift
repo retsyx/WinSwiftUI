@@ -15,6 +15,9 @@
 // - Lab and XYZ are not converted at all: they trap.
 // - Rendering intent makes no difference: out-of-gamut values are clamped,
 //   except into an extended space.
+//
+// Pixels are converted too where an image is drawn into a gray context
+// (`convertToGray`); between RGB spaces they are not (PixelLayout.swift).
 
 import ShimSupport
 
@@ -107,6 +110,71 @@ enum ColorMath {
     /// The relative luminance of a linear sRGB colour.
     static func luminance(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CGFloat {
         0.212_639 * r + 0.715_169 * g + 0.072_192 * b
+    }
+
+    // MARK: Images into gray
+    //
+    // An image drawn into a gray context becomes gray as a colour does: each
+    // pixel's luminance, worked out in linear light from the image's colour
+    // space, in the encoding of the context's gray space. In a linear gray
+    // context a pixel's value is then its luminance itself.
+
+    /// Rewrites premultiplied B, G, R, A pixels of an image in `source` so
+    /// that blue, green and red are all the gray the pixel is in `target`,
+    /// premultiplied as before. Alpha stays.
+    static func convertToGray(_ pixels: inout [UInt8], from source: CGColorSpace?, to target: CGColorSpace) {
+        let from = source.map(space) ?? Space(kind: .rgb, transfer: .sRGB)
+        let into = space(target)
+        // Luminance in 20 fractional bits: one table per component, each already weighted.
+        let one = 1 << 20
+        let weights: (CGFloat, CGFloat, CGFloat)
+        if from.kind == .rgb, from.displayP3 {
+            let red = sRGB(fromP3: 1, 0, 0), green = sRGB(fromP3: 0, 1, 0), blue = sRGB(fromP3: 0, 0, 1)
+            weights = (luminance(red.0, red.1, red.2), luminance(green.0, green.1, green.2), luminance(blue.0, blue.1, blue.2))
+        } else {
+            // A gray image has one value in all three, and the weights add up to one.
+            weights = (luminance(1, 0, 0), luminance(0, 1, 0), luminance(0, 0, 1))
+        }
+        let transfer = from.kind == .cmyk ? Transfer.sRGB : from.transfer
+        func table(_ weight: CGFloat) -> [Int] {
+            (0..<256).map { Int((Double(decode(CGFloat($0) / 255, transfer)) * Double(weight) * Double(one)).rounded()) }
+        }
+        let red = table(weights.0), green = table(weights.1), blue = table(weights.2)
+        // The encoding of the target, by the luminance's upper 16 bits.
+        var encoded: [UInt8] = []
+        if into.transfer != .linear {
+            encoded = (0...65536).map { UInt8((min(1, max(0, Double(encode(CGFloat($0) / 65536, into.transfer)))) * 255).rounded()) }
+        }
+        let linear = into.transfer == .linear
+        pixels.withUnsafeMutableBufferPointer { buffer in
+            red.withUnsafeBufferPointer { red in
+                green.withUnsafeBufferPointer { green in
+                    blue.withUnsafeBufferPointer { blue in
+                        encoded.withUnsafeBufferPointer { encoded in
+                            var index = 0
+                            let count = buffer.count
+                            while index + 3 < count {
+                                let alpha = Int(buffer[index + 3])
+                                if alpha != 0 {
+                                    var b = Int(buffer[index]), g = Int(buffer[index + 1]), r = Int(buffer[index + 2])
+                                    if alpha != 255 {
+                                        b = PixelLayout.divide(b, alpha); g = PixelLayout.divide(g, alpha); r = PixelLayout.divide(r, alpha)
+                                    }
+                                    let luminance = min(one, red[r] + green[g] + blue[b])
+                                    var gray = linear ? (luminance * 255 + one / 2) >> 20 : Int(encoded[luminance >> 4])
+                                    if alpha != 255 { gray = PixelLayout.multiply(gray, alpha) }
+                                    let value = UInt8(gray)
+                                    buffer[index] = value
+                                    buffer[index + 1] = value
+                                    buffer[index + 2] = value
+                                }
+                                index += 4
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: Conversions

@@ -34,6 +34,9 @@ import WSUPlatform
     open var representedObject: Any?
     open var controlSize: NSControl.ControlSize = .regular
     open var image: NSImage?
+
+    /// Does what a click on the cell's control does.
+    open func performClick(_ sender: Any?) { (controlView as? NSControl)?.performClick(sender) }
 }
 
 /// A cell that sends an action to a target.
@@ -50,8 +53,59 @@ import WSUPlatform
     open var textColor: NSColor?
 }
 
-/// The cell of a button.
-@preconcurrency @MainActor open class NSButtonCell: NSActionCell {}
+/// The cell of a button. What it says is its button's; a cell without a
+/// button keeps what it is given, and gives it to the button it is set on.
+@preconcurrency @MainActor open class NSButtonCell: NSActionCell {
+    private var _button: NSButton? { controlView as? NSButton }
+
+    open override var title: String {
+        get { _button?.title ?? super.title }
+        set { if let _button { _button.title = newValue } else { super.title = newValue } }
+    }
+
+    open override var image: NSImage? {
+        get { _button.map(\.image) ?? super.image }
+        set { if let _button { _button.image = newValue } else { super.image = newValue } }
+    }
+
+    open override var state: NSControl.StateValue {
+        get { _button?.state ?? super.state }
+        set { if let _button { _button.state = newValue } else { super.state = newValue } }
+    }
+
+    open override var isEnabled: Bool {
+        get { _button?.isEnabled ?? super.isEnabled }
+        set { if let _button { _button.isEnabled = newValue } else { super.isEnabled = newValue } }
+    }
+
+    private var _keyEquivalent = ""
+    private var _keyEquivalentModifierMask: NSEvent.ModifierFlags = []
+
+    open var keyEquivalent: String {
+        get { _button?.keyEquivalent ?? _keyEquivalent }
+        set { if let _button { _button.keyEquivalent = newValue } else { _keyEquivalent = newValue } }
+    }
+
+    open var keyEquivalentModifierMask: NSEvent.ModifierFlags {
+        get { _button?.keyEquivalentModifierMask ?? _keyEquivalentModifierMask }
+        set {
+            if let _button { _button.keyEquivalentModifierMask = newValue } else { _keyEquivalentModifierMask = newValue }
+        }
+    }
+
+    /// The cell becomes `button`'s, which takes what the cell was given.
+    func _attach(to button: NSButton) {
+        guard _button !== button else { return }
+        let title = title, image = image, key = keyEquivalent, mask = keyEquivalentModifierMask
+        controlView = button
+        if !title.isEmpty { button.title = title }
+        if let image { button.image = image }
+        if !key.isEmpty {
+            button.keyEquivalent = key
+            button.keyEquivalentModifierMask = mask
+        }
+    }
+}
 
 /// The cell of an image view.
 @preconcurrency @MainActor open class NSImageCell: NSCell {}
@@ -239,7 +293,13 @@ import WSUPlatform
     // MARK: Value
 
     /// The cell that holds the settings the control shares with it.
-    open var cell: NSCell?
+    open var cell: NSCell? {
+        didSet {
+            guard cell !== oldValue else { return }
+            if oldValue?.controlView === self { oldValue?.controlView = nil }
+            cell?.controlView = self
+        }
+    }
 
     open var objectValue: Any?
 
@@ -419,24 +479,40 @@ extension NSControlTextEditingDelegate {
     /// A push button.
     public convenience init(title: String, target: Any?, action: Selector?) {
         self.init(frame: .zero)
-        self.title = title
+        _show(title: title)
         self.target = target as AnyObject?
         self.action = action
-        cell = NSButtonCell()
     }
 
     public convenience init(image: NSImage, target: Any?, action: Selector?) {
         self.init(frame: .zero)
-        self.image = image
+        _show(image: image)
         self.target = target as AnyObject?
         self.action = action
         imagePosition = .imageOnly
-        cell = NSButtonCell()
+    }
+
+    // A convenience initialiser that set its class's own stored properties
+    // would pass a subclass's overrides by. Set from here, they are called,
+    // as they are on a Mac: a pop-up button's title is an item of its menu.
+    private func _show(title: String) { self.title = title }
+    private func _show(image: NSImage) { self.image = image }
+
+    /// Every button has a cell.
+    open override var cell: NSCell? {
+        get {
+            if super.cell == nil { super.cell = NSButtonCell() }
+            return super.cell
+        }
+        set {
+            (newValue as? NSButtonCell)?._attach(to: self)
+            super.cell = newValue
+        }
     }
 
     public convenience init(title: String, image: NSImage, target: Any?, action: Selector?) {
         self.init(title: title, target: target, action: action)
-        self.image = image
+        _show(image: image)
         imagePosition = .imageLeading
     }
 

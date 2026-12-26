@@ -137,6 +137,10 @@ extension NSAccessibility.Role {
     func setAccessibilityTitle(_ accessibilityTitle: String?)
     func accessibilityValue() -> Any?
     func setAccessibilityValue(_ accessibilityValue: Any?)
+    func accessibilitySelectedText() -> String?
+    func setAccessibilitySelectedText(_ accessibilitySelectedText: String?)
+    func accessibilitySelectedTextRange() -> NSRange
+    func setAccessibilitySelectedTextRange(_ accessibilitySelectedTextRange: NSRange)
     func accessibilityHelp() -> String?
     func setAccessibilityHelp(_ accessibilityHelp: String?)
     func accessibilityIdentifier() -> String
@@ -173,6 +177,8 @@ struct _NSAccessibilityStore {
     var label: String?
     var title: String?
     var value: Any?
+    var selectedText: String?
+    var selectedTextRange = NSRange(location: 0, length: 0)
     var help: String?
     var identifier: String?
     var isEnabled = true
@@ -222,6 +228,10 @@ struct _NSAccessibilityStore {
     open func setAccessibilityTitle(_ accessibilityTitle: String?) { _accessibility.title = accessibilityTitle }
     open func accessibilityValue() -> Any? { _accessibility.value }
     open func setAccessibilityValue(_ accessibilityValue: Any?) { _accessibility.value = accessibilityValue }
+    open func accessibilitySelectedText() -> String? { _accessibility.selectedText }
+    open func setAccessibilitySelectedText(_ accessibilitySelectedText: String?) { _accessibility.selectedText = accessibilitySelectedText }
+    open func accessibilitySelectedTextRange() -> NSRange { _accessibility.selectedTextRange }
+    open func setAccessibilitySelectedTextRange(_ accessibilitySelectedTextRange: NSRange) { _accessibility.selectedTextRange = accessibilitySelectedTextRange }
     open func accessibilityHelp() -> String? { _accessibility.help }
     open func setAccessibilityHelp(_ accessibilityHelp: String?) { _accessibility.help = accessibilityHelp }
     open func accessibilityIdentifier() -> String { _accessibility.identifier ?? "" }

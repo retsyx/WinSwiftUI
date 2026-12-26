@@ -210,7 +210,8 @@ internal struct _ControlLeaf: View, _PrimitiveView {
 
     var kind: ControlKind
     /// The value the control shows. Read when the node is updated, and again
-    /// after the user changes the control, so that it follows its binding.
+    /// after the user changes the control or a model it was read from
+    /// changes, so that it follows its binding.
     var value: @MainActor () -> Double = { 0 }
     var range: _ControlRange?
     var items: [String] = []
@@ -249,17 +250,17 @@ internal final class _ControlLeafNode: _ViewNode, _ElementNode, _FocusableContro
         guard let leaf = view as? _ControlLeaf else { return }
         let previous = self.leaf.map { (kind: $0.kind, look: look) }
         self.leaf = leaf
-        value = leaf.value()
+        value = observing(leaf.value)
         isEnabled = environment.isEnabled
         size = environment.controlSize._platformSize
         // What it is measured with.
         keepsLayout = previous?.kind == leaf.kind && previous?.look == look
     }
 
-    /// Reads the value again: the user changed the control, and the binding
-    /// may not have taken the change.
+    /// Reads the value again: a model changed, or the user changed the
+    /// control, and the binding may not have taken the change.
     override func refresh() {
-        if let leaf { value = leaf.value() }
+        if let leaf { value = observing(leaf.value) }
     }
 
     private var look: _ControlLook {
@@ -526,10 +527,32 @@ extension Toggle {
 }
 
 /// A toggle's AppKit stand-in covers the toggle with its label, as a check
-/// box's `NSButton` includes its title. A menu's item has none. See
-/// Runtime/StandIns.swift.
-extension _ToggleNode: _ControlStandInNode {
-    var standInFrame: CGRect? { isMenuItem ? nil : layoutBounds }
+/// box's `NSButton` includes its title. In the switch style it is an
+/// `NSSwitch`, which has no title, and covers the switch only. A menu's item
+/// has none. See Runtime/StandIns.swift.
+extension _ToggleNode: _SwitchStandInNode {
+    var standInKind: _StandInKind {
+        let style = _contextualToggleStyle(environment._toggleStyle ?? DefaultToggleStyle(), in: environment)
+        return style is SwitchToggleStyle ? .toggleSwitch : .view
+    }
+
+    var standInFrame: CGRect? {
+        if isMenuItem { return nil }
+        guard standInKind == .toggleSwitch else { return layoutBounds }
+        return _controlPart(of: self) { ($0 as? _ControlLeafNode)?.leaf?.kind == .toggle }?.frame
+    }
+
+    var isOn: Bool { toggle?._isOn.wrappedValue ?? false }
+    func flip() { toggle?._isOn.wrappedValue.toggle() }
+}
+
+/// The style that `style` is where the environment is: the automatic style is
+/// the switch style in a grouped form and the check-box style elsewhere, as
+/// on macOS. Apple says only that it varies by context.
+@MainActor
+private func _contextualToggleStyle(_ style: Any, in environment: EnvironmentValues) -> Any {
+    guard style is DefaultToggleStyle else { return style }
+    return environment._isInGroupedForm ? SwitchToggleStyle() : CheckboxToggleStyle()
 }
 
 /// What a built-in toggle style shows. A check box (macOS's default) has its
@@ -548,7 +571,7 @@ internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration
     let label = configuration.label
     let showsLabel = !environment._labelsHidden
     let isRow = environment._isGroupedFormRow
-    switch style {
+    switch _contextualToggleStyle(style, in: environment) {
     case is ButtonToggleStyle:
         return _SystemButton(prominence: .standard, labelStyle: isOn.wrappedValue ? .prominent : .standard,
                              action: nil,
@@ -633,10 +656,14 @@ extension _SliderNode: _ControlStandInNode, _AnySliderNode {
 /// label above and the current value's label below, leading-aligned.
 @MainActor
 internal final class _ProgressNode<Label: View, CurrentValueLabel: View>: _ForwardingNode {
+    /// How much is done, from 0 to 1, or nil when that is not known.
+    private(set) var fraction: Double?
+
     override var isStructural: Bool { false }
 
     override func update(_ view: any View) {
         guard let progress = view as? ProgressView<Label, CurrentValueLabel> else { return }
+        fraction = progress._fractionCompleted
         let built: any View
         if let fraction = progress._fractionCompleted {
             built = VStack(alignment: .leading, spacing: _controlLabelSpacing) {
@@ -659,6 +686,14 @@ internal final class _ProgressNode<Label: View, CurrentValueLabel: View>: _Forwa
 
 extension ProgressView {
     @MainActor func _makeNode() -> _ViewNode { _ProgressNode<Label, CurrentValueLabel>() }
+}
+
+/// A progress view's AppKit stand-in is an `NSProgressIndicator` at the
+/// spinner or bar, without the labels. See Runtime/StandIns.swift.
+extension _ProgressNode: _ProgressStandInNode {
+    var standInFrame: CGRect? {
+        _controlPart(of: self) { ($0 as? _ControlLeafNode)?.leaf?.kind == .progress }?.frame
+    }
 }
 
 // MARK: - TextField and SecureField
@@ -754,8 +789,9 @@ internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _Focu
         pushToView()
     }
 
-    /// Reads the binding again: the user edited the text, or editing ended
-    /// and a formatted field's text is its value's canonical form again.
+    /// Reads the binding again: a model changed, the user edited the text, or
+    /// editing ended and a formatted field's text is its value's canonical
+    /// form again.
     override func refresh() {
         read()
         pushToView()
@@ -764,7 +800,7 @@ internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _Focu
     private func read() {
         guard let source else { return }
         var look = _TextFieldLook()
-        look.text = source.text.wrappedValue
+        look.text = observing { source.text.wrappedValue }
         look.placeholder = source.prompt?._plainString ?? source.title ?? ""
         // The field's text is drawn as a `Text` would be in this environment.
         if let run = Text(verbatim: "M")._resolve(in: environment).runs.first {
@@ -1042,7 +1078,7 @@ internal struct _PickerOption: Equatable {
 @MainActor
 internal func _textTitle(of node: _ViewNode?) -> String {
     var parts: [String] = []
-    node?.walk { if let text = $0 as? _TextNode { parts.append(text.string) } }
+    node?.walkShown { if let text = $0 as? _TextNode { parts.append(text.string) } }
     return parts.joined(separator: " ")
 }
 
@@ -1250,8 +1286,32 @@ extension Picker {
 /// A picker's AppKit stand-in covers the control without the picker's
 /// label, as AppKit's pop-up button, segmented control or matrix of radio
 /// buttons would: the drop-down or the segments, or the radio buttons with
-/// their options' titles. A menu's item has none. See Runtime/StandIns.swift.
-extension _PickerNode: _ControlStandInNode {
+/// their options' titles. In the menu style it is an `NSPopUpButton`. A
+/// menu's item has none. See Runtime/StandIns.swift.
+extension _PickerNode: _PopUpStandInNode {
+    var standInKind: _StandInKind { kind == .menu ? .popUpButton : .view }
+
+    var standInPullsDown: Bool { false }
+
+    /// The selected option's title.
+    var standInTitle: String {
+        let selected = selectedIndex(among: options)
+        return options.indices.contains(selected) ? options[selected].title : ""
+    }
+
+    func standInMenu() -> _StandInMenuContent {
+        let options = options, selected = selectedIndex(among: options)
+        let items = options.enumerated().map { index, option in
+            MenuItem(title: option.title, tag: UInt64(index), isEnabled: environment.isEnabled && option.isEnabled,
+                     state: index == selected ? .on : .off)
+        }
+        return _StandInMenuContent(items: items, choose: { [weak self] tag in self?.select(options[Int(tag)]) })
+    }
+
+    func openStandInMenu() {
+        _AppKitMouseDispatcher.refuse("performClick(_:) of a SwiftUI pop-up picker's NSPopUpButton")
+    }
+
     var standInFrame: CGRect? {
         guard !isMenuItem, let display else { return nil }
         switch kind {

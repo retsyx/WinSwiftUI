@@ -48,7 +48,8 @@ internal final class _EnvironmentBox {
 public struct Environment<Value>: DynamicProperty {
     internal enum Content {
         case keyPath(KeyPath<EnvironmentValues, Value>)
-        case object((EnvironmentValues) -> Value)
+        /// An observable object, by its type.
+        case object(ObjectIdentifier, (EnvironmentValues) -> Value)
     }
 
     internal let _content: Content
@@ -64,7 +65,7 @@ public struct Environment<Value>: DynamicProperty {
         let values = _box.values ?? EnvironmentValues()
         switch _content {
         case .keyPath(let keyPath): return values[keyPath: keyPath]
-        case .object(let read): return read(values)
+        case .object(_, let read): return read(values)
         }
     }
 }
@@ -73,7 +74,7 @@ extension Environment {
     /// Reads an observable object set with `environment(_:)`. Reading the
     /// property traps if no object of the type has been set.
     public init(_ objectType: Value.Type) where Value: AnyObject, Value: Observable {
-        _content = .object { values in
+        _content = .object(ObjectIdentifier(objectType)) { values in
             guard let object = values[objectType] else {
                 fatalError("No Observable object of type \(objectType) found. A View.environment(_:) for \(objectType) may be missing as an ancestor of this view.")
             }
@@ -83,7 +84,7 @@ extension Environment {
 
     /// Reads an observable object set with `environment(_:)`, or nil if none has been set.
     public init<T>(_ objectType: T.Type) where Value == T?, T: AnyObject, T: Observable {
-        _content = .object { $0[objectType] }
+        _content = .object(ObjectIdentifier(objectType)) { $0[objectType] }
     }
 }
 
@@ -143,6 +144,7 @@ extension EnvironmentValues {
     private enum TimeZoneKey: EnvironmentKey { static var defaultValue: TimeZone { .current } }
     private enum DisplayScaleKey: EnvironmentKey { static var defaultValue: CGFloat { 1 } }
     private enum ReduceMotionKey: EnvironmentKey { static var defaultValue: Bool { false } }
+    private enum VoiceOverKey: EnvironmentKey { static var defaultValue: Bool { false } }
     private enum SymbolRenderingModeKey: EnvironmentKey { static var defaultValue: SymbolRenderingMode? { nil } }
     private enum MenuIndicatorVisibilityKey: EnvironmentKey { static var defaultValue: Visibility { .automatic } }
     private enum KeyboardShortcutKey: EnvironmentKey { static var defaultValue: KeyboardShortcut? { nil } }
@@ -246,6 +248,13 @@ extension EnvironmentValues {
     public internal(set) var accessibilityReduceMotion: Bool {
         get { self[ReduceMotionKey.self] }
         set { self[ReduceMotionKey.self] = newValue }
+    }
+
+    /// Whether a screen reader is in use: VoiceOver on a Mac, here Narrator
+    /// or another that tells Windows that it runs.
+    public internal(set) var accessibilityVoiceOverEnabled: Bool {
+        get { self[VoiceOverKey.self] }
+        set { self[VoiceOverKey.self] = newValue }
     }
 
     /// How symbol images are coloured, or nil for the symbol's own preference.

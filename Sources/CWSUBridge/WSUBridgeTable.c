@@ -212,6 +212,15 @@ static const char *const names[] = {
     "wsu_drag_read",
     "wsu_element_set_drop_callbacks",
     "wsu_drag_begin",
+    "wsu_web_view_create",
+    "wsu_web_view_set_size",
+    "wsu_web_view_navigate",
+    "wsu_web_view_stop",
+    "wsu_web_view_decide",
+    "wsu_web_view_respond",
+    "wsu_web_view_call_devtools",
+    "wsu_web_view_capture",
+    "wsu_web_view_browser_process",
     "wsu_element_render",
 };
 
@@ -433,6 +442,15 @@ MISSING(wsu_drag_type)
 MISSING(wsu_drag_read)
 MISSING(wsu_element_set_drop_callbacks)
 MISSING(wsu_drag_begin)
+MISSING(wsu_web_view_create)
+MISSING(wsu_web_view_set_size)
+MISSING(wsu_web_view_navigate)
+MISSING(wsu_web_view_stop)
+MISSING(wsu_web_view_decide)
+MISSING(wsu_web_view_respond)
+MISSING(wsu_web_view_call_devtools)
+MISSING(wsu_web_view_capture)
+MISSING(wsu_web_view_browser_process)
 MISSING(wsu_element_render)
 
 static void (*const stubs[])(void) = {
@@ -643,6 +661,15 @@ static void (*const stubs[])(void) = {
     missing_wsu_drag_read,
     missing_wsu_element_set_drop_callbacks,
     missing_wsu_drag_begin,
+    missing_wsu_web_view_create,
+    missing_wsu_web_view_set_size,
+    missing_wsu_web_view_navigate,
+    missing_wsu_web_view_stop,
+    missing_wsu_web_view_decide,
+    missing_wsu_web_view_respond,
+    missing_wsu_web_view_call_devtools,
+    missing_wsu_web_view_capture,
+    missing_wsu_web_view_browser_process,
     missing_wsu_element_render,
 };
 

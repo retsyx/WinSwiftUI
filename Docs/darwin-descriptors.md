@@ -23,7 +23,7 @@ A descriptor is a small non-negative integer naming an entry:
 | Field | Meaning |
 | --- | --- |
 | handle | The Win32 handle |
-| kind | Regular file, directory, pipe, FIFO server, character device |
+| kind | Regular file, directory, pipe, FIFO server, character device, socket |
 | access | Read, write or both |
 | description | What duplicates share, as an open file description does on POSIX: the status flags (`O_NONBLOCK`, `O_APPEND`) and the `flock` lock |
 | descriptor flags | `FD_CLOEXEC` |
@@ -65,12 +65,17 @@ Errors are reported the POSIX way: return -1 and set `errno`, mapped from the Wi
 - `O_NOFOLLOW` opens the reparse point itself and fails with `ELOOP` if the final component is a link. Every reparse point that stands for another name counts: symbolic links, junctions, mount points.
 - `O_APPEND`: every write through the descriptor goes to the end of the file.
 - `O_EVTONLY`: attribute access only.
+- `O_SHLOCK` and `O_EXLOCK` take the lock as `flock` does (below) before `O_TRUNC` cuts the file, and with `O_NONBLOCK` fail with `EWOULDBLOCK`. A file the open created stays if the lock is refused. A FIFO cannot be locked (`ENOTSUP`).
 - The mode argument: see "Ownership and permissions".
 - A lookup relative to a descriptor cannot contain `..`: the system resolves below the handle and cannot climb. It fails with `ENOTSUP`.
 
 **`read`, `write`, `pread`.** `ReadFile` and `WriteFile`. For a pipe, `O_NONBLOCK` is the pipe end's no-wait mode, which the system keeps with the end as POSIX keeps the flag with the description. A read with nothing available fails with `EAGAIN`; a read from a pipe whose writer has gone returns 0. A write to a pipe whose reader has gone fails with `EPIPE`; there is no `SIGPIPE`, so `F_SETNOSIGPIPE` succeeds and does nothing. A non-blocking write of up to `PIPE_BUF` bytes goes through whole or fails with `EAGAIN`; a longer one is cut to the room the pipe reports.
 
-**`fstat`, `lstat`.** From the handle: size, times, link count (zero for a file removed while open), file index as `st_ino`, volume serial number as `st_dev`, and the type, including `S_IFLNK` for a link under `lstat` and `S_IFIFO` for pipes and FIFOs. Owner and permission bits: see below.
+**`fstat`, `lstat`, `stat`.** From the handle: size, times, link count (zero for a file removed while open), file index as `st_ino`, volume serial number as `st_dev`, and the type, including `S_IFLNK` for a link under `lstat` and `S_IFIFO` for pipes and FIFOs. Owner and permission bits, and the flags (`st_flags`): see below.
+
+**`chmod`, `fchmod`, `fchmodat`, `access`.** The mode is the access control list of "Ownership and permissions". `fchmodat` takes `AT_SYMLINK_NOFOLLOW`. `access` asks Windows, by opening the item with the rights in question; whether it may be executed is the mode's to say.
+
+**`clonefile`.** Fails with `ENOTSUP`, as on a Mac volume that cannot clone, and callers copy instead: `copyfile` with `COPYFILE_CLONE` clones where the volume can.
 
 **`fcntl`.** `F_GETFL` and `F_SETFL` (`O_NONBLOCK`, `O_APPEND`), `F_GETFD` and `F_SETFD`, `F_DUPFD` and `F_DUPFD_CLOEXEC` (a duplicated handle in a new owned entry at or above the argument, sharing the original's description), `F_SETNOSIGPIPE`, `F_FULLFSYNC`. Anything else fails with `EINVAL`.
 
@@ -90,9 +95,29 @@ A pipe's writing end reports no room both when it is full and when a reader is w
 
 **`getxattr`, `setxattr`, `removexattr`, `listxattr` and their `f` forms.** An extended attribute is a named data stream of the file or directory, opened relative to the file's handle, with Darwin's flags, errors and size semantics. Setting one leaves the modification time. Names are compared without case, as NTFS compares stream names. Docs/mac-file-semantics.md, "Extended attributes" (work package 2.10).
 
+**`fts_open`, `fts_read`, `fts_set`, `fts_close`.** The walk Mac code makes of a folder it is about to change or remove: physical (a link is reported as itself and never followed), by full paths, in the order the file system lists a folder. A folder is visited before what is in it and again after, and is listed only when the walk moves on from its first visit, so that a caller who has just given itself the folder back finds what is in it; one that cannot be listed is reported as such (`FTS_DNR`). Paths are the root as the caller gave it with each name added, so a path in a Mac app's form stays in it. A walk that follows links, an order of the caller's and `fts_children` trap by name.
+
+**`proc_pid_rusage`.** A process's memory (`ri_phys_footprint`: its private committed memory) and the bytes it has written (`ri_logical_writes`: what its write calls have moved, pipes and devices with files). Windows keeps no count of the space a process takes without a write call, by setting a file's size or through a mapping (`Docs/process-and-sandbox.md`, "What it does not match").
+
 **`kill`.** Signal 0 tests whether the process exists. `SIGKILL` and `SIGTERM` both end it at once, with an exit code that Foundation's `Process` reads back as that signal. Other signals fail with `EINVAL`. A process ID is the Windows process ID. Process groups are not supported (`ENOTSUP`).
 
-**File-system dispatch source.** `DispatchSource.makeFileSystemObjectSource` on a directory descriptor delivers `.write` when an entry is created, removed or renamed in the directory, using the system's directory change notifications on a handle of its own. The watch follows the directory, not its path. Cancelling stops the watch and then runs the cancel handler. A source on a file, or one that does not ask for `.write`, has nothing behind it and traps when started.
+**`confstr`.** `_CS_DARWIN_USER_DIR` and `_CS_DARWIN_USER_CACHE_DIR` are folders of the layer's own, `%LOCALAPPDATA%\WSU\User` and `%LOCALAPPDATA%\WSU\Caches`, private to the user and there when the call returns; `_CS_DARWIN_USER_TEMP_DIR` is the process's temporary folder. A program's own `LOCALAPPDATA` and `TEMP` decide, so a test that sets them has folders of its own.
+
+**`proc_listpids`, `proc_listchildpids`, `dlsym`.** Process IDs are Windows', by user or by parent. `dlsym(RTLD_DEFAULT, …)` finds what a loaded Windows module exports: a name only Darwin has is nil, which is how Mac code asks.
+
+**`truncate`, `getdtablesize`.** `truncate` cuts or grows a file by its path, as `ftruncate` does by its descriptor. The table holds 65,536 descriptors, and asking `fstat` about every number is quick.
+
+**`sysctlbyname`.** `hw.memsize`, `hw.ncpu`, `hw.logicalcpu`, `hw.physicalcpu` and `kern.hv_vmm_present`, with Darwin's rules for the buffer's size. Any other name fails with `ENOENT`, and setting one with `EPERM`. The last is 0 on a computer whose Windows runs on a hypervisor of its own.
+
+**`malloc_zone_statistics`, `task_info`.** The first walks the process's heap, which is `malloc`'s, for a zone of nil; there are no others. The second answers `TASK_VM_INFO` for this process, with the members Windows has an answer to; `phys_footprint` is the private bytes, as `proc_pid_rusage` gives them. Any other zone or flavor traps by name.
+
+**`EWOULDBLOCK`** is `EAGAIN`, one number, as on Darwin; the C runtime has two.
+
+**File-system dispatch source.** `DispatchSource.makeFileSystemObjectSource` on a directory descriptor delivers `.write` when an entry is created, removed or renamed in the directory, using the system's directory change notifications on a handle of its own. The watch follows the directory, not its path. Cancelling stops the watch and then runs the cancel handler.
+
+On a regular file it delivers `.funlock` when a `flock` lock on the file is let go, however its holder let it go: the watch asks for the lock's byte with a request that waits in the system, and lets it go at once (`LockWatch.swift`). A lock taken while the watch saw the file free is noticed within half a second, so one held for less can come and go unseen; so can one handed straight to another request that was waiting for it. A lock that only a child holds is looked at every 10 ms.
+
+Any other source has nothing behind it and traps when started.
 
 **The native API.** `NtCreateFile` and a few of its relatives do what Win32 cannot: open below a handle, rename without replacing in one step, remove the POSIX way. The SDK declares them but names no import library, so they are looked up in `ntdll.dll` at run time.
 
@@ -176,24 +201,58 @@ A kernel object changes nothing on disk and blocks nothing. It follows the file 
 - A file with no identity on its volume has no marker. Its lock works among the living and cannot be given to a child.
 - A lock held through a descriptor that a `FileHandle` owns ends when the file handle is closed. If the file handle is let go of without being closed, the marker lasts until the table next notices: at the next `open` or `flock` in the process.
 - Anybody on the machine can create an object with a marker's name and so make a file look locked. That can deny a lock; it cannot grant one, and it cannot release one.
-- Only regular files can be locked. A directory or a pipe fails with `ENOTSUP`.
+- A pipe fails with `ENOTSUP`.
+
+**A directory** has no bytes to lock, so its marker is the whole lock. Whoever takes one makes its own marker, then looks for the other kind, and gives its own up if it finds one: of two requests that conflict at least one sees the other. When both do, neither has the lock, and a request that may wait tries again. A waiting request looks again after a pause; there is nothing to wait on.
+
+## File flags
+
+`chflags`, `lchflags`, `fchflags` and `st_flags`. What Windows can hold:
+
+- `UF_HIDDEN` is the hidden attribute.
+- `UF_IMMUTABLE` on a file is the read-only attribute, which the system enforces. `chmod` sets the same attribute on a file with a shared mode its owner may not write, so such a file reports the flag. A file with it can still be renamed and removed; on a Mac it cannot.
+- `UF_IMMUTABLE` and `UF_APPEND` on a folder are one entry of its access control list that denies everyone adding to the folder, removing it and removing through it what is inside, or only the last two. The entry passes nothing on. `rename`, `unlink` and `rmdir` refuse to move the folder itself (`EPERM`), and `chmod` refuses to change it. What is inside can still be removed by whoever may remove the item itself, which Windows allows by the item's own list.
+- `SF_DATALESS` is reported for a file whose contents are in the cloud.
+- Any other flag fails with `ENOTSUP`.
+
+## Clocks
+
+`clock_gettime` and `clock_gettime_nsec_np` read Darwin's clocks from Windows': `CLOCK_MONOTONIC` and `CLOCK_MONOTONIC_RAW` count the time the machine slept (`QueryInterruptTimePrecise`), `CLOCK_UPTIME_RAW` and the Mach clocks do not (`QueryUnbiasedInterruptTimePrecise`). All count in 100 ns.
 
 ## FIFOs
 
-LAD starts a Python worker early and hands it its work later through a FIFO: LAD calls `mkfifo(path, 0o600)`, starts the worker with the path as an argument, and later opens the path for writing with `O_NONBLOCK`, retrying while that fails with `ENXIO` (no reader yet).
+LAD uses FIFOs in three ways, all in a build folder (`Docs/process-and-sandbox.md`, "What LAD does"):
 
-Windows named pipes live in their own namespace, not at a path in the file system, and the reader is an ordinary process that this layer cannot change. So:
+- It starts a Python worker early and hands it its work later: it calls `mkfifo(path, 0o600)`, opens the path for reading and writing with `O_NONBLOCK`, starts the worker with the path as an argument, and writes one line whenever it has the work, which may be before the worker has opened the FIFO.
+- It makes a FIFO while the worker runs, and opens it for writing with `O_NONBLOCK`, retrying while that fails with `ENXIO` (no reader yet): the worker opens the FIFO, by its path, to say that it is ready, and waits for LAD to remove it.
+- The worker makes one itself, which LAD only looks for (`lstat`).
 
-- `mkfifo(path, mode)` creates the server end of a named pipe with a unique, unguessable name, written by this process only, for local clients only, with the access control list the mode asks for. It also creates an empty marker file at `path`, with the same list, so that the path exists and can be removed with its folder. The layer remembers the pair by the marker file's identity.
+Windows named pipes live in their own namespace, not at a path in the file system, and the other process is an ordinary one that this layer cannot change. So:
+
+- `mkfifo(path, mode)` creates the server end of a named pipe with a unique, unguessable name, written by this process only, for local clients only, with the access control list the mode asks for. It also creates an empty marker file at `path`, with the same list, of its own wherever it is, so that the path exists and can be removed with its folder. The layer remembers the pair by the marker file's identity.
+- **The marker says what it is to every process.** It has a data stream of its own, `wsu.fifo`, which holds the pipe's name. `lstat` reports an empty file with that stream as `S_IFIFO`, whoever made it; a program that reads the FIFO by its path, which is not this layer's, finds the pipe by it (LAD's runtime does for its worker). The stream is empty for a FIFO that is only there. Anybody who may write an empty file can give it the stream: nothing rests on a FIFO's being one but what `lstat` says. On a volume without streams a FIFO is known to the process that made it only.
 - The server end is made with `NtCreateNamedPipeFile`. `CreateNamedPipeW` gives the writing end of an outbound pipe no right to read the pipe's state, and `poll` and a non-blocking `write` need to ask how much room it has and whether its reader has gone.
-- `_wsuPipeName(forFIFO:)` returns the Windows pipe name for a FIFO path. Whoever starts the reading process must pass it that name in place of the path.
+- `_wsuPipeName(forFIFO:)` returns the Windows pipe name for a FIFO path. Whoever starts the reading process passes it that name in place of the path, where the path is an argument.
 - `open(path, O_WRONLY | O_NONBLOCK)` fails with `ENXIO` until a reader has connected, then returns a descriptor over the server end. Without `O_NONBLOCK` it waits for the reader.
+- `open(path, O_RDWR)` returns a descriptor at once, as on a Mac, where such a descriptor is its own reader. What is written through it before the reader has the pipe open is kept, up to what the pipe holds (64 KB; a write of at most `PIPE_BUF` bytes is kept whole or refused with `EAGAIN`), and handed to the reader when it is there, by a thread that looks for it: a Windows pipe takes nothing before that. Closed before any reader came, what was kept is dropped, as a Mac drops what nobody is left to read. Reading through such a descriptor is not provided (`EBADF`).
 - `lstat` on the path reports `S_IFIFO`.
 - Closing the last writing descriptor closes the server end. The reader reads what was written and then sees end-of-file.
 - A FIFO carries one conversation: after that, `open` fails with `ENXIO`. Writers that open it while it is open share one end of the pipe, and with it the non-blocking flag.
 - The record goes when the marker file is removed through this layer, or at the next `mkfifo` after it was removed some other way.
+- **A FIFO made for a sandboxed child** (`_wsuMakeFIFO`) is a marker and no pipe, with a private list of its own: it can be seen and not opened. A sandboxed child that needs a FIFO it cannot take back again asks the launcher, which makes it so (`Docs/process-and-sandbox.md`, "What the child asks for").
+- **A sandboxed child that may write the FIFO's folder** is let in by the launcher, which this layer has told of the FIFO as it is made (`SandboxedLaunches.swift`): to the marker and to the pipe, for reading.
 
-This covers a FIFO written by the shimmed process and read by another. A FIFO read by the shimmed process fails with `ENOTSUP`. A FIFO made by another process is not recognised: it looks like an empty file.
+This covers a FIFO written by the shimmed process and read by another. A FIFO read by the shimmed process fails with `ENOTSUP`. A FIFO made by another process is seen (`lstat`), and `open` opens its marker, an empty file, not its pipe.
+
+## Sockets
+
+`socket`, `bind`, `listen`, `accept`, `connect`, `shutdown`, `getsockname`, `getpeername`, `send`, `recv`, `setsockopt` and `getsockopt` work on descriptors of the table, over Winsock (`Sockets.swift`), and `read`, `write`, `poll`, `fcntl`, `fstat` and `close` take such a descriptor. Addresses, constants and error numbers are Darwin's. There are streams over IPv4 and nothing else: `socket` fails with `EAFNOSUPPORT` for another family and with `EPROTONOSUPPORT` for another type, and a `FileHandle` over a socket traps by name.
+
+- Winsock's own socket never blocks; a call that is to wait does so in `WSAPoll`, at most 50 ms at a time. So a timeout (`SO_RCVTIMEO`, `SO_SNDTIMEO`) ends a call with `EAGAIN` and leaves the connection usable, which Winsock's own timeouts do not, `MSG_DONTWAIT` works, and `close` on one thread ends a call that waits on another, with `EBADF`.
+- `SO_REUSEADDR` means what it does on a Mac: a port that an earlier socket's connections linger on can be taken, one somebody listens on cannot. Windows' option of that name would let two share a port. Without it the socket asks for the port for itself alone (`SO_EXCLUSIVEADDRUSE`).
+- A connection to this computer that nobody takes is refused at once. Windows would ask twice more, over two seconds.
+- `SO_NOSIGPIPE` is kept and has nothing to do: there is no `SIGPIPE`, and a write nobody will receive fails with `EPIPE`.
+- An option that is not in `Sockets.swift` fails with `ENOPROTOOPT`.
 
 ## Where Windows differs
 

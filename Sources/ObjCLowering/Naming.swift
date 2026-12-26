@@ -124,6 +124,20 @@ enum ObjCNaming {
         "forwardingTarget(for:)": "forwardingTargetForSelector:",
     ]
 
+    /// Foundation classes with the open class of the shim (FoundationCompat)
+    /// that an app's subclass of each derives from in its place.
+    ///
+    /// The standard overlay pins such a class's initializer in every app
+    /// module, where a pin is a member of an extension: a convenience
+    /// initializer, which a subclass's own initializer cannot call for its
+    /// superclass's. The shim's class declares it as a designated one, with
+    /// what the pin does, and is what the pinned members of the class make,
+    /// so it carries what the class's other pins would do, where a subclass
+    /// can override it. Entries are added when a target app subclasses one.
+    static let shimSuperclasses: [String: String] = [
+        "UserDefaults": "_WSUUserDefaults",
+    ]
+
     /// Spellings of the root class that the informal protocols extend.
     static let rootObjectNames: Set<String> = ["NSObject", "Foundation.NSObject", "ObjectiveC.NSObject"]
 }

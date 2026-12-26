@@ -168,6 +168,7 @@ These compile but misbehave unless intercepted:
 │  SwiftUI · AppKit · SceneKit · Metal · QuartzCore · CoreGraphics     │
 │  ImageIO · UniformTypeIdentifiers · Quartz · Network · Darwin · simd │
 │  Combine (→ OpenCombine) · CryptoKit (→ swift-crypto) · zlib         │
+│  WebKit · Accelerate                                                 │
 ├───────────────────────────┬──────────────────────────────────────────┤
 │ UI core (pure Swift)      │ Graphics core (pure Swift)               │
 │ view graph, state, layout,│ Metal object model, shader translator,   │
@@ -175,7 +176,7 @@ These compile but misbehave unless intercepted:
 ├───────────────────────────┴──────────────────────────────────────────┤
 │ Platform bridge: one C++ DLL with a flat C interface                 │
 │  WinUI 3 windows and controls · Direct3D 11 · DirectWrite · WIC      │
-│  file dialogs · clipboard · drag and drop · UI Automation            │
+│  file dialogs · clipboard · drag and drop · UI Automation · WebView2 │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -329,6 +330,7 @@ Windows has no Objective-C runtime, so the shim supplies a small one for the fea
 - A class's own `responds(to:)` and `forwardingTarget(for:)`, registered under `respondsToSelector:` and `forwardingTargetForSelector:`, take part as in Objective-C: the first answers every question whether the object responds, and a message the object has no method for goes to the second's result. Apple's Swift offers no `methodSignature(for:)` or `forwardInvocation(_:)`.
 - Optional requirements. A requirement Apple declares `@objc optional` has a default implementation here, which does what the framework does when the method is absent. Objective-C decides before the call whether to send one, and so does the runtime: it picks the receiver (the object, the object it forwards to, or none) from the registry, and the call is then an ordinary Swift call on it, so arguments are evaluated once and only if it is made. Absence is known only for a class whose whole hierarchy the lowering saw (an app class hanging from `NSObject`); for any other, the message is sent and the default answers where a Mac would give nil. A window's and the application's messages to their delegates go through the same choice, but are always sent unless the delegate's `responds(to:)` says no; other framework classes still call their delegates directly.
 - The selector-based APIs that Foundation lacks on Windows, such as the `NotificationCenter` and `Timer` forms.
+- `class_getInstanceMethod` and `class_getClassMethod` answer from the registry, so a framework method that is only a Swift method of the shim is no method, as for a class without it. Replacing an implementation (`method_setImplementation`, `imp_implementationWithBlock`) is not implemented: the shim calls its own methods as Swift does, where no replacement reaches.
 - The shim's own framework classes register their standard actions (`paste:`, `insertNewline:` and so on) by hand.
 
 **Lowering: a build plugin that rewrites what the Windows compiler rejects.**
@@ -336,7 +338,9 @@ Windows has no Objective-C runtime, so the shim supplies a small one for the fea
 | Construct | Lowering | Needed by LAD |
 | --- | --- | --- |
 | `@objc func`, `@IBAction` | Attribute removed; a registry entry generated beside the type | Yes |
-| `#selector(...)` | A `Selector` with the derived name | Yes |
+| An exposed member of a class that is generic, nested in a generic type, or private in another type | A registry entry made when the first instance of each concrete class is made, by a stored property the class's body gains: the module's registrations have no type arguments to give such a class, or cannot name it. Its class members are refused, and so is a member in an extension of it, which Swift on a Mac refuses too | Yes |
+| `#selector(...)` | A `Selector` with the derived name. A method of another module's type named without labels, `#selector(NSWindow.center)`, has no declaration here to take them from: its name is its selector if it has no arguments, which the compiler checks from the method unapplied, passed beside the name | Yes |
+| `@convention(block)` | Attribute removed: a block is a closure here | Its tests |
 | `#keyPath(...)` | The key path as a string | No |
 | `@objc dynamic var` | Registry entries for get and set, with change notification | No |
 | `@objc(Name)`, `@objcMembers` | Name recorded; members exposed | No |
@@ -345,6 +349,10 @@ Windows has no Objective-C runtime, so the shim supplies a small one for the fea
 | A method that implements an optional requirement of a framework protocol | A registry entry, as for `@objc` | Yes |
 | `override func responds(to:)`, `forwardingTarget(for:)` | `override` removed unless a superclass in the module declares the method; a registry entry under the Objective-C selector; `super` in their calls becomes NSObject's answer | Yes |
 | `NSAttributedString()`, `NSMutableAttributedString()` | `(string: "")`: Windows Foundation's classes do not inherit `NSObject`'s `init()`, and an extension cannot add it | Yes |
+| A class that inherits from `UserDefaults` | It inherits from the shim's `_WSUUserDefaults`, the class of every store an app has, which keeps a store where the app's are and saves it moments after it changes: a pin, a member of an extension, can be neither overridden nor called as a superclass's designated initializer | Its tests |
+| `UserDefaults()` | `UserDefaults(suiteName: nil)!`, the same store on a Mac, whose initializer the overlay can pin | No |
+| `import IOKit.pwr_mgt`, a submodule of a framework the layer has | `import IOKit`: a shim is one Swift module, which has no submodules | Its tests |
+| `@Entry` in an extension of `EnvironmentValues` or `FocusedValues` | The property's accessors and its key, as Apple's macro writes them; the compiler infers a type that is not written from the key's default. Other extensions are a build error | Yes |
 | Anything it cannot lower | A build error naming the construct and its location | |
 
 Rules for the plugin:
@@ -356,6 +364,18 @@ Rules for the plugin:
 Beyond either option, because they are run-time systems and not syntax: Core Data, nib and storyboard loading, and Cocoa bindings.
 
 The actor-isolation handling needs a prototype before the design is relied on. LAD's `@objc` methods are mostly main-actor isolated, and the generated registry entries must call them without tripping the concurrency checker.
+
+### 6.8 Web pages
+
+`WKWebView` shows its page with Microsoft Edge WebView2, the browser engine Windows 11 comes with (Windows 10 has it with Edge), through the bridge. The engine is reached through the seam (`WebEngine` in WSUPlatform) but belongs to no platform: a page is drawn off screen in the engine's own processes, so the bridge's engine also serves the headless platform, on which an app's tests run.
+
+- **Off screen.** A web view's page lives in a message-only window: never on screen, never active. The app sizes it, loads it, calls scripts in it and takes snapshots of it. A web view placed in a window is not offered yet.
+- **What keeps a page apart.** Browser processes and a data folder of the web view's own (in the temporary folder, InPrivate), ended and removed when the web view is let go, and ended with the app. The navigation delegate is asked before a document is requested or a connection made. Requests for the app's URL schemes go to its `WKURLSchemeHandler`. A page's own scripts can be stopped while the app's run in a world the page cannot see. The browser asks nothing on its own account, and nothing a page does opens a window.
+- **Not offered.** The persistent data store; pages from the network with their scripts stopped (only pages of the app's own schemes load then); scripts in the page's own world or in a frame; snapshots of a part of the view. Each traps, or fails the load with an error that says so.
+- **Where it is not WebKit.** Chromium draws the page. One difference shows in LAD: an SVG `<image>` whose file was not loaded is drawn as a broken-image mark, where WebKit draws nothing.
+- **Without the WebView2 Runtime** a load fails with an error.
+
+The measurements and rules are in `Bridge/INTERFACE-NOTES.md` (172 to 176) and `Bridge/INTERFACE-RULINGS.md` (versions 11 and 12).
 
 ## 7. Milestones
 

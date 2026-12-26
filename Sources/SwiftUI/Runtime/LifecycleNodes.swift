@@ -9,7 +9,8 @@ import Foundation
 
 /// The node of `onAppear` and `onDisappear`: the appear action runs once the
 /// update that mounted the node is over, the disappear action when the node
-/// is unmounted.
+/// is unmounted. A view that its container leaves out has not appeared: the
+/// actions run as it comes to be shown and as it stops being so.
 ///
 /// The appear action does not run from `didMount` itself. A node is mounted
 /// while its ancestors are still in their first update and not yet mounted,
@@ -36,7 +37,12 @@ internal final class _AppearanceActionNode: _ModifierNode<_AppearanceActionModif
     }
 
     override func treeDidUpdate() {
-        guard !hasAppeared else { return }
+        guard hasAppeared == isLeftOut else { return }
+        if isLeftOut {
+            hasAppeared = false
+            modifier.disappear?()
+            return
+        }
         hasAppeared = true
         modifier.appear?()
     }
@@ -57,7 +63,8 @@ extension _AppearanceActionModifier {
 /// The node of `task(priority:_:)` and `task(id:priority:_:)`.
 ///
 /// The task starts when the node is mounted and is cancelled when it is
-/// unmounted. When the identifier changes, the running task is cancelled and
+/// unmounted; for a view that its container leaves out for a while, as
+/// `onAppear` and `onDisappear` would run. When the identifier changes, the running task is cancelled and
 /// a new one started after the update, with the action of the new view value.
 /// The task is created on the main actor, so an action written in a view's
 /// body runs there, as Apple documents. The runtime does not wait for a
@@ -75,7 +82,7 @@ internal final class _TaskNode<ID: Equatable>: _ModifierNode<_TaskModifier<ID>> 
 
     override func didMount() {
         host?.observeUpdates(self)
-        start()
+        if !isLeftOut { start() }
     }
 
     override func willUnmount() {
@@ -85,10 +92,15 @@ internal final class _TaskNode<ID: Equatable>: _ModifierNode<_TaskModifier<ID>> 
     }
 
     override func treeDidUpdate() {
-        guard restartPending else { return }
-        restartPending = false
-        task?.cancel()
-        start()
+        if isLeftOut {
+            task?.cancel()
+            task = nil
+            restartPending = false
+        } else if restartPending || task == nil {
+            restartPending = false
+            task?.cancel()
+            start()
+        }
     }
 
     private func start() {
