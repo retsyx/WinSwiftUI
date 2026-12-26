@@ -616,6 +616,40 @@ final class LoweringTests: XCTestCase {
             """)
     }
 
+    func testAnImportOfAFrameworksSubmoduleImportsTheModule() {
+        let source = """
+            import IOKit.pwr_mgt
+            @preconcurrency import os.log // logs
+            @testable import IOKit.hid.keys; import IOKit
+            import struct IOKit.IOReturn
+            import WinSDK.WinSock2
+            import Foundation.NSObject
+            import os
+
+            """
+        var options = LoweringOptions()
+        options.frameworks = ["IOKit", "os", "AppKit"]
+        let module = lowerModule([SourceInput(relativePath: "File.swift", displayPath: "/src/File.swift", text: source)],
+                                 options: options)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        // A shim is one Swift module: the rest of the path goes, in place.
+        // A declaration that is imported, and a module that is not one of
+        // the layer's, are as they were.
+        XCTAssertEqual(module.sources[0].text, "import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n" + """
+            import IOKit\(String(repeating: " ", count: 8))
+            @preconcurrency import os\(String(repeating: " ", count: 4)) // logs
+            @testable import IOKit\(String(repeating: " ", count: 9)); import IOKit
+            import struct IOKit.IOReturn
+            import WinSDK.WinSock2
+            import Foundation.NSObject
+            import os
+
+            """)
+
+        // Told of no frameworks, the tool changes no import.
+        XCTAssertTrue(lowerOne(source).text.hasSuffix(source))
+    }
+
     func testFileWithNothingToLowerIsOtherwiseUnchanged() {
         let source = "struct Plain {\n    var x = 1\n}\n"
         let (text, module) = lowerOne(source)
