@@ -194,6 +194,50 @@ final class WebViewIsolationTests: XCTestCase {
         XCTAssertEqual(site.outcomes.count, 1, "A navigation that was refused is not one that failed.")
     }
 
+    /// The engine can stop the scripts of the pages the app answers for, and
+    /// of no other: where the page's scripts are not allowed, no other page
+    /// is loaded, and none is asked for.
+    func testWithoutPageScriptsOnlyTheAppsOwnPagesLoad() async throws {
+        let web = listener.address
+        site.page("page", """
+            <!DOCTYPE html><body>own<iframe id="web" src="\(web)frame"></iframe>
+            <iframe id="made" srcdoc="<body><script>document.body.dataset.ran = 'ran'</script>made</body>"></iframe></body>
+            """)
+        let webView = site.makeWebView(allowsPageScripts: false)
+        try await site.load(webView, "page")
+        let frames = try await webView.run("""
+            await new Promise(done => setTimeout(done, 300));
+            const made = document.getElementById("made").contentDocument;
+            return [made.body.lastChild.textContent, made.body.dataset.ran ?? "not run"];
+            """)
+        XCTAssertEqual(frames as? [String], ["made", "not run"], "A frame the page makes itself loads, with its scripts stopped as the page's are.")
+        XCTAssertTrue(site.events.contains("policy \(web)frame"), "The delegate is asked first: \(site.events)")
+
+        for address in [web + "page", "data:text/html,%3Cscript%3Edocument.title%3D'ran'%3C%2Fscript%3Edata"] {
+            do {
+                try await site.load(webView, url: URL(string: address)!)
+                XCTFail("\(address) must not load.")
+            } catch let error as WKError {
+                XCTAssertEqual(error.code, .unknown)
+                XCTAssertTrue(error.localizedDescription.contains("scripts"), error.localizedDescription)
+                XCTAssertTrue(site.events.last?.hasPrefix("fail provisional") == true, "\(site.events)")
+            }
+        }
+        let stayed = try await webView.run("return [location.href, document.body.firstChild.textContent, document.title]")
+        XCTAssertEqual(stayed as? [String], [TestSite.url("page").absoluteString, "own", ""], "The page stays.")
+        let reached = try await listener.reachedSoFar()
+        XCTAssertEqual(reached, [], "Nothing is asked of a page that will not be loaded.")
+
+        // Where the page's scripts are allowed the same frame and the same page are asked for.
+        let open = TestSite()
+        open.resources = site.resources
+        let allowed = open.makeWebView()
+        try await open.load(allowed, "page")
+        _ = try? await open.load(allowed, url: URL(string: web + "page")!)
+        let asked = try await listener.reachedSoFar()
+        XCTAssertFalse(asked.isEmpty)
+    }
+
     func testAPageCannotReadTheUsersFiles() async throws {
         let local = try makeLocalFile()
         defer { try? FileManager.default.removeItem(at: local.folder) }

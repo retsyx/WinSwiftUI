@@ -257,6 +257,11 @@ import WSUPlatform
         let code: URLError.Code
         switch failure.reason {
         case .engineUnavailable: return WKError(.unknown, userInfo: [NSLocalizedDescriptionKey: failure.message])
+        case .scriptsNotStopped:
+            return WKError(.unknown, userInfo: [
+                NSLocalizedDescriptionKey: "The page was not loaded: its scripts are not allowed, and on Windows only the scripts of pages "
+                    + "of the app's own URL schemes can be stopped.",
+            ])
         case .unknown: code = .unknown
         case .certificate: code = .serverCertificateUntrusted
         case .unreachable, .cannotConnect: code = .cannotConnectToHost

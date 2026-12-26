@@ -235,7 +235,8 @@ final class WebViewScriptTests: XCTestCase {
         XCTAssertFalse(quiet.events.contains("start wsu-test://site/code.js"), "A script that may not run is not asked for.")
     }
 
-    /// Timers are the app's too where the page's scripts are not allowed.
+    /// Timers are the app's too where the page's scripts are not allowed:
+    /// what stops the page's scripts stops nothing else.
     func testTimersRunInTheAppsWorldWhereThePagesScriptsAreNotAllowed() async throws {
         let webView = site.makeWebView(allowsPageScripts: false)
         try await site.load(webView, "page")
@@ -260,11 +261,33 @@ final class WebViewScriptTests: XCTestCase {
         XCTAssertEqual(values["order"] as? [String], ["first", "second"])
         XCTAssertEqual(values["ticks"] as? Int, 3)
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(values["waited"] as? Double), 100)
-        do {
-            _ = try await webView.run("setTimeout('document.title = 1', 1)")
-            XCTFail("A timer of text would run as the page's script.")
-        } catch let error as WKError {
-            XCTAssertEqual(error.code, .javaScriptExceptionOccurred)
+        // A timer given text has the text run as a script of the page's: it does not.
+        _ = try await webView.run("try { setTimeout('document.title = \"ran\"', 1) } catch {} await new Promise(done => setTimeout(done, 100))")
+        let title = try await webView.run("return document.title")
+        XCTAssertEqual(title as? String, "")
+    }
+
+    /// A canvas shows what was drawn on it, and an animation frame comes,
+    /// where the page's scripts are not allowed: an app draws its picture so.
+    func testACanvasIsShownWhereThePagesScriptsAreNotAllowed() async throws {
+        for allowed in [false, true] {
+            let webView = site.makeWebView(width: 40, height: 20, allowsPageScripts: allowed)
+            try await site.load(webView, "page")
+            let frame = try await webView.run("""
+                const canvas = document.createElement("canvas");
+                canvas.width = 40;
+                canvas.height = 20;
+                canvas.style = "display: block; position: absolute; left: 0; top: 0";
+                const context = canvas.getContext("2d");
+                context.fillStyle = "rgb(0, 128, 255)";
+                context.fillRect(0, 0, 40, 20);
+                document.body.replaceChildren(canvas);
+                await new Promise(done => requestAnimationFrame(done));
+                return [canvas.getBoundingClientRect().width, canvas.getBoundingClientRect().height];
+                """)
+            XCTAssertEqual(frame as? [Double], [40, 20], "The canvas is laid out as a canvas, scripts allowed: \(allowed)")
+            let picture = try await webView.picture()
+            XCTAssertEqual(picture.color(20, 10), [0, 128, 255, 255], "scripts allowed: \(allowed)")
         }
     }
 }

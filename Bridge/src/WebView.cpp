@@ -286,8 +286,13 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     {
         ComPtr<ICoreWebView2WebResourceRequestedEventArgs> arguments;
         ComPtr<ICoreWebView2Deferral> deferral;
+        /// The request is for a document: a page's, or a frame's.
+        bool document = false;
     };
     std::unordered_map<uint64_t, Request> requests;
+    /// Navigations of the page that were not started because the document's
+    /// scripts could not be stopped (see "Page scripts").
+    std::unordered_set<uint64_t> unstoppable;
     /// What was decided for a navigation whose document has not been
     /// requested yet, by the URL without its fragment.
     struct Decision
@@ -543,7 +548,6 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     {
         ComPtr<ICoreWebView2Settings> settings;
         if (FAILED(view->get_Settings(&settings)) || !settings) return;
-        settings->put_IsScriptEnabled(page_scripts_enabled ? TRUE : FALSE);
         // What a user would reach with keys and the pointer, and the windows
         // the engine would put up by itself, have no place off screen.
         settings->put_AreDefaultScriptDialogsEnabled(FALSE);
@@ -727,10 +731,15 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             awaited = 0;
         }
         if (finished) return;
+        if (allow && !page_scripts_enabled && !stops_scripts(document, main_frame))
+        {
+            allow = false;
+            if (main_frame) unstoppable.insert(identifier);
+        }
         if (!allow)
         {
             arguments->put_Cancel(TRUE);
-            if (main_frame) refused.insert(identifier);
+            if (main_frame && !unstoppable.count(identifier)) refused.insert(identifier);
         }
         else if (main_frame && !active.count(identifier))
         {
@@ -740,6 +749,28 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             forget_decisions([identifier](Decision const &decision) { return decision.main_frame && decision.navigation != identifier; });
         }
         decide_document(document, Decision{identifier, main_frame, allow});
+    }
+
+    // MARK: Page scripts
+    //
+    // The engine's own switch for scripts does more than stop a page's: with
+    // it off no timer runs for the shim's functions either, and a canvas
+    // shows its fallback content, as the standard has it where scripting is
+    // disabled. So scripting stays on, and a page's scripts are stopped by a
+    // content security policy of the view's, which the engine enforces on
+    // script elements, event handler attributes and javascript: URLs, and
+    // not on functions called through the DevTools protocol. The view can
+    // add the policy only to the documents it answers for itself, those of
+    // its own schemes; a document made by one of those (about:blank, and in
+    // a frame data: and blob:) has its maker's policy. Any other document
+    // is not loaded while page scripts are off.
+
+    /// Whether a document at `url` gets the view's policy against scripts.
+    bool stops_scripts(std::wstring const &url, bool main_frame) const
+    {
+        auto begins = [&url](const wchar_t *prefix) { return _wcsnicmp(url.c_str(), prefix, wcslen(prefix)) == 0; };
+        if (is_own(url) || begins(L"about:")) return true;
+        return !main_frame && (begins(L"data:") || begins(L"blob:"));
     }
 
     // MARK: Documents
@@ -777,7 +808,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             waiting->second.erase(waiting->second.begin());
             if (waiting->second.empty()) undecided.erase(waiting);
             if (!decision.allowed) refuse(request.arguments.Get());
-            else if (is_own(document)) answer_own(request.arguments.Get());
+            else if (is_own(document)) answer_own(request.arguments.Get(), true);
             request.deferral->Complete();
             return;
         }
@@ -835,7 +866,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             if (!allowed) return refuse(arguments);
         }
         // A request for another scheme goes on to the network.
-        if (is_own(url)) answer_own(arguments);
+        if (is_own(url)) answer_own(arguments, context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
     }
 
     void stop()
@@ -875,11 +906,16 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         end.succeeded = succeeded || (end.committed && status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN);
         // The engine reports a navigation that was stopped as a connection that was aborted.
         end.error = end.succeeded ? WSUWebErrorNone : was_stopped ? WSUWebErrorCanceled : web_error(status);
+        if (unstoppable.erase(identifier) > 0)
+        {
+            end.succeeded = false;
+            end.error = WSUWebErrorScriptsNotStopped;
+        }
         if (callbacks.navigation_finished) callbacks.navigation_finished(callbacks.context, &end);
     }
 
     /// Hands a request for a URL of the view's own schemes to the shim.
-    void answer_own(ICoreWebView2WebResourceRequestedEventArgs *arguments)
+    void answer_own(ICoreWebView2WebResourceRequestedEventArgs *arguments, bool document)
     {
         if (!callbacks.resource_requested) return;
         ComPtr<ICoreWebView2WebResourceRequest> request;
@@ -923,7 +959,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         ComPtr<ICoreWebView2Deferral> deferral;
         if (FAILED(arguments->GetDeferral(&deferral)) || !deferral) return;
         const uint64_t identifier = next_identifier++;
-        requests[identifier] = Request{arguments, deferral};
+        requests[identifier] = Request{arguments, deferral, document};
         const WSUWebRequest details{url.c_str(), method.c_str(), name_pointers.data(), value_pointers.data(),
                                     static_cast<int32_t>(names.size()), body.data(), body.size()};
         callbacks.resource_requested(callbacks.context, identifier, &details);
@@ -939,7 +975,11 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             ComPtr<IStream> stream;
             stream.Attach(SHCreateMemStream(body.data(), static_cast<UINT>(body.size())));
             ComPtr<ICoreWebView2WebResourceResponse> response;
-            if (SUCCEEDED(environment->CreateWebResourceResponse(stream.Get(), status, reason.c_str(), headers.c_str(), &response)))
+            std::wstring lines = headers;
+            // The document's own scripts are stopped (see "Page scripts").
+            if (found->second.document && !page_scripts_enabled)
+                lines += (lines.empty() ? L"" : L"\n") + std::wstring(L"Content-Security-Policy: script-src 'none'");
+            if (SUCCEEDED(environment->CreateWebResourceResponse(stream.Get(), status, reason.c_str(), lines.c_str(), &response)))
                 found->second.arguments->put_Response(response.Get());
         }
         // Without a response the request goes on to a network that has no such scheme, and fails.

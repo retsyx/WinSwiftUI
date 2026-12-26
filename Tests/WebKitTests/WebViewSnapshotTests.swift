@@ -62,7 +62,7 @@ final class WebViewSnapshotTests: XCTestCase {
     /// As large as an app draws a whole sheet: eight million pixels, each
     /// the one the page drew.
     func testALargeSnapshotIsWholeAndExact() async throws {
-        let webView = site.makeWebView()
+        let webView = site.makeWebView(allowsPageScripts: false)
         try await site.load(webView, "page")
         for (width, height, cell) in [(2828, 2828, 101), (8000, 1000, 125), (1000, 8000, 125)] {
             webView.setFrameSize(NSSize(width: width, height: height))
