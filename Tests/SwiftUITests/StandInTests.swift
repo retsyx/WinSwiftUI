@@ -780,6 +780,20 @@ final class StandInTests: XCTestCase {
         XCTAssertEqual(rows[1].state, .on)
     }
 
+    /// In a grouped form a toggle with no style of its own is a switch, so it
+    /// is an `NSSwitch` there and nowhere else.
+    func testAGroupedFormsTogglesAreSwitches() throws {
+        let shown = show(VStack {
+            Form { Section { Toggle("In a form", isOn: .constant(true)) } }.formStyle(.grouped)
+            Toggle("Apart", isOn: .constant(true))
+        })
+        XCTAssertEqual(shown.standIns.map { $0 is NSSwitch }, [true, false])
+        let row = try XCTUnwrap(shown.standIns.first as? NSSwitch)
+        XCTAssertEqual(row.state, .on)
+        XCTAssertEqual(shown.frame(of: row), shown.frame(of: try shown.control(.toggle)))
+        XCTAssertNotNil(row.enclosingScrollView, "the form scrolls")
+    }
+
     /// A progress view is an `NSProgressIndicator` while it is shown, in a
     /// hosting view in no window as well, at the indicator without its label.
     func testAProgressViewsStandInIsAnNSProgressIndicator() throws {
