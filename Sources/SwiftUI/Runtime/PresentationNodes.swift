@@ -220,6 +220,9 @@ internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner, _AnyPre
         values.dismiss = DismissAction(_target: presentation.dismissTarget)
         values.isPresented = true
         values._isMenuContent = false
+        // What is presented from a form is not part of it.
+        values._isInGroupedForm = false
+        values._isGroupedFormRow = false
         return values
     }
 
@@ -787,6 +790,9 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
     private var accessoryEnvironment: EnvironmentValues {
         var values = environment
         values._isMenuContent = false
+        // What is presented from a form is not part of it.
+        values._isInGroupedForm = false
+        values._isGroupedFormRow = false
         return values
     }
 

@@ -287,6 +287,26 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(stage.window.currentSheet?.size, CGSize(width: 40, height: 40))
     }
 
+    /// What a grouped form's row presents is not in the form: a toggle there
+    /// is a check box, and a section is not a box of rows.
+    func testASheetFromAGroupedFormIsNotPartOfIt() throws {
+        let stage = controlStage(Form {
+            Section {
+                Toggle("Row", isOn: .constant(true)).sheet(isPresented: .constant(true)) {
+                    Section { Toggle("Presented", isOn: .constant(true)) }
+                }
+            }
+        }
+        .formStyle(.grouped))
+        settle(stage)
+        let sheet = try XCTUnwrap(stage.window.currentSheet)
+        func kinds(_ root: any PlatformElement) -> [ControlKind] {
+            (root as? HeadlessElement)?.subtree.compactMap { ($0 as? HeadlessControl)?.controlKind } ?? []
+        }
+        XCTAssertEqual(kinds(stage.window.rootElement), [.toggle])
+        XCTAssertEqual(kinds(sheet.content), [.checkBox])
+    }
+
     func testAPresenterRemovedWhilePresentingDismisses() throws {
         let (stage, flag, presenter, _, log) = sheetStage()
         flag.binding?.wrappedValue = true

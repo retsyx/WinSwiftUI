@@ -530,7 +530,10 @@ extension Toggle {
 /// `NSSwitch`, which has no title, and covers the switch only. A menu's item
 /// has none. See Runtime/StandIns.swift.
 extension _ToggleNode: _SwitchStandInNode {
-    var standInKind: _StandInKind { environment._toggleStyle is SwitchToggleStyle ? .toggleSwitch : .view }
+    var standInKind: _StandInKind {
+        let style = _contextualToggleStyle(environment._toggleStyle ?? DefaultToggleStyle(), in: environment)
+        return style is SwitchToggleStyle ? .toggleSwitch : .view
+    }
 
     var standInFrame: CGRect? {
         if isMenuItem { return nil }
@@ -540,6 +543,15 @@ extension _ToggleNode: _SwitchStandInNode {
 
     var isOn: Bool { toggle?._isOn.wrappedValue ?? false }
     func flip() { toggle?._isOn.wrappedValue.toggle() }
+}
+
+/// The style that `style` is where the environment is: the automatic style is
+/// the switch style in a grouped form and the check-box style elsewhere, as
+/// on macOS. Apple says only that it varies by context.
+@MainActor
+private func _contextualToggleStyle(_ style: Any, in environment: EnvironmentValues) -> Any {
+    guard style is DefaultToggleStyle else { return style }
+    return environment._isInGroupedForm ? SwitchToggleStyle() : CheckboxToggleStyle()
 }
 
 /// What a built-in toggle style shows. A check box (macOS's default) has its
@@ -558,7 +570,7 @@ internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration
     let label = configuration.label
     let showsLabel = !environment._labelsHidden
     let isRow = environment._isGroupedFormRow
-    switch style {
+    switch _contextualToggleStyle(style, in: environment) {
     case is ButtonToggleStyle:
         return _SystemButton(prominence: .standard, labelStyle: isOn.wrappedValue ? .prominent : .standard,
                              action: nil,
