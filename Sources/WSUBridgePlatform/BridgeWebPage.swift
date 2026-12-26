@@ -515,10 +515,17 @@ enum WebValues {
         if let string = value as? String { return string }
         if let flag = value as? Bool, type(of: value) == Bool.self { return flag }
         if let date = value as? Date { return ["d": date.timeIntervalSince1970 * 1000] }
-        if let number = value as? NSNumber {
-            if type(of: number) == booleanClass { return number.boolValue }
-            let real = number.doubleValue
-            return real.isFinite ? number : ["n": real.isNaN ? "NaN" : real < 0 ? "-Infinity" : "Infinity"]
+        func number(_ real: Double) -> Any {
+            real.isFinite ? NSNumber(value: real) : ["n": real.isNaN ? "NaN" : real < 0 ? "-Infinity" : "Infinity"]
+        }
+        // Swift's own numbers, a Mac's CGFloat among them, which are NSNumbers there.
+        if let integer = value as? any BinaryInteger {
+            return Int64(exactly: integer).map { NSNumber(value: $0) } ?? number(Double(integer))
+        }
+        if let real = value as? any BinaryFloatingPoint { return number(Double(real)) }
+        if let boxed = value as? NSNumber {
+            if type(of: boxed) == booleanClass { return boxed.boolValue }
+            return boxed.doubleValue.isFinite ? boxed : number(boxed.doubleValue)
         }
         if let array = value as? [Any] {
             var result: [Any] = []
