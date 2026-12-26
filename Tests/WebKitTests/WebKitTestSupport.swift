@@ -249,13 +249,13 @@ final class LoopbackListener: @unchecked Sendable {
         var data = WSADATA()
         guard WSAStartup(0x0202, &data) == 0 else { throw ListenerError() }
         socket = WinSDK.socket(AF_INET, SOCK_STREAM, 0)
-        var address = sockaddr_in()
+        var address = WinSDK.sockaddr_in()
         address.sin_family = ADDRESS_FAMILY(AF_INET)
         address.sin_addr.S_un.S_addr = UInt32(0x7F00_0001).bigEndian
-        var length = Int32(MemoryLayout<sockaddr_in>.size)
+        var length = Int32(MemoryLayout<WinSDK.sockaddr_in>.size)
         let socket = socket
         let bound = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            $0.withMemoryRebound(to: WinSDK.sockaddr.self, capacity: 1) {
                 bind(socket, $0, length) == 0 && listen(socket, 64) == 0 && getsockname(socket, $0, &length) == 0
             }
         }
@@ -263,10 +263,10 @@ final class LoopbackListener: @unchecked Sendable {
         port = UInt16(bigEndian: address.sin_port)
         Thread.detachNewThread { [self] in
             while true {
-                var address = sockaddr_in()
-                var length = Int32(MemoryLayout<sockaddr_in>.size)
+                var address = WinSDK.sockaddr_in()
+                var length = Int32(MemoryLayout<WinSDK.sockaddr_in>.size)
                 let connection = withUnsafeMutablePointer(to: &address) {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { accept(socket, $0, &length) }
+                    $0.withMemoryRebound(to: WinSDK.sockaddr.self, capacity: 1) { accept(socket, $0, &length) }
                 }
                 // The socket was closed: the listener is gone.
                 guard connection != INVALID_SOCKET else { return }
@@ -295,17 +295,17 @@ final class LoopbackListener: @unchecked Sendable {
 
     /// Connects to it, and returns the port the connection came from.
     func connect() -> UInt16 {
-        var address = sockaddr_in()
+        var address = WinSDK.sockaddr_in()
         address.sin_family = ADDRESS_FAMILY(AF_INET)
         address.sin_addr.S_un.S_addr = UInt32(0x7F00_0001).bigEndian
         address.sin_port = port.bigEndian
         let client = WinSDK.socket(AF_INET, SOCK_STREAM, 0)
         _ = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { WinSDK.connect(client, $0, Int32(MemoryLayout<sockaddr_in>.size)) }
+            $0.withMemoryRebound(to: WinSDK.sockaddr.self, capacity: 1) { WinSDK.connect(client, $0, Int32(MemoryLayout<WinSDK.sockaddr_in>.size)) }
         }
-        var own = sockaddr_in()
-        var length = Int32(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &own) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(client, $0, &length) } }
+        var own = WinSDK.sockaddr_in()
+        var length = Int32(MemoryLayout<WinSDK.sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &own) { $0.withMemoryRebound(to: WinSDK.sockaddr.self, capacity: 1) { getsockname(client, $0, &length) } }
         closesocket(client)
         return UInt16(bigEndian: own.sin_port)
     }
