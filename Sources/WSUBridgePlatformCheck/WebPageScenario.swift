@@ -77,7 +77,7 @@ func webPageScenario(_ h: Harness, _ runner: Runner) async {
     h.check(bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) && number(at: 16) == 120 && number(at: 20) == 80,
             "a picture of the page, in its pixels: \(number(at: 16)) x \(number(at: 20))")
 
-    page.load("wsu-check://site/other")
+    _ = page.load("wsu-check://site/other")
     await h.waitUntil(30) { client.decided.count == 2 }
     await h.sleep(0.3)
     h.check(client.decided.last == "wsu-check://site/other" && client.requested.count == 1 && client.finished.count == 1,
