@@ -1,3 +1,4 @@
+import WSUObjectiveC
 import WSUPlatform
 import XCTest
 
@@ -123,7 +124,7 @@ final class StandInTests: XCTestCase {
     // MARK: The rule
 
     /// One stand-in per control, of every kind the runtime shows; none for
-    /// text, images, shapes, colours, backgrounds, rows, fields or progress.
+    /// text, images, shapes, colours, backgrounds, rows or fields.
     func testOneStandInPerControlAndNoneForAnythingElse() throws {
         let shown = show(VStack(spacing: 0) {
             Text("text")
@@ -152,18 +153,21 @@ final class StandInTests: XCTestCase {
         })
         let standIns = shown.standIns
         XCTAssertEqual(standIns.map { ($0 as? any _StandInView)?.control?.debugName ?? "?" },
-                       ["Button", "Button", "Button", "Button", "Button", "Toggle", "Toggle", "Toggle", "Slider",
+                       ["ProgressView", "Button", "Button", "Button", "Button", "Button", "Toggle", "Toggle", "Toggle", "Slider",
                         "Picker", "Picker", "Picker", "Menu", "DisclosureGroup"])
         // Nothing else is an AppKit view but the text field, which is a real
         // `NSTextField` (3.18E): the content's other views are layers.
         XCTAssertEqual(descendants(of: shown.hosting).count, 1 + standIns.count + 1)
         XCTAssertEqual(descendants(of: shown.hosting).filter { $0 is NSTextField }.count, 1)
         XCTAssertTrue(standIns.allSatisfy { $0.superview === shown.hosting && $0.subviews.isEmpty })
-        // The borderless and link buttons are NSButtons; the rest plain views.
+        // Those that are of a class on a Mac are of that class; the rest are
+        // plain views.
         let buttons = standIns.compactMap { $0 as? NSButton }
-        XCTAssertEqual(buttons.map(\.title), ["borderless", "link"])
-        XCTAssertTrue(buttons.allSatisfy { $0 is _ButtonStandIn })
-        XCTAssertEqual(standIns.filter { $0 is _ControlStandIn }.count, 12)
+        XCTAssertEqual(buttons.map(\.title), ["borderless", "link", "one", "actions"])
+        XCTAssertEqual(buttons.compactMap { ($0 as? NSPopUpButton)?.pullsDown }, [false, true])
+        XCTAssertEqual(standIns.filter { $0 is NSSwitch }.count, 1)
+        XCTAssertEqual(standIns.filter { $0 is NSProgressIndicator }.count, 1)
+        XCTAssertEqual(standIns.filter { $0 is _ControlStandIn }.count, 9)
     }
 
     /// LAD's revision rows (`ProjectRevisionPickerViewTests`): a checkmark,
@@ -540,6 +544,272 @@ final class StandInTests: XCTestCase {
         XCTAssertTrue(shown.standIns.first is _ControlStandIn)
         XCTAssertNil(first.superview)
         XCTAssertEqual(shown.frame(of: try XCTUnwrap(shown.standIns.first)), shown.frame(of: try shown.text("Save As")))
+    }
+
+    // MARK: Menus
+
+    /// The items of a menu, as the platform shows them, for a comparison.
+    private func describe(_ menu: NSMenu?) -> [String] {
+        menu?.items.map { item in
+            if item.isSeparatorItem { return "-" }
+            if item.isSectionHeader { return "# \(item.title)" }
+            return item.title + (item.state == .on ? " on" : "") + (item.isEnabled ? "" : " off limits")
+                + (item.submenu.map { " (\(describe($0).joined(separator: ", ")))" } ?? "")
+        } ?? []
+    }
+
+    /// A menu's stand-in is a pull-down `NSPopUpButton` with the label's
+    /// text as its title. Its menu has the SwiftUI menu's items as they are
+    /// when it is asked for, and performing one does what choosing it does.
+    func testAMenusStandInIsAPullDownButton() throws {
+        struct Actions: View {
+            @State var isOn = false
+            @State var choice = 1
+            @State var isEnabled = true
+            let log: StandInLog
+            let capture: ControlCapture<Bool>
+            var body: some View {
+                capture.binding = $isEnabled
+                return Menu("More " + (isOn ? "on" : "off")) {
+                    Button("Cut") { log.add("cut") }
+                    Button("Paste") {}.disabled(true)
+                    Section("Choice") {
+                        Picker("Choice", selection: $choice) { Text("One").tag(1); Text("Two").tag(2) }
+                            .pickerStyle(.inline).labelsHidden()
+                    }
+                    Divider()
+                    Toggle("Flag", isOn: $isOn)
+                    Menu("Inner") { Button("Deep") { log.add("deep") } }
+                }
+                .menuStyle(.borderlessButton).fixedSize().disabled(!isEnabled)
+            }
+        }
+        let log = StandInLog(), enabled = ControlCapture<Bool>()
+        let shown = show(Actions(log: log, capture: enabled))
+        let button = try XCTUnwrap(shown.standIns.first as? NSPopUpButton)
+        XCTAssertEqual(shown.standIns.count, 1)
+        XCTAssertTrue(button.pullsDown)
+        XCTAssertEqual(button.title, "More off")
+        XCTAssertEqual(shown.frame(of: button), shown.frame(of: try shown.control(.button)))
+        XCTAssertTrue(button.cell is NSPopUpButtonCell)
+
+        let menu = try XCTUnwrap(button.menu)
+        XCTAssertEqual(describe(menu), ["Cut", "Paste off limits", "-", "# Choice", "One on", "Two", "-", "Flag", "Inner (Deep)"])
+        XCTAssertEqual(button.itemTitles, menu.items.map(\.title))
+        menu.performActionForItem(at: 0)
+        XCTAssertEqual(log.entries, ["cut"])
+        let two = try XCTUnwrap(menu.item(withTitle: "Two"))
+        menu.performActionForItem(at: menu.index(of: two))
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: "Flag"))
+        let inner = try XCTUnwrap(menu.item(withTitle: "Inner")?.submenu)
+        inner.performActionForItem(at: 0)
+        XCTAssertEqual(log.entries, ["cut", "deep"])
+        shown.layOut()
+        XCTAssertEqual(button.title, "More on")
+        XCTAssertTrue(button.menu === menu)
+        XCTAssertEqual(describe(menu), ["Cut", "Paste off limits", "-", "# Choice", "One", "Two on", "-", "Flag on", "Inner (Deep)"])
+        XCTAssertTrue(menu.item(withTitle: "Two") === two, "an item stays while the menu keeps its items")
+
+        enabled.binding?.wrappedValue = false
+        shown.layOut()
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertTrue(shown.hitView(at: shown.centre(of: button)) === button, "and is still hit")
+    }
+
+    /// Mac code that wants the menu filled asks its delegate, as SwiftUI's
+    /// menus are filled on a Mac; nothing fills a menu nobody asked for.
+    func testAMenusItemsAreMadeWhenTheyAreAskedFor() throws {
+        let shown = show(Menu("Menu") { ForEach(0..<2, id: \.self) { Text("item \($0)") } })
+        let button = try XCTUnwrap(shown.standIns.first as? NSPopUpButton)
+        shown.layOut()
+        XCTAssertEqual(button._popUpMenu?.numberOfItems, 0)
+        let menu = try XCTUnwrap(button.menu)
+        XCTAssertEqual(menu.numberOfItems, 2)
+        let fill = NSSelectorFromString("popUpButtonCell:willShowMenu:")
+        let filler = try XCTUnwrap(menu.delegate as? NSObject)
+        XCTAssertTrue(filler.responds(to: fill))
+        menu.removeAllItems()
+        _ = filler.perform(fill, with: button.cell, with: menu)
+        XCTAssertEqual(menu.items.map(\.title), ["item 0", "item 1"])
+    }
+
+    /// Two menus in a row, one of which says as much as has room: the title
+    /// is that of the label shown, whether the menu or its label chooses.
+    /// The candidates not shown have no stand-in.
+    func testAMenusTitleIsTheLabelShown() throws {
+        struct Row: View {
+            let width: CGFloat
+            func menu(_ title: String) -> some View { Menu(title) { Button("Item") {} }.fixedSize() }
+            var body: some View {
+                HStack(spacing: 0) {
+                    ViewThatFits(in: .horizontal) { menu("A long title"); menu("Short") }
+                    Spacer(minLength: 0)
+                }
+                .frame(width: width)
+                Menu { Button("Item") {} } label: {
+                    ViewThatFits(in: .horizontal) { Text("A long label"); Text("Label") }
+                }
+                .frame(width: width)
+            }
+        }
+        for (width, titles) in [(CGFloat(300), ["A long title", "A long label"]), (CGFloat(100), ["Short", "Label"])] {
+            let shown = show(VStack { Row(width: width) })
+            XCTAssertEqual(shown.standIns.compactMap { ($0 as? NSPopUpButton)?.title }, titles, "\(width)")
+            XCTAssertEqual(shown.standIns.count, 2)
+        }
+    }
+
+    /// `performClick` opens the SwiftUI menu where a click does, or performs
+    /// its primary action.
+    func testPerformingAMenusStandInOpensTheMenu() throws {
+        let log = StandInLog()
+        let shown = show(VStack {
+            Menu("Plain") { Button("Item") { log.add("item") } }
+            Menu("Primary") { Button("Other") {} } primaryAction: { log.add("primary") }
+            Menu("Dead") { Button("Dead") { log.add("dead") } }.disabled(true)
+        })
+        let buttons = shown.standIns.compactMap { $0 as? NSPopUpButton }
+        XCTAssertEqual(buttons.map(\.title), ["Plain", "Primary", "Dead"])
+        platform.queueMenuResponse(.choose(tag: 1))
+        buttons[0].performClick(nil)
+        XCTAssertEqual(log.entries, ["item"])
+        buttons[1].performClick(nil)
+        XCTAssertEqual(log.entries, ["item", "primary"])
+        buttons[2].performClick(nil)
+        XCTAssertEqual(log.entries, ["item", "primary"])
+    }
+
+    /// Hidden content's menu is hidden and takes no hits; one whose content
+    /// takes none is shown and not hit.
+    func testAMenusStandInIsHitWhereTheMenuIs() throws {
+        let shown = show(VStack(spacing: 10) {
+            Menu("Shown") { Button("Item") {} }
+            Menu("Hidden") { Button("Item") {} }.hidden()
+            Menu("Untouched") { Button("Item") {} }.allowsHitTesting(false)
+        })
+        let content = try XCTUnwrap(shown.window.contentView)
+        let menus = descendants(of: content).compactMap { $0 as? NSPopUpButton }
+        XCTAssertEqual(menus.map(\.isHiddenOrHasHiddenAncestor), [false, true, false])
+        let hit = menus.map { menu in
+            let area = menu.convert(menu.bounds, to: nil)
+            let place = content.superview?.convert(NSPoint(x: area.midX, y: area.midY), from: nil) ?? .zero
+            return content.hitTest(place)?.isDescendant(of: menu) == true
+        }
+        XCTAssertEqual(hit, [true, false, false])
+        for menu in menus {
+            XCTAssertNil(menu._platformElement)
+            XCTAssertFalse(menu.acceptsFirstResponder)
+            XCTAssertFalse(menu.isAccessibilityElement())
+        }
+    }
+
+    /// A picker in the menu style is a pop-up button titled by the selected
+    /// option.
+    func testAMenuPickersStandInIsAPopUpButton() throws {
+        let choice = ControlCapture<Int>()
+        struct Choosing: View {
+            @State var choice = 2
+            let capture: ControlCapture<Int>
+            var body: some View {
+                capture.binding = $choice
+                return Picker("Size", selection: $choice) { Text("Small").tag(1); Text("Large").tag(2) }
+            }
+        }
+        let shown = show(Choosing(capture: choice))
+        let button = try XCTUnwrap(shown.standIns.first as? NSPopUpButton)
+        XCTAssertFalse(button.pullsDown)
+        XCTAssertEqual(button.title, "Large")
+        XCTAssertEqual(button.titleOfSelectedItem, "Large")
+        XCTAssertEqual(button.indexOfSelectedItem, 1)
+        XCTAssertEqual(describe(button.menu), ["Small", "Large on"])
+        button.menu?.performActionForItem(at: 0)
+        XCTAssertEqual(choice.binding?.wrappedValue, 1)
+        shown.layOut()
+        XCTAssertEqual(button.title, "Small")
+        XCTAssertEqual(button.indexOfSelectedItem, 0)
+        choice.binding?.wrappedValue = 3
+        shown.layOut()
+        XCTAssertEqual(button.title, "")
+        XCTAssertNil(button.selectedItem)
+    }
+
+    // MARK: Switches and progress
+
+    /// A toggle in the switch style is an `NSSwitch` at the switch, without
+    /// its label: its state is the toggle's, and `performClick` flips it.
+    func testASwitchsStandInIsAnNSSwitch() throws {
+        struct Rows: View {
+            @State var chosen: Set<Int> = []
+            @State var isEnabled = true
+            let capture: ControlCapture<Bool>
+            var body: some View {
+                capture.binding = $isEnabled
+                return VStack {
+                    ForEach(0..<3, id: \.self) { index in
+                        Toggle("Row \(index)", isOn: Binding(
+                            get: { chosen.contains(index) },
+                            set: { if $0 { chosen.insert(index) } else { chosen.remove(index) } }))
+                    }
+                }
+                .toggleStyle(.switch).disabled(!isEnabled)
+            }
+        }
+        let enabled = ControlCapture<Bool>()
+        let shown = show(Rows(capture: enabled))
+        let rows = descendants(of: shown.hosting).compactMap { $0 as? NSSwitch }
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertEqual(shown.standIns.count, 3)
+        let label = shown.frame(of: try shown.text("Row 0"))
+        XCTAssertEqual(shown.frame(of: rows[0]), shown.frame(of: try shown.control(.toggle)))
+        XCTAssertGreaterThan(shown.frame(of: rows[0]).minX, label.maxX)
+        XCTAssertEqual(rows.map(\.state), [.off, .off, .off])
+        rows[1].performClick(nil)
+        XCTAssertEqual(rows[1].state, .on, "at once")
+        shown.layOut()
+        XCTAssertEqual(rows.map(\.state), [.off, .on, .off])
+        XCTAssertEqual(descendants(of: shown.hosting).compactMap { $0 as? NSSwitch }, rows)
+        // A click sent through AppKit is the hosting view's to deliver.
+        XCTAssertTrue(shown.hitView(at: shown.centre(of: rows[2])) === rows[2])
+        shown.click(at: shown.centre(of: rows[2]))
+        shown.layOut()
+        XCTAssertEqual(rows.map(\.state), [.off, .on, .on])
+        enabled.binding?.wrappedValue = false
+        shown.layOut()
+        XCTAssertEqual(rows.map(\.isEnabled), [false, false, false])
+        rows[1].performClick(nil)
+        XCTAssertEqual(rows[1].state, .on)
+    }
+
+    /// A progress view is an `NSProgressIndicator` while it is shown, in a
+    /// hosting view in no window as well, at the indicator without its label.
+    func testAProgressViewsStandInIsAnNSProgressIndicator() throws {
+        func indicators(_ view: some View) -> [NSProgressIndicator] {
+            let hosting = NSHostingView(rootView: view.frame(width: 300))
+            hosting.frame = NSRect(origin: .zero, size: hosting.fittingSize)
+            hosting.layoutSubtreeIfNeeded()
+            return descendants(of: hosting).compactMap { $0 as? NSProgressIndicator }
+        }
+        func row(isBusy: Bool) -> some View {
+            HStack {
+                Text("Files")
+                if isBusy { ProgressView().controlSize(.mini).frame(width: 20, height: 20) }
+                Button("Send") {}
+            }
+        }
+        XCTAssertEqual(indicators(row(isBusy: false)).count, 0)
+        let busy = indicators(row(isBusy: true))
+        XCTAssertEqual(busy.map(\.style), [.spinning])
+        XCTAssertEqual(busy.map(\.isIndeterminate), [true])
+        XCTAssertEqual(busy.map(\.controlSize), [.mini])
+        XCTAssertEqual(indicators(ProgressView().hidden()).map(\.isHidden), [true])
+
+        let shown = show(ProgressView("Reading", value: 3, total: 4))
+        let bar = try XCTUnwrap(shown.standIns.first as? NSProgressIndicator)
+        XCTAssertEqual(bar.style, .bar)
+        XCTAssertFalse(bar.isIndeterminate)
+        XCTAssertEqual((bar.doubleValue - bar.minValue) / (bar.maxValue - bar.minValue), 0.75)
+        XCTAssertEqual(shown.frame(of: bar), shown.frame(of: try shown.control(.progress)))
+        XCTAssertNil(bar._platformElement)
     }
 
     /// What a stand-in is not: an element, a first responder, an

@@ -526,10 +526,20 @@ extension Toggle {
 }
 
 /// A toggle's AppKit stand-in covers the toggle with its label, as a check
-/// box's `NSButton` includes its title. A menu's item has none. See
-/// Runtime/StandIns.swift.
-extension _ToggleNode: _ControlStandInNode {
-    var standInFrame: CGRect? { isMenuItem ? nil : layoutBounds }
+/// box's `NSButton` includes its title. In the switch style it is an
+/// `NSSwitch`, which has no title, and covers the switch only. A menu's item
+/// has none. See Runtime/StandIns.swift.
+extension _ToggleNode: _SwitchStandInNode {
+    var standInKind: _StandInKind { environment._toggleStyle is SwitchToggleStyle ? .toggleSwitch : .view }
+
+    var standInFrame: CGRect? {
+        if isMenuItem { return nil }
+        guard standInKind == .toggleSwitch else { return layoutBounds }
+        return _controlPart(of: self) { ($0 as? _ControlLeafNode)?.leaf?.kind == .toggle }?.frame
+    }
+
+    var isOn: Bool { toggle?._isOn.wrappedValue ?? false }
+    func flip() { toggle?._isOn.wrappedValue.toggle() }
 }
 
 /// What a built-in toggle style shows. A check box (macOS's default) has its
@@ -633,10 +643,14 @@ extension _SliderNode: _ControlStandInNode, _AnySliderNode {
 /// label above and the current value's label below, leading-aligned.
 @MainActor
 internal final class _ProgressNode<Label: View, CurrentValueLabel: View>: _ForwardingNode {
+    /// How much is done, from 0 to 1, or nil when that is not known.
+    private(set) var fraction: Double?
+
     override var isStructural: Bool { false }
 
     override func update(_ view: any View) {
         guard let progress = view as? ProgressView<Label, CurrentValueLabel> else { return }
+        fraction = progress._fractionCompleted
         let built: any View
         if let fraction = progress._fractionCompleted {
             built = VStack(alignment: .leading, spacing: _controlLabelSpacing) {
@@ -659,6 +673,14 @@ internal final class _ProgressNode<Label: View, CurrentValueLabel: View>: _Forwa
 
 extension ProgressView {
     @MainActor func _makeNode() -> _ViewNode { _ProgressNode<Label, CurrentValueLabel>() }
+}
+
+/// A progress view's AppKit stand-in is an `NSProgressIndicator` at the
+/// spinner or bar, without the labels. See Runtime/StandIns.swift.
+extension _ProgressNode: _ProgressStandInNode {
+    var standInFrame: CGRect? {
+        _controlPart(of: self) { ($0 as? _ControlLeafNode)?.leaf?.kind == .progress }?.frame
+    }
 }
 
 // MARK: - TextField and SecureField
@@ -1250,8 +1272,32 @@ extension Picker {
 /// A picker's AppKit stand-in covers the control without the picker's
 /// label, as AppKit's pop-up button, segmented control or matrix of radio
 /// buttons would: the drop-down or the segments, or the radio buttons with
-/// their options' titles. A menu's item has none. See Runtime/StandIns.swift.
-extension _PickerNode: _ControlStandInNode {
+/// their options' titles. In the menu style it is an `NSPopUpButton`. A
+/// menu's item has none. See Runtime/StandIns.swift.
+extension _PickerNode: _PopUpStandInNode {
+    var standInKind: _StandInKind { kind == .menu ? .popUpButton : .view }
+
+    var standInPullsDown: Bool { false }
+
+    /// The selected option's title.
+    var standInTitle: String {
+        let selected = selectedIndex(among: options)
+        return options.indices.contains(selected) ? options[selected].title : ""
+    }
+
+    func standInMenu() -> _StandInMenuContent {
+        let options = options, selected = selectedIndex(among: options)
+        let items = options.enumerated().map { index, option in
+            MenuItem(title: option.title, tag: UInt64(index), isEnabled: environment.isEnabled && option.isEnabled,
+                     state: index == selected ? .on : .off)
+        }
+        return _StandInMenuContent(items: items, choose: { [weak self] tag in self?.select(options[Int(tag)]) })
+    }
+
+    func openStandInMenu() {
+        _AppKitMouseDispatcher.refuse("performClick(_:) of a SwiftUI pop-up picker's NSPopUpButton")
+    }
+
     var standInFrame: CGRect? {
         guard !isMenuItem, let display else { return nil }
         switch kind {

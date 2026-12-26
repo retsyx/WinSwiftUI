@@ -74,6 +74,9 @@ import WSUPlatform
     /// The menu this one is a submenu of.
     public internal(set) weak var supermenu: NSMenu?
 
+    /// The pop-up button whose menu this is (Controls/NSPopUpButton.swift).
+    weak var _popUpButton: NSPopUpButton?
+
     open func addItem(_ newItem: NSMenuItem) {
         insertItem(newItem, at: _items.count)
     }
@@ -187,13 +190,17 @@ import WSUPlatform
 
     /// Sends the item's action to its target, or along the responder chain
     /// when it has none, posting the will-send and did-send notifications
-    /// around it.
+    /// around it. An item of a pop-up button's menu becomes the button's
+    /// selected item first, and sends the button's action if it has none.
     open func performActionForItem(at index: Int) {
         let item = _items[index]
-        guard let action = item.action else { return }
+        guard item.action != nil || _popUpButton != nil else { return }
         let userInfo: [AnyHashable: Any] = ["MenuItem": item]
         NotificationCenter.default.post(name: NSMenu.willSendActionNotification, object: self, userInfo: userInfo)
-        NSApplication.shared.sendAction(action, to: _target(for: item) ?? item.target, from: item)
+        _popUpButton?._performChosen(item)
+        if let action = item.action {
+            NSApplication.shared.sendAction(action, to: _target(for: item) ?? item.target, from: item)
+        }
         NotificationCenter.default.post(name: NSMenu.didSendActionNotification, object: self, userInfo: userInfo)
     }
 
@@ -228,6 +235,7 @@ import WSUPlatform
         _changeCount += 1
         _needsPlatformSync = true
         _schedulePlatformSync()
+        _popUpButton?._popUpMenuDidChange()
     }
 }
 
