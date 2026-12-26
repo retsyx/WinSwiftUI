@@ -168,7 +168,7 @@ std::vector<HANDLE> assign_process_tree(HANDLE job, DWORD browser_id, uint64_t b
             if (!family.count(process.th32ParentProcessID) || family.count(process.th32ProcessID)) continue;
             const HANDLE child = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
                                              process.th32ProcessID);
-            if (!child) continue;
+            if (!child) { std::fprintf(stderr, "DIAG %lu: child %lu of %lu could not be opened (error %lu)\n", GetCurrentProcessId(), process.th32ProcessID, process.th32ParentProcessID, GetLastError()); std::fflush(stderr); continue; }
             // An identifier is used again once its process has ended: a child is younger than its parent.
             if (creation_time(child) >= browser_created)
             {
@@ -176,9 +176,11 @@ std::vector<HANDLE> assign_process_tree(HANDLE job, DWORD browser_id, uint64_t b
                 grew = true;
                 if (!AssignProcessToJobObject(job, child))
                 {
+                    std::fprintf(stderr, "DIAG %lu: child %lu refused the job (error %lu)\n", GetCurrentProcessId(), process.th32ProcessID, GetLastError()); std::fflush(stderr);
                     refused.push_back(child);
                     continue;
                 }
+                std::fprintf(stderr, "DIAG %lu: child %lu is in the job\n", GetCurrentProcessId(), process.th32ProcessID); std::fflush(stderr);
             }
             CloseHandle(child);
         }
@@ -319,6 +321,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     void release_view()
     {
         std::lock_guard lock(mutex);
+        std::fprintf(stderr, "DIAG %lu: released at %llu\n", GetCurrentProcessId(), GetTickCount64()); std::fflush(stderr);
         released = true;
         SetEvent(decided);
         if (hwnd) PostMessageW(hwnd, run_message, 0, 0);
@@ -341,10 +344,12 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             std::lock_guard lock(mutex);
             if (processes_ended) return;
             processes_ended = true;
-            if (job) TerminateJobObject(job, 0);
+            const BOOL ended = job ? TerminateJobObject(job, 0) : FALSE;
+            std::fprintf(stderr, "DIAG %lu: end: job %p ended %d (error %lu), browser %p, %zu others\n", GetCurrentProcessId(), job, (int)ended, ended ? 0 : GetLastError(), browser, others.size()); std::fflush(stderr);
             process = browser;
             if (process) TerminateProcess(process, 0);
-            for (const HANDLE other : others) TerminateProcess(other, 0);
+            for (const HANDLE other : others) { const BOOL killed = TerminateProcess(other, 0); std::fprintf(stderr, "DIAG %lu: other %lu ended %d (error %lu)\n", GetCurrentProcessId(), GetProcessId(other), (int)killed, killed ? 0 : GetLastError()); }
+            std::fflush(stderr);
         }
         browser_process_id = 0;
         // Its files can be removed once it is gone.
@@ -519,7 +524,9 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             SetInformationJobObject(made, JobObjectExtendedLimitInformation, &limits, sizeof limits);
-            if (AssignProcessToJobObject(made, process)) outside = assign_process_tree(made, identifier, creation_time(process));
+            const BOOL assigned = AssignProcessToJobObject(made, process);
+            std::fprintf(stderr, "DIAG %lu: browser %u assigned to the job: %d (error %lu)\n", GetCurrentProcessId(), identifier, (int)assigned, assigned ? 0 : GetLastError()); std::fflush(stderr);
+            if (assigned) outside = assign_process_tree(made, identifier, creation_time(process));
         }
         {
             std::lock_guard lock(mutex);
@@ -1049,6 +1056,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     /// `closed` is the last the shim hears.
     void end()
     {
+        std::fprintf(stderr, "DIAG %lu: end() begins at %llu\n", GetCurrentProcessId(), GetTickCount64()); std::fflush(stderr);
         waiting.clear();
         requests.clear();
         undecided.clear();

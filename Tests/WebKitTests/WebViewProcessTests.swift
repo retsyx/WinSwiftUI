@@ -52,6 +52,11 @@ final class WebViewProcessTests: XCTestCase {
 
         webView = nil
         let left = await waitForEnd(of: family)
+        if !left.isEmpty {
+            print("DIAG test \(GetCurrentProcessId()): after 10 s: " + family.describe(left))
+            _ = await WebKitTesting.wait(60) { family.running.isEmpty }
+            print("DIAG test \(GetCurrentProcessId()): after 60 s more still running: \(family.running.sorted())")
+        }
         XCTAssertEqual(left, [], "Every process of the web view ends with it.")
         let removed = await WebKitTesting.wait(15) { self.dataFolders().filter { !before.contains($0) }.isEmpty }
         XCTAssertTrue(removed, "Its data is removed: \(dataFolders())")
@@ -78,6 +83,11 @@ final class WebViewProcessTests: XCTestCase {
         webView = nil
         XCTAssertLessThan(ContinuousClock.now - start, .milliseconds(500), "Letting go does not wait for the processes.")
         let left = await waitForEnd(of: family)
+        if !left.isEmpty {
+            print("DIAG test \(GetCurrentProcessId()): after 10 s: " + family.describe(left))
+            _ = await WebKitTesting.wait(60) { family.running.isEmpty }
+            print("DIAG test \(GetCurrentProcessId()): after 60 s more still running: \(family.running.sorted())")
+        }
         XCTAssertEqual(left, [])
 
         // The next web view is none the worse for it.
@@ -158,6 +168,11 @@ final class WebViewProcessTests: XCTestCase {
 
         holder.terminate()
         let left = await waitForEnd(of: family)
+        if !left.isEmpty {
+            print("DIAG test \(GetCurrentProcessId()): after 10 s: " + family.describe(left))
+            _ = await WebKitTesting.wait(60) { family.running.isEmpty }
+            print("DIAG test \(GetCurrentProcessId()): after 60 s more still running: \(family.running.sorted())")
+        }
         XCTAssertEqual(left, [], "The web view's processes end with the program that had it.")
         // The program had no chance to remove its folder; the test, which started it, does.
         for name in names {

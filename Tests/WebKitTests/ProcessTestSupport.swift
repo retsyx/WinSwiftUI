@@ -56,6 +56,23 @@ final class ProcessFamily {
         Set(handles.filter { WaitForSingleObject($0.value, 0) == WAIT_TIMEOUT }.keys)
     }
 
+    /// DIAGNOSTIC: what each of some processes of the family is.
+    func describe(_ processes: Set<UInt32>) -> String {
+        let shell = Foundation.Process()
+        let system = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
+        shell.executableURL = URL(fileURLWithPath: system + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+        let filter = processes.map { "ProcessId=\($0)" }.joined(separator: " OR ")
+        shell.arguments = ["-NoProfile", "-NonInteractive", "-Command",
+                           "Get-CimInstance Win32_Process -Filter '\(filter)' | ForEach-Object { '{0} parent {1} created {2:HH:mm:ss.fff}: {3}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate, ($_.CommandLine -replace '--(field-trial-handle|metrics-shmem-handle|mojo-platform-channel-handle|variations-seed-version|user-data-dir|webview-exe-name|embedded-browser-webview-dpi-awareness|enable-features|disable-features|database|annotation|initial-client-data)=\\S+', '') }"]
+        let output = Pipe()
+        shell.standardOutput = output
+        shell.standardError = FileHandle.nullDevice
+        guard (try? shell.run()) != nil else { return "no description" }
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        shell.waitUntilExit()
+        return "family of \(browser): \(identifiers.sorted()); still running \(processes.sorted()):\n" + text
+    }
+
     /// Ends one process of the family.
     func end(_ process: UInt32) {
         if let handle = handles[process] { TerminateProcess(handle, 1) }
