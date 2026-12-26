@@ -142,7 +142,7 @@ extension _ViewHost {
     var presentedHosts: [_ViewHost] {
         var hosts: [_ViewHost] = []
         func gather(_ host: _ViewHost) {
-            host.root.walk { node in
+            host.root.walkShown { node in
                 guard let presenter = node as? any _AnyPresentingNode, let shown = presenter.presentedViewHost else {
                     return
                 }
@@ -232,9 +232,12 @@ internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner, _AnyPre
                 resize(presentation, root: root, to: size)
             }
         }
-        let wanted = currentItem.map(_presentationIdentity(of:))
+        let wanted = itemToShow.map(_presentationIdentity(of:))
         if wanted != presentation?.identity { postReconciliation() }
     }
+
+    /// The binding's item, while the presenter is shown itself.
+    private var itemToShow: Any? { isLeftOut ? nil : currentItem }
 
     private func postReconciliation() {
         guard !reconcileIsPosted, let platform = host?.elementPlatform else { return }
@@ -247,7 +250,7 @@ internal class _PresentingNode<M>: _ModifierNode<M>, _PresentationOwner, _AnyPre
     private func reconcilePresentation() {
         reconcileIsPosted = false
         guard isMounted else { return }
-        let item = currentItem
+        let item = itemToShow
         let wanted = item.map(_presentationIdentity(of:))
         if let presentation, wanted != presentation.identity {
             end(presentation, writesBinding: false, platformEnded: false)
@@ -655,7 +658,7 @@ extension _ButtonNode: _AlertActionSource {
 @MainActor
 internal func _textOfLabel(_ node: _ViewNode?) -> String {
     var parts: [String] = []
-    node?.walk { if let text = $0 as? _TextNode { parts.append(text.string) } }
+    node?.walkShown { if let text = $0 as? _TextNode { parts.append(text.string) } }
     return parts.joined(separator: " ")
 }
 
@@ -778,6 +781,9 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
         }
     }
 
+    /// Whether the binding asks for the alert of a presenter that is shown.
+    private var wantsAlert: Bool { !isLeftOut && modifier.isPresented.wrappedValue }
+
     private var accessoryEnvironment: EnvironmentValues {
         var values = environment
         values._isMenuContent = false
@@ -786,7 +792,7 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
 
     override func treeDidLayout() {
         if let shown, !shown.isEnded { shown.accessory?.updateIfNeeded() }
-        if modifier.isPresented.wrappedValue != (shown != nil) { postReconciliation() }
+        if wantsAlert != (shown != nil) { postReconciliation() }
     }
 
     private func postReconciliation() {
@@ -799,7 +805,7 @@ internal final class _AlertNode<Actions: View, Message: View>: _ModifierNode<_Al
     private func reconcilePresentation() {
         reconcileIsPosted = false
         guard isMounted else { return }
-        let wanted = modifier.isPresented.wrappedValue
+        let wanted = wantsAlert
         if !wanted, let shown { close(shown) }
         if wanted, shown == nil { present() }
     }

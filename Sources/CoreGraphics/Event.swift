@@ -131,6 +131,11 @@ public final class CGEvent: @unchecked Sendable {
         storedLocation = CGEvent._currentPointerLocation()
     }
 
+    /// An event of the null type, to be given a type and fields.
+    public convenience init?(source: CGEventSource?) {
+        self.init(type: .null)
+    }
+
     /// A scroll-wheel event. `wheel1` scrolls vertically, `wheel2`
     /// horizontally; `wheelCount` says how many of the three are meant.
     public convenience init?(scrollWheelEvent2Source source: CGEventSource?, units: CGScrollEventUnit,

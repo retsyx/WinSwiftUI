@@ -64,6 +64,8 @@ final class ImageElementTests: XCTestCase {
             "list.bullet.rectangle", "magnifyingglass", "minus.circle", "minus.circle.fill", "paperclip", "pencil",
             "person.crop.circle", "photo", "play.fill", "scope", "sparkle", "square.and.arrow.down",
             "square.split.diagonal", "stop.circle", "stop.fill", "terminal", "xmark", "xmark.circle.fill",
+            "backward.end.fill", "checkmark.shield", "forward.end.fill", "hand.raised", "play.square.stack", "text.bubble",
+            "xmark.shield",
             // The shim's own disclosure indicator.
             "chevron.right",
         ]

@@ -253,6 +253,7 @@ extension NSWindow {
         // key, as on a Mac. Read now, since a subclass may decide it late.
         platformWindow.activatesOnClick = canBecomeKey
         let wasVisible = _isVisible
+        if !wasVisible { _constrainFrameForShowing() }
         platformWindow.show(activating: activating)
         _syncVisibility()
         _platformDidChangeMinimized(platformWindow.isMinimized)

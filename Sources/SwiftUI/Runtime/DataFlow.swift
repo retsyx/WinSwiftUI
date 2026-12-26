@@ -102,7 +102,7 @@ internal protocol _ResponderControlNode: _FocusableControlNode {
 @MainActor
 internal func _firstFocusableControl(at node: _ViewNode) -> (any _FocusableControlNode)? {
     if let control = node as? any _FocusableControlNode, control.acceptsElementFocus { return control }
-    if node is any _AnyAccessibilityRepresentationNode { return nil }
+    if node.isLeftOut || node is any _AnyAccessibilityRepresentationNode { return nil }
     for child in node.drawingChildren {
         if let found = _firstFocusableControl(at: child) { return found }
     }
@@ -141,10 +141,10 @@ internal final class _HostDataFlow {
     private var announcedFocus = false
     private var focusBindings: [_WeakNode] = []
 
-    /// The node that has focus, or nil. A node that has left the tree does
-    /// not keep it.
+    /// The node that has focus, or nil. A node that has left the tree, or
+    /// is left out of what is shown, does not keep it.
     var focusedNode: _ViewNode? {
-        guard let node = storedFocus, node.isMounted else { return nil }
+        guard let node = storedFocus, node.isMounted, !node.isLeftOut else { return nil }
         return node
     }
 
@@ -212,7 +212,7 @@ internal final class _HostDataFlow {
         }
     }
 
-    /// Clears focus left on a node that has since been unmounted, so that the
+    /// Clears focus left on a node that has since been unmounted or left out, so that the
     /// focus state bound to it is cleared as well.
     func validateFocus() {
         if announcedFocus && focusedNode == nil { setFocus(nil) }
@@ -254,7 +254,7 @@ internal final class _HostDataFlow {
     }
 
     private func livePublishers() -> [any _FocusedValuePublisher] {
-        publishers.compactMap { $0.node as? any _FocusedValuePublisher }.filter(\.isPublishing)
+        publishers.compactMap { $0.node as? any _FocusedValuePublisher }.filter { $0.isPublishing && !$0.isLeftOut }
     }
 
     /// Makes `node` refresh when the focused values change.
@@ -361,10 +361,10 @@ extension _ViewHost {
     /// Gives keyboard focus to `node`. The platform layer calls this when the
     /// user focuses a control; `@FocusState` calls it when the app moves
     /// focus. Returns false, and changes nothing, for a node that is not
-    /// mounted in this host.
+    /// mounted in this host or not shown in it.
     @discardableResult
     func requestFocus(_ node: _ViewNode) -> Bool {
-        guard node.isMounted, node.host === self else { return false }
+        guard node.isMounted, !node.isLeftOut, node.host === self else { return false }
         dataFlow.setFocus(node)
         return true
     }

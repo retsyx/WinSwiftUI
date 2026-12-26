@@ -401,7 +401,7 @@ internal func _combinedAccessibility(under node: _ViewNode) -> (labels: [String]
                 return
             }
         }
-        for child in node.children { visit(child) }
+        for child in node.children where !child.isLeftOut { visit(child) }
     }
     visit(node)
     return (labels, values)

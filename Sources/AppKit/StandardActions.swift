@@ -166,7 +166,7 @@ private func registerWindowActions() {
     action(w, "redo:") { $0._redo($1) }
     _objcRegisterMethod(w, "validateMenuItem:") { (window: NSWindow, arguments: _ObjCArguments) -> Bool in
         guard let item = arguments.values.first as? NSMenuItem else { return true }
-        return window._validateWindowMenuItem(item)
+        return window.validateMenuItem(item)
     }
 
     action(NSWindowController.self, "showWindow:") { $0.showWindow($1) }

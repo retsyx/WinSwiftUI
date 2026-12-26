@@ -25,6 +25,19 @@ final class CGEventTests: XCTestCase {
         XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1), -30)
     }
 
+    func testAnEventIsMadeEmptyAndGivenATypeAndFields() throws {
+        let saved = CGEvent._platformPointerLocation
+        defer { CGEvent._platformPointerLocation = saved }
+        CGEvent._platformPointerLocation = { CGPoint(x: 12, y: 34) }
+        let event = try XCTUnwrap(CGEvent(source: nil))
+        XCTAssertEqual(event.type, .null)
+        XCTAssertEqual(event.location, CGPoint(x: 12, y: 34))
+        event.type = .leftMouseDown
+        event.setIntegerValueField(.mouseEventClickState, value: 2)
+        XCTAssertEqual(event.type, .leftMouseDown)
+        XCTAssertEqual(event.getIntegerValueField(.mouseEventClickState), 2)
+    }
+
     func testWheelCountOutsideOneToThreeGivesNoEvent() {
         XCTAssertNil(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 0, wheel1: 1, wheel2: 0, wheel3: 0))
         XCTAssertNil(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 4, wheel1: 1, wheel2: 0, wheel3: 0))

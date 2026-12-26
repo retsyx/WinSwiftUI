@@ -273,7 +273,7 @@ internal final class _FocusedNode<Value: Hashable>: _ModifierNode<_FocusedModifi
 
     /// Moves focus to follow a change the app made to the state.
     override func treeDidUpdate() {
-        guard let host else { return }
+        guard let host, !isLeftOut else { return }
         host.dataFlow.validateFocus()
         let current = modifier.binding._box.value
         let previous = seenState

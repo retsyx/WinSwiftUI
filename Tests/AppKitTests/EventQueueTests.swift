@@ -91,6 +91,27 @@ final class EventQueueTests: XCTestCase {
         }
     }
 
+    /// A wheel's event made in Quartz, posted and taken from the queue.
+    func testAQuartzScrollEventComesBackAsTheCurrentEvent() throws {
+        try onMainActor {
+            let (_, window, view) = makeScene()
+            let place = window.convertPoint(toScreen: view.convert(NSPoint(x: 5, y: 5), to: nil))
+            let made = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                                             wheel1: 3, wheel2: 0, wheel3: 0))
+            made.location = CGPoint(x: place.x, y: try XCTUnwrap(NSScreen.screens.first).frame.maxY - place.y)
+            NSApp.postEvent(try XCTUnwrap(NSEvent(cgEvent: made)), atStart: true)
+            let event = try XCTUnwrap(NSApp.nextEvent(matching: [.scrollWheel, .magnify], until: Date(), inMode: .default,
+                                                      dequeue: true))
+            XCTAssertTrue(NSApp.currentEvent === event)
+            XCTAssertEqual(event.type, .scrollWheel)
+            XCTAssertEqual(event.scrollingDeltaY, 3)
+            XCTAssertFalse(event.hasPreciseScrollingDeltas)
+            XCTAssertEqual(event.locationInWindow, place, "an event of no window is on the screen")
+            view.scrollWheel(with: event)
+            XCTAssertEqual(view.log, ["scroll*"])
+        }
+    }
+
     func testADequeuedEventBecomesTheCurrentEvent() {
         onMainActor {
             let (_, _, view) = makeScene()

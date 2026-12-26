@@ -125,6 +125,7 @@ extension _ViewHost {
     }
 
     private func commit(_ node: _ViewNode, into cursor: inout _CommitCursor) {
+        if node.isLeftOut { return }
         // A control has its AppKit stand-in at its place in the drawing
         // order, before what it draws (Runtime/StandIns.swift).
         if let control = node as? any _ControlStandInNode {
