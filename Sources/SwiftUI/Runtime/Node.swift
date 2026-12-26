@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import WSUAppKit
 import WSUPlatform
 
@@ -388,6 +389,14 @@ internal class _ViewNode: _LayoutItem {
             guard let self, self.isMounted else { return }
             self.host?.invalidate(self)
         }
+    }
+
+    /// Reads what the node shows of a binding, in the node's own update. When
+    /// what it read of an observable model changes, the node is refreshed.
+    /// Making a binding (`$model.isOn`) reads nothing, so the body that made
+    /// it is not evaluated again, and only the reader learns of the change.
+    final func observing<Value>(_ read: () -> Value) -> Value {
+        withObservationTracking(read) { [weak self] in self?.invalidate() }
     }
 
     // MARK: Layout

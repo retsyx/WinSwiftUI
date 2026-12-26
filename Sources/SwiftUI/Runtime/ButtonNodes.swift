@@ -160,9 +160,17 @@ extension _BuiltInStyleBody {
 /// the runtime's own views.
 @MainActor
 internal final class _BuiltInStyleNode<Style, Configuration>: _ForwardingNode {
+    private var body: _BuiltInStyleBody<Style, Configuration>?
+
     override func update(_ view: any View) {
-        guard let body = view as? _BuiltInStyleBody<Style, Configuration> else { return }
-        child = reconcile(child, with: compose(body), environment: environment)
+        body = view as? _BuiltInStyleBody<Style, Configuration>
+        refresh()
+    }
+
+    /// The style may draw a toggle's state, read from its binding.
+    override func refresh() {
+        guard let body else { return }
+        child = reconcile(child, with: observing { compose(body) }, environment: environment)
     }
 
     private func compose(_ body: _BuiltInStyleBody<Style, Configuration>) -> any View {

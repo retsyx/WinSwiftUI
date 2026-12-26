@@ -6,9 +6,21 @@ import Synchronization
 // Windows Foundation lacks: a response's bytes as they arrive, for one that
 // stays open (server-sent events) or is too long to wait for.
 //
-// The request is a data task of the session's with a delegate of its own,
-// which keeps what has arrived until it is read. The transfer cannot be
-// held back here, so a reader slower than the server makes it keep more.
+// Windows Foundation tells only a session's delegate of data as it comes, not
+// a task's, so the request is made by a session of its own with the
+// configuration of the caller's, whose delegate keeps what has arrived until
+// it is read. The transfer cannot be held back here, so a reader slower than
+// the server makes it keep more. A task that is never started holds the
+// request's place in the caller's session: `invalidateAndCancel()` there
+// cancels it, and the request with it, and `finishTasksAndInvalidate()` waits
+// for it. `getAllTasks` does not list the request.
+//
+// Its own session keeps the configuration (headers, timeouts, cookies,
+// credentials, protocol classes) and is invalid once the request has ended.
+// The delegate given with the request, or else the caller's session's, is
+// asked about challenges, redirections and a new body stream, and told of the
+// body sent and of the end, for the caller's session. It is not told of the
+// response or its data, which the caller has, nor of metrics.
 
 extension URLSession {
     /// Loads a URL, and returns once the response's headers have come, with
@@ -21,7 +33,7 @@ extension URLSession {
     /// with the bytes that follow. Cancelling the Swift task that waits for
     /// the response or for a byte cancels the request.
     public func bytes(for request: URLRequest, delegate: (any URLSessionTaskDelegate)? = nil) async throws -> (AsyncBytes, URLResponse) {
-        let transfer = AsyncBytes.Transfer(dataTask(with: request),
+        let transfer = AsyncBytes.Transfer(request, in: self,
                                            delegate: delegate ?? self.delegate as? any URLSessionTaskDelegate)
         let response = try await transfer.response()
         return (AsyncBytes(transfer: transfer), response)
@@ -74,17 +86,18 @@ extension URLSession {
             let task: URLSessionDataTask
             private let arrivals: Arrivals
 
-            init(_ task: URLSessionDataTask, delegate: (any URLSessionTaskDelegate)?) {
-                self.task = task
-                arrivals = Arrivals(delegate)
-                task.delegate = arrivals
+            init(_ request: URLRequest, in session: URLSession, delegate: (any URLSessionTaskDelegate)?) {
+                arrivals = Arrivals(session, delegate)
+                let own = URLSession(configuration: session.configuration, delegate: arrivals, delegateQueue: nil)
+                task = own.dataTask(with: request)
+                // It goes when its one task has ended.
+                own.finishTasksAndInvalidate()
+                arrivals.follow(task, inPlaceOf: session.dataTask(with: request) { [weak arrivals] _, _, _ in
+                    arrivals?.cancel()
+                })
             }
 
-            deinit { cancel() }
-
-            private func cancel() {
-                if arrivals.end(URLError(.cancelled)) { task.cancel() }
-            }
+            deinit { arrivals.cancel() }
 
             /// Starts the request and waits for its response.
             func response() async throws -> URLResponse {
@@ -94,7 +107,7 @@ extension URLSession {
                         task.resume()
                     }
                 } onCancel: {
-                    cancel()
+                    arrivals.cancel()
                 }
             }
 
@@ -103,16 +116,16 @@ extension URLSession {
                 try await withTaskCancellationHandler {
                     try await withCheckedThrowingContinuation { arrivals.awaitBytes($0) }
                 } onCancel: {
-                    cancel()
+                    arrivals.cancel()
                 }
             }
         }
     }
 }
 
-/// The delegate of the data task behind an `AsyncBytes`: it keeps the bytes
-/// that arrive for the reader, and passes the task's questions on to the
-/// caller's delegate, or to the session's.
+/// The delegate of the session behind an `AsyncBytes`: it keeps the bytes that
+/// arrive for the reader, and passes the task's questions on to the caller's
+/// delegate, or to that of the caller's session.
 private final class Arrivals: NSObject, URLSessionDataDelegate, Sendable {
     private struct State {
         var response: Result<URLResponse, any Error>?
@@ -121,12 +134,27 @@ private final class Arrivals: NSObject, URLSessionDataDelegate, Sendable {
         var readers: [CheckedContinuation<Data?, any Error>] = []
         /// How the bytes ended, once they have: with nil at the end.
         var end: Result<Data?, any Error>?
+        /// Until the end, the request's task and the one that holds its place.
+        var task: URLSessionDataTask?
+        var place: URLSessionDataTask?
     }
 
     private let state = Mutex(State())
+    /// The caller's session, which its delegate is told of.
+    private let caller: URLSession
     private let delegate: (any URLSessionTaskDelegate)?
 
-    init(_ delegate: (any URLSessionTaskDelegate)?) { self.delegate = delegate }
+    init(_ caller: URLSession, _ delegate: (any URLSessionTaskDelegate)?) {
+        self.caller = caller
+        self.delegate = delegate
+    }
+
+    func follow(_ task: URLSessionDataTask, inPlaceOf place: URLSessionDataTask) {
+        state.withLock {
+            $0.task = task
+            $0.place = place
+        }
+    }
 
     func awaitResponse(_ continuation: CheckedContinuation<URLResponse, any Error>) {
         let response = state.withLock { state -> Result<URLResponse, any Error>? in
@@ -159,22 +187,29 @@ private final class Arrivals: NSObject, URLSessionDataDelegate, Sendable {
         if let ready { continuation.resume(with: ready) }
     }
 
-    /// Ends the bytes; false when they had ended. The unread bytes of a
+    /// Cancels the request, unless it has ended.
+    func cancel() { end(URLError(.cancelled), cancels: true) }
+
+    /// Ends the bytes, unless they have ended. The unread bytes of a
     /// cancelled request are dropped; those of one that failed are still read.
-    @discardableResult
-    func end(_ error: (any Error)?) -> Bool {
+    private func end(_ error: (any Error)?, cancels: Bool) {
         let end: Result<Data?, any Error> = error.map { .failure($0) } ?? .success(nil)
-        let readers = state.withLock { state -> [CheckedContinuation<Data?, any Error>]? in
+        let before = state.withLock { state -> State? in
             guard state.end == nil else { return nil }
-            state.end = end
-            if (error as? URLError)?.code == .cancelled { state.bytes = Data() }
-            defer { state.readers = [] }
-            return state.readers
+            defer {
+                state.end = end
+                state.readers = []
+                state.task = nil
+                state.place = nil
+                if cancels { state.bytes = Data() }
+            }
+            return state
         }
-        guard let readers else { return false }
+        guard let before else { return }
+        before.place?.cancel()
+        if cancels { before.task?.cancel() }
         respond(.failure(error ?? URLError(.badServerResponse)))
-        for reader in readers { reader.resume(with: end) }
-        return true
+        for reader in before.readers { reader.resume(with: end) }
     }
 
     // MARK: What the task reports
@@ -198,33 +233,39 @@ private final class Arrivals: NSObject, URLSessionDataDelegate, Sendable {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         if error == nil, let response = task.response { respond(.success(response)) }
-        end(error)
-        delegate?.urlSession(session, task: task, didCompleteWithError: error)
+        end(error, cancels: false)
+        delegate?.urlSession(caller, task: task, didCompleteWithError: error)
     }
 
     // MARK: What the caller's delegate decides
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         guard let delegate else { return completionHandler(request) }
-        delegate.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: request,
+        delegate.urlSession(caller, task: task, willPerformHTTPRedirection: response, newRequest: request,
                             completionHandler: completionHandler)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard let delegate else { return completionHandler(.performDefaultHandling, nil) }
-        delegate.urlSession(session, task: task, didReceive: challenge, completionHandler: completionHandler)
+        delegate.urlSession(caller, task: task, didReceive: challenge, completionHandler: completionHandler)
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, needNewBodyStream completionHandler: @escaping (InputStream?) -> Void) {
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let delegate = caller.delegate else { return completionHandler(.performDefaultHandling, nil) }
+        delegate.urlSession(caller, didReceive: challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, needNewBodyStream completionHandler: @escaping @Sendable (InputStream?) -> Void) {
         guard let delegate else { return completionHandler(nil) }
-        delegate.urlSession(session, task: task, needNewBodyStream: completionHandler)
+        delegate.urlSession(caller, task: task, needNewBodyStream: completionHandler)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64,
                     totalBytesExpectedToSend: Int64) {
-        delegate?.urlSession(session, task: task, didSendBodyData: bytesSent, totalBytesSent: totalBytesSent,
+        delegate?.urlSession(caller, task: task, didSendBodyData: bytesSent, totalBytesSent: totalBytesSent,
                              totalBytesExpectedToSend: totalBytesExpectedToSend)
     }
 }
