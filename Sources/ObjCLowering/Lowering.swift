@@ -410,6 +410,7 @@ private final class LoweringPass: SyntaxVisitor {
     // MARK: Type contexts
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
+        lower(superclassOf: node)
         context.push(.init(typeName: node.name.text, isClass: true,
                            exposesAllMembers: Exposure.has("objcMembers", in: node.attributes),
                            isGeneric: node.genericParameterClause != nil, isPrivate: isPrivate(node.modifiers)))
@@ -796,6 +797,7 @@ private final class LoweringPass: SyntaxVisitor {
     /// optional closure, and is left alone.
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         lower(emptyAttributedString: node)
+        lower(plainUserDefaults: node)
         guard let chained = node.calledExpression.as(OptionalChainingExprSyntax.self),
               let member = chained.expression.as(MemberAccessExprSyntax.self), member.declName.argumentNames == nil,
               let base = member.base, !base.is(SuperExprSyntax.self) else { return .visitChildren }
@@ -830,6 +832,43 @@ private final class LoweringPass: SyntaxVisitor {
 
     private func insert(_ text: String, at position: Int) {
         edits.append(Edit(start: position, end: position, replacement: text))
+    }
+
+    // MARK: Subclasses of Foundation classes the overlay pins
+
+    /// The Foundation class `name`, written alone or as `Foundation.name`,
+    /// unless the module has a class of that name itself.
+    private func namesFoundationClass(_ text: String, _ name: String) -> Bool {
+        (text == name || text == "Foundation.\(name)") && index.types[name]?.isClassDeclaredHere != true
+    }
+
+    /// `class Mine: UserDefaults` derives from the shim's class for it, whose
+    /// initializer its own can call (`ObjCNaming.shimSuperclasses`).
+    private func lower(superclassOf node: ClassDeclSyntax) {
+        guard let superclass = node.inheritanceClause?.inheritedTypes.first?.type else { return }
+        let text = superclass.trimmedDescription
+        for (name, stand) in ObjCNaming.shimSuperclasses where namesFoundationClass(text, name) {
+            replace(superclass, with: stand)
+        }
+    }
+
+    /// `UserDefaults()`, or `UserDefaults.init()`, is the standard store on
+    /// a Mac, as `UserDefaults(suiteName: nil)` is. The standard overlay
+    /// pins that initializer, to give the store that is kept where the
+    /// app's are and saves itself, and cannot pin this one: an extension
+    /// cannot override `NSObject.init()`. So the call is written as the one
+    /// that is pinned.
+    private func lower(plainUserDefaults node: FunctionCallExprSyntax) {
+        guard node.arguments.isEmpty, node.trailingClosure == nil, node.additionalTrailingClosures.isEmpty,
+              let leftParen = node.leftParen, let rightParen = node.rightParen else { return }
+        var callee = node.calledExpression
+        if let member = callee.as(MemberAccessExprSyntax.self), member.declName.baseName.text == "init",
+           member.declName.argumentNames == nil, let base = member.base {
+            callee = base
+        }
+        guard namesFoundationClass(callee.trimmedDescription, "UserDefaults") else { return }
+        insert("suiteName: nil", at: leftParen.endPositionBeforeTrailingTrivia.utf8Offset)
+        insert("!", at: rightParen.endPositionBeforeTrailingTrivia.utf8Offset)
     }
 
     // MARK: Empty attributed strings

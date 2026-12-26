@@ -33,9 +33,9 @@ public struct AppStorage<Value>: DynamicProperty {
         nonmutating set {
             let defaults = _defaults
             _writeValue(defaults, newValue)
-            // Windows Foundation neither saves the change nor announces it:
-            // save the store, and tell the views showing the key.
-            _wsuDefaultsChanged(defaults)
+            // Windows Foundation does not announce the change: tell the
+            // views showing the key. Saving it is the store's own work
+            // (FoundationCompat/UserDefaultsPersistence.swift).
             _AppStorageWatch.didWrite(key: _key)
         }
     }

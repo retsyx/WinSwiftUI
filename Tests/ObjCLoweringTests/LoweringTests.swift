@@ -567,6 +567,55 @@ final class LoweringTests: XCTestCase {
         ])
     }
 
+    func testASubclassOfUserDefaultsDerivesFromTheShimsClass() {
+        let source = """
+            private final class MemoryDefaults: UserDefaults {
+                init() { super.init(suiteName: nil)! }
+                override func set(_ value: Any?, forKey key: String) {}
+            }
+            class Logged: Foundation.UserDefaults, Loggable {}
+            final class Leaf: Logged {}
+            struct Preferences { let defaults: UserDefaults = MemoryDefaults() }
+            extension UserDefaults { func flag() -> Bool { bool(forKey: "flag") } }
+
+            """
+        let (text, module) = lowerOne(source)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        // Where it is the superclass, and nowhere else.
+        XCTAssertEqual(text, "import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n" + """
+            private final class MemoryDefaults: _WSUUserDefaults {
+                init() { super.init(suiteName: nil)! }
+                override func set(_ value: Any?, forKey key: String) {}
+            }
+            class Logged: _WSUUserDefaults, Loggable {}
+            final class Leaf: Logged {}
+            struct Preferences { let defaults: UserDefaults = MemoryDefaults() }
+            extension UserDefaults { func flag() -> Bool { bool(forKey: "flag") } }
+
+            """)
+
+        // A class of that name in the module is the module's.
+        let own = "class UserDefaults {}\nfinal class Mine: UserDefaults {}\nlet made = UserDefaults()\n"
+        XCTAssertTrue(lowerOne(own).text.hasSuffix(own))
+    }
+
+    func testUserDefaultsWithoutArgumentsIsTheInitializerThatIsPinned() {
+        let source = """
+            let a = UserDefaults(), b = UserDefaults.init(), c = Foundation.UserDefaults()
+            let d = UserDefaults().bool(forKey: "flag")
+            let e = UserDefaults(suiteName: "group"), f: UserDefaults = .init(), g = UserDefaults.standard
+
+            """
+        let (text, module) = lowerOne(source)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        XCTAssertEqual(text, "import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n" + """
+            let a = UserDefaults(suiteName: nil)!, b = UserDefaults.init(suiteName: nil)!, c = Foundation.UserDefaults(suiteName: nil)!
+            let d = UserDefaults(suiteName: nil)!.bool(forKey: "flag")
+            let e = UserDefaults(suiteName: "group"), f: UserDefaults = .init(), g = UserDefaults.standard
+
+            """)
+    }
+
     func testFileWithNothingToLowerIsOtherwiseUnchanged() {
         let source = "struct Plain {\n    var x = 1\n}\n"
         let (text, module) = lowerOne(source)
