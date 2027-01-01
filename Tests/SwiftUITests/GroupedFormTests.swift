@@ -51,6 +51,8 @@ private func show<V: View>(_ view: V) -> Shown {
     let platform = HeadlessPlatform()
     platform.characterWidthFactor = 1
     platform.lineHeightFactor = 2
+    // The form's background is a system colour, which the platform in use knows.
+    Platform.install(platform)
     let host = _ViewHost(services: platform)
     var environment = EnvironmentValues()
     environment.font = .system(size: 10)
@@ -156,7 +158,7 @@ final class GroupedFormTests: XCTestCase {
             }
         }
         .formStyle(.grouped))
-        let box = try XCTUnwrap(shown.shapes.first)
+        let box = try XCTUnwrap(shown.shapes.dropFirst().first, "after the form's background")
         XCTAssertEqual(box.frame.size, CGSize(width: 360, height: 102), "three rows, each 20 and 14 of insets")
         // The outline, then a line between each two rows, inset as the rows are.
         let moves = box.path.elements.compactMap { element -> CGPoint? in
