@@ -207,6 +207,48 @@ extension URL {
     func resolvingSymlinksInPath() -> URL { _wsuResolvingSymlinksInPath() }
 }
 
+// A name with a `\` in it. A Mac's file name may hold one, and in a path in a
+// Mac app's form only `/` separates. Windows Foundation takes a `\` for a
+// separator in every member that makes a file URL from a path or lengthens
+// one, so `Bob's \lid.step` became a file `lid.step` in a folder `Bob's `.
+// Each member here makes the URL so that the `\` stays in the name when the
+// path is a Mac app's or the name is appended, and is Foundation's own for
+// every other path. See Docs/path-form.md, "Names Windows refuses", and
+// FoundationCompat/NamePaths.swift.
+
+extension URL {
+    init(fileURLWithPath path: __shared String) { self.init(_wsuFileURLWithPath: path) }
+    init(fileURLWithPath path: __shared String, isDirectory: Bool) { self.init(_wsuFileURLWithPath: path, isDirectory: isDirectory) }
+    init(fileURLWithPath path: __shared String, relativeTo base: __shared URL?) { self.init(_wsuFileURLWithPath: path, relativeTo: base) }
+    init(fileURLWithPath path: __shared String, isDirectory: Bool, relativeTo base: __shared URL?) {
+        self.init(_wsuFileURLWithPath: path, isDirectory: isDirectory, relativeTo: base)
+    }
+    init(filePath path: String, directoryHint: URL.DirectoryHint = .inferFromPath, relativeTo base: URL? = nil) {
+        self.init(_wsuFilePath: path, directoryHint: directoryHint, relativeTo: base)
+    }
+
+    func appendingPathComponent(_ pathComponent: String) -> URL { _wsuAppendingPathComponent(pathComponent) }
+    func appendingPathComponent(_ pathComponent: String, isDirectory: Bool) -> URL {
+        _wsuAppendingPathComponent(pathComponent, isDirectory: isDirectory)
+    }
+    mutating func appendPathComponent(_ pathComponent: String) { self = _wsuAppendingPathComponent(pathComponent) }
+    mutating func appendPathComponent(_ pathComponent: String, isDirectory: Bool) {
+        self = _wsuAppendingPathComponent(pathComponent, isDirectory: isDirectory)
+    }
+    func appending(path: String, directoryHint: URL.DirectoryHint = .inferFromPath) -> URL {
+        _wsuAppending(path: path, directoryHint: directoryHint)
+    }
+    mutating func append(path: String, directoryHint: URL.DirectoryHint = .inferFromPath) {
+        self = _wsuAppending(path: path, directoryHint: directoryHint)
+    }
+    func appending(component: String, directoryHint: URL.DirectoryHint = .inferFromPath) -> URL {
+        _wsuAppending(component: component, directoryHint: directoryHint)
+    }
+    mutating func append(component: String, directoryHint: URL.DirectoryHint = .inferFromPath) {
+        self = _wsuAppending(component: component, directoryHint: directoryHint)
+    }
+}
+
 extension FileManager {
     /// The working directory, in a Mac app's form. Windows Foundation gives it with backslashes.
     var currentDirectoryPath: String { _wsuCurrentDirectoryPath }
@@ -265,9 +307,9 @@ extension Bundle {
 
 extension NSString {
     // The path members that give a path, each in a Mac app's form for an
-    // absolute path. The rest (`appendingPathComponent`,
-    // `deletingLastPathComponent` and the like) keep the form they are given,
-    // and need no pin. `abbreviatingWithTildeInPath` is FoundationCompat's own.
+    // absolute path. The rest (`appendingPathComponent`, `pathComponents` and
+    // the like) keep the form they are given, and need no pin.
+    // `abbreviatingWithTildeInPath` is FoundationCompat's own.
 
     /// The path with `.` and `..` removed and a leading `~` expanded.
     var standardizingPath: String { _wsuStandardizingPath }
@@ -277,6 +319,15 @@ extension NSString {
 
     /// The path with a leading `~` expanded to the home directory.
     var expandingTildeInPath: String { _wsuExpandingTildeInPath }
+
+    // Windows Foundation's cut a name at a `\` in these two, also in a path
+    // in a Mac app's form, where it is part of the name (NamePaths.swift).
+
+    /// The path's last name.
+    var lastPathComponent: String { _wsuLastPathComponent }
+
+    /// The path without its last name.
+    var deletingLastPathComponent: String { _wsuDeletingLastPathComponent }
 }
 
 // A Mac's shared temporary folder. On a Mac `/tmp` is a symbolic link to

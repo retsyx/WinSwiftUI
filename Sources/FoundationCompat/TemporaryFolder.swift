@@ -27,27 +27,33 @@
 
 /// The URL a file URL names on this machine: one whose path is in a Mac's
 /// shared temporary folder (`file:///tmp/x`) is the same path in the user's
-/// temporary folder, and one in a Mac's application
+/// temporary folder, one in a Mac's application
 /// (`file:///System/Applications/TextEdit.app`) is in the bundle that stands
-/// for it (Docs/applications.md, "A Mac's applications"); every other URL is
-/// returned as it is.
+/// for it (Docs/applications.md, "A Mac's applications"), and a name that
+/// holds what Windows refuses in one is written as Windows takes it
+/// (WSUDarwin's NameForm.swift); every other URL is returned as it is.
 ///
 /// Not Apple API.
 public func _wsuFileSystemURL(_ url: URL) -> URL {
-    guard url.isFileURL, let path = _wsuTemporaryFolderPath(forMacPath: url.path) ?? _wsuMacApplicationPath(forMacPath: url.path) else {
+    guard url.isFileURL else { return url }
+    let path = url.path
+    let named = _wsuWindowsNames(inURLPath: path)
+    guard let mapped = _wsuTemporaryFolderPath(forMacPath: named ?? path) ?? _wsuMacApplicationPath(forMacPath: named ?? path) ?? named else {
         return url
     }
-    return URL(fileURLWithPath: path, isDirectory: url.hasDirectoryPath)
+    return URL(fileURLWithPath: mapped, isDirectory: url.hasDirectoryPath)
 }
 
 /// The path a path names on this machine: one in a Mac's shared temporary
-/// folder (`/tmp/x`) is the same path in the user's temporary folder, and
-/// one in a Mac's application is in the bundle that stands for it; every
+/// folder (`/tmp/x`) is the same path in the user's temporary folder, one in
+/// a Mac's application is in the bundle that stands for it, and a name that
+/// holds what Windows refuses in one is written as Windows takes it; every
 /// other path is returned as it is.
 ///
 /// Not Apple API.
 public func _wsuFileSystemPath(_ path: String) -> String {
-    _wsuTemporaryFolderPath(forMacPath: path) ?? _wsuMacApplicationPath(forMacPath: path) ?? path
+    let named = _wsuWindowsNames(inPath: path)
+    return _wsuTemporaryFolderPath(forMacPath: named) ?? _wsuMacApplicationPath(forMacPath: named) ?? named
 }
 
 extension Bundle {
@@ -130,21 +136,22 @@ extension FileManager {
     }
 
     public func _wsuContentsOfDirectory(atPath path: String) throws -> [String] {
-        try contentsOfDirectory(atPath: _wsuFileSystemPath(path))
+        try contentsOfDirectory(atPath: _wsuFileSystemPath(path)).map(_wsuMacName)
     }
 
     /// The URLs are of the folder the given URL names, as a Mac gives them:
     /// a Mac lists `/tmp/x` as `file:///private/tmp/x/...`, the link followed.
     /// An entry that goes while the folder is listed is no failure (DirectoryListing.swift).
+    /// Every URL has the names the app has (NamePaths.swift).
     public func _wsuContentsOfDirectory(
         at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: DirectoryEnumerationOptions = []
     ) throws -> [URL] {
-        try _wsuListedContents(of: _wsuFileSystemURL(url), includingPropertiesForKeys: keys, options: mask)
+        try _wsuListedContents(of: _wsuFileSystemURL(url), includingPropertiesForKeys: keys, options: mask).map(_wsuAppURL)
     }
 
     /// Past MAX_PATH too, with `/` between components as on a Mac (LongPaths.swift).
     public func _wsuEnumerator(atPath path: String) -> DirectoryEnumerator? {
-        _wsuLongEnumerator(atPath: _wsuFileSystemPath(path))
+        _wsuLongEnumerator(atPath: _wsuFileSystemPath(path)).map(AppNamesEnumerator.init)
     }
 
     /// As `_wsuContentsOfDirectory(at:...)`, the URLs are of the folder the given URL names.
@@ -152,7 +159,9 @@ extension FileManager {
         at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: DirectoryEnumerationOptions = [],
         errorHandler handler: ((URL, any Error) -> Bool)? = nil
     ) -> DirectoryEnumerator? {
-        _wsuSteadyEnumerator(at: _wsuFileSystemURL(url), includingPropertiesForKeys: keys, options: mask, errorHandler: handler)
+        let told: ((URL, any Error) -> Bool)? = handler.map { handler in { item, error in handler(_wsuAppURL(item), error) } }
+        return _wsuSteadyEnumerator(at: _wsuFileSystemURL(url), includingPropertiesForKeys: keys, options: mask, errorHandler: told)
+            .map(AppNamesEnumerator.init)
     }
 
     // Removing and moving are tried again while Windows refuses for a moment,
