@@ -424,7 +424,14 @@ internal final class ConnectionCore: SocketChannel, @unchecked Sendable {
             if remaining > 0 {
                 let sent = sends[0].bytes.withUnsafeBytes { bytes -> Int32 in
                     let start = bytes.baseAddress!.advanced(by: sends[0].offset).assumingMemoryBound(to: CChar.self)
-                    return WinSDK.send(socket, start, Int32(min(remaining, 1 << 30)), 0)
+                    // A piece at a time. Winsock takes the whole of what it is
+                    // handed, however large, while its buffer has any room,
+                    // and the send would be reported as processed although
+                    // the peer reads nothing of it. A Mac's stack takes what
+                    // its socket buffer holds and no more, and an app tells
+                    // from a send that does not complete that its peer has
+                    // stopped reading.
+                    return WinSDK.send(socket, start, Int32(min(remaining, ConnectionCore.chunkSize)), 0)
                 }
                 if sent == SOCKET_ERROR {
                     let code = Winsock.lastError

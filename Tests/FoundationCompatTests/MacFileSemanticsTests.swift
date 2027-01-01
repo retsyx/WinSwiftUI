@@ -1,4 +1,5 @@
 @testable import FoundationCompat
+import Synchronization
 import WinSDK
 import WSUDarwin
 import XCTest
@@ -361,6 +362,62 @@ final class ItemReplacementTests: XCTestCase {
         XCTAssertEqual(left.count, 1)
         XCTAssertTrue(try XCTUnwrap(left.first).hasPrefix(".Original.wsu-replaced-"))
         XCTAssertEqual(_wsuChangeMode(ofItemAtPath: elsewhere.path + "/\(left.first ?? "")/Locked", to: 0o755), 0)
+    }
+
+    /// What is left if the program ends between the two renames a package is
+    /// replaced by: the whole original, in its own place or, without a
+    /// transaction, beside it, and never in the folder of the new item alone.
+    func testAnEndInTheMiddleOfAReplacementLosesNothing() throws {
+        let elsewhere = try Probe.makeFolder("ItemReplacementStaging")
+        defer { try? manager.removeItem(at: elsewhere) }
+        let folder = folder!
+        for hasNoTransactions in [false, true] {
+            for backupName in [nil, "Backup"] {
+                let original = try directory("Original", holding: ["a": "old"])
+                let new = elsewhere.appendingPathComponent("Original", isDirectory: true)
+                try manager.createDirectory(at: new, withIntermediateDirectories: false)
+                try Data("new".utf8).write(to: new.appendingPathComponent("a"))
+                let seen = Mutex<[String]>([])
+                try ReplacementSeam.$hasNoTransactions.withValue(hasNoTransactions) {
+                    try ReplacementSeam.$betweenRenames.withValue({
+                        seen.withLock { $0 = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] }
+                        return false
+                    }) {
+                        XCTAssertThrowsError(try manager._wsuReplaceItemAt(
+                            original, withItemAt: new, backupItemName: backupName, options: .usingNewMetadataOnly)) { XCTAssertTrue($0 is ReplacementSeam.Ended, "\($0)") }
+                    }
+                }
+                let names = try names()
+                XCTAssertEqual(names, seen.withLock { $0 })
+                XCTAssertEqual(names.count, 1)
+                let kept = try XCTUnwrap(names.first)
+                if !hasNoTransactions {
+                    XCTAssertEqual(kept, "Original")
+                } else if let backupName {
+                    XCTAssertEqual(kept, backupName)
+                } else {
+                    XCTAssertTrue(kept.hasPrefix(".Original.wsu-replaced-"), kept)
+                }
+                XCTAssertEqual(try text(folder.appendingPathComponent(kept).appendingPathComponent("a")), "old")
+                XCTAssertEqual(try manager.contentsOfDirectory(atPath: elsewhere.path), ["Original"])
+                XCTAssertEqual(try text(new.appendingPathComponent("a")), "new")
+
+                // The next one goes through from there.
+                if kept != "Original" { try manager.moveItem(at: folder.appendingPathComponent(kept), to: original) }
+                try ReplacementSeam.$hasNoTransactions.withValue(hasNoTransactions) {
+                    _ = try manager._wsuReplaceItemAt(original, withItemAt: new, backupItemName: backupName, options: .usingNewMetadataOnly)
+                }
+                XCTAssertEqual(try text(original.appendingPathComponent("a")), "new")
+                XCTAssertEqual(try self.names(), ["Original"])
+                XCTAssertEqual(try manager.contentsOfDirectory(atPath: elsewhere.path), [])
+                try manager.removeItem(at: original)
+            }
+        }
+    }
+
+    /// Without transactions the failures end as they do with them.
+    func testAFailedReplacementWithoutATransactionPutsTheOriginalBack() throws {
+        try ReplacementSeam.$hasNoTransactions.withValue(true) { try testAFailedReplacementPutsTheOriginalBack() }
     }
 
     /// An original whose folder takes no new items stays where it is: what is

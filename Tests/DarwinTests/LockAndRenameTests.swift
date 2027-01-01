@@ -315,6 +315,55 @@ final class RenameTests: DarwinTestCase {
         XCTAssertEqual(listing("file"), ["old-part"])
     }
 
+    /// What is left if the program ends between two renames of an exchange:
+    /// what was to be replaced is where it was, or, without a transaction,
+    /// beside its place, and never in the other entry's folder.
+    func testAnEndInTheMiddleOfASwapLosesNothing() throws {
+        try FileManager.default.createDirectory(atPath: path("temporary"), withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(atPath: path("exports"), withIntermediateDirectories: false)
+        for hasNoTransactions in [false, true] {
+            for steps in 1...2 {
+                try makeDirectory("temporary/new", with: "new-part")
+                try makeDirectory("exports/old", with: "old-part")
+                let left = Counter(steps)
+                let result = ExchangeSeam.$hasNoTransactions.withValue(hasNoTransactions) {
+                    ExchangeSeam.$betweenRenames.withValue({ left.take() }) {
+                        renamex_np(path("temporary/new"), path("exports/old"), UInt32(RENAME_SWAP)) == 0 ? 0 : errno
+                    }
+                }
+                XCTAssertEqual(result, WSUDarwin.ECANCELED)
+                if !hasNoTransactions {
+                    XCTAssertEqual(listing("exports"), ["old"])
+                    XCTAssertEqual(listing("exports/old"), ["old-part"])
+                    XCTAssertEqual(listing("temporary"), ["new"])
+                } else {
+                    let parked = try XCTUnwrap(listing("exports").first { $0.hasPrefix("old.wsu-swap-") })
+                    XCTAssertEqual(listing("exports/" + parked), ["old-part"])
+                    XCTAssertEqual(listing("exports").count, steps)
+                    XCTAssertEqual(listing(steps == 1 ? "temporary/new" : "exports/old"), ["new-part"])
+                    try FileManager.default.removeItem(atPath: path("exports/" + parked))
+                }
+                for name in ["temporary/new", "exports/old"] { try? FileManager.default.removeItem(atPath: path(name)) }
+            }
+            // And gone through with, either way ends the same.
+            try makeDirectory("temporary/new", with: "new-part")
+            try makeDirectory("exports/old", with: "old-part")
+            ExchangeSeam.$hasNoTransactions.withValue(hasNoTransactions) {
+                XCTAssertEqual(renamex_np(path("temporary/new"), path("exports/old"), UInt32(RENAME_SWAP)), 0, "errno \(errno)")
+            }
+            XCTAssertEqual(listing("exports") + listing("exports/old"), ["old", "new-part"])
+            XCTAssertEqual(listing("temporary") + listing("temporary/new"), ["new", "old-part"])
+            for name in ["temporary/new", "exports/old"] { try FileManager.default.removeItem(atPath: path(name)) }
+        }
+    }
+
+    /// Lets an exchange go on until the step it is to end at.
+    private final class Counter: @unchecked Sendable {
+        private var left: Int
+        init(_ count: Int) { left = count }
+        func take() -> Bool { left -= 1; return left > 0 }
+    }
+
     /// When the second name has gone, the swap fails with `ENOENT`, which is
     /// what Mac code looks for, and the first name is back where it was.
     func testSwapWithAMissingSideChangesNothing() throws {
