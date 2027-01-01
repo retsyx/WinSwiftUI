@@ -59,6 +59,25 @@ extension NSView {
         NSView._draw(rendered.flatMap(NSImage._cgImage(of:)), ofElementSized: element.frame.size, area: area, into: bitmap)
     }
 
+    /// What `render(in:)` of the view's layer does: what the view's element
+    /// shows now, as it was last drawn, in the layer's coordinates. A view
+    /// that is in no window shows nothing.
+    func _renderLayer(in context: CGContext) {
+        guard let element = _element, let layer = _layer else { return }
+        let size = element.frame.size, t = context.ctm
+        let scale = abs(t.a * t.d - t.b * t.c).squareRoot()
+        guard size.width > 0, size.height > 0, scale > 0,
+              let image = element.renderImage(scale: Double(scale)).flatMap(NSImage._cgImage(of:)) else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: layer.bounds.minX, y: layer.bounds.minY)
+        if layer.isGeometryFlipped {
+            context.translateBy(x: 0, y: size.height)
+            context.scaleBy(x: 1, y: -1)
+        }
+        context.draw(image, in: CGRect(origin: .zero, size: size))
+    }
+
     /// Clears the bitmap and draws into it the part `area` (from the top
     /// left, in points) of an element's rendering, which is `size` points.
     static func _draw(_ image: CGImage?, ofElementSized size: CGSize, area: CGRect, into bitmap: NSBitmapImageRep) {

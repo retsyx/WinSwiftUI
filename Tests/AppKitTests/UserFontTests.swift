@@ -51,6 +51,13 @@ final class FontFactsTests: XCTestCase {
         XCTAssertEqual(double.boundingRectForFont.width, 2 * box.width, accuracy: 1e-9)
     }
 
+    func testEqualFontsAreDescribedAlike() {
+        let font = NSFont.boldSystemFont(ofSize: 12.5)
+        XCTAssertEqual(font.description, "\"\(font.fontName) 12.50 pt.\"")
+        XCTAssertEqual("\(NSFont.boldSystemFont(ofSize: 12.5))", "\(font)")
+        XCTAssertNotEqual(NSFont.systemFont(ofSize: 12.5).description, font.description)
+    }
+
     func testFontNames() {
         XCTAssertEqual(NSFont.systemFont(ofSize: 13).fontName, ".AppleSystemUIFont")
         XCTAssertEqual(NSFont.boldSystemFont(ofSize: 13).fontName, ".AppleSystemUIFontBold")

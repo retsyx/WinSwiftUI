@@ -94,8 +94,18 @@ final class CoreTextTests: XCTestCase {
             XCTAssertLessThanOrEqual(measured, width / 2 + 1.0 / 256, "\(type)")
             XCTAssertGreaterThan(measured, width / 2 * 0.8, "\(type)")
         }
-        // No token: cut off at the width.
-        XCTAssertNotNil(CTLineCreateTruncatedLine(full, Double(width / 2), .end, nil))
+        // As wide as what is left and the token, each in its own font.
+        let words = "AAAAAAAAAA", wide = CTLineGetBoundsWithOptions(line("AAAAAAAAA"), []).width - CTLineGetBoundsWithOptions(line("AAAAAAAA"), []).width
+        for (type, left) in [(CTLineTruncationType.end, "AAAA>>"), (.start, ">>AAAA"), (.middle, "AA>>AA")] {
+            let marker = line(">>"), expected = CTLineGetBoundsWithOptions(line(left), []).width
+            let cut = try XCTUnwrap(CTLineCreateTruncatedLine(line(words), Double(expected + wide * 0.6), type, marker))
+            XCTAssertEqual(CTLineGetBoundsWithOptions(cut, []).width, expected, accuracy: wide * 0.2, "\(type)")
+        }
+        let large = try XCTUnwrap(CTLineCreateTruncatedLine(line(words), Double(wide * 6), .end, line("\u{2026}", size: 40)))
+        XCTAssertGreaterThan(CTLineGetBoundsWithOptions(large, []).height, CTLineGetBoundsWithOptions(full, []).height * 1.5)
+        // No token: cut off at the width, by whole characters.
+        let cut = try XCTUnwrap(CTLineCreateTruncatedLine(line(words), Double(wide * 4.5), .end, nil))
+        XCTAssertEqual(CTLineGetBoundsWithOptions(cut, []).width, CTLineGetBoundsWithOptions(line("AAAA"), []).width, accuracy: 0.01)
         // A token wider than the width leaves no line.
         XCTAssertNil(CTLineCreateTruncatedLine(full, 2, .end, token))
     }

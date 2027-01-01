@@ -159,7 +159,7 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(describe(try parse("**See [a *b* `c` ~~d~~](http://u.co/a_b \"T\") now**")), [
             "\"See \" [paragraph (id 1)] stronglyEmphasized 1:3-1:6",
             "\"a b c d\" [paragraph (id 1)] stronglyEmphasized 1:8-1:20 link http://u.co/a_b",
-            "\" now\" [paragraph (id 1)] stronglyEmphasized 1:43-1:46",
+            "\" now\" [paragraph (id 1)] stronglyEmphasized 1:45-1:48",
         ])
         // Its lines are joined.
         XCTAssertEqual(describe(try parse("[one\ntwo  \nthree](http://u.co)")), [

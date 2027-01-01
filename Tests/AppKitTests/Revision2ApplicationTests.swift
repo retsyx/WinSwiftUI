@@ -160,6 +160,58 @@ final class Revision2ApplicationTests: XCTestCase {
         }
     }
 
+    /// Every view in a window has a layer, whether or not it asked for one,
+    /// which renders what the view showed when it last drew.
+    func testAViewInAWindowHasALayerThatRendersWhatItShows() throws {
+        final class Filled: NSView {
+            var color = NSColor.red
+            var flipped = false
+            override var isFlipped: Bool { flipped }
+            override func draw(_ dirtyRect: NSRect) {
+                color.setFill()
+                NSRect(x: 0, y: 0, width: bounds.width, height: 10).fill()
+            }
+        }
+        try onMainActor {
+            installHeadlessPlatform()
+            let window = makeShownWindow(), view = Filled(frame: rect(0, 0, 40, 30)), flipped = Filled(frame: rect(20, 10, 20, 20))
+            flipped.flipped = true
+            flipped.color = .blue
+            XCTAssertNil(view.layer, "in no window, and none was asked for")
+            view.addSubview(flipped)
+            window.contentView?.addSubview(view)
+            window.displayIfNeeded()
+            let layer = try XCTUnwrap(view.layer)
+            XCTAssertTrue(view.layer === layer)
+            XCTAssertFalse(view.wantsLayer)
+            XCTAssertEqual(layer.bounds.size, CGSize(width: 40, height: 30))
+            /// The colour at a point of a context with Core Graphics's own
+            /// coordinates, from the bottom left, 2 pixels to the point.
+            func color(_ layer: CALayer, _ x: Int, _ y: Int) throws -> NSColor? {
+                let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+                let context = try XCTUnwrap(CGContext(data: nil, width: 80, height: 60, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.scaleBy(x: 2, y: 2)
+                layer.render(in: context)
+                let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+                return bitmap.colorAt(x: 2 * x, y: 59 - 2 * y)
+            }
+            XCTAssertEqual(try color(layer, 5, 5)?.redComponent, 1)
+            XCTAssertEqual(try color(layer, 5, 15)?.alphaComponent, 0)
+            XCTAssertEqual(try color(layer, 30, 25)?.blueComponent, 1, "the subview draws from its top")
+            XCTAssertEqual(try color(layer, 30, 15)?.alphaComponent, 0)
+            // In its own coordinates, in which its top is at 0.
+            XCTAssertEqual(try color(XCTUnwrap(flipped.layer), 5, 5)?.blueComponent, 1)
+            XCTAssertEqual(try color(XCTUnwrap(flipped.layer), 5, 15)?.alphaComponent, 0)
+            // What the view would draw now isn't in the layer until it does.
+            view.color = .blue
+            view.needsDisplay = true
+            XCTAssertEqual(try color(layer, 5, 5)?.redComponent, 1)
+            window.displayIfNeeded()
+            XCTAssertEqual(try color(layer, 5, 5)?.redComponent, 0)
+        }
+    }
+
     /// The geometry, with a rendering of known pixels: a 4 by 4 point
     /// element, red in its top-left quarter and blue elsewhere.
     func testTheRenderingsPartInTheRectangleFillsTheBitmap() {

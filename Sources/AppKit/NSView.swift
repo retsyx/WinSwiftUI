@@ -727,17 +727,20 @@ import WSUPlatform
     // MARK: Layers
 
     /// Setting this to true creates the backing layer at once, as AppKit does.
+    open var wantsLayer: Bool = false {
+        didSet {
+            if wantsLayer, _layer == nil { _makeLayer() }
+        }
+    }
+
     /// AppKit manages a layer it makes: its anchor point is the bounds'
     /// origin, and it is geometry-flipped when the view is flipped, so that
     /// its sublayers are placed in the view's own coordinates.
-    open var wantsLayer: Bool = false {
-        didSet {
-            guard wantsLayer, layer == nil else { return }
-            let backing = makeBackingLayer()
-            backing.anchorPoint = .zero
-            backing.isGeometryFlipped = isFlipped
-            layer = backing
-        }
+    private func _makeLayer() {
+        let backing = makeBackingLayer()
+        backing.anchorPoint = .zero
+        backing.isGeometryFlipped = isFlipped
+        layer = backing
     }
 
     /// The view's layer. Its background, contents, border, corner radius,
@@ -746,12 +749,31 @@ import WSUPlatform
     /// its subviews (Runtime/LayerTree.swift); they are read when layer
     /// changes are committed, at the end of a turn of the loop. A
     /// `CAMetalLayer` is shown by a swap chain.
+    ///
+    /// Every view in a window has a layer, as on macOS since 10.14, whether
+    /// or not it asked for one. One that did not gets it here, when it is
+    /// first asked about; until then the view does without.
     open var layer: CALayer? {
-        didSet {
-            guard layer !== oldValue else { return }
-            _layerDidChange(from: oldValue)
+        get {
+            if _layer == nil, _window != nil, _ownsPlatformElement { _makeLayer() }
+            return _layer
+        }
+        set {
+            let old = _layer
+            guard newValue !== old else { return }
+            old?._renderContents = nil
+            _layer = newValue
+            newValue?._renderContents = { [weak self] context in
+                // Core Animation renders on any thread; a view's layer here
+                // is the view's drawing, which is the main thread's.
+                MainActor.assumeIsolated { self?._renderLayer(in: context) }
+            }
+            _layerDidChange(from: old)
         }
     }
+
+    /// The view's layer, if it has one.
+    private(set) var _layer: CALayer?
 
     open func makeBackingLayer() -> CALayer { CALayer() }
     open var layerContentsRedrawPolicy: LayerContentsRedrawPolicy = .duringViewResize

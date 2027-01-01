@@ -43,7 +43,7 @@ extension NSView {
         element.tooltip = toolTip
         _syncDropTarget()
         _syncContextMenu()
-        if layer != nil { _attachLayer() }
+        if _layer != nil { _attachLayer() }
         _syncHostedElement()
         _elementDidAttach()
         _superview?._insertElement(ofSubview: self)
@@ -196,7 +196,7 @@ extension NSView {
 
     /// The view's frame or bounds changed.
     func _geometryDidChange() {
-        if let layer, layer.bounds.size != _bounds.size {
+        if let layer = _layer, layer.bounds.size != _bounds.size {
             // AppKit keeps a backing layer the size of its view.
             layer.bounds = CGRect(origin: layer.bounds.origin, size: _bounds.size)
         }
@@ -231,8 +231,8 @@ extension NSView {
     /// own hidden state and opacity combine with the view's.
     func _syncElementAppearance() {
         guard let element = _element, !(self is _NSWindowFrameView) else { return }
-        let hidden = isHidden || (layer?.isHidden ?? false)
-        let opacity = Double(alphaValue) * Double(layer?.opacity ?? 1)
+        let hidden = isHidden || (_layer?.isHidden ?? false)
+        let opacity = Double(alphaValue) * Double(_layer?.opacity ?? 1)
         if element.isHidden != hidden { element.isHidden = hidden }
         if element.opacity != opacity { element.opacity = opacity }
     }
@@ -280,12 +280,12 @@ extension NSView {
         _layerElements = nil
         _committedLayerState = nil
         _layerDecoration = []
-        if let layer {
+        if let layer = _layer {
             layer.bounds = CGRect(origin: layer.bounds.origin, size: _bounds.size)
             if let window = _window { layer.contentsScale = window.backingScaleFactor }
         }
         guard let element = _element else { return }
-        if layer != nil {
+        if _layer != nil {
             _attachLayer()
         } else {
             element.clip = nil
@@ -304,7 +304,7 @@ extension NSView {
     /// window the layer renders into textures of its own, so an app's render
     /// loop need not know whether its view is on screen.
     private func _attachLayer() {
-        guard let element = _element, let layer else { return }
+        guard let element = _element, let layer = _layer else { return }
         if let window = _window {
             window._registerLayerBackedView(self)
             layer.contentsScale = window.backingScaleFactor
@@ -339,7 +339,7 @@ extension NSView {
     /// element's clip. The sublayers go to the sublayer host
     /// (Runtime/LayerTree.swift).
     func _syncLayerToElement() {
-        guard let element = _element, let layer else { return }
+        guard let element = _element, let layer = _layer else { return }
         let state = _NSLayerState(layer, size: _frame.size, reach: _window?.frame.size ?? .zero)
         let previous = _committedLayerState
         guard state != previous else { return }
@@ -398,7 +398,7 @@ extension NSView {
     /// the path. The subviews cast none of it.
     private func _syncLayerShadow(canvasCommands commands: [DrawCommand], extent: CGRect) {
         guard let element = _element, let elements = _layerElements else { return }
-        guard let layer, !(self is _NSWindowFrameView), let state = _committedLayerState else {
+        guard let layer = _layer, !(self is _NSWindowFrameView), let state = _committedLayerState else {
             elements.removeShadow()
             return
         }
@@ -639,7 +639,7 @@ extension NSView {
     func _backingPropertiesDidChangeInSubtree() {
         let scale = _window?.backingScaleFactor ?? 1
         _subtree { view in
-            view.layer?.contentsScale = scale
+            view._layer?.contentsScale = scale
             view.viewDidChangeBackingProperties()
             view.needsDisplay = true
         }
