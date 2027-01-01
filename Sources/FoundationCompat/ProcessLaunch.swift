@@ -199,6 +199,8 @@ internal enum ProcessLaunch {
         /// gave for a Mac path, directly or as a script's interpreter: the
         /// child is to be a Mac's python3 (MacPython.swift).
         var isMacPython = false
+        /// The same of a shell: the child is to be a Mac's sh (MacShell.swift).
+        var isMacShell = false
     }
 
     /// Resolves what the app asked to run.
@@ -237,7 +239,7 @@ internal enum ProcessLaunch {
                     code: WSUDarwin.ENOEXEC,
                     message: "\(written) is set by \(configurationVariable) to \(program), which is not a program", path: written)
             }
-            return Resolution(program: program, isMacPython: MacPython.isInterpreter(program))
+            return Resolution(program: program, isMacPython: MacPython.isInterpreter(program), isMacShell: MacShell.isShell(program))
         }
         guard !isMacPath(written) else {
             throw LaunchFailure(code: WSUDarwin.ENOENT, message: "The file \(written) doesn't exist: Windows has no such program", path: written)
@@ -300,7 +302,7 @@ internal enum ProcessLaunch {
         return Resolution(
             program: interpreter.program,
             leadingArguments: interpreter.leadingArguments + (line.argument.map { [$0] } ?? []) + [path],
-            isMacPython: interpreter.isMacPython)
+            isMacPython: interpreter.isMacPython, isMacShell: interpreter.isMacShell)
     }
 
     /// The interpreter a `#!` line names, and the one argument it may carry:
