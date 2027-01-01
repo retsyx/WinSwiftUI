@@ -308,9 +308,9 @@ extension NSString {
         let path = self as String
         guard path.hasPrefix("~") else { return path }
         let rest = path.dropFirst()
-        if rest.isEmpty || rest.first == "/" || rest.first == "\\" {
-            return _wsuNSHomeDirectory() + rest
-        }
+        if rest.isEmpty || rest.first == "/" { return _wsuNSHomeDirectory() + rest }
+        // `~\x`, as Windows writes it: its `\` separate.
+        if rest.first == "\\" { return _wsuNSHomeDirectory() + rest.replacingOccurrences(of: "\\", with: "/") }
         let name = rest.prefix { $0 != "/" && $0 != "\\" }
         if let fixed = fixedHomeDirectory(forUser: String(name)) {
             return _wsuMacPath(fixed) + rest.dropFirst(name.count)

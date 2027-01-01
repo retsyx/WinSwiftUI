@@ -212,12 +212,14 @@ final class DirectoryRelativeTests: DarwinTestCase {
         XCTAssertGreaterThanOrEqual(nested, 0)
         XCTAssertEqual(close(nested), 0)
         XCTAssertTrue(exists("work/sub/deep.txt"))
-        // A path of several components, in either spelling.
-        for spelled in ["sub/deep.txt", #"sub\deep.txt"#, "./sub//deep.txt"] {
+        // A path of several components.
+        for spelled in ["sub/deep.txt", "./sub//deep.txt"] {
             let found = openat(directory, spelled, O_RDONLY)
             XCTAssertGreaterThanOrEqual(found, 0, "\(spelled): errno \(errno)")
             XCTAssertEqual(close(found), 0)
         }
+        // Only `/` separates in a Mac app's path: a `\` is part of a name (NameFormTests).
+        assertFails(openat(directory, #"sub\deep.txt"#, O_RDONLY), ENOENT)
         XCTAssertEqual(mkdirat(directory, "sub/lower", 0o755), 0, "errno \(errno)")
         XCTAssertTrue(exists("work/sub/lower"))
 
