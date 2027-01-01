@@ -151,6 +151,40 @@ final class ConnectionTests: XCTestCase {
         client.cancelAndWait()
     }
 
+    /// An app ends a connection whose peer has stopped reading by the send
+    /// that does not complete (LAD's loopback server gives a response's part
+    /// a time to be taken). A Mac reports a send as processed when its stack
+    /// has taken it, which for more than the socket buffers hold is when the
+    /// peer has read.
+    func testASendIsNotProcessedWhileThePeerReadsNothingOfIt() throws {
+        let (listening, port) = Raw.listening()
+        defer { closesocket(listening) }
+        let client = LoggedConnection(port: port)
+        client.start()
+        let peer = Raw.accept(listening)
+        defer { closesocket(peer) }
+        XCTAssertTrue(client.waitReady())
+        let done = Log<String>()
+        let large = pattern(24 * 1024 * 1024, seed: 7)
+        client.connection.send(content: large, completion: .contentProcessed { error in
+            done.append(error.map { "\($0)" } ?? "processed")
+        })
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(done.all, [], "The send was reported as processed while the peer had read nothing.")
+
+        // Once the peer reads, it is.
+        var received = 0
+        while received < large.count {
+            let chunk = try XCTUnwrap(Raw.receive(peer, maximum: 1 << 20))
+            if chunk.isEmpty { break }
+            received += chunk.count
+        }
+        XCTAssertEqual(received, large.count)
+        XCTAssertTrue(done.wait(count: 1))
+        XCTAssertEqual(done.all, ["processed"])
+        client.cancelAndWait()
+    }
+
     /// Once a peer has finished sending, Winsock reports a hang-up on every
     /// wait. A large send to such a peer must still finish, and an idle
     /// connection in that state must not keep the I/O thread busy.
