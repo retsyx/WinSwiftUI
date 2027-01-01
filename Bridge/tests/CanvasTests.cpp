@@ -889,6 +889,28 @@ Task scenario_canvas_text()
         shown->pixels = co_await show("jumps over the The quick", after_head, head, room);
         upper("a run that begins after an ellipsis at the head", sign, sign + word);
 
+        // Text that runs from right to left, cut: its ellipsis is where that text ends for a reader, at its left,
+        // and the ellipsis' background with it. The same text in black shows how far text and ellipsis reach.
+        {
+            // "shalom olam ze mishpat arokh meod shenekhtakh besofo", in Hebrew letters.
+            static const char hebrew[] = "\xD7" "\xA9" "\xD7" "\x9C" "\xD7" "\x95" "\xD7" "\x9D" " " "\xD7" "\xA2" "\xD7" "\x95" "\xD7" "\x9C" "\xD7" "\x9D" " " "\xD7" "\x96" "\xD7" "\x94" " " "\xD7" "\x9E" "\xD7" "\xA9" "\xD7" "\xA4" "\xD7" "\x98" " " "\xD7" "\x90" "\xD7" "\xA8" "\xD7" "\x95" "\xD7" "\x9A" " " "\xD7" "\x9E" "\xD7" "\x90" "\xD7" "\x95" "\xD7" "\x93" " " "\xD7" "\xA9" "\xD7" "\xA0" "\xD7" "\x97" "\xD7" "\xAA" "\xD7" "\x9A" " " "\xD7" "\x91" "\xD7" "\xA1" "\xD7" "\x95" "\xD7" "\xA4" "\xD7" "\x95";
+            WSUTextLayoutOptions one_line = plain;
+            one_line.line_limit = 1;
+            const std::vector<WSUTextRun> letters = {run_for(hebrew, font)};
+            shown->pixels = co_await show(hebrew, letters, one_line, {150, INFINITY});
+            const Ink written[] = {ink_in(shown->pixels, left), ink_in(shown->pixels, right)};
+            const std::vector<WSUTextRun> behind = {white(hebrew, font, true)};
+            shown->pixels = co_await show(hebrew, behind, one_line, {150, INFINITY});
+            for (int which = 0; which < 2; ++which)
+            {
+                const Ink ink = ink_in(shown->pixels, sides[which].second);
+                check(ink.count > 0 && written[which].count > 0 && ink.x0 <= written[which].x0 + pixel &&
+                          ink.x1 >= written[which].x1 - pixel && ink.x1 <= shown->measured.width + pixel,
+                      "%s: cut text from right to left has its background under all of it, the ellipsis too (%s, its text's ink %s, of %.2f)",
+                      sides[which].first, describe(ink).c_str(), describe(written[which]).c_str(), shown->measured.width);
+            }
+        }
+
         // Two runs in one colour that touch show no seam between them: every row of the line is ink all the way.
         const std::vector<WSUTextRun> touching = {white("aaa ", font, true), white("bbb", large, true)};
         shown->pixels = co_await show("aaa bbb", touching, plain, unlimited);
