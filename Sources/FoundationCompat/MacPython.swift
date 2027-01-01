@@ -412,6 +412,7 @@ def _kernel32():
     for name, result, arguments in (
             ("AssignProcessToJobObject", wintypes.BOOL, (handle, handle)),
             ("CloseHandle", wintypes.BOOL, (handle,)),
+            ("CreateToolhelp32Snapshot", handle, (number, number)),
             ("CreateJobObjectW", handle, (pointer, wintypes.LPCWSTR)),
             ("GetFileInformationByHandle", wintypes.BOOL, (handle, pointer)),
             ("GetFileInformationByHandleEx", wintypes.BOOL, (handle, ctypes.c_int, pointer, number)),
@@ -419,6 +420,9 @@ def _kernel32():
             ("LockFileEx", wintypes.BOOL, (handle, number, number, number, number, pointer)),
             ("OpenEventW", handle, (number, wintypes.BOOL, wintypes.LPCWSTR)),
             ("OpenProcess", handle, (number, wintypes.BOOL, number)),
+            ("Process32FirstW", wintypes.BOOL, (handle, pointer)),
+            ("Process32NextW", wintypes.BOOL, (handle, pointer)),
+            ("QueryFullProcessImageNameW", wintypes.BOOL, (handle, number, wintypes.LPWSTR, pointer)),
             ("QueryInformationJobObject", wintypes.BOOL, (handle, ctypes.c_int, pointer, number, pointer)),
             ("ResumeThread", number, (handle,)),
             ("SetFileInformationByHandle", wintypes.BOOL, (handle, ctypes.c_int, pointer, number)),
@@ -539,7 +543,13 @@ def _install_input():
                                  line_buffering=stream.line_buffering)
 
 
+# What the launcher gives a shell that stands for a Mac's sh, and why: WinSwiftUI's MacShell.swift.
+_SHELL_KILL = "\#(MacShell.variable)", r'''\#(MacShell.kill)'''
+
+
 def _install_programs():
+    # In this process's own environment, not in os.environ: for a shell that inherits it.
+    os.putenv(*_SHELL_KILL)
     table = {}
     for entry in os.environ.get("WSU_VIRTUAL_EXECUTABLES", "").split(";"):
         name, equals, target = entry.partition("=")
@@ -560,21 +570,30 @@ def _install_programs():
     def _execute_child(*args, **kwargs):
         bound = signature.bind(*args, **kwargs)
         values = bound.arguments
+        target = None   # the program the table gives, if it gives this one
         if not values.get("shell"):
             command = values.get("args")
+            named = values.get("executable") or (command if isinstance(command, str) else None)
             if isinstance(command, str):
                 values["args"] = table.get(command, command)
             elif command is not None and not isinstance(command, bytes):
                 command = list(command)
                 if command:
+                    named = named or command[0]
                     command[0] = program(os.fspath(command[0]) if isinstance(command[0], os.PathLike) else command[0])
                     command[1:] = [windows_text(argument) if isinstance(argument, str) else argument
                                    for argument in command[1:]]
                 values["args"] = command
             if values.get("executable") is not None:
                 values["executable"] = program(os.fspath(values["executable"]))
+            target = table.get(os.fspath(named)) if named else None
         if values.get("cwd") is not None:
             values["cwd"] = _path(values["cwd"])
+        if target and values.get("env") is not None and os.path.basename(target).lower() in ("sh.exe", "bash.exe"):
+            # os.environ's names are in capitals, this one among them if this process was given it.
+            values["env"] = {name: value for name, value in values["env"].items() if str(name).upper() != _SHELL_KILL[0].upper()}
+            values["env"][_SHELL_KILL[0]] = _SHELL_KILL[1]
+        values["self"]._wsu_program = target
         return execute(*bound.args, **bound.kwargs)
 
     subprocess.Popen._execute_child = _execute_child
@@ -835,12 +854,48 @@ def _install_signals():
         finally:
             starting.group = None
 
+    def stood_for(pid, program):
+        """Handles on the program that `program`, running as `pid`, only stands for.
+
+        Git's bin\\sh.exe starts usr\\bin\\bash.exe and waits for it. To whoever started it the two are one process.
+        """
+        import ctypes
+        kernel32 = _kernel32()
+        real = os.path.normpath(os.path.normcase(os.path.join(os.path.dirname(program), "..", "usr", "bin")))
+
+        class Entry(ctypes.Structure):   # PROCESSENTRY32W
+            _fields_ = [("size", ctypes.c_uint32), ("usage", ctypes.c_uint32), ("pid", ctypes.c_uint32),
+                        ("heap", ctypes.c_size_t), ("module", ctypes.c_uint32), ("threads", ctypes.c_uint32),
+                        ("parent", ctypes.c_uint32), ("priority", ctypes.c_int32), ("flags", ctypes.c_uint32),
+                        ("name", ctypes.c_wchar * 260)]
+
+        entry = Entry(size=ctypes.sizeof(Entry))
+        snapshot = kernel32.CreateToolhelp32Snapshot(2, 0)   # TH32CS_SNAPPROCESS
+        found = []
+        more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            if entry.parent == pid:
+                handle = kernel32.OpenProcess(0x00101001, False, entry.pid)
+                image, size = ctypes.create_unicode_buffer(32768), ctypes.c_uint32(32768)
+                if (handle and kernel32.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(size))
+                        and os.path.dirname(os.path.normpath(os.path.normcase(image.value))) == real):
+                    found.append(handle)
+                elif handle:
+                    kernel32.CloseHandle(handle)
+            more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        kernel32.CloseHandle(snapshot)
+        return found
+
     def send_signal(self, sig):
         """Send a signal to the process."""
         number = checked(sig)
         if self.poll() is None and number:
             try:
                 _winapi.TerminateProcess(self._handle, _ENDED | number)
+                # Its number is nobody else's for as long as this process has its handle.
+                for handle in stood_for(self.pid, self._wsu_program) if self._wsu_program else ():
+                    _kernel32().TerminateProcess(handle, _ENDED | number)
+                    _kernel32().CloseHandle(handle)
             except PermissionError:
                 # It is ending already.
                 if _winapi.WaitForSingleObject(self._handle, 1000) != _winapi.WAIT_OBJECT_0:
