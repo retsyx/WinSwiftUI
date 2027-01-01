@@ -98,7 +98,7 @@ final class PresentedItemTests: XCTestCase {
         // A file that is replaced by renaming is not told under its temporary name.
         let temporary = url.appendingPathComponent(".manifest.tmp")
         try Data("22".utf8).write(to: temporary)
-        XCTAssertEqual(rename(temporary.path, url.appendingPathComponent("manifest").path), 0)
+        XCTAssertEqual(WSUDarwin.rename(temporary.path, url.appendingPathComponent("manifest").path), 0)
         let end = Date() + 10
         while !presenter.calls.contains(where: { $0.hasSuffix(" manifest") }), Date() < end { Thread.sleep(forTimeInterval: 0.01) }
         XCTAssertTrue(presenter.calls.contains { $0.hasSuffix(" manifest") }, "\(presenter.calls)")
