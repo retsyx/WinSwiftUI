@@ -128,10 +128,6 @@ void apply_layout(muxc::TextBlock const &block, TextSpec const &original, TextLa
     TextSpec const &spec = layout.truncated ? *layout.truncated : original;
     auto inlines = block.Inlines();
     inlines.Clear();
-    // The measuring block is used again and again.
-    auto highlighters = block.TextHighlighters();
-    highlighters.Clear();
-    int32_t position = 0;
     bool first = true;
     for (auto const &run : spec.runs)
     {
@@ -165,16 +161,6 @@ void apply_layout(muxc::TextBlock const &block, TextSpec const &original, TextLa
         if (font.description.monospaced_digits)
             muxd::Typography::SetNumeralAlignment(element, mux::FontNumeralAlignment::Tabular);
         inlines.Append(element);
-        const int32_t length = static_cast<int32_t>(run.text.size());
-        if (run.background.a > 0 && length > 0)
-        {
-            muxd::TextHighlighter highlighter;
-            highlighter.Ranges().Append({position, length});
-            highlighter.Background(muxm::SolidColorBrush(to_color(run.background)));
-            highlighter.Foreground(muxm::SolidColorBrush(to_color(run.color)));
-            highlighters.Append(highlighter);
-        }
-        position += length;
     }
     switch (spec.options.alignment)
     {
@@ -541,11 +527,70 @@ LineBox text_line_box(Font &font, double size)
     return box;
 }
 
+/// A text element's runs' backgrounds: rectangles under its text block,
+/// where a canvas draws them for the same text in the same frame
+/// (place_backgrounds). A highlighter of the text block would follow the
+/// block's own lines, but it fills the line spacing too, and the room above
+/// the first line that the spacing adds, and the white space a line ends in
+/// beyond the text's width (note 179).
+static void text_backgrounds_update(Element *element)
+{
+    auto const &runs = element->text.runs;
+    std::shared_ptr<TextDrawing> drawing;
+    if (std::any_of(runs.begin(), runs.end(), [](TextRunSpec const &run) { return run.background.alpha > 0; }))
+        drawing = text_layout(element->text, {0, 0, std::max(0.0, element->frame.width), std::max(0.0, element->frame.height)});
+    auto children = element->host.Children();
+    if (!drawing || drawing->backgrounds.empty())
+    {
+        uint32_t index = 0;
+        if (element->text_backgrounds && children.IndexOf(element->text_backgrounds, index)) children.RemoveAt(index);
+        element->text_backgrounds = nullptr;
+        return;
+    }
+    if (!element->text_backgrounds)
+    {
+        muxc::Canvas layer;
+        layer.IsHitTestVisible(false);
+        layer.UseLayoutRounding(false);
+        uint32_t index = 0;
+        if (!children.IndexOf(element->content, index)) index = 0;
+        children.InsertAt(index, layer);
+        element->text_backgrounds = layer;
+    }
+    auto rectangles = element->text_backgrounds.Children();
+    rectangles.Clear();
+    for (auto const &background : drawing->backgrounds)
+    {
+        muxs::Rectangle rectangle;
+        rectangle.IsHitTestVisible(false);
+        rectangle.UseLayoutRounding(false);
+        rectangle.Width(background.rect.right - background.rect.left);
+        rectangle.Height(background.rect.bottom - background.rect.top);
+        rectangle.Fill(muxm::SolidColorBrush(to_color(background.color)));
+        muxc::Canvas::SetLeft(rectangle, background.rect.left);
+        muxc::Canvas::SetTop(rectangle, background.rect.top);
+        rectangles.Append(rectangle);
+    }
+    // Clipped text is cut off at the frame's edge, and so is what is behind it.
+    if (drawing->clip)
+    {
+        muxm::RectangleGeometry frame;
+        frame.Rect({0, 0, static_cast<float>(std::max(0.0, element->frame.width)),
+                    static_cast<float>(std::max(0.0, element->frame.height))});
+        element->text_backgrounds.Clip(frame);
+    }
+    else
+    {
+        element->text_backgrounds.Clip(nullptr);
+    }
+}
+
 void text_element_update(Element *element)
 {
     auto block = element->content.as<muxc::TextBlock>();
     const WSUSize available{std::max(0.0, element->frame.width) + slack, std::max(0.0, element->frame.height) + slack};
     block.Width(available.width);
+    text_backgrounds_update(element);
     if (element->text.empty())
     {
         block.Inlines().Clear();
