@@ -77,6 +77,7 @@ final class SceneRuntimeTests: XCTestCase {
         let runtime = _AppRuntime(TestApp())
         runtime.start()
         platform.launch(delegate: NSApplication.shared._platformDelegate)
+        NSApplication.shared.finishLaunching()
         return runtime
     }
 

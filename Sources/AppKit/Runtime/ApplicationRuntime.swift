@@ -55,7 +55,17 @@ extension NSApplication {
         // What was set before the platform started reaches it now.
         if applicationIconImage != nil { _pushApplicationIcon() }
         if dockTile.badgeLabel != nil { dockTile._pushBadge() }
-        finishLaunching()
+        guard NSApplication._sceneOpenLaunchWindows != nil else { return finishLaunching() }
+        // A Mac says that the app has launched from its event loop, when the
+        // windows are on screen and what their content starts as it appears
+        // has begun. So do those tasks here, which are on the main queue.
+        _beginLaunching()
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                // Unless a test has put the application back meanwhile.
+                if self._launchStage == .begun { self.finishLaunching() }
+            }
+        }
     }
 
     /// The application icon as the platform shows it, once the platform has
@@ -82,9 +92,9 @@ extension NSApplication {
     /// The application is asked to open URLs: files chosen in Explorer, or
     /// what another launch of the application was given. A scene layer takes
     /// what its scenes handle; the delegate gets the rest. What the
-    /// application was itself started to open waits for `finishLaunching()`.
+    /// application was itself started to open waits for it to launch.
     func _platformOpen(_ urls: [URL]) {
-        guard _didFinishLaunching else {
+        guard _launchStage != .notLaunched else {
             _launchURLs += urls
             return
         }
@@ -239,6 +249,11 @@ extension NSApplication {
         if active {
             _announce(NSApplication.willBecomeActiveNotification) { $0.applicationWillBecomeActive($1) }
             _isActive = true
+            // The user is here: nothing asks for attention any more.
+            if !_attentionRequests.isEmpty {
+                _attentionRequests = [:]
+                _showAttentionRequests()
+            }
             _announce(NSApplication.didBecomeActiveNotification) { $0.applicationDidBecomeActive($1) }
         } else {
             _announce(NSApplication.willResignActiveNotification) { $0.applicationWillResignActive($1) }
@@ -379,10 +394,16 @@ extension NSApplication {
         _isHidden = false
         _keyWindow = nil
         _mainWindow = nil
+        _attentionRequests = [:]
+        _lastAttentionRequest = 0
+        _attentionWindow = nil
         _isActive = false
         _isRunning = false
         _didStartPlatform = false
-        _didFinishLaunching = false
+        _launchStage = .notLaunched
+        NSApplication._sceneOpenLaunchWindows = nil
+        NSApplication._sceneOpenURLs = nil
+        NSApplication._sceneReopen = nil
         _launchURLs = []
         _isAwaitingTerminationReply = false
         _lastWindowCheckScheduled = false

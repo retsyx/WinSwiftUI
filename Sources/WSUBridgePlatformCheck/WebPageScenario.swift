@@ -89,7 +89,7 @@ func webPageScenario(_ h: Harness, _ runner: Runner) async {
     page.close()
     if let process {
         // Windows ends a process at once, but on a busy machine the process
-        // is there a while longer (Bridge/INTERFACE-NOTES.md, 177). One that
+        // is there a while longer (Bridge/INTERFACE-NOTES.md, 178). One that
         // is being ended refuses to be ended again, which tells it from one
         // that runs freely; it is the scenario's own process.
         let gone = { WaitForSingleObject(process, 0) == WAIT_OBJECT_0 }

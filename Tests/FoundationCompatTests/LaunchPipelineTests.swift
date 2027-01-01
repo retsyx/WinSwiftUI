@@ -176,9 +176,9 @@ final class LaunchPipelineTests: XCTestCase {
         let configured = ["/bin/sh": "C:\\Git\\sh.exe", "/usr/bin/python3": "C:\\Python\\python.exe"]
         XCTAssertEqual(
             try ProcessLaunch.resolve("C:/x/codex", context: context(files: files, configured: configured)),
-            ProcessLaunch.Resolution(program: "C:\\Git\\sh.exe", leadingArguments: ["C:\\x\\codex"]))
+            ProcessLaunch.Resolution(program: "C:\\Git\\sh.exe", leadingArguments: ["C:\\x\\codex"], isMacShell: true))
         // Everything after the interpreter is one argument, as the kernel passes it.
-        // A Python the table gives for /usr/bin/python3 is to be a Mac's (MacPython.swift).
+        // A Python the table gives for /usr/bin/python3 is to be a Mac's (MacPython.swift), as a shell for /bin/sh (MacShell.swift).
         XCTAssertEqual(
             try ProcessLaunch.resolve("C:/x/flagged", context: context(files: files, configured: configured)),
             ProcessLaunch.Resolution(program: "C:\\Python\\python.exe", leadingArguments: ["-u -B", "C:\\x\\flagged"], isMacPython: true))

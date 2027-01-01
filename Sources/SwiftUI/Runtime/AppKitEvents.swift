@@ -362,6 +362,19 @@ internal final class _AppKitMouseDispatcher {
         return false
     }
 
+    /// The nearest context menu at or above what is under the event's point,
+    /// brought up to date as it is when it opens, as an AppKit menu.
+    func contextMenu(for event: NSEvent) -> NSMenu? {
+        guard let point = windowPoint(of: event), let start = target(at: point),
+              let content = chain(from: start).lazy.compactMap({ $0.0.contextMenu }).first else { return nil }
+        content.willOpen?()
+        guard !content.items.isEmpty else { return nil }
+        let menu = NSMenu(title: content.title)
+        menu.autoenablesItems = false
+        _PopUpStandIn.fill(menu, with: content.items, choose: { content.chosen?($0) })
+        return menu
+    }
+
     // MARK: Stock controls
 
     /// A stock control's own response to the primary button, as the

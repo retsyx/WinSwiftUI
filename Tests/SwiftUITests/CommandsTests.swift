@@ -250,6 +250,7 @@ final class CommandsTests: XCTestCase {
         let runtime = _AppRuntime(app)
         runtime.start()
         platform.launch(delegate: NSApplication.shared._platformDelegate)
+        NSApplication.shared.finishLaunching()
         settle(runtime, platform)
         return runtime
     }

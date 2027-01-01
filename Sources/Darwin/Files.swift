@@ -65,7 +65,7 @@ public func lstat(_ path: UnsafePointer<CChar>!, _ buf: UnsafeMutablePointer<sta
         }
         guard opened != nil else { return fail(EACCES) }
     }
-    guard let opened else { return failWithLastError() }
+    guard let opened else { return failWithLastError(opening: text) }
     defer { CloseHandle(opened) }
     return fileStatus(of: opened, into: buf)
 }
@@ -173,13 +173,14 @@ private func removeEntry(_ location: Location, directory removesDirectory: Bool)
 public func mkdirat(_ fd: Int32, _ path: UnsafePointer<CChar>!, _ mode: mode_t) -> Int32 {
     guard let location = Location(directory: fd, path: path) else { return -1 }
     defer { location.close() }
-    let isPrivate = mode & 0o077 == 0
+    let settles = CreationSecurity.settlesCreatedDirectory(mode)
     // A private directory's list is set again once it exists: the system
     // marks a list given at creation as taking no part in automatic
     // inheritance, and would then not mark what is created inside as having
-    // inherited its entries (Security.swift, `CreationSecurity`). Its owner,
-    // who creates it, may read and rewrite its list.
-    let access = DWORD(FILE_LIST_DIRECTORY) | (isPrivate ? DWORD(READ_CONTROL) | DWORD(WRITE_DAC) : 0)
+    // inherited its entries (Security.swift, `CreationSecurity`). So is that
+    // of a shared directory which its owner may not write, list or search.
+    // Its owner, who creates it, may read and rewrite its list.
+    let access = DWORD(FILE_LIST_DIRECTORY) | (settles ? DWORD(READ_CONTROL) | DWORD(WRITE_DAC) : 0)
     return CreationSecurity.with(mode: mode, isDirectory: true) { security in
         switch Native.open(
             relativeTo: location.directory, name: location.name, access: access, disposition: FILE_CREATE,
@@ -187,10 +188,10 @@ public func mkdirat(_ fd: Int32, _ path: UnsafePointer<CChar>!, _ mode: mode_t) 
         {
         case .success(let created):
             defer { CloseHandle(created.handle) }
-            // The directory is private either way. This marks its list, or,
-            // inside a private folder, gives it the list the folder passes
-            // on; if that fails it keeps the list it was created with.
-            if isPrivate { _ = CreationSecurity.apply(mode: mode, to: created.handle, isDirectory: true) }
+            // A private directory is private either way. This marks its list,
+            // or, inside a private folder, gives it the list the folder
+            // passes on; if that fails it keeps the list it was created with.
+            if settles { _ = CreationSecurity.apply(mode: mode, to: created.handle, isDirectory: true) }
             return 0
         case .failure(let failure):
             return fail(failure.errorNumber)
@@ -229,7 +230,12 @@ internal func changeMode(of handle: HANDLE, to mode: mode_t, writesAttributes: B
     // A private folder given a shared mode opens up what takes its list. What
     // was made private there first gets the list it has as its own.
     if isDirectory, mode & 0o077 != 0, let folder = PrivateFolder.finalPath(handle), PrivateFolder.keepsPrivate(folder) {
-        guard PrivateFolder.lock(inside: folder) == 0 else { return -1 }
+        if PrivateFolder.lock(inside: folder) != 0 {
+            // One that its owner may not list, which the mode may be meant to
+            // change: it is listed as the private folder it is, open to its owner.
+            guard errno == EACCES, CreationSecurity.apply(mode: 0o700, to: handle, isDirectory: true) == 0,
+                  PrivateFolder.lock(inside: folder) == 0 else { return -1 }
+        }
     }
     guard CreationSecurity.apply(mode: mode, to: handle, isDirectory: isDirectory) == 0 else { return -1 }
 
@@ -427,6 +433,15 @@ internal struct Location {
 
     /// Resolves `path` against the directory descriptor `fd`. Returns nil with `errno` set.
     init?(directory fd: Int32, path: UnsafePointer<CChar>?) {
+        self.init(finding: path, below: fd)
+        guard name.utf16.count <= longestName else {
+            close()
+            errno = ENAMETOOLONG
+            return nil
+        }
+    }
+
+    private init?(finding path: UnsafePointer<CChar>?, below fd: Int32) {
         guard let path, path.pointee != 0 else {
             errno = ENOENT
             return nil
@@ -571,7 +586,7 @@ private func openFile(_ directory: Int32, _ path: UnsafePointer<CChar>, _ oflag:
                     $0, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), &inheritance,
                     DWORD(disposition), flags | attributes, nil)
             }
-            guard let result, result != INVALID_HANDLE_VALUE else { return failWithLastError() }
+            guard let result, result != INVALID_HANDLE_VALUE else { return failWithLastError(opening: text) }
             // Opening a file that was already there leaves this error behind.
             created = creates && GetLastError() != DWORD(ERROR_ALREADY_EXISTS)
             handle = result

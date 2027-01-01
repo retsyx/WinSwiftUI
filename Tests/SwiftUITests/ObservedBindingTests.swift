@@ -216,15 +216,15 @@ final class ObservedBindingTests: XCTestCase {
         element.subtree.compactMap { ($0 as? HeadlessTextElement)?.string }
     }
 
-    /// In a hosting view, where a field is an `NSTextField` and a toggle has
-    /// an `NSButton` standing in for it.
+    /// In a hosting view, where a field is an `NSTextField` and a switch has
+    /// an `NSSwitch` standing in for it.
     func testTheViewsOfAHostingViewFollowTheModel() throws {
         Platform.install(HeadlessPlatform())
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: Bound(model: model, evaluations: evaluations) { model in
-            Toggle("Grid", isOn: model.isOn)
+            Toggle("Grid", isOn: model.isOn).toggleStyle(.switch)
             TextField("Name", text: model.name)
         })
         window.contentView = host
@@ -235,14 +235,14 @@ final class ObservedBindingTests: XCTestCase {
             view.subviews.flatMap { [$0 as? T].compactMap { $0 } + views(type, in: $0) }
         }
         let field = try XCTUnwrap(views(NSTextField.self, in: host).first)
-        let button = try XCTUnwrap(views(NSButton.self, in: host).first)
+        let toggle = try XCTUnwrap(views(NSSwitch.self, in: host).first)
         XCTAssertEqual(field.stringValue, "start")
-        XCTAssertEqual(button.state, .off)
+        XCTAssertEqual(toggle.state, .off)
         model.name = "lid"
         model.isOn = true
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(field.stringValue, "lid")
-        XCTAssertEqual(button.state, .on)
+        XCTAssertEqual(toggle.state, .on)
         XCTAssertEqual(evaluations.value, 1)
     }
 }

@@ -419,13 +419,13 @@ LAD refused files dragged from File Explorer onto its request field. Its destina
 
 # Version 11: web views
 
-LAD draws an attached SVG file off screen with WebKit, as a page shows an image, and counts on it that the file reaches nothing and runs nothing. Windows' engine is Microsoft Edge WebView2, whose package the bridge already fetches for WinUI's metadata. The additions are the header's section "Web views"; what was measured is notes 172 to 177.
+LAD draws an attached SVG file off screen with WebKit, as a page shows an image, and counts on it that the file reaches nothing and runs nothing. Windows' engine is Microsoft Edge WebView2, whose package the bridge already fetches for WinUI's metadata. The additions are the header's section "Web views"; what was measured is notes 172 to 176 and 178.
 
 | Item | Header | Swift | Rule in brief |
 | --- | --- | --- | --- |
 | W1 off screen | `wsu_web_view_create`, `wsu_web_view_set_size`, `wsu_web_view_capture` | `WebEngine`, `PlatformWebEngine.makePage`, `PlatformWebPage` | A view is a WebView2 in a message-only window: never on screen, never active. Its size is in pixels with a scale; a capture is a PNG of what it shows after the calls before it. |
 | W2 a thread each | every function | | Any thread, at once, in the order called; callbacks on the view's own thread, which runs WebView2's message loop. Nothing here needs `wsu_application_run`, so a view works under the headless platform, where an app's tests run. |
-| W3 its own browser | `wsu_release`, `closed`, `wsu_web_view_browser_process` | `PlatformWebPage.close` | An environment of its own: a data folder `WSUWebView-<process>-<its start>-<n>` in the temporary folder, InPrivate. The browser's processes are in a job that ends them when the program ends, however it ends; those the browser started before it was in the job are ended one by one. Releasing the view ends them at once, each at a high priority and its threads at an ordinary one for the disk and, once ended, the highest for the processor, so that a busy machine does not keep it (note 177), waits until they are gone, removes the folder, then calls `closed`. `will_terminate` does the same for every view left, and so does the bridge as it is unloaded with a program that ends without it, each waiting five seconds at most. A folder left then, or by a program that was ended from outside, is removed by the next program's first view. |
+| W3 its own browser | `wsu_release`, `closed`, `wsu_web_view_browser_process` | `PlatformWebPage.close` | An environment of its own: a data folder `WSUWebView-<process>-<its start>-<n>` in the temporary folder, InPrivate. The browser's processes are in a job that ends them when the program ends, however it ends; those the browser started before it was in the job are ended one by one. Releasing the view ends them at once, each at a high priority and its threads at an ordinary one for the disk and, once ended, the highest for the processor, so that a busy machine does not keep it (note 178), waits until they are gone, removes the folder, then calls `closed`. `will_terminate` does the same for every view left, and so does the bridge as it is unloaded with a program that ends without it, each waiting five seconds at most. A folder left then, or by a program that was ended from outside, is removed by the next program's first view. |
 | W4 decisions | `navigation_starting`, `wsu_web_view_decide`, `navigation_finished` | `PlatformWebPageDelegate` | Asked for the page's navigations and frames', and again for each redirect. The view's thread waits for the answer, since WebView2's event has no deferral. Every request for a document waits for its navigation's answer and is sent only if that was yes (note 173). A refused navigation is not reported as failed. |
 | W5 nothing ahead | | | Network prediction is off in the view's profile, so no connection is made before the answer (note 174); the browser asks nothing on its own account (note 176), and no reputation service about what the page loads. |
 | W6 the app's schemes | `WSUWebViewOptions.schemes`, `resource_requested`, `wsu_web_view_respond` | `WebPageOptions.schemes`, `webPage(_:didRequest:respond:)` | Registered with a host and as secure, for any origin to ask. An answer is a whole response, now or later; status 0 fails the request. |
@@ -447,6 +447,22 @@ LAD draws on a canvas in a page whose scripts it does not allow, and its picture
 | --- | --- | --- | --- |
 | S1 by policy | `WSUWebViewOptions.page_scripts_enabled` | `WebPageOptions.allowsPageScripts` | Scripting stays on. The view adds `Content-Security-Policy: script-src 'none'` to every document it answers for of its own schemes: the page's script elements, event handler attributes and `javascript:` URLs do not run, and protocol functions, timers and canvases do. Revises W7. |
 | S2 only its own documents | `WSUWebErrorScriptsNotStopped` | `WebNavigationFailure.Reason.scriptsNotStopped` | The view cannot add the policy to a document it does not answer for, so with page scripts off it loads none: a navigation of the page to another scheme ends with this error once the delegate has allowed it, and a frame's is not started. What a document of the view's makes itself has its policy: `about:blank`, and in a frame `data:` and `blob:`. |
+
+# Version 13: a window asks for the user's attention
+
+AppKit's `NSApp.requestUserAttention(_:)` and `cancelUserAttentionRequest(_:)`, which LAD calls when an agent waits for the user's permission while the user works in another app. A Mac bounces the app's Dock icon; Windows has a taskbar button for each window, and flashes it. What Windows was measured to do is in note 177.
+
+| Item | Header | Swift | Rule in brief |
+| --- | --- | --- | --- |
+| A1 informational | `wsu_window_request_attention` with `WSUAttentionInformational` | `PlatformWindow.requestAttention(.informational)` | `FlashWindowEx` with `FLASHW_ALL`, three times: the taskbar button and the title bar flash, and the button stays lit until the window is the foreground window. A Mac's icon bounces for a second and its request stands until the app is active. |
+| A2 critical | `WSUAttentionCritical` | `.critical` | `FLASHW_ALL` with `FLASHW_TIMERNOFG`: they flash until the window is the foreground window. |
+| A3 none | `WSUAttentionNone` | `nil` | `FLASHW_STOP`: the flashing stops and the button is put out. |
+| A4 in front | | | A window that is the foreground window shows nothing when asked, and Windows ends what a window shows when it comes to the foreground. Nothing is activated, and no focus moves. |
+
+- **AppKit.** A request made while the app is active is not made, and its number is zero. Otherwise each request has a number of its own; the most urgent one that stands is what one window shows, the main window if the app has one, else the key window, else the frontmost one that is visible or minimized, and that window shows it until no request stands. The app's becoming active ends every request, as on a Mac, whichever of its windows came forward.
+- **One window, not all.** The taskbar groups an app's windows under one button by default, which flashes when any of them does; with the buttons apart, the window the user last worked in is the one to go back to.
+- **Headless.** A window records what it is asked and what it shows (`attention`, `attentionRequests`), and shows nothing once it is active.
+- **Tests.** `attention` in the bridge's tests flashes a window of its own that is not in front and counts what the shell reports of that window alone (`HSHELL_FLASH`, through a hidden shell hook window of the test's); AppKitTests check the requests on the headless platform.
 
 ## Not in this revision
 

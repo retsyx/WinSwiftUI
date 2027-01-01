@@ -208,7 +208,7 @@ std::vector<HANDLE> assign_process_tree(HANDLE job, DWORD browser_id, uint64_t b
 /// that is busy with other programs each of that thread's steps then waits
 /// its turn. The browser process was measured to stay 37 and 75 seconds after
 /// it was ended, its last thread waiting without using a processor, and a
-/// fraction of a second with this (note 177).
+/// fraction of a second with this (note 178).
 ///
 /// Before the processes are ended the threads get an ordinary priority:
 /// given only afterwards, the browser still took two to three seconds. Once
@@ -464,7 +464,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     /// browser runs its processes at a low priority when nothing of theirs
     /// is on screen, and some of its threads at the lowest there is, for the
     /// processor and for the disk: on a busy machine that last thread then
-    /// waits, a minute and more was measured (note 177). So each process is
+    /// waits, a minute and more was measured (note 178). So each process is
     /// given a high priority and each of its threads an ordinary one.
     ///
     /// `locking` is false only as the program ends, when no other thread is

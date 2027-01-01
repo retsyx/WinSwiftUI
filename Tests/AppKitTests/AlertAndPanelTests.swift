@@ -276,6 +276,57 @@ final class AlertAndPanelTests: XCTestCase {
         }
     }
 
+    /// The window also holds what the alert says, and a picture taken of it
+    /// shows the buttons, the one that destroys something in red.
+    func testAnAlertsWindowHoldsItsTextAndDrawsItsButtons() throws {
+        try onMainActor {
+            _ = setUpPlatform()
+            let window = makeShownWindow()
+            let alert = NSAlert()
+            alert.messageText = "“Bracket” was also changed elsewhere."
+            alert.informativeText = String(repeating: "Keep both versions, or discard the other one. ", count: 6)
+            alert.addButton(withTitle: "Keep Both")
+            alert.addButton(withTitle: "Discard").hasDestructiveAction = true
+            alert.addButton(withTitle: "Cancel")
+            alert.beginSheetModal(for: window) { _ in }
+            let content = try XCTUnwrap(window.attachedSheet?.contentView)
+            let texts = content.subviews.compactMap { $0 as? NSTextField }
+            XCTAssertEqual(texts.map(\.stringValue), [alert.messageText, alert.informativeText])
+            XCTAssertGreaterThan(texts[0].frame.minY, texts[1].frame.maxY, "the message is above the informative text")
+            XCTAssertGreaterThan(texts[1].frame.height, 2 * texts[0].frame.height, "the informative text wraps")
+            XCTAssertGreaterThan(texts[1].frame.minY, alert.buttons[0].frame.maxY)
+            for text in texts {
+                XCTAssertNil(text._platformElement)
+                XCTAssertTrue(content.bounds.contains(text.frame))
+            }
+
+            func pixels(_ view: NSView, where matches: (NSColor) -> Bool) throws -> Int {
+                let area = content.convert(view.bounds, from: view)
+                let image = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: area))
+                content.cacheDisplay(in: area, to: image)
+                var count = 0
+                for y in 0..<image.pixelsHigh {
+                    for x in 0..<image.pixelsWide {
+                        if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.5, matches(color) { count += 1 }
+                    }
+                }
+                return count
+            }
+            for (button, isRed) in zip(alert.buttons, [false, true, false]) {
+                let red = try pixels(button) { $0.redComponent > 0.6 && $0.redComponent > max($0.greenComponent, $0.blueComponent) + 0.35 }
+                XCTAssertEqual(red > 20, isRed, "\(button.title): \(red) red pixels")
+                XCTAssertGreaterThan(try pixels(button) { _ in true }, 100, "\(button.title) is drawn")
+            }
+            XCTAssertGreaterThan(try pixels(texts[0]) { $0.brightnessComponent < 0.5 }, 20, "the message is drawn")
+
+            // What is no longer said goes.
+            alert.informativeText = ""
+            alert.layout()
+            XCTAssertEqual(content.subviews.compactMap { ($0 as? NSTextField)?.stringValue }, [alert.messageText])
+            window.endSheet(alert.window, returnCode: .abort)
+        }
+    }
+
     func testAnAlertShownAloneEndsWithTheClickedButtonsAction() {
         onMainActor {
             let platform = setUpPlatform()
@@ -561,6 +612,37 @@ final class AlertAndPanelTests: XCTestCase {
     }
 
     // MARK: Sheets
+
+    /// A minimized window comes back for its sheet, which could not be seen
+    /// otherwise; in front only if the application is active.
+    func testASheetBringsItsMinimizedWindowBack() {
+        onMainActor {
+            installHeadlessPlatform()
+            let window = makeShownWindow()
+            func sheet() -> NSWindow {
+                NSWindow(contentRect: rect(0, 0, 200, 100), styleMask: [.titled], backing: .buffered, defer: false)
+            }
+            let first = sheet(), second = sheet()
+            window.miniaturize(nil)
+            XCTAssertFalse(NSApplication.shared.isActive)
+            window.beginSheet(first)
+            XCTAssertFalse(window.isMiniaturized)
+            XCTAssertTrue(window.isVisible)
+            XCTAssertTrue(first.isVisible)
+            XCTAssertFalse(window.isKeyWindow)
+            window.endSheet(first)
+
+            let other = makeShownWindow()
+            XCTAssertTrue(other.isKeyWindow)
+            NSApplication.shared._setActive(true)
+            window.miniaturize(nil)
+            window.beginSheet(second)
+            XCTAssertFalse(window.isMiniaturized)
+            XCTAssertTrue(window.isKeyWindow)
+            window.endSheet(second)
+            withExtendedLifetime(other) {}
+        }
+    }
 
     func testAWindowAsASheetOfAnother() {
         onMainActor {

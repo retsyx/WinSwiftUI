@@ -245,6 +245,30 @@ final class FoundationCompatTests: XCTestCase {
         XCTAssertTrue(nested)
     }
 
+    func testAReaderIsGivenTheNameAsTheDiskKeepsIt() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("coordinated-\(UUID().uuidString)", isDirectory: true)
+        let package = folder.appendingPathComponent("Bracket.pkg", isDirectory: true)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: folder)) }
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        var given: [URL] = []
+        for name in ["Bracket.pkg", "bracket.pkg", "missing.pkg"] {
+            for isDirectory in [true, false] {
+                let asked = folder.appendingPathComponent(name, isDirectory: isDirectory)
+                coordinator.coordinate(readingItemAt: asked, options: [], error: nil) { given.append($0) }
+                let kept = name == "bracket.pkg" ? "Bracket.pkg" : name
+                XCTAssertEqual(given.last, folder.appendingPathComponent(kept, isDirectory: isDirectory))
+            }
+        }
+        // What is written keeps the name it is asked for: it may be the item's next one.
+        let next = folder.appendingPathComponent("BRACKET.pkg", isDirectory: true)
+        coordinator.coordinate(writingItemAt: next, options: .forReplacing, error: nil) { XCTAssertEqual($0, next) }
+        coordinator.coordinate(readingItemAt: next, options: [], writingItemAt: next, options: .forReplacing, error: nil) { source, target in
+            XCTAssertEqual(source, package)
+            XCTAssertEqual(target, next)
+        }
+    }
+
     func testPresenterHearsAboutAMove() {
         let old = URL(fileURLWithPath: "C:/presented/old.txt"), new = URL(fileURLWithPath: "C:/presented/new.txt")
         let presenter = Presenter()
@@ -343,6 +367,26 @@ final class UndoManagerTests: XCTestCase {
 
         manager.removeAllActions()
         XCTAssertFalse(manager.canUndo)
+    }
+
+    /// What two passes of the main run loop register is undone apart, in a
+    /// process with no platform to report the passes.
+    @MainActor
+    func testEachPassOfTheMainLoopIsAGroup() async throws {
+        let manager = UndoManager(), counter = Counter()
+        set(counter, to: 1, using: manager)
+        set(counter, to: 2, using: manager)
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(manager.groupingLevel, 0)
+        set(counter, to: 3, using: manager)
+        try await Task.sleep(for: .milliseconds(20))
+        manager.undo()
+        XCTAssertEqual(counter.value, 2)
+        manager.redo()
+        XCTAssertEqual(counter.value, 3)
+        manager.undo()
+        manager.undo()
+        XCTAssertEqual(counter.value, 0)
     }
 
     func testEventGroupingAndDisabledRegistration() {
