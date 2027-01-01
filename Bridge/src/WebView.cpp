@@ -102,7 +102,14 @@ void remove_stale_folders()
             running = creation_time(process) == created && GetExitCodeProcess(process, &code) && code == STILL_ACTIVE;
             CloseHandle(process);
         }
-        else running = GetLastError() == ERROR_ACCESS_DENIED;
+        else if (GetLastError() == ERROR_ACCESS_DENIED)
+        {
+            // A process of that number that cannot be looked at: the folder is in use if a browser holds its lock file.
+            const HANDLE lock = CreateFileW((temporary + entry.cFileName + L"\\EBWebView\\lockfile").c_str(), GENERIC_READ, 0, nullptr,
+                                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            running = lock == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION;
+            if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+        }
         if (!running) remove_tree(temporary + entry.cFileName);
     } while (FindNextFileW(search, &entry));
     FindClose(search);
@@ -348,9 +355,13 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     /// is on screen, and on a busy machine that thread then waits for a
     /// processor: a minute and more was measured (note 177). So each process
     /// is first given a high priority, which it uses for nothing but to go.
-    void end_processes()
+    ///
+    /// `locking` is false only as the program ends, when no other thread is
+    /// left to lock against and one that is gone may have held the lock.
+    void end_processes(bool locking = true)
     {
-        std::lock_guard lock(mutex);
+        std::unique_lock lock(mutex, std::defer_lock);
+        if (locking) lock.lock();
         if (processes_ended) return;
         processes_ended = true;
         if (job)
@@ -385,34 +396,34 @@ struct WebCore : std::enable_shared_from_this<WebCore>
 
     /// Waits until the processes that were ended are gone, at most
     /// `milliseconds`: their files can be removed then. Any thread.
-    bool wait_for_end(DWORD milliseconds)
+    bool wait_for_end(DWORD milliseconds, bool locking = true)
     {
         std::vector<HANDLE> all;
         {
-            std::lock_guard lock(mutex);
+            std::unique_lock lock(mutex, std::defer_lock);
+            if (locking) lock.lock();
             all = ending;
             all.insert(all.end(), others.begin(), others.end());
             if (browser) all.push_back(browser);
         }
+        // One after another: the same process may be open twice, which a wait for all of them at once refuses.
         const ULONGLONG deadline = GetTickCount64() + milliseconds;
-        for (size_t first = 0; first < all.size(); first += MAXIMUM_WAIT_OBJECTS)
+        for (const HANDLE process : all)
         {
-            const DWORD count = static_cast<DWORD>(std::min<size_t>(MAXIMUM_WAIT_OBJECTS, all.size() - first));
             const ULONGLONG now = GetTickCount64();
-            const DWORD left = now < deadline ? static_cast<DWORD>(deadline - now) : 0;
-            const DWORD waited = WaitForMultipleObjects(count, all.data() + first, TRUE, left);
-            if (waited == WAIT_TIMEOUT || waited == WAIT_FAILED) return false;
+            if (WaitForSingleObject(process, now < deadline ? static_cast<DWORD>(deadline - now) : 0) != WAIT_OBJECT_0) return false;
         }
         return true;
     }
 
     /// Removes the view's data folder, trying for up to `seconds`: a
     /// process that has just ended may keep a file a moment longer.
-    bool remove_data(int seconds)
+    bool remove_data(int seconds, bool locking = true)
     {
         std::wstring folder;
         {
-            std::lock_guard lock(mutex);
+            std::unique_lock lock(mutex, std::defer_lock);
+            if (locking) lock.lock();
             folder = data_folder;
         }
         if (folder.empty()) return true;
@@ -1128,6 +1139,37 @@ struct WebCore : std::enable_shared_from_this<WebCore>
 std::mutex g_views_mutex;
 std::vector<std::weak_ptr<WebCore>> g_views;
 
+/// Ends every view that is left and removes its data, waiting five
+/// seconds at most for the processes to be gone, which on a quiet machine
+/// takes a fraction of one: a folder left after that goes with the next
+/// program's first view.
+void end_all_views(bool locking) noexcept
+{
+    std::vector<std::shared_ptr<WebCore>> views;
+    {
+        std::unique_lock lock(g_views_mutex, std::defer_lock);
+        if (locking) lock.lock();
+        for (auto const &weak : g_views)
+            if (auto core = weak.lock()) views.push_back(std::move(core));
+    }
+    for (auto const &core : views) core->end_processes(locking);
+    const ULONGLONG deadline = GetTickCount64() + 5000;
+    for (auto const &core : views)
+    {
+        const ULONGLONG now = GetTickCount64();
+        if (core->wait_for_end(now < deadline ? static_cast<DWORD>(deadline - now) : 0, locking)) core->remove_data(1, locking);
+    }
+}
+
+/// A program that ends with a view open, or with one whose thread has not
+/// finished ending it, leaves no data behind either: this is destroyed as
+/// the bridge is unloaded with the program, when every other thread is
+/// gone. A program that is ended from outside does not get here.
+struct ViewsAtExit
+{
+    ~ViewsAtExit() { end_all_views(false); }
+} g_views_at_exit;
+
 LRESULT CALLBACK window_procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
     if (message == run_message)
@@ -1217,20 +1259,7 @@ struct WebView : Object
 
 void web_views_end_all() noexcept
 {
-    std::vector<std::shared_ptr<WebCore>> views;
-    {
-        std::lock_guard lock(g_views_mutex);
-        for (auto const &weak : g_views)
-            if (auto core = weak.lock()) views.push_back(std::move(core));
-    }
-    for (auto const &core : views) core->end_processes();
-    // The application is ending and does not wait long: a folder left now goes with the next program's first view.
-    const ULONGLONG deadline = GetTickCount64() + 3000;
-    for (auto const &core : views)
-    {
-        const ULONGLONG now = GetTickCount64();
-        if (core->wait_for_end(now < deadline ? static_cast<DWORD>(deadline - now) : 0)) core->remove_data(1);
-    }
+    end_all_views(true);
 }
 
 } // namespace wsu

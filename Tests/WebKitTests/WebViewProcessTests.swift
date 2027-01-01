@@ -196,6 +196,65 @@ final class WebViewProcessTests: XCTestCase {
         }
     }
 
+    /// A program that simply ends, its web view still open, leaves no data
+    /// folder in the temporary folder: the bridge ends the view's processes
+    /// and removes the folder as it is unloaded, if the processes are gone
+    /// within five seconds, as they are unless the machine is very busy;
+    /// and a folder left then is removed by the next program's first web
+    /// view. The program is this test product again, running
+    /// `testEndsWithAWebViewOpenForAnotherTest`.
+    func testAProgramThatEndsWithAWebViewOpenLeavesNoData() async throws {
+        /// Runs the other program to its end, and returns its data folder's name.
+        func run() async throws -> String {
+            let holder = Foundation.Process()
+            holder.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+            holder.arguments = ["WebKitTests.WebViewProcessTests/testEndsWithAWebViewOpenForAnotherTest"]
+            var environment = ProcessInfo.processInfo.environment
+            environment["WSU_WEBKIT_TEST_HOLD"] = "2"
+            holder.environment = environment
+            let output = Pipe()
+            holder.standardOutput = output
+            holder.standardError = FileHandle.nullDevice
+            try holder.run()
+            defer { if holder.isRunning { holder.terminate() } }
+            let reader = LineReader(output.fileHandleForReading)
+            let ended = await WebKitTesting.wait(120) { !holder.isRunning }
+            XCTAssertTrue(ended, "The other program must end by itself.")
+            let folder = reader.lines.last { $0.hasPrefix("FOLDER ") }.map { String($0.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
+            let name = try XCTUnwrap(folder, "The other program had a web view: \(reader.lines.suffix(3))")
+            XCTAssertTrue(name.hasPrefix("WSUWebView-" + String(holder.processIdentifier, radix: 16) + "-"), name)
+            return name
+        }
+        let temporary = FileManager.default.temporaryDirectory
+        let first = temporary.appendingPathComponent(try await run())
+        if FileManager.default.fileExists(atPath: first.path) {
+            // The machine is busy: the browser was not gone in time. It holds a lock file while it is there.
+            let lock = first.appendingPathComponent("EBWebView/lockfile").path
+            let gone = await WebKitTesting.wait(90) { !FileManager.default.fileExists(atPath: lock) }
+            XCTAssertTrue(gone, "The program's browser ends with it.")
+            try await Task.sleep(for: .seconds(2))
+            let second = temporary.appendingPathComponent(try await run())
+            XCTAssertFalse(FileManager.default.fileExists(atPath: first.path), "The next program's first web view removes what the last one left.")
+            // What the second left, if it did, is the test's to remove: it started the program.
+            _ = await WebKitTesting.wait(90) { (try? FileManager.default.removeItem(at: second)) != nil || !FileManager.default.fileExists(atPath: second.path) }
+        }
+        try? FileManager.default.removeItem(at: first)
+    }
+
+    /// The web view that outlives `testEndsWithAWebViewOpenForAnotherTest`.
+    private static var keptOpen: WKWebView?
+
+    func testEndsWithAWebViewOpenForAnotherTest() async throws {
+        guard ProcessInfo.processInfo.environment["WSU_WEBKIT_TEST_HOLD"] == "2" else {
+            throw XCTSkip("Only run by testAProgramThatEndsWithAWebViewOpenLeavesNoData.")
+        }
+        let webView = site.makeWebView()
+        try await site.load(webView, "page")
+        print("FOLDER \(dataFolders().last ?? "")")
+        fflush(stdout)
+        Self.keptOpen = webView
+    }
+
     func testHoldsAWebViewOpenForAnotherTest() async throws {
         guard ProcessInfo.processInfo.environment["WSU_WEBKIT_TEST_HOLD"] == "1" else {
             throw XCTSkip("Only run by testAWebViewsProcessesEndWithTheProgram.")
