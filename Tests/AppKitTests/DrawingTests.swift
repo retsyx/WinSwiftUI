@@ -269,6 +269,26 @@ final class DrawingTests: XCTestCase {
             XCTAssertEqual(runs.first?.color, PlatformColor(red: 0, green: 1, blue: 0))
             XCTAssertEqual(runs.first?.font.size, 10)
 
+            // A background colour is filled first, as high as the line.
+            view.drawing = { _ in
+                let text = NSMutableAttributedString(string: "ab", attributes: [.font: NSFont.systemFont(ofSize: 10)])
+                text.addAttribute(.backgroundColor, value: NSColor.red, range: NSRange(location: 1, length: 1))
+                text.draw(in: NSRect(x: 5, y: 7, width: 50, height: 20))
+            }
+            view.needsDisplay = true
+            platform.runPostedWork()
+            let marked = view.headlessCanvas?.commands ?? []
+            XCTAssertEqual(marked.count, 2)
+            guard case .fill(let path, _, _)? = marked.first, case .rect(let box)? = path.elements.first else {
+                return XCTFail("expected a fill, not \(marked.map(describe))")
+            }
+            XCTAssertGreaterThan(box.minX, 9)
+            XCTAssertEqual(box.minY, 7)
+            XCTAssertEqual(box.height, 12, accuracy: 0.1)
+            view.drawing = { _ in
+                NSAttributedString(string: "ab", attributes: [.font: NSFont.systemFont(ofSize: 10)]).draw(at: NSPoint(x: 5, y: 7))
+            }
+
             // In an unflipped view the text's box is turned the right way up:
             // mirrored about its own midline, 7 + 19 = 26.
             view.flipped = false

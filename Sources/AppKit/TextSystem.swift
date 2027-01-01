@@ -583,7 +583,7 @@ extension NSAttributedString {
         guard let (recorder, isFlipped) = NSGraphicsContext._recording else { return }
         let layout = _NSTextLayout(self)
         let rect = NSRect(origin: point, size: layout.size(proposed: _NSTextLayout.unconstrained))
-        recorder.appendUpright(in: rect, contextIsFlipped: isFlipped, .text(layout.runs, options: layout.options, in: rect))
+        _record(layout, in: rect, on: recorder, isFlipped: isFlipped)
     }
 
     /// Draws the string, wrapped, inside `rect`, starting at its top. Lines
@@ -595,8 +595,7 @@ extension NSAttributedString {
             return
         }
         guard let (recorder, isFlipped) = NSGraphicsContext._recording else { return }
-        let layout = _NSTextLayout(self)
-        recorder.appendUpright(in: rect, contextIsFlipped: isFlipped, .text(layout.runs, options: layout.options, in: rect))
+        _record(_NSTextLayout(self), in: rect, on: recorder, isFlipped: isFlipped)
     }
 
     /// Draws the string in a rectangle. With `.usesLineFragmentOrigin` the
@@ -619,6 +618,25 @@ extension NSAttributedString {
         let bounds = _boundingRect(layout, with: rect.size, options: options)
         let box = _box(for: rect, bounds: bounds, options: options, isFlipped: isFlipped)
         context?.totalBounds = bounds
+        _record(layout, in: box, on: recorder, isFlipped: isFlipped)
+    }
+
+    /// Records the string's text in a box, over its background colours, which
+    /// Core Graphics's text engine places: it lays text out as the platform
+    /// does.
+    private func _record(_ layout: _NSTextLayout, in box: NSRect, on recorder: _NSDrawingRecorder, isFlipped: Bool) {
+        var hasBackground = false
+        enumerateAttribute(.backgroundColor, in: NSRange(location: 0, length: length), options: []) { value, _, _ in
+            if value is NSColor { hasBackground = true }
+        }
+        if hasBackground {
+            let runs = _cgText.runs
+            for (rect, color) in CGContext.textBackgrounds(runs, options: layout.options._cgTextOptions, size: box.size) {
+                let path = PlatformPath(elements: [.rect(rect.offsetBy(dx: box.minX, dy: box.minY))])
+                recorder.appendUpright(in: box, contextIsFlipped: isFlipped,
+                                       .fill(path, .color((NSColor(cgColor: color) ?? .clear)._platformColor), evenOdd: false))
+            }
+        }
         recorder.appendUpright(in: box, contextIsFlipped: isFlipped, .text(layout.runs, options: layout.options, in: box))
     }
 

@@ -80,6 +80,55 @@ final class CommitTests: XCTestCase {
         XCTAssertTrue(text.runs[1].isUnderlined)
     }
 
+    func testAnAttributedStringKeepsItsAttributes() throws {
+        typealias SwiftUI = AttributeScopes.SwiftUIAttributes
+        typealias Foundation = AttributeScopes.FoundationAttributes
+        func part(_ string: String, _ change: (inout AttributedString) -> Void = { _ in }) -> AttributedString {
+            var part = AttributedString(string)
+            change(&part)
+            return part
+        }
+        let string = part("plain ")
+            + part("red ") { $0[SwiftUI.ForegroundColorAttribute.self] = .red }
+            + part("large ") { $0[SwiftUI.FontAttribute.self] = .system(size: 20, weight: .bold) }
+            + part("marked ") { $0[SwiftUI.BackgroundColorAttribute.self] = Color(red: 0, green: 0, blue: 1) }
+            + part("lined ") { $0[SwiftUI.UnderlineStyleAttribute.self] = .single }
+            + part("struck ") { $0[SwiftUI.StrikethroughStyleAttribute.self] = .single }
+            + part("spaced ") { $0[SwiftUI.KerningAttribute.self] = 2 }
+            + part("strong ") { $0[Foundation.InlinePresentationIntentAttribute.self] = [.stronglyEmphasized, .emphasized] }
+            + part("code ") { $0[Foundation.InlinePresentationIntentAttribute.self] = .code }
+            + part("link") { $0[Foundation.LinkAttribute.self] = URL(string: "https://example.com") }
+        let green = Color(red: 0, green: 1, blue: 0), plain = PlatformColor(red: 0, green: 1, blue: 0)
+        let shown = show(Text(string).foregroundColor(green).tint(Color(red: 0, green: 0, blue: 1)))
+        let runs = try XCTUnwrap(shown.root.children.first as? HeadlessTextElement).runs
+        XCTAssertEqual(runs.map(\.text), ["plain ", "red ", "large ", "marked ", "lined ", "struck ", "spaced ", "strong ", "code ", "link"])
+        XCTAssertEqual(runs[0], TextRun("plain ", font: FontDescription(size: 10), color: plain))
+        // Its own attributes come before the text's modifiers.
+        XCTAssertEqual(runs[1].color, PlatformColor(red: 1, green: 59 / 255, blue: 48 / 255))
+        XCTAssertEqual(runs[2].font, FontDescription(size: 20, weight: 700))
+        XCTAssertEqual(runs[2].color, plain)
+        XCTAssertEqual(runs[3], TextRun("marked ", font: FontDescription(size: 10), color: plain,
+                                        backgroundColor: PlatformColor(red: 0, green: 0, blue: 1)))
+        XCTAssertTrue(runs[4].isUnderlined && !runs[4].isStruckThrough)
+        XCTAssertTrue(runs[5].isStruckThrough && !runs[5].isUnderlined)
+        XCTAssertEqual(runs[6].tracking, 2)
+        XCTAssertEqual(runs[7].font, FontDescription(size: 10, weight: 700, isItalic: true))
+        XCTAssertEqual(runs[8].font, FontDescription(size: 10, design: .monospaced))
+        XCTAssertEqual(runs[9].color, PlatformColor(red: 0, green: 0, blue: 1), "a link is in the tint")
+
+        // Text and attributed strings inside text keep theirs.
+        var bold = AttributedString("bold")
+        bold[SwiftUI.FontAttribute.self] = .system(size: 20)
+        let mixed = show(Text("a \(Text("b").underline()) c \(bold)\(3)"))
+        let pieces = try XCTUnwrap(mixed.root.children.first as? HeadlessTextElement).runs
+        XCTAssertEqual(pieces.map(\.text), ["a ", "b", " c ", "bold", "3"])
+        XCTAssertEqual(pieces.map(\.isUnderlined), [false, true, false, false, false])
+        XCTAssertEqual(pieces.map(\.font.size), [10, 10, 10, 20, 10])
+
+        // A text with no characters is still one run, for its line.
+        XCTAssertEqual(Text(AttributedString())._resolve(in: EnvironmentValues()).runs.map(\.text), [""])
+    }
+
     func testEnvironmentStylesReachTheText() throws {
         let shown = show(VStack(spacing: 0) {
             Text("a")

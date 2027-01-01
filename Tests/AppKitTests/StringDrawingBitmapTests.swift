@@ -201,6 +201,27 @@ final class StringDrawingBitmapTests: XCTestCase {
         XCTAssertGreaterThan(widest.max() ?? 0, 70, "an underline across most of the line (not the ellipsis)")
     }
 
+    func testABackgroundColourIsDrawnBehindItsText() throws {
+        let text = NSMutableAttributedString(string: "plain marked", attributes: [
+            .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.white,
+        ])
+        let marked = NSRange(location: 6, length: 6)
+        text.addAttribute(.backgroundColor, value: NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1), range: marked)
+        let rep = try bitmap(120, 40)
+        var start: CGFloat = 0, size = NSSize.zero
+        drawing(in: try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep))) {
+            size = text.size()
+            start = size.width - text.attributedSubstring(from: marked).size().width
+            text.draw(at: NSPoint(x: 10, y: 10))
+        }
+        let row = 40 - 10 - Int(size.height) + 1
+        for x in Int(10 + start) + 2..<Int(10 + size.width) - 1 {
+            XCTAssertEqual(try XCTUnwrap(rep.colorAt(x: x, y: row)).blueComponent, 1, accuracy: 0.01, "column \(x)")
+        }
+        XCTAssertEqual(alpha(rep, Int(10 + start) - 3, row), 0)
+        XCTAssertEqual(alpha(rep, Int(10 + size.width) + 2, row), 0)
+    }
+
     func testALabelCentredUnderATransformAsLADsOrientationCubeDrawsIt() throws {
         // As ViewportOrientationCube.drawLabel: the label's size, then drawn
         // with its box centred on the transform's origin.

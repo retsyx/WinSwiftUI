@@ -232,6 +232,72 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(leading.width, trailing.width, accuracy: 1)
     }
 
+    func testABackgroundFillsItsRunOnEachLine() {
+        func marked(_ before: String, _ text: String, _ after: String) -> [CGTextRun] {
+            [CGTextRun(before, font: body, color: red), CGTextRun(text, font: body, color: red, backgroundColor: blue),
+             CGTextRun(after, font: body, color: red)]
+        }
+        func width(_ text: String) -> CGFloat { CGContext.measureText(runs(text), options: CGTextOptions(), proposed: unbounded).width }
+        let one = marked("before ", "marked", " after"), line = CGContext.measureText(one, options: CGTextOptions(), proposed: unbounded)
+        XCTAssertEqual(line, CGContext.measureText(runs("before marked after"), options: CGTextOptions(), proposed: unbounded),
+                       "a background takes no space")
+        let boxes = CGContext.textBackgrounds(one, options: CGTextOptions(), size: line)
+        XCTAssertEqual(boxes.count, 1)
+        XCTAssertEqual(boxes[0].color, blue)
+        XCTAssertEqual(boxes[0].rect.minX, width("before x") - width("x"), accuracy: 0.1)
+        XCTAssertEqual(boxes[0].rect.width, width("marked"), accuracy: 0.1)
+        XCTAssertEqual(boxes[0].rect.minY, 0)
+        XCTAssertEqual(boxes[0].rect.height, line.height, accuracy: 0.01)
+        XCTAssertTrue(CGContext.textBackgrounds(runs("none"), options: CGTextOptions(), size: line).isEmpty)
+
+        // Under the letters, from the top of the line to its bottom.
+        let c = context(160, 40)
+        c.drawText(one, options: CGTextOptions(), in: CGRect(x: 10, y: 10, width: line.width, height: line.height), flipped: false)
+        let left = 10 + Int(boxes[0].rect.minX.rounded(.up)), right = 10 + Int(boxes[0].rect.maxX)
+        let top = 40 - 10 - Int(line.height)
+        for x in left..<right { XCTAssertEqual(pixel(c, x, top + 1), [0, 0, 255, 255], "column \(x)") }
+        XCTAssertEqual(pixel(c, left - 3, top + 1)[3], 0)
+        XCTAssertEqual(pixel(c, right + 3, top + 1)[3], 0)
+        XCTAssertTrue((left..<right).contains { pixel(c, $0, top + 8)[0] > 200 }, "the letters are over it")
+
+        // On every line the run is on, without the spacing between lines and
+        // the space the line was broken at.
+        let wrapped = CGTextOptions(lineSpacing: 6), room = width("xx marked text") + 1
+        let lines = CGContext.textBackgrounds(marked("xx ", "marked text goes on", " xx"), options: wrapped,
+                                              size: CGSize(width: room, height: 200))
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertEqual(lines[0].rect.maxX, width("xx marked text"), accuracy: 0.1)
+        XCTAssertEqual(lines[1].rect.minX, 0, accuracy: 0.1)
+        XCTAssertEqual(lines[1].rect.width, width("goes on"), accuracy: 0.1)
+        XCTAssertEqual(lines[1].rect.minY - lines[0].rect.maxY, 6, accuracy: 0.01)
+
+        // Two fonts side by side in one colour are filled without a seam.
+        let bold = CGTextFont(size: 13, weight: 700)
+        let pair = CGContext.textBackgrounds([CGTextRun("one", font: body, color: red, backgroundColor: blue),
+                                              CGTextRun("two", font: bold, color: red, backgroundColor: blue)],
+                                             options: CGTextOptions(), size: CGSize(width: 200, height: 20))
+        XCTAssertEqual(pair.count, 1)
+    }
+
+    func testABackgroundIsOnlyWhereItsTextShows() {
+        let text = [CGTextRun("The quick ", font: body, color: red), CGTextRun("brown", font: body, color: red, backgroundColor: blue),
+                    CGTextRun(" fox jumps over the lazy ", font: body, color: red), CGTextRun("dog", font: body, color: red, backgroundColor: blue)]
+        func boxes(_ truncation: CGTextOptions.Truncation, _ width: CGFloat) -> [CGRect] {
+            CGContext.textBackgrounds(text, options: CGTextOptions(lineLimit: 1, truncation: truncation), size: CGSize(width: width, height: 20))
+                .map(\.rect)
+        }
+        let whole = boxes(.tail, 400)
+        XCTAssertEqual(whole.count, 2)
+        XCTAssertEqual(boxes(.tail, 130), [whole[0]], "the end is cut off, its background with it")
+        XCTAssertTrue(boxes(.tail, 50).isEmpty)
+        let head = boxes(.head, 130)
+        XCTAssertEqual(head.count, 1)
+        XCTAssertEqual(head[0].width, whole[1].width, accuracy: 0.1)
+        XCTAssertLessThanOrEqual(head[0].maxX, 130.1)
+        XCTAssertGreaterThan(head[0].minX, 90)
+        XCTAssertEqual(boxes(.middle, 200).count, 2)
+    }
+
     func testDecorationsLineSpacingAndMixedSizes() {
         // An underline is a line of ink under the whole run.
         let plain = context(120, 40), underlined = context(120, 40)

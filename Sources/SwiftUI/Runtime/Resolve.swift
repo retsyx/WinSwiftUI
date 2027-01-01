@@ -1,4 +1,5 @@
 import Foundation
+import FoundationCompat
 import ShimSupport
 import WSUAppKit
 import WSUCoreGraphics
@@ -489,6 +490,8 @@ private struct _TextAttributes {
     var isUnderlined = false
     var isStruckThrough = false
     var tracking: CGFloat = 0
+    /// Only an attributed string's runs have one.
+    var backgroundColor: PlatformColor?
 
     @MainActor
     init(_ environment: EnvironmentValues) {
@@ -531,6 +534,36 @@ private struct _TextAttributes {
         // The platform's runs have no baseline offset yet; the text is drawn on its line.
         case .baselineOffset: break
         }
+    }
+
+    /// The attributes of a stretch of an attributed string, which come before
+    /// what the text's modifiers set. A text takes SwiftUI's attributes, a
+    /// link, which shows in the tint, and Markdown's inline styles; the other
+    /// frameworks' attributes are not its own. Two of SwiftUI's are not
+    /// drawn, because the platform's runs have no place for them yet: the
+    /// offset from the baseline (`baselineOffset`), and the pattern and colour
+    /// of an underline or a strikethrough, which is one solid line in the
+    /// text's colour. Nor does a click follow a link.
+    @MainActor
+    mutating func apply(_ run: AttributedString.Runs.Run, in environment: EnvironmentValues) {
+        typealias Foundation = AttributeScopes.FoundationAttributes
+        typealias SwiftUI = AttributeScopes.SwiftUIAttributes
+        if let style = run[Foundation.InlinePresentationIntentAttribute.self] {
+            if style.contains(.stronglyEmphasized) { isBold = true }
+            if style.contains(.emphasized) { isItalic = true }
+            if style.contains(.code) { isMonospaced = true }
+            if style.contains(.strikethrough) { isStruckThrough = true }
+        }
+        if run[Foundation.LinkAttribute.self] != nil { color = Color.accentColor._resolve(in: environment) }
+        if let font = run[SwiftUI.FontAttribute.self] {
+            self.font = font
+            statedFont = font
+        }
+        if let color = run[SwiftUI.ForegroundColorAttribute.self] { self.color = color._resolve(in: environment) }
+        if let color = run[SwiftUI.BackgroundColorAttribute.self] { backgroundColor = color._resolve(in: environment) }
+        if run[SwiftUI.UnderlineStyleAttribute.self] != nil { isUnderlined = true }
+        if run[SwiftUI.StrikethroughStyleAttribute.self] != nil { isStruckThrough = true }
+        if let amount = run[SwiftUI.TrackingAttribute.self] ?? run[SwiftUI.KerningAttribute.self] { tracking = amount }
     }
 
     var description: FontDescription {
@@ -583,27 +616,54 @@ extension Text {
         return _ResolvedText(runs: runs, options: options, font: firstFont)
     }
 
-    /// Adds this text's runs. A concatenation keeps each part's own
-    /// modifiers, applied over the whole's.
+    /// Adds this text's runs. A concatenation, or text with text in it, keeps
+    /// each part's own modifiers, applied over the whole's.
     @MainActor
     private func appendRuns(to runs: inout [TextRun], firstFont: inout Font?, attributes inherited: _TextAttributes,
                             in environment: EnvironmentValues) {
         var attributes = inherited
         for modifier in _modifiers { attributes.apply(modifier, in: environment) }
-        switch _storage {
-        case .concatenated(let first, let second):
-            first.appendRuns(to: &runs, firstFont: &firstFont, attributes: attributes, in: environment)
-            second.appendRuns(to: &runs, firstFont: &firstFont, attributes: attributes, in: environment)
-        default:
+
+        func add(_ string: String, _ attributes: _TextAttributes) {
+            // An empty run only stands for a text with no characters at all.
+            if string.isEmpty, !runs.isEmpty { return }
+            if runs.count == 1, runs[0].text.isEmpty { runs = [] }
             if runs.isEmpty { firstFont = attributes.statedFont }
-            let run = attributes.run(_plainString)
+            let run = attributes.run(string)
             // Runs with the same attributes are one run.
             if let last = runs.last, last.font == run.font, last.color == run.color, last.isUnderlined == run.isUnderlined,
-               last.isStruckThrough == run.isStruckThrough, last.tracking == run.tracking {
+               last.isStruckThrough == run.isStruckThrough, last.tracking == run.tracking,
+               last.backgroundColor == run.backgroundColor {
                 runs[runs.count - 1].text += run.text
             } else {
                 runs.append(run)
             }
+        }
+        func add(_ string: AttributedString) {
+            if string.characters.isEmpty { add("", attributes) }
+            for run in string.runs {
+                var own = attributes
+                own.apply(run, in: environment)
+                add(String(string.characters[run.range]), own)
+            }
+        }
+
+        switch _storage {
+        case .concatenated(let first, let second):
+            first.appendRuns(to: &runs, firstFont: &firstFont, attributes: attributes, in: environment)
+            second.appendRuns(to: &runs, firstFont: &firstFont, attributes: attributes, in: environment)
+        case .attributed(let string):
+            add(string)
+        case .localized(let key, _, _):
+            for piece in key._pieces {
+                switch piece {
+                case .string(let string): add(string, attributes)
+                case .text(let text): text.appendRuns(to: &runs, firstFont: &firstFont, attributes: attributes, in: environment)
+                case .attributed(let string): add(string)
+                }
+            }
+        default:
+            add(_plainString, attributes)
         }
     }
 }

@@ -57,15 +57,19 @@ package struct CGTextRun {
     package var isStruckThrough: Bool
     /// Extra space after each character, in points.
     package var tracking: CGFloat
+    /// What is filled behind the run on each line it is on, as high as the
+    /// line; nil for nothing. It takes no space.
+    package var backgroundColor: CGColor?
 
     package init(_ text: String, font: CGTextFont, color: CGColor, isUnderlined: Bool = false,
-                 isStruckThrough: Bool = false, tracking: CGFloat = 0) {
+                 isStruckThrough: Bool = false, tracking: CGFloat = 0, backgroundColor: CGColor? = nil) {
         self.text = text
         self.font = font
         self.color = color
         self.isUnderlined = isUnderlined
         self.isStruckThrough = isStruckThrough
         self.tracking = tracking
+        self.backgroundColor = backgroundColor
     }
 }
 
@@ -105,6 +109,18 @@ package struct CGTextOptions: Equatable, Sendable {
 // MARK: Measuring and drawing
 
 extension CGContext {
+    /// What `drawText` fills behind the runs that have a background in a box
+    /// of `size`, from its top-left corner, y growing downward.
+    package static func textBackgrounds(_ runs: [CGTextRun], options: CGTextOptions, size: CGSize) -> [(rect: CGRect, color: CGColor)] {
+        guard runs.contains(where: { $0.backgroundColor != nil }) else { return [] }
+        guard let drawing = Engine.run({ try Engine.drawing(Engine.Spec(runs, options), size: size) }) else { return [] }
+        guard drawing.clip else { return drawing.backgrounds }
+        return drawing.backgrounds.compactMap { rect, color in
+            let shown = rect.intersection(CGRect(origin: .zero, size: size))
+            return shown.isEmpty ? nil : (shown, color)
+        }
+    }
+
     /// The size text takes when laid out in a proposed size, where an
     /// infinite dimension is unconstrained: as wide as its widest line
     /// (without trailing white space; the whole width when a single line is
@@ -315,6 +331,7 @@ enum Engine {
             var isUnderlined: Bool
             var isStruckThrough: Bool
             var tracking: CGFloat
+            var backgroundColor: CGColor?
         }
 
         var runs: [Run]
@@ -333,7 +350,8 @@ enum Engine {
                 guard !run.text.isEmpty, run.font.size > 0, run.font.size.isFinite else { return nil }
                 return Run(text: Array(run.text.utf16), face: Engine.run { try Engine.face(run.font) }, color: run.color,
                            isUnderlined: run.isUnderlined, isStruckThrough: run.isStruckThrough,
-                           tracking: run.tracking.isFinite ? run.tracking : 0)
+                           tracking: run.tracking.isFinite ? run.tracking : 0,
+                           backgroundColor: run.backgroundColor.flatMap { $0.alpha > 0 ? $0 : nil })
             }
         }
 
@@ -400,6 +418,8 @@ enum Engine {
         var baseline: CGFloat
         /// More lines than shown.
         var isCut: Bool
+        /// The width of the ellipsis of a line that is cut.
+        var ellipsisWidth: CGFloat = 0
         var height: CGFloat { lines.last.map { $0.top + $0.height } ?? 0 }
 
         /// Whether each line is where the layout itself puts it, so it can
@@ -427,8 +447,10 @@ enum Engine {
         let layout = try factory.makeTextLayout(text, format: format, maxWidth: maxWidth,
                                                 maxHeight: Float.greatestFiniteMagnitude)
         let starts = try setRuns(spec.runs, on: layout, length: text.count)
+        var ellipsisWidth: CGFloat = 0
         if trims {
             let sign = try factory.makeEllipsisTrimmingSign(format)
+            ellipsisWidth = CGFloat(try sign.width())
             try layout.setTrimming(DWrite.Trimming(granularity: DWrite.trimmingCharacter, delimiter: 0, delimiterCount: 0),
                                    sign: sign)
         }
@@ -464,7 +486,7 @@ enum Engine {
             start += length
         }
         var laidOut = Layout(layout: layout, lines: lines, pitch: pitch, baseline: baseline,
-                             isCut: count < metrics.count)
+                             isCut: count < metrics.count, ellipsisWidth: ellipsisWidth)
         if !laidOut.isUniform {
             // Lines of different heights are drawn one at a time, each clipped
             // to its own band of the layout: spread the layout's lines apart so
@@ -684,6 +706,8 @@ enum Engine {
     struct Drawing {
         var layout: Layout
         var spans: [(start: Int, length: Int, color: CGColor)]
+        /// Filled behind the text, from the box's top-left corner.
+        var backgrounds: [(rect: CGRect, color: CGColor)]
         var clip: Bool
     }
 
@@ -701,7 +725,62 @@ enum Engine {
             if !run.text.isEmpty { spans.append((position, run.text.count, run.color)) }
             position += run.text.count
         }
-        return Drawing(layout: laidOut, spans: spans, clip: plan.clip)
+        return Drawing(layout: laidOut, spans: spans, backgrounds: try backgrounds(shown.runs, laidOut), clip: plan.clip)
+    }
+
+    /// What is filled behind the runs that have a background, as the bridge
+    /// fills it (version 14's T1 to T3, Bridge/INTERFACE-RULINGS.md): on each
+    /// line a run is on, as wide as the run is there and as high as the line,
+    /// without the line spacing and without the white space the line ends in.
+    /// The ellipsis of a line that is cut has the background of the text
+    /// before it. What touches in one colour is one rectangle, without a seam.
+    private static func backgrounds(_ runs: [Spec.Run], _ laidOut: Layout) throws -> [(rect: CGRect, color: CGColor)] {
+        guard runs.contains(where: { $0.backgroundColor != nil }) else { return [] }
+        let layout = laidOut.layout
+        var result: [(rect: CGRect, color: CGColor)] = []
+        var start = 0
+        for (line, metrics) in zip(laidOut.lines, try layout.lineMetrics()) {
+            var pieces: [(left: CGFloat, right: CGFloat, color: CGColor)] = []
+            // What of the line is shown.
+            var end = start + Int(metrics.length) - Int(min(metrics.length, metrics.trailingWhitespaceLength))
+            if metrics.isTrimmed != 0, end > start, try layout.isTrimmed(at: end - 1) {
+                var low = start, high = end - 1
+                while low < high {
+                    let middle = low + (high - low) / 2
+                    if try layout.isTrimmed(at: middle) { high = middle } else { low = middle + 1 }
+                }
+                end = low
+                var before = 0, reached = runs[0].text.count
+                while before + 1 < runs.count, reached <= max(start, end - 1) {
+                    before += 1
+                    reached += runs[before].text.count
+                }
+                if let color = runs[before].backgroundColor {
+                    let left = CGFloat(try layout.caret(at: max(start, end - 1), trailing: end > start).x)
+                    pieces.append((left, left + laidOut.ellipsisWidth, color))
+                }
+            }
+            var runStart = 0
+            for run in runs {
+                let shown = max(runStart, start)..<max(runStart, start, min(runStart + run.text.count, end))
+                runStart += run.text.count
+                guard let color = run.backgroundColor, !shown.isEmpty else { continue }
+                for stretch in try layout.hitTest(start: shown.lowerBound, length: shown.count) {
+                    pieces.append((CGFloat(stretch.left), CGFloat(stretch.left + stretch.width), color))
+                }
+            }
+            pieces.sort { $0.left < $1.left }
+            let first = result.count
+            for piece in pieces where piece.right > piece.left {
+                if result.count > first, let last = result.last, last.color == piece.color, abs(last.rect.maxX - piece.left) < 0.02 {
+                    result[result.count - 1].rect.size.width = piece.right - last.rect.minX
+                } else {
+                    result.append((CGRect(x: piece.left, y: line.top, width: piece.right - piece.left, height: line.height), piece.color))
+                }
+            }
+            start += Int(metrics.length)
+        }
+        return result
     }
 }
 
@@ -718,6 +797,7 @@ extension CGContext {
             .insetBy(dx: -reach, dy: -reach)
         let toDevice = transform.concatenating(ctm)
         let colors = drawing.spans.map { surfaceColor($0.color) }
+        let backgrounds = drawing.backgrounds.map { ($0.rect, surfaceColor($0.color)) }
         let antialias = drawsAntialiased
         render(bounds: extent.applying(toDevice)) { target in
             target.setTransform(self.surfaceTransform(toDevice))
@@ -737,6 +817,10 @@ extension CGContext {
             let clip = drawing.clip ? try Engine.pushClip(CGRect(origin: .zero, size: size), on: target,
                                                           antialias: antialias) : nil
             defer { if let clip { withExtendedLifetime(clip) { target.popLayer() } } }
+            for (rect, color) in backgrounds {
+                target.fill(D2D.RectF(left: Float(rect.minX), top: Float(rect.minY), right: Float(rect.maxX),
+                                      bottom: Float(rect.maxY)), brush: try target.makeBrush(color))
+            }
             if laidOut.isUniform {
                 target.draw(laidOut.layout, at: D2D1_POINT_2F(x: 0, y: 0), brush: first,
                             options: D2D.drawTextEnableColorFont)

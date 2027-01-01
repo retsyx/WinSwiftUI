@@ -474,7 +474,8 @@ public final class HeadlessPlatform: PlatformServices {
         -> (runs: [CGTextRun], options: CGTextOptions) {
         let converted = runs.map { run in
             CGTextRun(run.text, font: coreGraphicsFont(run.font), color: HeadlessRendering.color(run.color),
-                      isUnderlined: run.isUnderlined, isStruckThrough: run.isStruckThrough, tracking: CGFloat(run.tracking))
+                      isUnderlined: run.isUnderlined, isStruckThrough: run.isStruckThrough, tracking: CGFloat(run.tracking),
+                      backgroundColor: run.backgroundColor.map(HeadlessRendering.color))
         }
         let alignment: CGTextOptions.Alignment
         switch options.alignment {

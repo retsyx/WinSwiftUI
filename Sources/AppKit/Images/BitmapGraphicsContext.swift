@@ -62,10 +62,12 @@ extension NSAttributedString {
         var runs: [CGTextRun] = []
         var position = 0
         for run in layout.runs {
-            let color = position < length ? attribute(.foregroundColor, at: position, effectiveRange: nil) as? NSColor : nil
+            let attributes = position < length ? attributes(at: position, effectiveRange: nil) : [:]
+            let color = attributes[.foregroundColor] as? NSColor
             runs.append(CGTextRun(run.text, font: run.font._cgTextFont, color: color?.cgColor ?? CGColor(gray: 0, alpha: 1),
                                   isUnderlined: run.isUnderlined, isStruckThrough: run.isStruckThrough,
-                                  tracking: CGFloat(run.tracking)))
+                                  tracking: CGFloat(run.tracking),
+                                  backgroundColor: (attributes[.backgroundColor] as? NSColor)?.cgColor))
             position += run.text.utf16.count
         }
         return (runs, layout.options._cgTextOptions)
