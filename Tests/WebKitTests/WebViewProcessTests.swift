@@ -247,12 +247,14 @@ final class WebViewProcessTests: XCTestCase {
         try? FileManager.default.removeItem(at: first)
     }
 
-    /// A web view that is let go before its browser has started ends that
-    /// browser all the same, and leaves no data.
+    /// A web view that is let go while its browser starts ends that browser
+    /// all the same, and leaves no data: at once, and at several moments of
+    /// the first second, in which the browser's processes come one by one.
     func testAWebViewLetGoWhileItStartsLeavesNoBrowserAndNoData() async throws {
         let before = dataFolders()
-        for _ in 0..<3 {
+        for milliseconds in [0, 40, 80, 120, 160, 200, 250, 300, 400, 500, 650, 800] {
             let webView = site.makeWebView()
+            try await Task.sleep(for: .milliseconds(milliseconds))
             _ = webView
         }
         let removed = await WebKitTesting.wait(60) { self.dataFolders().filter { !before.contains($0) }.isEmpty }
