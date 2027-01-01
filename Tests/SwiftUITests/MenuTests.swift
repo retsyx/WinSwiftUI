@@ -185,6 +185,27 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(buttons.map(\.isEnabled), [true, true, true, false])
     }
 
+    /// In the plain button style a menu is its label and no more: as large
+    /// as the label, and at half strength while disabled. It still drops.
+    func testAPlainMenuIsItsLabel() throws {
+        func menu(isOff: Bool) -> some View {
+            Menu { Button("x") {} } label: { Text("abc") }.menuStyle(.button).buttonStyle(.plain).disabled(isOff)
+        }
+        let stage = controlStage(menu(isOff: false))
+        let button = try stage.control(.button)
+        XCTAssertEqual(button.frame, controlRect(185, 140, 30, 20))
+        XCTAssertEqual(button.prominence, .borderless)
+        XCTAssertNotNil(button.menu)
+        XCTAssertEqual(try stage.text("abc").parent?.opacity, 1)
+        let off = controlStage(menu(isOff: true))
+        XCTAssertEqual(try off.control(.button).frame, controlRect(185, 140, 30, 20))
+        XCTAssertEqual(try off.text("abc").parent?.opacity, 0.5)
+        XCTAssertEqual(try off.text("abc").runs.first?.color, try stage.text("abc").runs.first?.color)
+        // A borderless menu is a control with the control's height.
+        let borderless = controlStage(Menu("abc") { Button("x") {} }.menuStyle(.borderlessButton))
+        XCTAssertEqual(try borderless.control(.button).frame.height, 32)
+    }
+
     // MARK: Context menus
 
     private struct Row: View {

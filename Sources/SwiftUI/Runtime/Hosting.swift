@@ -488,8 +488,7 @@ internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _Hos
         // The view's container is flipped, so its coordinates are the host's
         // moved to its origin: a hosting view's are the host's own, and a
         // document view's follow the scrolled document.
-        let container = _appKitContainer(of: self)?.origin ?? .zero
-        let frame = NSRect(x: origin.x - container.x, y: origin.y - container.y, width: size.width, height: size.height)
+        let frame = _frameInAppKitContainer(of: self)
         if let nsView, nsView.frame != frame { nsView.frame = frame }
     }
 

@@ -34,9 +34,10 @@ final class ImageElementTests: XCTestCase {
         XCTAssertEqual(boldImage.source, .symbol(name: "U+E73E", weight: 700))
         XCTAssertEqual(boldElement.frame, elementRect(190, 140, 20, 20))
 
-        // Large is five quarters of medium: 12.5 points.
+        // Large is five quarters of medium: 12.5 points, from 193.75 to
+        // 206.25, and drawn on the whole pixels nearest to them.
         let large = elementsShow(Image(systemName: "checkmark").imageScale(.large))
-        XCTAssertEqual(try image(in: large).element.frame, elementRect(193.75, 143.75, 12.5, 12.5))
+        XCTAssertEqual(try image(in: large).element.frame, elementRect(194, 144, 12, 12))
 
         let red = elementsShow(Image(systemName: "checkmark").foregroundStyle(Color.red))
         XCTAssertEqual(try image(in: red).element.tint, PlatformColor(red: 1, green: 59 / 255, blue: 48 / 255))
@@ -99,7 +100,7 @@ final class ImageElementTests: XCTestCase {
     func testABitmapsPixelsReachThePlatformPremultiplied() throws {
         let shown = elementsShow(Image(decorative: try redThenBlue(), scale: 1))
         let (element, image) = try self.image(in: shown)
-        XCTAssertEqual(element.frame, elementRect(199, 149.5, 2, 1))
+        XCTAssertEqual(element.frame, elementRect(199, 150, 2, 1))
         XCTAssertEqual(image.source, .pixels(.rgba8Premultiplied))
         XCTAssertFalse(image.isTemplate)
         XCTAssertNil(element.tint)

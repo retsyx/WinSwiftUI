@@ -369,6 +369,15 @@ final class AlertAndPanelTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(try pixels(band.frame, where: isRed), 240 * 30)
             XCTAssertEqual(try pixels(scroll.frame, where: isRed), 0)
             XCTAssertGreaterThan(try pixels(scroll.frame) { $0.redComponent - $0.greenComponent > 0.4 && $0.blueComponent - $0.greenComponent > 0.4 }, 20)
+
+            // The message's label draws an attributed value in its own colour.
+            func labels(_ view: NSView) -> [NSTextField] { (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(labels) }
+            let message = try XCTUnwrap(labels(content).first { $0.stringValue == "Allow this?" })
+            let area = accessory.convert(message.bounds, from: message)
+            func isCyan(_ color: NSColor) -> Bool { color.greenComponent - color.redComponent > 0.4 && color.blueComponent - color.redComponent > 0.4 }
+            XCTAssertEqual(try pixels(area, where: isCyan), 0)
+            message.attributedStringValue = NSAttributedString(string: "Allow this?", attributes: [.foregroundColor: NSColor.cyan])
+            XCTAssertGreaterThan(try pixels(area, where: isCyan), 20)
             window.endSheet(alert.window, returnCode: .abort)
         }
     }

@@ -177,11 +177,17 @@ extension _ContentShapeModifier {
 internal final class _AllowsHitTestingNode: _ModifierNode<_AllowsHitTestingModifier>, _EffectElementNode {
     var allowsHitTesting: Bool { modifier.enabled }
     private var pushed: Bool?
+    private var pushedOpacity = 1.0
 
     func updateElement(_ element: any PlatformElement, size: CGSize) {
-        guard pushed != allowsHitTesting else { return }
-        element.isHitTestable = allowsHitTesting
-        pushed = allowsHitTesting
+        if pushed != allowsHitTesting {
+            element.isHitTestable = allowsHitTesting
+            pushed = allowsHitTesting
+        }
+        if pushedOpacity != modifier.opacity {
+            element.opacity = modifier.opacity
+            pushedOpacity = modifier.opacity
+        }
     }
 }
 

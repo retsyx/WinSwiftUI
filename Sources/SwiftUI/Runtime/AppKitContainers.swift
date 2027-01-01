@@ -74,6 +74,16 @@ internal func _appKitContainer(of node: _ViewNode) -> (view: NSView, origin: CGP
     return (owner, .zero)
 }
 
+/// Where layout last put a node, in whole pixels (`_PixelGrid`) and in the
+/// coordinates of the view its own AppKit view is a subview of: that view is
+/// flipped, so its coordinates are the host's moved to its origin.
+@MainActor
+internal func _frameInAppKitContainer(of node: _ViewNode) -> CGRect {
+    let origin = _appKitContainer(of: node)?.origin ?? .zero
+    let grid = _PixelGrid(origin: origin, scale: node.environment.displayScale)
+    return grid.nearest(node.frame).offsetBy(dx: -origin.x, dy: -origin.y)
+}
+
 /// The AppKit views of one container met during a commit, in drawing order:
 /// representables' views, scroll views and controls' stand-ins.
 @MainActor

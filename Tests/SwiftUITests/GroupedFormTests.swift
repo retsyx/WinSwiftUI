@@ -96,6 +96,39 @@ final class GroupedFormTests: XCTestCase {
         }
     }
 
+    /// The background is the system's in the form's own appearance, whatever
+    /// the application's is: a colour of AppKit's follows the environment.
+    func testADarkFormHasTheDarkBackground() throws {
+        let shown = show(Form { Section { Text("row") } }.formStyle(.grouped).environment(\.colorScheme, .dark))
+        shown.root.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let corner = try XCTUnwrap(shown.root.renderImage(scale: 1)?.pixels).pixel(x: 0, y: 0)
+        var expected: CGFloat = 1
+        NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
+            expected = NSColor.windowBackgroundColor.usingColorSpace(.sRGB)!.redComponent
+        }
+        XCTAssertLessThan(expected, 0.5)
+        XCTAssertEqual(CGFloat(corner.red) / 255, expected, accuracy: 0.01)
+    }
+
+    /// The label of a disclosure group and each view of its content are rows
+    /// as far apart as the form's own.
+    func testADisclosureGroupsRowsAreAsFarApartAsTheForms() throws {
+        let shown = show(Form {
+            Section {
+                DisclosureGroup("More", isExpanded: .constant(true)) {
+                    Text("one")
+                    Text("two")
+                }
+            }
+        }
+        .formStyle(.grouped))
+        let more = try XCTUnwrap(shown.frame(ofText: "More"))
+        let one = try XCTUnwrap(shown.frame(ofText: "one")), two = try XCTUnwrap(shown.frame(ofText: "two"))
+        XCTAssertEqual(one.minY - more.maxY, 14)
+        XCTAssertEqual(two.minY - one.maxY, 14)
+        XCTAssertEqual(try XCTUnwrap(shown.frames(of: _GroupedFormBoxNode.self).first).height, 7 + 3 * 20 + 2 * 14 + 7)
+    }
+
     func testARowPutsItsLabelAtTheLeadingEdgeAndItsControlAtTheTrailingEdge() throws {
         let shown = show(Form {
             Section {
@@ -129,6 +162,63 @@ final class GroupedFormTests: XCTestCase {
         XCTAssertEqual(controls[0].midY, box.minY + 34 + 7 + second / 2)
         let third = max(controls[1].height, 20)
         XCTAssertEqual(box.height, 34 + (second + 14) + (third + 14), "the box holds its rows and their insets")
+    }
+
+    /// A button that is a row by itself is at the trailing edge, where the
+    /// form has its controls, also in a disclosure group. One among other
+    /// views is where they put it, and one in the plain style is its label.
+    func testAButtonThatIsARowIsAtTheTrailingEdge() throws {
+        let shown = show(Form {
+            Section {
+                Button("Alone") {}.disabled(true)
+                HStack {
+                    Button("Among") {}
+                    Text("x")
+                }
+                Button("Plain") {}.buttonStyle(.plain)
+                DisclosureGroup("More", isExpanded: .constant(true)) { Button("Inside") {} }
+            }
+        }
+        .formStyle(.grouped))
+        let box = try XCTUnwrap(shown.frames(of: _GroupedFormBoxNode.self).first)
+        var buttons: [String: CGRect] = [:]
+        shown.host.root.walk { if let button = $0 as? _ButtonNode<Text> { buttons[_textTitle(of: button)] = button.layoutBounds } }
+        XCTAssertEqual(buttons["Alone"]?.maxX, box.maxX - 10)
+        XCTAssertEqual(buttons["Inside"]?.maxX, box.maxX - 10)
+        XCTAssertEqual(buttons["Among"]?.minX, box.minX + 10)
+        XCTAssertEqual(buttons["Plain"]?.minX, box.minX + 10)
+        XCTAssertEqual(try XCTUnwrap(shown.frame(ofText: "More")).minX, box.minX + 10 + 11.5)
+    }
+
+    /// In a grouped form a drop-down is as wide as the option it shows
+    /// needs, and changes with it; elsewhere it is as wide as its widest.
+    func testADropDownIsAsWideAsTheOptionItShows() throws {
+        final class Chosen { var binding: Binding<Int>? }
+        struct Choice: View {
+            @State private var choice = 1
+            let chosen: Chosen
+            var body: some View {
+                chosen.binding = $choice
+                return Picker("Pick", selection: $choice) {
+                    Text("One").tag(1)
+                    Text("Seventeen").tag(2)
+                }
+            }
+        }
+        let chosen = Chosen()
+        let shown = show(Form { Section { Choice(chosen: chosen) } }.formStyle(.grouped))
+        // The headless drop-down has 44 points beside its text, at 14 a character.
+        let one = try XCTUnwrap(shown.frames(of: _ControlLeafNode.self).first)
+        XCTAssertEqual(one.width, 44 + 3 * 14)
+        chosen.binding?.wrappedValue = 2
+        shown.host.update()
+        let seventeen = try XCTUnwrap(shown.frames(of: _ControlLeafNode.self).first)
+        XCTAssertEqual(seventeen.width, 44 + 9 * 14)
+        XCTAssertEqual(seventeen.maxX, one.maxX, "it ends where it ended")
+        XCTAssertEqual(shown.controls.first?.items, ["One", "Seventeen"])
+
+        let plain = show(Choice(chosen: chosen))
+        XCTAssertEqual(try XCTUnwrap(plain.frames(of: _ControlLeafNode.self).first).width, 44 + 9 * 14)
     }
 
     /// A toggle of the automatic style is a switch anywhere in a grouped

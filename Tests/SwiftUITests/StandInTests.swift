@@ -281,7 +281,9 @@ final class StandInTests: XCTestCase {
         let shown = show(Group(capture: expanded))
         let indicator = try XCTUnwrap(shown.host.layoutNodes(of: _ImageNode.self).first)
         XCTAssertEqual(shown.standIns.count, 1)
-        XCTAssertEqual(shown.frame(of: try XCTUnwrap(shown.standIns.first)), indicator.frame)
+        // On whole pixels, as the indicator is drawn.
+        let drawn = shown.host.pixelGrid(from: .zero).nearest(indicator.frame)
+        XCTAssertEqual(shown.frame(of: try XCTUnwrap(shown.standIns.first)), drawn)
         XCTAssertGreaterThan(indicator.frame.width, 0)
 
         expanded.binding?.wrappedValue = true
