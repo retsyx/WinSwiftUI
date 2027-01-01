@@ -127,6 +127,7 @@ open class NSFileCoordinator: NSObject {
     }
 
     private weak var filePresenter: (any NSFilePresenter)?
+    private let cancellation = FileCoordination.Cancellation()
 
     /// Identifies the coordinator's purpose. Coordinators with one purpose
     /// do not wait for each other.
@@ -172,6 +173,12 @@ open class NSFileCoordinator: NSObject {
         return target.deletingLastPathComponent().appendingPathComponent(kept, isDirectory: target.hasDirectoryPath)
     }
 
+    private func access(_ requests: [(url: URL, writing: Bool)], _ outError: NSErrorPointer, _ body: () -> Void) {
+        if FileCoordination.shared.access(requests, purpose: purposeIdentifier, unless: cancellation, body) { return }
+        outError?.pointee = NSError(
+            domain: NSCocoaErrorDomain, code: CocoaError.Code.userCancelled.rawValue, userInfo: requests.first.map { [NSURLErrorKey: $0.url] })
+    }
+
     /// Reads the item at `url`. `reader` is called once the read may proceed,
     /// with the URL to read from, and the method returns when it has finished.
     open func coordinate(
@@ -179,7 +186,7 @@ open class NSFileCoordinator: NSObject {
         byAccessor reader: (URL) -> Void
     ) {
         let target = options.contains(.resolvesSymbolicLink) ? url.resolvingSymlinksInPath() : url
-        FileCoordination.shared.access([(target, false)], purpose: purposeIdentifier) { reader(Self.readingURL(url, options)) }
+        access([(target, false)], outError) { reader(Self.readingURL(url, options)) }
     }
 
     /// Writes the item at `url`. `writer` is called once the write may
@@ -188,7 +195,7 @@ open class NSFileCoordinator: NSObject {
         writingItemAt url: URL, options: WritingOptions = [], error outError: NSErrorPointer,
         byAccessor writer: (URL) -> Void
     ) {
-        FileCoordination.shared.access([(url, true)], purpose: purposeIdentifier) { writer(url) }
+        access([(url, true)], outError) { writer(url) }
     }
 
     /// Reads one item and writes another as a single coordinated operation.
@@ -198,7 +205,7 @@ open class NSFileCoordinator: NSObject {
         byAccessor readerWriter: (URL, URL) -> Void
     ) {
         let source = readingOptions.contains(.resolvesSymbolicLink) ? readingURL.resolvingSymlinksInPath() : readingURL
-        FileCoordination.shared.access([(source, false), (writingURL, true)], purpose: purposeIdentifier) {
+        access([(source, false), (writingURL, true)], outError) {
             readerWriter(Self.readingURL(readingURL, readingOptions), writingURL)
         }
     }
@@ -209,7 +216,7 @@ open class NSFileCoordinator: NSObject {
         options options2: WritingOptions = [], error outError: NSErrorPointer,
         byAccessor writer: (URL, URL) -> Void
     ) {
-        FileCoordination.shared.access([(url1, true), (url2, true)], purpose: purposeIdentifier) {
+        access([(url1, true), (url2, true)], outError) {
             writer(url1, url2)
         }
     }
@@ -224,9 +231,13 @@ open class NSFileCoordinator: NSObject {
         FileCoordination.shared.itemMoved(from: oldURL, to: newURL, except: filePresenter)
     }
 
-    /// Cancels coordinated access that is still waiting. Access is granted
-    /// synchronously here, so by the time this can be called none is waiting.
-    open func cancel() {}
+    /// Cancels the coordinator's access that is waiting, and what it is asked
+    /// for later: each returns without calling its accessor, with the error
+    /// `NSUserCancelledError`. An accessor that runs goes on. It can be called
+    /// from any thread, and waits for nothing.
+    open func cancel() {
+        FileCoordination.shared.cancel(cancellation)
+    }
 }
 
 // MARK: The process-wide state
@@ -234,8 +245,9 @@ open class NSFileCoordinator: NSObject {
 internal final class FileCoordination: @unchecked Sendable {
     static let shared = FileCoordination()
 
-    private struct WeakPresenter {
-        weak var presenter: (any NSFilePresenter)?
+    /// Whether a coordinator was cancelled, which belongs to `condition`.
+    final class Cancellation: @unchecked Sendable {
+        fileprivate var isCancelled = false
     }
 
     private struct Claim {
@@ -245,7 +257,8 @@ internal final class FileCoordination: @unchecked Sendable {
     }
 
     private let condition = NSCondition()
-    private var registered: [WeakPresenter] = []
+    /// The presenters, each with the watch of its item.
+    private var registered: [PresentedItemWatcher] = []
     private var claims: [Int: Claim] = [:]
     private var nextClaim = 0
 
@@ -256,16 +269,33 @@ internal final class FileCoordination: @unchecked Sendable {
     }
 
     func add(_ presenter: any NSFilePresenter) {
-        condition.withLock {
-            registered.removeAll { $0.presenter == nil || $0.presenter === presenter }
-            registered.append(WeakPresenter(presenter: presenter))
-        }
-        PresentedItemWatcher.shared.add(presenter)
+        let watcher = PresentedItemWatcher(presenter), url = presenter.presentedItemURL
+        register(watcher, inPlaceOf: presenter)
+        watcher.start(at: url)
     }
 
     func remove(_ presenter: any NSFilePresenter) {
-        condition.withLock { registered.removeAll { $0.presenter == nil || $0.presenter === presenter } }
-        PresentedItemWatcher.shared.remove(presenter)
+        register(nil, inPlaceOf: presenter)
+    }
+
+    /// Takes a presenter off the list, with those that have gone, and puts
+    /// `next` on it. The presenters looked at are let go of when the list is
+    /// done with: the hold this has on one may be the last, and a presenter
+    /// may take itself off the list as it goes.
+    private func register(_ next: PresentedItemWatcher?, inPlaceOf presenter: any NSFilePresenter) {
+        let key = ObjectIdentifier(presenter)
+        let (former, held) = condition.withLock { () -> ([PresentedItemWatcher], [(any NSFilePresenter)?]) in
+            let held = registered.map(\.presenter)
+            var former: [PresentedItemWatcher] = [], kept: [PresentedItemWatcher] = []
+            for (watcher, presenter) in zip(registered, held) {
+                if presenter == nil || watcher.key == key { former.append(watcher) } else { kept.append(watcher) }
+            }
+            if let next { kept.append(next) }
+            registered = kept
+            return (former, held)
+        }
+        for watcher in former { watcher.stop() }
+        withExtendedLifetime(held) {}
     }
 
     func itemMoved(from oldURL: URL, to newURL: URL, except own: (any NSFilePresenter)?) {
@@ -302,30 +332,43 @@ internal final class FileCoordination: @unchecked Sendable {
         return condition.withLock { claims.values.contains { $0.writing && Self.overlap($0.path, key) } }
     }
 
+    /// Ends the waits of a coordinator, and lets it have nothing later.
+    func cancel(_ cancellation: Cancellation) {
+        condition.withLock {
+            cancellation.isCancelled = true
+            condition.broadcast()
+        }
+    }
+
     /// Runs `body` while holding the given claims. A claim waits for
     /// conflicting claims of other purposes; claims of one purpose, which
     /// includes nested calls on one coordinator, never wait for each other.
-    func access(_ requests: [(url: URL, writing: Bool)], purpose: String, _ body: () -> Void) {
+    /// False, without running it, once the coordinator is cancelled.
+    func access(
+        _ requests: [(url: URL, writing: Bool)], purpose: String, unless cancellation: Cancellation, _ body: () -> Void
+    ) -> Bool {
         let wanted = requests.map { Claim(path: Self.key($0.url), writing: $0.writing, purpose: purpose) }
-        let identifiers: [Int] = condition.withLock {
-            while claims.values.contains(where: { held in
+        let identifiers: [Int]? = condition.withLock {
+            while !cancellation.isCancelled, claims.values.contains(where: { held in
                 held.purpose != purpose && wanted.contains { ($0.writing || held.writing) && Self.overlap($0.path, held.path) }
             }) {
                 condition.wait()
             }
+            guard !cancellation.isCancelled else { return nil }
             return wanted.map { claim in
                 nextClaim += 1
                 claims[nextClaim] = claim
                 return nextClaim
             }
         }
-        defer {
-            condition.withLock {
-                identifiers.forEach { claims[$0] = nil }
-                condition.broadcast()
-            }
-            if requests.contains(where: \.writing) { PresentedItemWatcher.shared.coordinatedWriteEnded() }
-        }
+        guard let identifiers else { return false }
         body()
+        let watchers = condition.withLock {
+            identifiers.forEach { claims[$0] = nil }
+            condition.broadcast()
+            return registered
+        }
+        if requests.contains(where: \.writing) { for watcher in watchers { watcher.coordinatedWriteEnded() } }
+        return true
     }
 }

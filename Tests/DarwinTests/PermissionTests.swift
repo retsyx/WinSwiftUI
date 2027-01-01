@@ -614,6 +614,34 @@ final class PermissionTests: DarwinTestCase {
         XCTAssertTrue(access("task/written.txt")?.allowed.contains(.agent) == true)
     }
 
+    /// A file that stays open while its folder is renamed is open by a name
+    /// that is gone (HeldFiles.swift). Its mode is the file's all the same,
+    /// by the list of the folder the file is in.
+    func testModeThroughADescriptorWhoseFolderWasRenamed() throws {
+        try makeFolderOpenToUsers("shared")
+        createDirectory("private", mode: 0o700)
+        for place in ["shared", "private"] {
+            try makeDirectory(place + "/folder")
+            create(place + "/folder/held", mode: 0o600)
+            let held = open(path(place + "/folder/held"), O_RDONLY)
+            XCTAssertGreaterThanOrEqual(held, 0, "errno \(errno)")
+            XCTAssertEqual(rename(path(place + "/folder"), path(place + "/moved")), 0, "errno \(errno)")
+            let file = place + "/moved/held", beside = place + "/moved/beside"
+            create(beside, mode: 0o600)
+            for mode: mode_t in [0o644, 0o755, 0o600, 0o400, 0o644] {
+                XCTAssertEqual(fchmod(held, mode), 0, "errno \(errno)")
+                XCTAssertEqual(chmod(path(beside), mode), 0, "errno \(errno)")
+                let message = "\(place) \(String(mode, radix: 8))"
+                XCTAssertEqual(permissions(file), permissions(beside), message)
+                let found = try XCTUnwrap(allowed(file)), expected = try XCTUnwrap(allowed(beside))
+                XCTAssertEqual(found.own, expected.own, message)
+                XCTAssertEqual(found.inherited, expected.inherited, message)
+                XCTAssertEqual(found.protected, expected.protected, message)
+            }
+            XCTAssertEqual(close(held), 0)
+        }
+    }
+
     /// Elsewhere, and where taking the list would give anybody more than the
     /// mode says, a private object keeps a list of its own.
     func testAPrivateObjectKeepsAListOfItsOwnWhereTheFolderCannotKeepIt() throws {

@@ -187,10 +187,87 @@ final class PresentedItemTests: XCTestCase {
         let presenter = presenter(of: nil), url = folder.appendingPathComponent("Later.txt")
         presenter.presentedItemURL = url
         NSFileCoordinator(filePresenter: presenter).coordinate(writingItemAt: url, options: [], error: nil) { try? Data("1".utf8).write(to: $0) }
-        PresentedItemWatcher.shared.add(presenter)
-        presenter.forget()
-        try Data("22".utf8).write(to: url)
-        wait(for: presenter, toHear: "changed")
+        // It is followed once the write is over, which nobody is told.
+        let end = Date() + 10
+        while !presenter.calls.contains("changed"), Date() < end {
+            try Data("22".utf8).write(to: url)
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertTrue(presenter.calls.contains("changed"))
+    }
+
+    /// A share that does not answer holds up nobody but the presenters of
+    /// what is on it, and those no longer than a moment.
+    func testAnItemThatCannotBeReachedHoldsNobodyUp() throws {
+        let far = folder.appendingPathComponent("Unreachable", isDirectory: true).appendingPathComponent("Design.pkg", isDirectory: true)
+        let isOver = Mutex(false)
+        PresentedItemWatcher._unreachableForTesting = { path in
+            guard path.contains("Unreachable") else { return false }
+            let end = Date() + 6
+            while !isOver.withLock({ $0 }), Date() < end { Thread.sleep(forTimeInterval: 0.01) }
+            return true
+        }
+        defer {
+            isOver.withLock { $0 = true }
+            PresentedItemWatcher._unreachableForTesting = nil
+        }
+        func time(_ body: () -> Void) -> TimeInterval {
+            let start = Date()
+            body()
+            return Date().timeIntervalSince(start)
+        }
+        let stuck = Presenter(far)
+        XCTAssertLessThan(time { NSFileCoordinator.addFilePresenter(stuck) }, 3)
+        let url = try package("Design.pkg"), near = Presenter(url)
+        XCTAssertLessThan(time { NSFileCoordinator.addFilePresenter(near) }, 2)
+        try Data("2".utf8).write(to: url.appendingPathComponent("manifest"))
+        wait(for: near, toHear: "changed manifest")
+        XCTAssertLessThan(time {
+            NSFileCoordinator.removeFilePresenter(stuck)
+            NSFileCoordinator.removeFilePresenter(near)
+        }, 2)
+        XCTAssertFalse(isOver.withLock { $0 })
+    }
+
+    /// Presents an item whose place only one thread of the app's knows, as
+    /// one that keeps it with its windows does.
+    private final class Bound: NSObject, NSFilePresenter {
+        static let isThere = DispatchSpecificKey<Bool>()
+        let presentedItemOperationQueue = OperationQueue()
+        private let url: URL, queue: DispatchQueue
+        private let unanswered = Mutex(0)
+        var timesNotAnswered: Int { unanswered.withLock { $0 } }
+
+        init(_ url: URL, on queue: DispatchQueue) {
+            (self.url, self.queue) = (url, queue)
+            queue.setSpecific(key: Self.isThere, value: true)
+        }
+
+        var presentedItemURL: URL? {
+            guard DispatchQueue.getSpecific(key: Self.isThere) != true else { return url }
+            // `queue.sync`, that gives up in the end.
+            let answered = DispatchSemaphore(value: 0)
+            queue.async { answered.signal() }
+            if answered.wait(timeout: .now() + 3) == .timedOut { unanswered.withLock { $0 += 1 } }
+            return url
+        }
+    }
+
+    func testAPresenterThatAsksTheThreadThatAddsAnother() throws {
+        let app = DispatchQueue(label: "app"), url = try package("Design.pkg"), beside = try package("Beside.pkg")
+        let bound = Bound(url, on: app), other = Presenter(beside)
+        app.sync { NSFileCoordinator.addFilePresenter(bound) }
+        app.sync {
+            for _ in 0..<3 {
+                // The presenters are asked where their items are once it is over.
+                NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: [], error: nil) { url in
+                    try? Data("2".utf8).write(to: url.appendingPathComponent("manifest"))
+                }
+                NSFileCoordinator.addFilePresenter(other)
+                NSFileCoordinator.removeFilePresenter(other)
+            }
+        }
+        XCTAssertEqual(bound.timesNotAnswered, 0)
     }
 
     private final class Silent: NSObject, NSFilePresenter {

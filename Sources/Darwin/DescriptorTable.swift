@@ -25,6 +25,10 @@ internal final class Lock: @unchecked Sendable {
 /// the file position, which Windows keeps with the handles themselves.)
 internal final class Description: @unchecked Sendable {
     private let lock = Lock()
+    /// Held together by the calls that use a regular file's position or its
+    /// lock, and alone while the file's descriptors go over to other handles
+    /// (HeldFiles.swift). Taken before the table's lock.
+    private let gate = UnsafeMutablePointer<SRWLOCK>.allocate(capacity: 1)
     private var flags: Int32
     private var heldLock: Int32 = 0
     private var marker: HANDLE?
@@ -33,11 +37,34 @@ internal final class Description: @unchecked Sendable {
     private var lastStalledWrite: Int64 = 0
     private var roomWhenStalled: ULONG = 0
 
-    init(statusFlags: Int32) { flags = statusFlags & Description.settableFlags }
+    init(statusFlags: Int32) {
+        flags = statusFlags & Description.settableFlags
+        InitializeSRWLock(gate)
+    }
 
     /// When the last descriptor of the description has gone, so has its lock.
     deinit {
         if let marker { CloseHandle(marker) }
+        gate.deallocate()
+    }
+
+    /// Calls `body` while the descriptors stay with the handles they have.
+    func keepingHandles<Result>(_ body: () -> Result) -> Result {
+        holdHandles()
+        defer { letGoOfHandles() }
+        return body()
+    }
+
+    /// The two halves of `keepingHandles`, both for one thread.
+    func holdHandles() { AcquireSRWLockShared(gate) }
+    func letGoOfHandles() { ReleaseSRWLockShared(gate) }
+
+    /// Calls `body` while no call uses the position or the lock; nil, at
+    /// once, when one does.
+    func whileUnused<Result>(_ body: () -> Result) -> Result? {
+        guard TryAcquireSRWLockExclusive(gate) != 0 else { return nil }
+        defer { ReleaseSRWLockExclusive(gate) }
+        return body()
     }
 
     /// The flags `F_SETFL` may change.
@@ -180,6 +207,10 @@ internal final class OpenFile: @unchecked Sendable {
     let fifo: FIFO?
     /// For `Kind.socket`.
     let socketOptions: SocketOptions?
+
+    /// The descriptor has gone over to another handle on the file, which has
+    /// its position and its lock now. The description's gate guards it.
+    fileprivate(set) var isFormer = false
 
     // The table's lock guards these.
     /// Whether a descriptor still names the entry. A call that waits on a
@@ -459,11 +490,28 @@ internal final class DescriptorTable: @unchecked Sendable {
         }
     }
 
+    /// Calls `body` with what `descriptor` names, for a call that uses the
+    /// file's position or its lock: meanwhile a regular file's descriptors
+    /// stay with the handles they have. Nil with `errno` set to `EBADF` when
+    /// there is no such descriptor.
+    func use<Result>(_ descriptor: Int32, _ body: (OpenFile) -> Result) -> Result? {
+        while let reference = find(descriptor) {
+            let file = reference.file
+            let result: Result? = withExtendedLifetime(reference) {
+                guard file.kind == .regularFile else { return body(file) }
+                return file.description.keepingHandles { file.isFormer ? nil : body(file) }
+            }
+            if let result { return result }
+        }
+        return nil
+    }
+
     /// Has `descriptor`, which names `file`, go on over another handle on
     /// the same file: the access, the description, and so the status flags
     /// and the lock, stay. Returns the entry taken out, whose handle closes
     /// with its last reference, for the caller to let go of; nil, with
-    /// nothing changed, when the descriptor no longer names `file`.
+    /// nothing changed, when the descriptor no longer names `file`. For who
+    /// has the description to itself (`Description.whileUnused`).
     func replace(_ descriptor: Int32, naming file: OpenFile, withHandle replacement: HANDLE) -> OpenFile? {
         lock.withLock {
             guard descriptor >= 0, descriptor < entries.count, let current = entries[Int(descriptor)], current === file,
@@ -475,6 +523,7 @@ internal final class DescriptorTable: @unchecked Sendable {
             _ = vacate(Int(descriptor))
             entries[Int(descriptor)] = renewed
             descriptors[Self.key(replacement)] = descriptor
+            file.isFormer = true
             return file
         }
     }
@@ -539,6 +588,40 @@ internal final class DescriptorTable: @unchecked Sendable {
 public func _wsuHandle(forDescriptor descriptor: Int32) -> (handle: UnsafeMutableRawPointer, isOwned: Bool)? {
     guard let reference = DescriptorTable.shared.findHeld(descriptor) else { return nil }
     return (reference.file.handle, DescriptorTable.shared.owns(reference.file))
+}
+
+/// The Win32 handle behind a descriptor, for a caller that gives it to
+/// somebody else. Until `end`, which the thread that asked calls, it stays the
+/// descriptor's: a folder renamed around the file by another thread, which
+/// has the descriptor go over to another handle and closes this one
+/// (HeldFiles.swift), waits.
+public final class _WSUHeldHandle {
+    public let handle: UnsafeMutableRawPointer
+    /// As `_wsuHandle(forDescriptor:)` says it.
+    public let isOwned: Bool
+    private let reference: Reference
+
+    fileprivate init(_ reference: Reference) {
+        self.reference = reference
+        handle = reference.file.handle
+        isOwned = DescriptorTable.shared.owns(reference.file)
+    }
+
+    public func end() {
+        if reference.file.kind == .regularFile { reference.file.description.letGoOfHandles() }
+    }
+}
+
+/// Nil, with `errno` set to `EBADF`, when there is no such descriptor.
+public func _wsuHoldHandle(forDescriptor descriptor: Int32) -> _WSUHeldHandle? {
+    while let reference = DescriptorTable.shared.findHeld(descriptor) {
+        let file = reference.file
+        guard file.kind == .regularFile else { return _WSUHeldHandle(reference) }
+        file.description.holdHandles()
+        if !file.isFormer { return _WSUHeldHandle(reference) }
+        file.description.letGoOfHandles()
+    }
+    return nil
 }
 
 /// Whether a descriptor names a socket, whose handle only Winsock's calls take.

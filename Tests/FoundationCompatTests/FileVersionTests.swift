@@ -1,4 +1,5 @@
 @testable import FoundationCompat
+import Synchronization
 import XCTest
 
 final class FileVersionTests: XCTestCase {
@@ -95,6 +96,34 @@ final class FileVersionTests: XCTestCase {
         XCTAssertEqual(presenter.log.sorted(), ["gain", "gain", "lose", "lose"])
         Plain().presentedItemDidGain(second)
         Plain().presentedItemDidResolveConflict(second)
+    }
+
+    /// What is moved into a version is the caller's until the version is there.
+    func testAMoveThatEndsInTheMiddleLosesNothing() throws {
+        struct Failed: Error {}
+        let item = try make("Design.txt", "now"), manager = FileManager.default
+        for ends in [false, true] {
+            for step in 1...3 {
+                let other = try make("Other.txt", "before")
+                let left = Mutex(step)
+                let added = try VersionSeam.$betweenSteps.withValue({
+                    guard left.withLock({ $0 -= 1; return $0 }) == 0 else { return }
+                    if ends { throw VersionSeam.Ended() } else { throw Failed() }
+                }) { () throws -> Bool in
+                    do { _ = try NSFileVersion.addOfItem(at: item, withContentsOf: other, options: .byMoving) } catch is Failed { return false } catch is VersionSeam.Ended { return false }
+                    return true
+                }
+                let versions = try XCTUnwrap(NSFileVersion.otherVersionsOfItem(at: item)), message = "ends: \(ends), step \(step)"
+                XCTAssertEqual(versions.count, added ? 1 : 0, message)
+                XCTAssertEqual(try? String(contentsOf: versions.first?.url ?? other, encoding: .utf8), "before", message)
+                XCTAssertEqual(manager.fileExists(atPath: other.path), !added, message)
+                if !ends, !added {
+                    let store = try XCTUnwrap(NSFileVersion._storeForTesting)
+                    XCTAssertEqual(try manager.subpathsOfDirectory(atPath: store.path).filter { $0.hasSuffix(".plist") || $0.hasSuffix(".txt") }, [], message)
+                }
+                try NSFileVersion.removeOtherVersionsOfItem(at: item)
+            }
+        }
     }
 
     func testAPackagesVersionTakesItsPlace() throws {
