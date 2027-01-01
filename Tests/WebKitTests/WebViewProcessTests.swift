@@ -29,10 +29,41 @@ final class WebViewProcessTests: XCTestCase {
         return names.filter { $0.hasPrefix(prefix) }.sorted()
     }
 
-    /// Those of the family still running once all have had `seconds` to end.
-    private func waitForEnd(of family: ProcessFamily, seconds: Double = 10) async -> Set<UInt32> {
-        _ = await WebKitTesting.wait(seconds) { family.running.isEmpty }
-        return family.running
+    /// How long each process of the family takes to be gone, in seconds,
+    /// looking for at most a minute, or `limit`; nil for one that is still
+    /// there then.
+    private func endings(of family: ProcessFamily, within limit: Double = 60) async -> [UInt32: Double?] {
+        let start = ContinuousClock.now
+        var gone: [UInt32: Double?] = Dictionary(uniqueKeysWithValues: family.identifiers.map { ($0, nil) })
+        _ = await WebKitTesting.wait(limit) {
+            let running = family.running
+            for process in family.identifiers where gone[process]! == nil && !running.contains(process) {
+                let taken = ContinuousClock.now - start
+                gone[process] = Double(taken.components.seconds) + Double(taken.components.attoseconds) / 1e18
+            }
+            return running.isEmpty
+        }
+        return gone
+    }
+
+    /// Every process of the family is gone within the minute. Windows ends
+    /// a process at once in that none of its code runs again, but the
+    /// process is gone only when it has closed its handles and given back
+    /// its memory, for which it needs a processor: a fraction of a second on
+    /// a quiet machine, and up to twenty on one with every processor busy.
+    private func assertGone(_ endings: [UInt32: Double?], _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(endings.values.allSatisfy { $0 != nil },
+                      "\(message): seconds each process took to be gone: \(endings.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value.map { String(format: "%.2f", $0) } ?? "still there")" })",
+                      file: file, line: line)
+    }
+
+    /// Two seconds after a web view was let go none of its processes runs
+    /// freely: each is gone or being ended. This is what tells the bridge's
+    /// ending them from the browser's own leave-taking, which takes five
+    /// seconds and more and does not come at all to a page that is busy.
+    private func assertEndedAtOnce(_ family: ProcessFamily, file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(family.stillFree(), [], "No process of the web view runs on once it is let go.", file: file, line: line)
     }
 
     func testLettingGoOfAWebViewEndsItsProcessesAndRemovesItsData() async throws {
@@ -51,9 +82,9 @@ final class WebViewProcessTests: XCTestCase {
                        "Nothing is kept beside the program, where the engine would keep its data by default.")
 
         webView = nil
-        let left = await waitForEnd(of: family)
-        XCTAssertEqual(left, [], "Every process of the web view ends with it.")
-        let removed = await WebKitTesting.wait(15) { self.dataFolders().filter { !before.contains($0) }.isEmpty }
+        try await assertEndedAtOnce(family)
+        assertGone(await endings(of: family), "Every process of the web view ends with it")
+        let removed = await WebKitTesting.wait(30) { self.dataFolders().filter { !before.contains($0) }.isEmpty }
         XCTAssertTrue(removed, "Its data is removed: \(dataFolders())")
     }
 
@@ -77,8 +108,8 @@ final class WebViewProcessTests: XCTestCase {
         let start = ContinuousClock.now
         webView = nil
         XCTAssertLessThan(ContinuousClock.now - start, .milliseconds(500), "Letting go does not wait for the processes.")
-        let left = await waitForEnd(of: family)
-        XCTAssertEqual(left, [])
+        try await assertEndedAtOnce(family)
+        assertGone(await endings(of: family), "A process that is busy for good ends as the others do")
 
         // The next web view is none the worse for it.
         let next = site.makeWebView()
@@ -157,14 +188,77 @@ final class WebViewProcessTests: XCTestCase {
         XCTAssertEqual(names.count, 1, "The other program's web view has its data folder.")
 
         holder.terminate()
-        let left = await waitForEnd(of: family)
-        XCTAssertEqual(left, [], "The web view's processes end with the program that had it.")
+        // Windows ends them as it closes the ended program's handles. Nobody is left to hasten them as the bridge
+        // does for a view that is let go, so on a busy machine they are there for a while after they were ended:
+        // more than a minute was seen (Bridge/INTERFACE-NOTES.md, 178).
+        let ended = await WebKitTesting.wait(60) { family.unended.isEmpty }
+        XCTAssertTrue(ended, "No process of the web view runs on once the program that had it is ended: \(family.unended)")
+        assertGone(await endings(of: family, within: 300), "The web view's processes end with the program that had it")
         // The program had no chance to remove its folder; the test, which started it, does.
         for name in names {
             let folder = temporary.appendingPathComponent(name)
             _ = await WebKitTesting.wait(10) { (try? FileManager.default.removeItem(at: folder)) != nil || !FileManager.default.fileExists(atPath: folder.path) }
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
         }
+    }
+
+    /// A program that simply ends, its web view still open, leaves no data
+    /// folder in the temporary folder: the bridge ends the view's processes
+    /// and removes the folder as it is unloaded, if the processes are gone
+    /// within five seconds, as they are unless the machine is very busy;
+    /// and a folder left then is removed by the next program's first web
+    /// view. The program is this test product again, running
+    /// `testEndsWithAWebViewOpenForAnotherTest`.
+    func testAProgramThatEndsWithAWebViewOpenLeavesNoData() async throws {
+        /// Runs the other program to its end, and returns its data folder's name.
+        func run() async throws -> String {
+            let holder = Foundation.Process()
+            holder.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+            holder.arguments = ["WebKitTests.WebViewProcessTests/testEndsWithAWebViewOpenForAnotherTest"]
+            var environment = ProcessInfo.processInfo.environment
+            environment["WSU_WEBKIT_TEST_HOLD"] = "2"
+            holder.environment = environment
+            let output = Pipe()
+            holder.standardOutput = output
+            holder.standardError = FileHandle.nullDevice
+            try holder.run()
+            defer { if holder.isRunning { holder.terminate() } }
+            let reader = LineReader(output.fileHandleForReading)
+            let ended = await WebKitTesting.wait(120) { !holder.isRunning }
+            XCTAssertTrue(ended, "The other program must end by itself.")
+            let folder = reader.lines.last { $0.hasPrefix("FOLDER ") }.map { String($0.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
+            let name = try XCTUnwrap(folder, "The other program had a web view: \(reader.lines.suffix(3))")
+            XCTAssertTrue(name.hasPrefix("WSUWebView-" + String(holder.processIdentifier, radix: 16) + "-"), name)
+            return name
+        }
+        let temporary = FileManager.default.temporaryDirectory
+        let first = temporary.appendingPathComponent(try await run())
+        if FileManager.default.fileExists(atPath: first.path) {
+            // The machine is busy: the browser was not gone in time. It holds a lock file while it is there.
+            let lock = first.appendingPathComponent("EBWebView/lockfile").path
+            let gone = await WebKitTesting.wait(90) { !FileManager.default.fileExists(atPath: lock) }
+            XCTAssertTrue(gone, "The program's browser ends with it.")
+            try await Task.sleep(for: .seconds(2))
+            let second = temporary.appendingPathComponent(try await run())
+            XCTAssertFalse(FileManager.default.fileExists(atPath: first.path), "The next program's first web view removes what the last one left.")
+            // What the second left, if it did, is the test's to remove: it started the program.
+            _ = await WebKitTesting.wait(90) { (try? FileManager.default.removeItem(at: second)) != nil || !FileManager.default.fileExists(atPath: second.path) }
+        }
+        try? FileManager.default.removeItem(at: first)
+    }
+
+    /// The web view that outlives `testEndsWithAWebViewOpenForAnotherTest`.
+    private static var keptOpen: WKWebView?
+
+    func testEndsWithAWebViewOpenForAnotherTest() async throws {
+        guard ProcessInfo.processInfo.environment["WSU_WEBKIT_TEST_HOLD"] == "2" else {
+            throw XCTSkip("Only run by testAProgramThatEndsWithAWebViewOpenLeavesNoData.")
+        }
+        let webView = site.makeWebView()
+        try await site.load(webView, "page")
+        print("FOLDER \(dataFolders().last ?? "")")
+        fflush(stdout)
+        Self.keptOpen = webView
     }
 
     func testHoldsAWebViewOpenForAnotherTest() async throws {

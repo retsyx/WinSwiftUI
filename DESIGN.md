@@ -372,10 +372,10 @@ The actor-isolation handling needs a prototype before the design is relied on. L
 - **Off screen.** A web view's page lives in a message-only window: never on screen, never active. The app sizes it, loads it, calls scripts in it and takes snapshots of it. A web view placed in a window is not offered yet.
 - **What keeps a page apart.** Browser processes and a data folder of the web view's own (in the temporary folder, InPrivate), ended and removed when the web view is let go, and ended with the app. The navigation delegate is asked before a document is requested or a connection made. Requests for the app's URL schemes go to its `WKURLSchemeHandler`. A page's own scripts can be stopped while the app's run in a world the page cannot see. The browser asks nothing on its own account, and nothing a page does opens a window.
 - **Not offered.** The persistent data store; pages from the network with their scripts stopped (only pages of the app's own schemes load then); scripts in the page's own world or in a frame; snapshots of a part of the view. Each traps, or fails the load with an error that says so.
-- **Where it is not WebKit.** Chromium draws the page. One difference shows in LAD: an SVG `<image>` whose file was not loaded is drawn as a broken-image mark, where WebKit draws nothing.
+- **Where it is not WebKit.** Chromium draws the page. Two differences show in LAD: an SVG `<image>` whose file was not loaded is drawn as a broken-image mark, where WebKit draws nothing; and an SVG image that states a size under a pixel, or beyond some 33 million pixels, is not drawn onto a canvas.
 - **Without the WebView2 Runtime** a load fails with an error.
 
-The measurements and rules are in `Bridge/INTERFACE-NOTES.md` (172 to 176) and `Bridge/INTERFACE-RULINGS.md` (versions 11 and 12).
+The measurements and rules are in `Bridge/INTERFACE-NOTES.md` (172 to 176 and 178) and `Bridge/INTERFACE-RULINGS.md` (versions 11 and 12).
 
 ## 7. Milestones
 
