@@ -3,8 +3,7 @@
 // On a Mac the system saves a value set in `UserDefaults` moments after it is
 // set, and Apple tells apps not to call `synchronize()`. Windows Foundation
 // keeps a changed value in memory until `synchronize()` is called, so a Mac
-// app loses every default when it quits (LAD asked for its agent at every
-// launch). Here a store that changed is synchronized moments later, on a
+// app loses every default when it quits. Here a store that changed is synchronized moments later, on a
 // queue of its own, and the standard store once more as the app ends.
 //
 // A change is seen where it is made: by the store. Every store an app has is
@@ -15,8 +14,8 @@
 // they give such a store, and `objc-lower` writes `UserDefaults()` as
 // `UserDefaults(suiteName: nil)!`, which is the same store on a Mac. The
 // setters themselves are not pinned: a pin is a member of an extension, which
-// no subclass can override, and an app may have a subclass of its own (LAD's
-// tests keep preferences in memory in one). `objc-lower` makes such a class a
+// no subclass can override, and an app may have a subclass of its own (one
+// that keeps preferences in memory for its tests). `objc-lower` makes such a class a
 // subclass of `_WSUUserDefaults`, whose `init?(suiteName:)` it can call as a
 // designated initializer, where the pin, an extension's, is a convenience
 // one. What that class overrides is then the app's own business: a store that
