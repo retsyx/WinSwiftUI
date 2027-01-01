@@ -36,10 +36,10 @@ final class TextKitLayoutTests: XCTestCase {
         return (storage, manager, container)
     }
 
-    private var lineHeight: CGFloat {
-        let metrics = CGContext.textLineMetrics(font.cgTextFont)
-        return metrics.ascent + metrics.descent
-    }
+    /// A line of the font, and its baseline: what the font needs above and
+    /// below the baseline, each in whole points.
+    private var lineHeight: CGFloat { lineAscent + CGContext.textLineMetrics(font.cgTextFont).descent.rounded(.up) }
+    private var lineAscent: CGFloat { CGContext.textLineMetrics(font.cgTextFont).ascent.rounded(.up) }
 
     private func location(of substring: String, in storage: NSTextStorage) -> Int {
         (storage.string as NSString).range(of: substring).location
@@ -50,8 +50,13 @@ final class TextKitLayoutTests: XCTestCase {
             let (_, manager, _) = lay(text("Hg", font: font), width: 300)
             var range = NSRange()
             let fragment = manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &range)
-            XCTAssertEqual(fragment.height, font.ascender - font.descender + font.leading, accuracy: 1e-6, "\(font)")
-            XCTAssertEqual(manager.location(forGlyphAt: 0).y, font.ascender, accuracy: 1e-6, "the baseline, \(font)")
+            // In whole points, each up from what the font needs.
+            let ascent = font.ascender.rounded(.up), height = ascent + (-font.descender).rounded(.up)
+            XCTAssertEqual(fragment.height, height, "\(font)")
+            XCTAssertEqual(manager.location(forGlyphAt: 0).y, ascent, "the baseline, \(font)")
+            XCTAssertEqual(manager.defaultLineHeight(for: font), height)
+            XCTAssertEqual(manager.defaultBaselineOffset(for: font), ascent)
+            XCTAssertGreaterThanOrEqual(height, font.ascender - font.descender + font.leading)
             XCTAssertLessThan(font.descender, 0)
         }
     }
@@ -92,6 +97,14 @@ final class TextKitLayoutTests: XCTestCase {
         DispatchQueue.concurrentPerform(iterations: 8) { sizes.initializeElement(at: $0, to: size($0)) }
         XCTAssertEqual(Array(sizes), expected)
         XCTAssertGreaterThan(expected[0].height, 3 * lineHeight)
+    }
+
+    /// However many lines there are, each starts at a whole point.
+    func testLinesKeepToWholePoints() {
+        let (_, manager, _) = lay(text(String(repeating: "line\n", count: 20), style { $0.lineSpacing = 5 }), width: 200)
+        for line in 0..<20 {
+            XCTAssertEqual(manager.lineFragmentRect(forGlyphAt: 5 * line, effectiveRange: nil).minY, CGFloat(line) * (lineHeight + 5))
+        }
     }
 
     func testARangeOverWrappedLinesIsMeasuredOnEachOfThem() {
@@ -209,7 +222,7 @@ final class TextKitLayoutTests: XCTestCase {
             XCTAssertEqual(fragments, [NSRange(location: 0, length: 19), NSRange(location: 19, length: 6)])
 
             // Glyphs: on their line, at the baseline.
-            let ascent = CGContext.textLineMetrics(font.cgTextFont).ascent
+            let ascent = lineAscent
             XCTAssertEqual(manager.location(forGlyphAt: 0), NSPoint(x: 0, y: ascent))
             XCTAssertGreaterThan(manager.location(forGlyphAt: 6).x, manager.location(forGlyphAt: 5).x)
             XCTAssertEqual(manager.location(forGlyphAt: 19).x, 0, accuracy: 1e-3)
@@ -290,8 +303,7 @@ final class TextKitLayoutTests: XCTestCase {
             XCTAssertEqual(paragraphs.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: nil).minY, 4)
             XCTAssertEqual(b.minY, a.maxY)
             XCTAssertEqual(b.height, 4 + lineHeight, accuracy: 1e-9)
-            XCTAssertEqual(paragraphs.location(forGlyphAt: 2).y, 4 + CGContext.textLineMetrics(font.cgTextFont).ascent,
-                           accuracy: 1e-9)
+            XCTAssertEqual(paragraphs.location(forGlyphAt: 2).y, 4 + lineAscent, accuracy: 1e-9)
             XCTAssertEqual(paragraphs.usedRect(for: container).maxY, b.maxY, accuracy: 1e-9)
 
             // Centred and right-aligned lines.
@@ -366,7 +378,7 @@ final class TextKitLayoutTests: XCTestCase {
             let (ruledStorage, ruledManager, _) = lay(ruled, width: 200)
             let ruleBounds = ruledManager.boundsRect(for: rule, glyphRange: NSRange(location: 6, length: 1))
             let ruleLine = CGContext.textLineMetrics(NSFont.systemFont(ofSize: 1).cgTextFont)
-            XCTAssertEqual(ruleBounds.height, 8 + 1 + ruleLine.ascent + ruleLine.descent + 4, accuracy: 1e-9)
+            XCTAssertEqual(ruleBounds.height, 8 + 1 + ruleLine.ascent.rounded(.up) + ruleLine.descent.rounded(.up) + 4, accuracy: 1e-9)
             XCTAssertEqual(ruledManager.lineFragmentRect(forGlyphAt: location(of: "Below", in: ruledStorage),
                                                          effectiveRange: nil).minY, ruleBounds.maxY, accuracy: 1e-9)
         }

@@ -626,13 +626,12 @@ open class NSLayoutManager: NSObject {
 
     /// The height of a line of a font, as the text is laid out.
     open func defaultLineHeight(for theFont: NSFont) -> CGFloat {
-        let metrics = CGContext.textLineMetrics(theFont.cgTextFont)
-        return metrics.ascent + metrics.descent
+        _NSTextLayoutBuilder.lineBox(theFont).height
     }
 
     /// The baseline's distance below the top of a line of a font.
     open func defaultBaselineOffset(for theFont: NSFont) -> CGFloat {
-        CGContext.textLineMetrics(theFont.cgTextFont).ascent
+        _NSTextLayoutBuilder.lineBox(theFont).baseline
     }
 
     /// Lines are wrapped, not truncated, so there is never a truncated range.

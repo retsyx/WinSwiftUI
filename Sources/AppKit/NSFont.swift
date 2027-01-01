@@ -189,11 +189,11 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
     open var displayName: String? { unimplemented() }
     // The ascender, descender and leading are those of a line of the font as
     // the layer lays text out (Core Graphics's text engine, which TextKit's
-    // lines come from), so that a line of the font is ascender − descender +
-    // leading high and its baseline is the ascender below its top, as on a
-    // Mac. The engine's descent takes in the font's line gap, so the leading
-    // is zero. The other metrics are the platform's for the face it resolves
-    // the font to.
+    // lines come from), so that a line of the font is at least ascender −
+    // descender + leading high, as on a Mac: TextKit gives it the whole
+    // points above and below the baseline that these fit in. The engine's
+    // descent takes in the font's line gap, so the leading is zero. The other
+    // metrics are the platform's for the face it resolves the font to.
 
     open var ascender: CGFloat { CGContext.textLineMetrics(cgTextFont).ascent }
     /// The distance the font reaches below the baseline, as a negative number.

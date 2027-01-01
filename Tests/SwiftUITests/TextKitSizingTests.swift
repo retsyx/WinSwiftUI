@@ -4,8 +4,10 @@ import XCTest
 @testable import WSUAppKit
 @testable import WSUSwiftUI
 
-// A read-only AppKit text view in SwiftUI takes the size SwiftUI's Text
-// takes for the same text, as LAD's conversation needs. The headless
+// A read-only AppKit text view in SwiftUI breaks the lines SwiftUI's Text
+// breaks for the same text and spaces them alike, as LAD's conversation
+// needs; its lines are whole points high, where Text's are the font's own
+// height, as the platform draws them. The headless
 // platform measures Text here with Core Graphics's text engine, which makes
 // the bridge's decisions (the bridge platform check compares the two); the
 // text view's layout manager lays its lines out with the same engine.
@@ -62,6 +64,8 @@ final class TextKitSizingTests: XCTestCase {
     @MainActor
     func testPlainTextTakesTheSizeOfSwiftUIText() {
         install()
+        let font = NSFont.systemFont(ofSize: 12), spacing: CGFloat = 5
+        let line = font.ascender - font.descender, whole = NSLayoutManager().defaultLineHeight(for: font)
         let samples = [
             "Design a mounting bracket with two holes.",
             "I moved the hinge pin 1.5 mm outward so the lid clears the base through its full swing, and thickened the lid "
@@ -72,14 +76,17 @@ final class TextKitSizingTests: XCTestCase {
             "",
         ]
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = 5
+        style.lineSpacing = spacing
         style.lineBreakStrategy = .standard
         for sample in samples {
-            let swiftUI = NSHostingView(rootView: Text(sample).font(.system(size: 12)).lineSpacing(5)
+            let swiftUI = NSHostingView(rootView: Text(sample).font(.system(size: 12)).lineSpacing(spacing)
                 .frame(width: 440, alignment: .leading))
-            let text = NSAttributedString(string: sample, attributes: [.font: NSFont.systemFont(ofSize: 12), .paragraphStyle: style])
+            let text = NSAttributedString(string: sample, attributes: [.font: font, .paragraphStyle: style])
             let message = NSHostingView(rootView: MessageText(text: text).frame(width: 440, alignment: .leading))
-            XCTAssertEqual(message.fittingSize, swiftUI.fittingSize, sample.debugDescription)
+            let size = swiftUI.fittingSize, lines = ((size.height + spacing) / (line + spacing)).rounded()
+            XCTAssertEqual(size.height, lines * (line + spacing) - spacing, accuracy: 0.01, sample.debugDescription)
+            XCTAssertEqual(message.fittingSize.width, size.width, sample.debugDescription)
+            XCTAssertEqual(message.fittingSize.height, lines * (whole + spacing) - spacing, accuracy: 0.01, sample.debugDescription)
         }
     }
 }

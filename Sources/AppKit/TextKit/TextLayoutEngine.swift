@@ -9,14 +9,15 @@ import ShimSupport
 // paragraph's style leaves: the container's (or its innermost text block's
 // layout rectangle's) less the line fragment padding at each end, less the
 // head and tail indents, the first line from its own indent; in a paragraph
-// that runs from right to left, from the right edge. A line's
-// fragment spans that rectangle; its height is the line's, from the fonts
-// on it (with the style's line height multiple, minimum and maximum), plus
-// the paragraph spacing before the paragraph's first line, and after every
-// line but the text's last, the line spacing and, after a paragraph's last
-// line, the paragraph spacing. The used rectangle is where the line's text
-// is, with the padding at each end, as high as the line and its line
-// spacing. Blocks and tables are placed as TextBlocks.swift describes.
+// that runs from right to left, from the right edge. A line's fragment
+// spans that rectangle; its height is the line's, from the fonts on it in
+// whole points (`lineBox`; with the style's line height multiple, minimum
+// and maximum), plus the paragraph spacing before the paragraph's first
+// line, and after every line but the text's last, the line spacing and,
+// after a paragraph's last line, the paragraph spacing. The used rectangle
+// is where the line's text is, with the padding at each end, as high as the
+// line and its line spacing. Blocks and tables are placed as
+// TextBlocks.swift describes.
 
 /// A text storage laid out.
 final class _NSLaidOutText {
@@ -503,8 +504,8 @@ struct _NSTextLayoutBuilder {
         let paragraphIndex = result.paragraphs.count - 1
         let last = isLast(index)
         for (number, line) in laidOut.lines.enumerated() {
-            var height = line.height, ascent = line.ascent
-            let descent = line.descent
+            var (height, ascent) = Self.lineBox(ascent: line.ascent, descent: line.descent)
+            let descent = height - ascent
             if style.lineHeightMultiple > 0 {
                 let multiplied = height * style.lineHeightMultiple
                 ascent += multiplied - height
@@ -536,6 +537,21 @@ struct _NSTextLayoutBuilder {
         }
     }
 
+    /// The height of a line whose fonts reach `ascent` above the baseline and
+    /// `descent` below, and the baseline's distance below its top. AppKit's
+    /// typesetter gives each a whole number of points, so that lines keep to
+    /// pixels: here each is the next one up, so the fonts always fit.
+    static func lineBox(ascent: CGFloat, descent: CGFloat) -> (height: CGFloat, baseline: CGFloat) {
+        // Less what is only rounding in the sums.
+        let above = (ascent - 1e-4).rounded(.up), below = (descent - 1e-4).rounded(.up)
+        return (above + below, above)
+    }
+
+    static func lineBox(_ font: NSFont) -> (height: CGFloat, baseline: CGFloat) {
+        let metrics = CGContext.textLineMetrics(font.cgTextFont)
+        return lineBox(ascent: metrics.ascent, descent: metrics.descent)
+    }
+
     /// The empty line after a text that ends with a line break, or of an
     /// empty text, in the font at the text's end.
     private mutating func extraFragment() {
@@ -543,8 +559,7 @@ struct _NSTextLayoutBuilder {
         let font = storage.length > 0
             ? storage.attribute(.font, at: storage.length - 1, effectiveRange: nil) as? NSFont ?? defaultFont
             : defaultFont
-        let metrics = CGContext.textLineMetrics(font.cgTextFont)
-        let height = metrics.ascent + metrics.descent
+        let height = Self.lineBox(font).height
         let style = storage.length > 0
             ? storage.attribute(.paragraphStyle, at: storage.length - 1, effectiveRange: nil) as? NSParagraphStyle ?? .default
             : NSParagraphStyle.default

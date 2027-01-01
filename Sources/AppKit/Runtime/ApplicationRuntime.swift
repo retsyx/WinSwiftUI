@@ -367,11 +367,13 @@ extension NSApplication {
         }
     }
 
-    /// The first posted event whose type is in `mask`, removed from the
-    /// queue and made the current event when `dequeue` is set.
-    private func _takePostedEvent(matching mask: NSEvent.EventTypeMask, dequeue: Bool) -> NSEvent? {
-        guard let index = _postedEvents.firstIndex(where: { !mask.intersection(NSEvent.EventTypeMask(type: $0.type)).isEmpty })
-        else { return nil }
+    /// The first posted event whose type is in `mask`, of one window or of
+    /// any, removed from the queue and made the current event when `dequeue`
+    /// is set.
+    func _takePostedEvent(matching mask: NSEvent.EventTypeMask, of window: NSWindow? = nil, dequeue: Bool) -> NSEvent? {
+        guard let index = _postedEvents.firstIndex(where: {
+            !mask.intersection(NSEvent.EventTypeMask(type: $0.type)).isEmpty && (window == nil || $0.windowNumber == window?.windowNumber)
+        }) else { return nil }
         let event = _postedEvents[index]
         if dequeue {
             _postedEvents.remove(at: index)
