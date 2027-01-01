@@ -42,10 +42,14 @@ extension JSONSerialization {
             let bytes = [UInt8](data)
             // Only text in UTF-8 is looked into: its bytes are its characters' places.
             guard !bytes.prefix(4).contains(0), bytes.prefix(2) != [0xFE, 0xFF], bytes.prefix(2) != [0xFF, 0xFE] else { throw error }
+            let numbers = JSONNumbersOutOfRange(bytes: bytes, refusal: error)
             if description.hasPrefix("Number "), description.hasSuffix(" is not representable in Swift.") {
-                return try JSONNumbersOutOfRange(bytes: bytes, refusal: error).read(options)
+                return try numbers.read(options)
             }
-            throw JSONMistake.withLineAndColumn(error, in: bytes)
+            // Foundation looks at the whole document's shape before any of
+            // its numbers; Apple's reader meets what comes first.
+            let place = JSONMistake.offset(in: description)?.offset ?? bytes.count
+            throw numbers.refusalOfNumber(before: place) ?? JSONMistake.withLineAndColumn(error, in: bytes)
         }
     }
 }
@@ -94,6 +98,18 @@ private struct JSONNumbersOutOfRange {
 
     let bytes: [UInt8]
     let refusal: NSError
+
+    /// Apple's refusal of the first number above a double's range that
+    /// starts before a place in the document, if there is one.
+    func refusalOfNumber(before place: Int) -> NSError? {
+        refusalOfNumber(before: place, among: numbersOutOfRange())
+    }
+
+    private func refusalOfNumber(before place: Int, among numbers: [Number]) -> NSError? {
+        guard let number = numbers.first(where: { !$0.isNegative && $0.range.lowerBound < place }) else { return nil }
+        return JSONMistake.error(refusal, describing: "Number wound up as NaN "
+            + JSONMistake.place(of: number.range.lowerBound, in: bytes))
+    }
 
     /// The numbers out of range that stand where a value may: outside
     /// strings, at the start of a token.
@@ -158,14 +174,6 @@ private struct JSONNumbersOutOfRange {
             }
             return offset - shift
         }
-        /// Apple's refusal of the first number above a double's range that
-        /// comes before a place in the document.
-        func refusalOfNumber(before place: Int) -> NSError? {
-            guard let number = numbers.first(where: { !$0.isNegative && $0.range.lowerBound < place }) else { return nil }
-            return JSONMistake.error(refusal, describing: "Number wound up as NaN "
-                + JSONMistake.place(of: number.range.lowerBound, in: bytes))
-        }
-
         let value: Any
         do {
             value = try JSONSerialization.jsonObject(with: Data(text), options: options)
@@ -173,9 +181,10 @@ private struct JSONNumbersOutOfRange {
             // Whichever comes first in the document is what Apple's reader meets.
             let description = error.userInfo[NSDebugDescriptionErrorKey] as? String
             let place = description.flatMap(JSONMistake.offset(in:)).map { original($0.offset) } ?? bytes.count
-            throw refusalOfNumber(before: place) ?? JSONMistake.withLineAndColumn(error, in: bytes, mapping: original)
+            throw refusalOfNumber(before: place, among: numbers)
+                ?? JSONMistake.withLineAndColumn(error, in: bytes, mapping: original)
         }
-        if let error = refusalOfNumber(before: bytes.count) { throw error }
+        if let error = refusalOfNumber(before: bytes.count, among: numbers) { throw error }
         var isWhole = true
         let read = restoringNumbers(in: value, marker: marker, isWhole: &isWhole)
         guard isWhole else { throw refusal }

@@ -35,7 +35,7 @@ final class JSONReadingTests: XCTestCase {
         XCTAssertEqual(number((sizes[1] as? [Any])?[1]), -.infinity)
         XCTAssertEqual(tool["name"] as? String, "-1e999", "a string that looks like one is a string")
 
-        let list = try XCTUnwrap(read(#"[{"b":[]},{"b":[{"c":-1.8e308}]}, -1e999 , -1E+999,-17e307]"#) as? [Any])
+        let list = try XCTUnwrap(read(#"[{"b":[]},{"b":[{"c":-1.8e308}]}, -1e999 , -1E+999,-18e307]"#) as? [Any])
         XCTAssertEqual(number((((list[1] as? [String: Any])?["b"] as? [Any])?[0] as? [String: Any])?["c"]), -.infinity)
         XCTAssertEqual(list[2...].map(number), [-.infinity, -.infinity, -.infinity])
     }
@@ -55,6 +55,10 @@ final class JSONReadingTests: XCTestCase {
         // A mistake after a number below the range is where it is in the document.
         XCTAssertEqual(refusal("[-1e999,\n x]"), "Invalid value around line 2, column 1.")
         XCTAssertEqual(refusal("[-1e999, 1"), "Unexpected end of file during JSON parse.")
+        // With no number below the range before them, too.
+        XCTAssertEqual(refusal("[1e999, x]"), "Number wound up as NaN around line 1, column 1.")
+        XCTAssertEqual(refusal("[x, 1e999]"), "Invalid value around line 1, column 1.")
+        XCTAssertEqual(refusal("[1e999, 1"), "Number wound up as NaN around line 1, column 1.")
     }
 
     func testOtherMistakesAreNamedWithTheirLineAndColumn() {
@@ -81,12 +85,16 @@ final class JSONReadingTests: XCTestCase {
     func testTheOptionsAreFoundations() throws {
         XCTAssertEqual(number(try read("-1e999", .fragmentsAllowed)), -.infinity)
         XCTAssertEqual(refusal("1e999", .fragmentsAllowed), "Number wound up as NaN around line 1, column 0.")
-        let mutable = try XCTUnwrap(read(#"{"a":[-1e999, "b"]}"#, [.mutableContainers]) as? NSMutableDictionary)
-        let items = try XCTUnwrap(mutable["a"] as? NSMutableArray)
+        // Foundation's mutable dictionary gives what it holds as Swift's own containers.
+        let mutable = try XCTUnwrap(read(#"{"a":[-1e999, "b"], "c":-1e999}"#, [.mutableContainers]) as? NSMutableDictionary)
+        let items = try XCTUnwrap(mutable["a"] as? [Any])
         XCTAssertEqual(number(items[0]), -.infinity)
         XCTAssertEqual(items[1] as? String, "b")
-        items.add(3)
-        XCTAssertEqual(items.count, 3)
+        XCTAssertEqual(number(mutable["c"]), -.infinity)
+        mutable.setObject(3, forKey: "d" as NSString)
+        XCTAssertEqual(mutable.count, 3)
+        let list = try XCTUnwrap(read("[-1e999]", [.mutableContainers]) as? NSMutableArray)
+        XCTAssertEqual(number(list[0]), -.infinity)
     }
 
     func testEverythingElseIsReadAsFoundationReadsIt() throws {
