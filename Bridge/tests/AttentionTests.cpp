@@ -70,9 +70,12 @@ Task scenario_attention()
     co_await Delay{2500};
     check(!watching || g_shell.flashes >= 1, "informational: the window flashes (%d)", g_shell.flashes);
     check(GetForegroundWindow() == foreground && !wsu_window_is_active(window), "and nothing was activated");
+    // Three flashes at the rate the caret blinks at are over within seconds.
+    co_await Delay{5000};
     const int informational = g_shell.flashes;
-    co_await Delay{1500};
-    check(g_shell.flashes - informational <= 1, "and stops flashing after a few times (%d more)", g_shell.flashes - informational);
+    co_await Delay{3000};
+    check(g_shell.flashes == informational, "and stops flashing after a few times (%d, then %d more)", informational,
+          g_shell.flashes - informational);
 
     // MARK: None
     const int redraws = g_shell.redraws;
