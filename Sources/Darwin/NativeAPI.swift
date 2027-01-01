@@ -40,6 +40,7 @@ internal enum Native {
     static let fileDispositionInformation: Int32 = 13
     static let filePipeLocalInformation: Int32 = 24
     static let fileAccessInformation: Int32 = 8
+    static let fileHardLinkInformation: Int32 = 46
     static let fileDispositionInformationEx: Int32 = 64
     static let fileRenameInformationEx: Int32 = 65
 
