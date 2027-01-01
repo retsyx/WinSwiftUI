@@ -362,4 +362,24 @@ final class UndoManagerTests: XCTestCase {
         manager.removeAllActions(withTarget: counter)
         XCTAssertFalse(manager.canUndo)
     }
+
+    /// Each pass of the run loop ends a group, also one that does not wait.
+    func testAPassOfTheRunLoopEndsTheEventsGroup() {
+        let manager = UndoManager(), counter = Counter()
+        for wait in [0, 0.02] {
+            for value in 1...3 {
+                set(counter, to: value, using: manager)
+                set(counter, to: value * 10, using: manager)
+                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: wait))
+                XCTAssertEqual(manager.groupingLevel, 0)
+            }
+            manager.undo()
+            XCTAssertEqual(counter.value, 20)
+            manager.undo()
+            XCTAssertEqual(counter.value, 10)
+            manager.undo()
+            XCTAssertEqual(counter.value, 0)
+            XCTAssertFalse(manager.canUndo)
+        }
+    }
 }

@@ -364,15 +364,15 @@ struct SceneHitTest {
             // A node below a hidden node is hidden too.
             var ancestor: SCNNode? = root
             while let node = ancestor {
-                if node.isHidden { return }
-                ancestor = node.parent
+                if node._state.shown.isHidden { return }
+                ancestor = node._state.shown.parent
             }
         }
         var sequence = 0
-        root._walk(worldTransform: root.simdWorldTransform, skippingHidden: options.ignoreHiddenNodes) {
+        root._walk(worldTransform: root._shownWorldTransform, skippingHidden: options.ignoreHiddenNodes) {
             node, world, stop in
             sequence += 1
-            if node.categoryBitMask & options.categoryBitMask != 0, let geometry = node.geometry {
+            if node._state.shown.categoryBitMask & options.categoryBitMask != 0, let geometry = node._state.shown.geometry {
                 testNode(node, geometry, world: world, sequence: sequence)
             }
             // The root is visited first; leaving out its children ends the walk there.
@@ -425,7 +425,7 @@ struct SceneHitTest {
                                 worldTransform: world, localPoint: .zero, localNormal: .zero, texture: nil)
 
         if options.boundingBoxOnly {
-            if let box = geometry._measuredBounds(), let hit = Self.boxHit(box, origin: origin, direction: direction,
+            if let box = geometry._measuredBounds(asShown: true), let hit = Self.boxHit(box, origin: origin, direction: direction,
                                                                        tMin: ray.tMin, tMax: limit) {
                 var candidate = base
                 candidate.t = hit.t
@@ -436,19 +436,20 @@ struct SceneHitTest {
             return
         }
 
-        let elements = geometry.elements
+        let values = geometry._state.shown
+        let elements = geometry._data(values).elements
         let hasTriangles = elements.contains { $0.primitiveType != .line && $0.primitiveType != .point }
         let hasLinesOrPoints = elements.contains { $0.primitiveType == .line || $0.primitiveType == .point }
         if hasTriangles, !hasLinesOrPoints {
             // Reject early on the box around the vertices, before the mesh and
             // its hierarchy are read or built.
-            guard let box = geometry._vertexBounds(),
+            guard let box = geometry._vertexBounds(values),
                   Self.boxHit(box, origin: origin, direction: direction, tMin: ray.tMin, tMax: limit,
                               padding: 1e-5) != nil else { return }
         }
-        let mesh = geometry._mesh()
+        let mesh = geometry._mesh(values)
         if mesh.triangleCount > 0 {
-            testTriangles(mesh, geometry: geometry, base: base, model: model, origin: origin, direction: direction)
+            testTriangles(mesh, materials: values.materials, base: base, model: model, origin: origin, direction: direction)
         }
         if stopped { return }
         if !mesh.lines.isEmpty || !mesh.points.isEmpty {
@@ -458,18 +459,17 @@ struct SceneHitTest {
 
     // MARK: Triangles
 
-    private mutating func testTriangles(_ mesh: GeometryMesh, geometry: SCNGeometry, base: HitCandidate,
+    private mutating func testTriangles(_ mesh: GeometryMesh, materials: [SCNMaterial], base: HitCandidate,
                                         model: simd_double4x4, origin: SIMD3<Double>, direction: SIMD3<Double>) {
         let linear = simd_double3x3(columns: (SIMD3(model.columns.0.x, model.columns.0.y, model.columns.0.z),
                                               SIMD3(model.columns.1.x, model.columns.1.y, model.columns.1.z),
                                               SIMD3(model.columns.2.x, model.columns.2.y, model.columns.2.z)))
         let mirrored = linear.determinant < 0
         // Which sides each element's material lets a pick through.
-        let materials = geometry.materials
         func culling(_ element: Int) -> (back: Bool, front: Bool) {
             guard options.backFaceCulling else { return (false, false) }
             guard !materials.isEmpty else { return (true, false) }
-            let material = materials[element % materials.count]
+            let material = materials[element % materials.count]._state.shown
             if material.isDoubleSided { return (false, false) }
             return material.cullMode == .back ? (true, false) : (false, true)
         }

@@ -11,7 +11,8 @@
 // already compiled.
 //
 // The objects are read under SCNTransaction's lock on the calling thread,
-// including hidden nodes (an app hides what it is preparing). The building
+// including hidden nodes (an app hides what it is preparing) and what a
+// transaction still open has changed. The building
 // is done outside the lock: on the calling thread for
 // `prepare(_:shouldAbortBlock:)`, which polls the block between objects, and
 // in the background for `prepare(_:completionHandler:)`, which calls its
@@ -42,7 +43,7 @@ extension SCNRenderer {
         func snapshot(_ material: SCNMaterial) -> MaterialSnapshot {
             let id = ObjectIdentifier(material)
             if let existing = materials[id] { return existing }
-            let made = MaterialSnapshot(material)
+            let made = MaterialSnapshot(material, asShown: false)
             materials[id] = made
             return made
         }
@@ -54,7 +55,7 @@ extension SCNRenderer {
                 let material = geometryMaterials.isEmpty ? FrameSnapshot.defaultMaterial
                     : geometryMaterials[index % geometryMaterials.count]
                 items.append(PreparationItem(sources: sources, element: element, material: snapshot(material),
-                                             geometryModifiers: modifiers, geometryValues: geometry._customValues))
+                                             geometryModifiers: modifiers, geometryValues: geometry._state.current.customValues))
             }
         }
         func add(_ node: SCNNode) {

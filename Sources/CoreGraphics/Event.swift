@@ -7,26 +7,36 @@ import ShimSupport
 import WinSDK
 
 /// The kind of a low-level input event.
-public enum CGEventType: UInt32, Sendable {
-    case null = 0
-    case leftMouseDown = 1
-    case leftMouseUp = 2
-    case rightMouseDown = 3
-    case rightMouseUp = 4
-    case mouseMoved = 5
-    case leftMouseDragged = 6
-    case rightMouseDragged = 7
-    case keyDown = 10
-    case keyUp = 11
-    case flagsChanged = 12
-    case scrollWheel = 22
-    case tabletPointer = 23
-    case tabletProximity = 24
-    case otherMouseDown = 25
-    case otherMouseUp = 26
-    case otherMouseDragged = 27
-    case tapDisabledByTimeout = 0xFFFF_FFFE
-    case tapDisabledByUserInput = 0xFFFF_FFFF
+///
+/// A C enumeration on a Mac, which has an instance for any number, also one
+/// without a name here.
+public struct CGEventType: RawRepresentable, Hashable, Sendable {
+    public let rawValue: UInt32
+
+    /// Never nil.
+    public init?(rawValue: UInt32) { self.init(number: rawValue) }
+
+    private init(number: UInt32) { rawValue = number }
+
+    public static let null = CGEventType(number: 0)
+    public static let leftMouseDown = CGEventType(number: 1)
+    public static let leftMouseUp = CGEventType(number: 2)
+    public static let rightMouseDown = CGEventType(number: 3)
+    public static let rightMouseUp = CGEventType(number: 4)
+    public static let mouseMoved = CGEventType(number: 5)
+    public static let leftMouseDragged = CGEventType(number: 6)
+    public static let rightMouseDragged = CGEventType(number: 7)
+    public static let keyDown = CGEventType(number: 10)
+    public static let keyUp = CGEventType(number: 11)
+    public static let flagsChanged = CGEventType(number: 12)
+    public static let scrollWheel = CGEventType(number: 22)
+    public static let tabletPointer = CGEventType(number: 23)
+    public static let tabletProximity = CGEventType(number: 24)
+    public static let otherMouseDown = CGEventType(number: 25)
+    public static let otherMouseUp = CGEventType(number: 26)
+    public static let otherMouseDragged = CGEventType(number: 27)
+    public static let tapDisabledByTimeout = CGEventType(number: 0xFFFF_FFFE)
+    public static let tapDisabledByUserInput = CGEventType(number: 0xFFFF_FFFF)
 }
 
 /// The modifier keys and other state that accompany an event.
@@ -66,36 +76,46 @@ public enum CGEventSourceStateID: Int32, Sendable {
 }
 
 /// A numbered value carried by an event.
-public enum CGEventField: UInt32, Sendable {
-    case mouseEventNumber = 0
-    case mouseEventClickState = 1
-    case mouseEventPressure = 2
-    case mouseEventButtonNumber = 3
-    case mouseEventDeltaX = 4
-    case mouseEventDeltaY = 5
-    case mouseEventInstantMouser = 6
-    case mouseEventSubtype = 7
-    case keyboardEventAutorepeat = 8
-    case keyboardEventKeycode = 9
-    case keyboardEventKeyboardType = 10
+///
+/// A C enumeration on a Mac, which has an instance for any number, also one
+/// without a name here.
+public struct CGEventField: RawRepresentable, Hashable, Sendable {
+    public let rawValue: UInt32
+
+    /// Never nil.
+    public init?(rawValue: UInt32) { self.init(number: rawValue) }
+
+    private init(number: UInt32) { rawValue = number }
+
+    public static let mouseEventNumber = CGEventField(number: 0)
+    public static let mouseEventClickState = CGEventField(number: 1)
+    public static let mouseEventPressure = CGEventField(number: 2)
+    public static let mouseEventButtonNumber = CGEventField(number: 3)
+    public static let mouseEventDeltaX = CGEventField(number: 4)
+    public static let mouseEventDeltaY = CGEventField(number: 5)
+    public static let mouseEventInstantMouser = CGEventField(number: 6)
+    public static let mouseEventSubtype = CGEventField(number: 7)
+    public static let keyboardEventAutorepeat = CGEventField(number: 8)
+    public static let keyboardEventKeycode = CGEventField(number: 9)
+    public static let keyboardEventKeyboardType = CGEventField(number: 10)
     /// The scroll along an axis in lines, as an integer. Axis 1 is vertical.
-    case scrollWheelEventDeltaAxis1 = 11
-    case scrollWheelEventDeltaAxis2 = 12
-    case scrollWheelEventDeltaAxis3 = 13
-    case scrollWheelEventInstantMouser = 14
+    public static let scrollWheelEventDeltaAxis1 = CGEventField(number: 11)
+    public static let scrollWheelEventDeltaAxis2 = CGEventField(number: 12)
+    public static let scrollWheelEventDeltaAxis3 = CGEventField(number: 13)
+    public static let scrollWheelEventInstantMouser = CGEventField(number: 14)
     /// Whether the deltas are in pixels, as a continuous device produces them.
-    case scrollWheelEventIsContinuous = 88
+    public static let scrollWheelEventIsContinuous = CGEventField(number: 88)
     /// The scroll along an axis in lines, with a fraction.
-    case scrollWheelEventFixedPtDeltaAxis1 = 93
-    case scrollWheelEventFixedPtDeltaAxis2 = 94
-    case scrollWheelEventFixedPtDeltaAxis3 = 95
+    public static let scrollWheelEventFixedPtDeltaAxis1 = CGEventField(number: 93)
+    public static let scrollWheelEventFixedPtDeltaAxis2 = CGEventField(number: 94)
+    public static let scrollWheelEventFixedPtDeltaAxis3 = CGEventField(number: 95)
     /// The scroll along an axis in pixels.
-    case scrollWheelEventPointDeltaAxis1 = 96
-    case scrollWheelEventPointDeltaAxis2 = 97
-    case scrollWheelEventPointDeltaAxis3 = 98
-    case scrollWheelEventScrollPhase = 99
-    case scrollWheelEventScrollCount = 100
-    case scrollWheelEventMomentumPhase = 123
+    public static let scrollWheelEventPointDeltaAxis1 = CGEventField(number: 96)
+    public static let scrollWheelEventPointDeltaAxis2 = CGEventField(number: 97)
+    public static let scrollWheelEventPointDeltaAxis3 = CGEventField(number: 98)
+    public static let scrollWheelEventScrollPhase = CGEventField(number: 99)
+    public static let scrollWheelEventScrollCount = CGEventField(number: 100)
+    public static let scrollWheelEventMomentumPhase = CGEventField(number: 123)
 }
 
 /// Time since system startup, in nanoseconds.

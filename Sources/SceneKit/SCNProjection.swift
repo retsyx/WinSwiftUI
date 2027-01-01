@@ -144,8 +144,14 @@ enum SceneProjection {
 // MARK: Walking the scene
 
 extension SCNNode {
-    /// Calls `visit` with this node and each node below it, parent before
-    /// children, and with the transform from each to the scene's
+    /// The world transform renderers show. The caller holds SCNTransaction's lock.
+    var _shownWorldTransform: simd_float4x4 {
+        let values = _state.shown
+        return values.parent.map { $0._shownWorldTransform * values.matrix } ?? values.matrix
+    }
+
+    /// As renderers show the scene, calls `visit` with this node and each
+    /// node below it, parent before children, and with the transform from each to the scene's
     /// coordinates, built up the tree in the same Float arithmetic as
     /// `simdWorldTransform`. With `skippingHidden`, a hidden node and
     /// everything below it are left out. Setting `stop` ends the walk.
@@ -157,11 +163,11 @@ extension SCNNode {
 
     private func _walk(worldTransform: simd_float4x4, skippingHidden: Bool, stop: inout Bool,
                        _ visit: (SCNNode, simd_float4x4, inout Bool) -> Void) {
-        if skippingHidden && isHidden { return }
+        if skippingHidden && _state.shown.isHidden { return }
         visit(self, worldTransform, &stop)
         if stop { return }
-        for child in childNodes {
-            child._walk(worldTransform: worldTransform * child.simdTransform, skippingHidden: skippingHidden,
+        for child in _state.shown.childNodes {
+            child._walk(worldTransform: worldTransform * child._state.shown.matrix, skippingHidden: skippingHidden,
                         stop: &stop, visit)
             if stop { return }
         }
@@ -170,7 +176,7 @@ extension SCNNode {
 
 // MARK: A point of view fixed for one frame or one query
 
-/// What is seen from a point of view in a viewport: the camera, the view and
+/// What renderers show from a point of view in a viewport: the camera, the view and
 /// projection transforms, and the clipping planes in effect. Made once per
 /// frame or per query, so that every point of it agrees.
 ///
@@ -181,9 +187,9 @@ struct SceneViewpoint {
     /// The node seen from, or nil for the default point of view: the scene's
     /// origin, looking down negative Z.
     let node: SCNNode?
-    /// The node's camera, or a camera with the default settings when the
-    /// node has none (or there is no node).
-    let camera: SCNCamera
+    /// The settings of the node's camera, or a camera's default settings
+    /// when the node has none (or there is no node).
+    let camera: SCNCamera.Values
     let viewport: CGRect
     /// The point of view's world transform.
     let worldTransform: simd_double4x4
@@ -204,7 +210,7 @@ struct SceneViewpoint {
         if let pointOfView { return pointOfView }
         var found: SCNNode?
         scene?.rootNode._walk(worldTransform: matrix_identity_float4x4, skippingHidden: false) { node, _, stop in
-            if node.camera != nil { found = node; stop = true }
+            if node._state.shown.camera != nil { found = node; stop = true }
         }
         return found
     }
@@ -215,33 +221,33 @@ struct SceneViewpoint {
     init(pointOfView: SCNNode?, scene: SCNScene?, viewport: CGRect, fitsDepthToScene: Bool) {
         let node = Self.resolvedPointOfView(pointOfView, scene: scene)
         self.node = node
-        let camera = node?.camera ?? SCNCamera()
+        let camera = node?._state.shown.camera?._state.shown ?? SCNCamera.Values()
         self.camera = camera
         self.viewport = viewport
-        let world = node.map { SceneProjection.double($0.simdWorldTransform) } ?? matrix_identity_double4x4
+        let world = node.map { SceneProjection.double($0._shownWorldTransform) } ?? matrix_identity_double4x4
         worldTransform = world
         viewTransform = world.inverse
         var range = (near: camera.zNear, far: camera.zFar)
-        if fitsDepthToScene, camera.automaticallyAdjustsZRange, !camera._hasAssignedProjection, let scene,
+        if fitsDepthToScene, camera.automaticallyAdjustsZRange, camera.assignedProjection == nil, let scene,
            let fitted = Self.fittedDepthRange(scene: scene, camera: camera, viewTransform: world.inverse) {
             range = fitted
         }
         zNear = range.near
         zFar = range.far
-        projection = camera._projection(aspectRatio: SceneProjection.aspectRatio(of: viewport.size),
-                                        zNear: range.near, zFar: range.far)
+        projection = camera.projection(aspectRatio: SceneProjection.aspectRatio(of: viewport.size),
+                                       zNear: range.near, zFar: range.far)
         viewProjection = projection * viewTransform
         inverseViewProjection = viewProjection.inverse
     }
 
     /// The clipping planes fitted to what the camera sees (convention 8), or
     /// nil when it sees nothing in front of it.
-    static func fittedDepthRange(scene: SCNScene, camera: SCNCamera,
+    static func fittedDepthRange(scene: SCNScene, camera: SCNCamera.Values,
                                  viewTransform: simd_double4x4) -> (near: Double, far: Double)? {
         var nearest = Double.infinity, farthest = -Double.infinity
-        scene.rootNode._walk(worldTransform: scene.rootNode.simdTransform, skippingHidden: true) { node, world, _ in
-            guard node.categoryBitMask & camera.categoryBitMask != 0,
-                  let box = node.geometry?._measuredBounds() else { return }
+        scene.rootNode._walk(worldTransform: scene.rootNode._state.shown.matrix, skippingHidden: true) { node, world, _ in
+            guard node._state.shown.categoryBitMask & camera.categoryBitMask != 0,
+                  let box = node._state.shown.geometry?._measuredBounds(asShown: true) else { return }
             let toView = viewTransform * SceneProjection.double(world)
             for corner in SceneProjection.corners(box) {
                 let depth = -SceneProjection.transform(toView, corner).z
@@ -355,8 +361,8 @@ struct SceneViewpoint {
     func visibleNodes(in scene: SCNScene) -> [(node: SCNNode, worldTransform: simd_float4x4)] {
         var visible: [(node: SCNNode, worldTransform: simd_float4x4)] = []
         let mask = camera.categoryBitMask
-        scene.rootNode._walk(worldTransform: scene.rootNode.simdTransform, skippingHidden: true) { node, world, _ in
-            guard node.categoryBitMask & mask != 0, let box = node.geometry?._measuredBounds(),
+        scene.rootNode._walk(worldTransform: scene.rootNode._state.shown.matrix, skippingHidden: true) { node, world, _ in
+            guard node._state.shown.categoryBitMask & mask != 0, let box = node._state.shown.geometry?._measuredBounds(asShown: true),
                   mayContain(box, worldTransform: SceneProjection.double(world)) else { return }
             visible.append((node, world))
         }
