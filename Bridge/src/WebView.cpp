@@ -457,7 +457,6 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         std::unique_lock lock(mutex, std::defer_lock);
         if (locking) lock.lock();
         if (processes_hastened) return;
-        processes_hastened = true;
         open_members();
         std::unordered_set<DWORD> identifiers;
         for (const HANDLE process : held_processes())
@@ -470,6 +469,8 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             if (const DWORD identifier = GetProcessId(process)) identifiers.insert(identifier);
         }
         hasten_threads(identifiers);
+        // Only now: a program that ends while this runs does it again as it ends.
+        processes_hastened = true;
     }
 
     /// Ends the browser's processes now. Any thread; once.
@@ -479,12 +480,12 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         std::unique_lock lock(mutex, std::defer_lock);
         if (locking) lock.lock();
         if (processes_ended) return;
-        processes_ended = true;
         // Those the browser started since its processes were readied are waited for as well.
         open_members();
         if (job) TerminateJobObject(job, 0);
         for (const HANDLE process : held_processes()) TerminateProcess(process, 0);
         browser_process_id = 0;
+        processes_ended = true;
     }
 
     /// Waits until the processes that were ended are gone, at most
