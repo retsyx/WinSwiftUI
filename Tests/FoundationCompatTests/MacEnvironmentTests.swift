@@ -526,7 +526,8 @@ final class MacEnvironmentTests: XCTestCase {
         XCTAssertEqual(text, "locked\n")
         XCTAssertEqual(WSUDarwin.flock(descriptor, WSUDarwin.LOCK_EX | WSUDarwin.LOCK_NB), 0)
         // A lock that the app left with a child: only its marker is there.
-        guard let python = installedPython(), _wsuLockCanBeInherited(descriptor) else { return }
+        let python = try XCTUnwrap(installedPython())
+        XCTAssertTrue(_wsuLockCanBeInherited(descriptor))
         let duplicate = WSUDarwin.fcntl(descriptor, F_DUPFD_CLOEXEC, 3)
         XCTAssertGreaterThanOrEqual(duplicate, 0)
         let holder = FoundationCompat.Process(), input = Pipe()

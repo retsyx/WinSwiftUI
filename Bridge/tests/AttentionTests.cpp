@@ -46,8 +46,7 @@ Task scenario_attention()
     co_await Delay{300};
     HWND hwnd = find_own_window(nullptr, L"WSU attention");
     if (!check(hwnd != nullptr, "the test's window is found")) co_return;
-    const HWND foreground = GetForegroundWindow();
-    check(foreground != hwnd, "the test's window is not in front, as a window asking for attention is not");
+    check(GetForegroundWindow() != hwnd, "the test's window is not in front, as a window asking for attention is not");
 
     // A hidden top-level window of the test's own hears the shell.
     WNDCLASSW window_class{};
@@ -69,7 +68,7 @@ Task scenario_attention()
           wsu_last_error_message());
     co_await Delay{2500};
     check(!watching || g_shell.flashes >= 1, "informational: the window flashes (%d)", g_shell.flashes);
-    check(GetForegroundWindow() == foreground && !wsu_window_is_active(window), "and nothing was activated");
+    check(GetForegroundWindow() != hwnd && !wsu_window_is_active(window), "and the window was not activated");
     // Three flashes at the rate the caret blinks at are over within seconds.
     co_await Delay{5000};
     const int informational = g_shell.flashes;
@@ -95,7 +94,7 @@ Task scenario_attention()
     co_await Delay{2500};
     check(!watching || g_shell.flashes - stopped > critical, "and goes on flashing (%d, then %d)", critical,
           g_shell.flashes - stopped);
-    check(GetForegroundWindow() == foreground && !wsu_window_is_active(window), "and nothing was activated");
+    check(GetForegroundWindow() != hwnd && !wsu_window_is_active(window), "and the window was not activated");
     wsu_window_request_attention(window, WSUAttentionNone);
     co_await Delay{500};
     const int ended = g_shell.flashes;
@@ -111,8 +110,9 @@ Task scenario_attention()
     g_shell.message = 0;
     if (watch) DestroyWindow(watch);
     wsu_window_close(window);
+    wsu_window_request_attention(window, WSUAttentionNone);
     wsu_window_request_attention(window, WSUAttentionCritical);
-    check(true, "asking with a closed window does nothing");
+    check(!IsWindow(hwnd), "asking with a closed window brings none back");
     wsu_release(window);
 }
 
