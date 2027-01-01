@@ -183,10 +183,11 @@ public protocol PlatformWebPage: AnyObject {
 @MainActor
 public protocol PlatformWebPageDelegate: AnyObject {
     /// A navigation is about to start, or a redirect of one: nothing is
-    /// requested until `decide` is called, with false to cancel it. The
-    /// page shown can be asked before that (a script, a snapshot), unless
-    /// the navigation is to a blank page or to data, which request nothing:
-    /// then what is asked fails at once.
+    /// requested until `decide` is called, with false to cancel it. For a
+    /// load that `load` began the page shown can be asked before that (a
+    /// script, a snapshot). For a navigation the page began, a frame's or a
+    /// redirect the engine answers nothing until the decision: what is
+    /// asked of the page waits a quarter of a second for it, then fails.
     func webPage(_ page: any PlatformWebPage, decidePolicyFor navigation: WebNavigation,
                  decide: @escaping @MainActor (Bool) -> Void)
     /// A navigation of the page itself ended. One that was refused is not

@@ -104,11 +104,12 @@
 // "Version 14"): `WSUTextRun.background`.
 //
 // Version 15 changes web views (Bridge/INTERFACE-RULINGS.md, "Version 15"):
-// a navigation's request waits for the shim's decision where the view's
-// thread did, so the page can be asked meanwhile; a load within the document
-// shown is told of (`WSUWebNavigation.same_document`); and a view whose
-// pages' scripts are off shows a blank page of its own for the one the
-// engine starts with.
+// the shim is asked about a load of its own before the engine knows of it,
+// so that the page can be asked meanwhile, and what asks the page fails where
+// the view's thread has waited long for a decision; a load within the
+// document shown is told of (`WSUWebNavigation.same_document`); and a view
+// whose pages' scripts are off shows a blank page of its own for the one
+// the engine starts with.
 //
 // Versions. The bridge is not a public interface: the DLL and the shim that
 // loads it are built from this one header and shipped together. So there is
@@ -2131,10 +2132,11 @@ WSU_API WSUStatus wsu_drag_begin(WSUElement source, const WSUDataItem *items, in
 //   that thread, in the order of the calls; calls made before the engine has
 //   started wait for it.
 // * Callbacks arrive on the view's own thread, never inside a call, but for
-//   one case: while that thread waits for the decision on a navigation that
-//   requests nothing (see `navigation_starting`), `wsu_web_view_call_devtools`
-//   and `wsu_web_view_capture` fail at once, inside the call. The shim takes
-//   callbacks to wherever it works.
+//   one case: once that thread has waited a quarter of a second for the
+//   decision on a navigation (see `navigation_starting`),
+//   `wsu_web_view_call_devtools` and `wsu_web_view_capture` fail at once,
+//   inside the call, until the answer. The shim takes callbacks to wherever
+//   it works.
 // * Releasing the last reference ends the view: its processes are ended at
 //   once, whatever they are doing, then `closed` is called and nothing
 //   after it. The processes end with the program in any case.
@@ -2174,7 +2176,8 @@ typedef struct WSUWebViewOptions {
 /// A navigation that is about to start.
 typedef struct WSUWebNavigation {
     /// The engine's number for the navigation: the same when it is asked
-    /// about again for a redirect, and in `navigation_finished`.
+    /// about again for a redirect, and in `navigation_finished`. 0 for a
+    /// load the shim began, which the engine does not know of yet.
     uint64_t id;
     /// The token of the `wsu_web_view_navigate` that began it; 0 for one the
     /// page began.
@@ -2251,10 +2254,12 @@ typedef struct WSUWebViewCallbacks {
     /// A navigation of the page or of a frame is about to load `url`; a
     /// redirect asks again. Nothing is requested, and no connection made,
     /// until `wsu_web_view_decide` answers for `decision`, from any thread,
-    /// now or later. The navigation's request waits for the answer, and the
-    /// page shown can be asked meanwhile. A navigation that requests
-    /// nothing (about:, data:, blob:) is held by the view's thread, which
-    /// waits: until the answer the page cannot be asked.
+    /// now or later. A load that `wsu_web_view_navigate` began is asked about
+    /// before the engine knows of it, and the page shown can be asked
+    /// meanwhile. Any other navigation (the page's own, a frame's, a
+    /// redirect) is held by the view's thread, which waits, and the engine
+    /// answers nothing about the page then: what asks the page waits for the
+    /// answer too, and fails once a quarter of a second has passed.
     void (*navigation_starting)(void *context, uint64_t decision, const WSUWebNavigation *navigation);
     /// A navigation of the page itself ended. One that `wsu_web_view_decide`
     /// refused is not reported.

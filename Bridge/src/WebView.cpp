@@ -29,6 +29,10 @@ namespace wsu {
 namespace {
 
 constexpr UINT run_message = WM_APP + 1;
+/// How long a view's thread waits for the shim's decision before what asks
+/// the page is failed, in milliseconds: long enough for any answer that is
+/// given without asking the page first.
+constexpr DWORD patience = 250;
 /// A blank page that runs no script of its own: what a view whose pages'
 /// scripts are off starts with, and shows for an about: address.
 const wchar_t *const blank_page =
@@ -312,7 +316,8 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     // Any thread, under `mutex`.
     std::mutex mutex;
     /// What the view's thread is to run. One that asks the page something
-    /// (`fail` set) is failed instead while the thread waits for a decision.
+    /// (`fail` set) is failed instead once the thread has waited for a
+    /// decision longer than `patience`.
     struct Posted
     {
         std::function<void()> run;
@@ -326,6 +331,9 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     uint64_t awaited = 0;
     bool answered = false;
     bool allowed = false;
+    /// The thread has waited for its decision longer than `patience`: what
+    /// asks the page is failed until the answer comes.
+    bool failing = false;
     /// The job the browser's processes are in, and the browser process.
     HANDLE job = nullptr;
     HANDLE browser = nullptr;
@@ -374,20 +382,19 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     std::unordered_set<uint64_t> blanks;
     uint64_t first_blank = 0;
     bool starts_blank = false;
-    /// Decisions the shim was asked for that no thread waits for: a
-    /// navigation whose request waits instead, or a load within the
-    /// document. By the decision's number.
+    /// Loads the shim was asked about before the engine knew of them, so
+    /// that no thread waits for the answer: by the decision's number.
     struct Pending
     {
-        uint64_t navigation = 0;
-        bool main_frame = true;
-        std::wstring document;
-        /// A load within the document: where to, and its token.
-        bool same_document = false;
         std::wstring url;
         uint64_t token = 0;
+        /// A load within the document shown, which the engine tells of no navigation for.
+        bool same_document = false;
     };
     std::unordered_map<uint64_t, Pending> pending;
+    /// The tokens of loads the shim has allowed, which are not asked about
+    /// again when the engine tells of their navigation.
+    std::unordered_set<uint64_t> approved;
     std::unordered_map<uint64_t, uint64_t> navigation_tokens;
     std::unordered_set<uint64_t> refused;
     std::unordered_set<uint64_t> committed;
@@ -431,13 +438,13 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     /// Posts something that asks the page and is answered through a
     /// callback. While the view's thread waits for the shim's decision on
     /// a navigation nothing can ask the page, and whoever decides may be
-    /// waiting for this very answer: then `fail` is called at once, here, in
-    /// place of `function`.
+    /// waiting for this very answer: once the wait has lasted (`failing`)
+    /// `fail` is called at once, here, in place of `function`.
     void post_question(std::function<void()> function, std::function<void()> fail)
     {
         {
             std::lock_guard lock(mutex);
-            if (awaited == 0)
+            if (!failing)
             {
                 posted.push_back(Posted{std::move(function), std::move(fail)});
                 if (hwnd) PostMessageW(hwnd, run_message, 0, 0);
@@ -984,21 +991,15 @@ struct WebCore : std::enable_shared_from_this<WebCore>
                     }).Get(), &token);
     }
 
-    /// Whether a navigation to `document` requests it in a way the view can
-    /// hold back (see "Documents"): the request waits for the decision, and
-    /// nothing else has to.
-    bool waits_by_request(std::wstring const &document) const
-    {
-        auto begins = [&document](const wchar_t *prefix) { return _wcsnicmp(document.c_str(), prefix, wcslen(prefix)) == 0; };
-        return is_own(document) || begins(L"http:") || begins(L"https:");
-    }
-
-    /// Asks whether the navigation may go on. Where its document is
-    /// requested the request waits for the answer, and the view's thread
-    /// goes on: whoever decides may ask the page shown something first.
-    /// Where nothing is requested (about:, data:, blob:) only the thread
-    /// can hold the navigation back, and waits; what asks the page
-    /// meanwhile is failed at once (`post_question`).
+    /// Asks whether a navigation the engine tells of may go on, and waits
+    /// for the answer: the engine's event is the only place to stop it.
+    /// These are the navigations the page began, frames' and redirects; a
+    /// load the shim began was asked about before the engine knew of it
+    /// (`navigate`), so that the page could still be asked then. Here it
+    /// cannot: the engine answers nothing about a page while a navigation
+    /// of its waits, and this thread waits too. Whoever decides may be
+    /// waiting for such an answer, so once the wait has lasted `patience`
+    /// what asks the page is failed (`post_question`) until the answer comes.
     void navigation_starting(ICoreWebView2NavigationStartingEventArgs *arguments, bool main_frame)
     {
         if (finished) return;
@@ -1020,76 +1021,67 @@ struct WebCore : std::enable_shared_from_this<WebCore>
                 tokens.pop_front();
                 token = begun.token;
                 if (token) navigation_tokens[identifier] = token;
-                if (begun.blank)
-                {
-                    blanks.insert(identifier);
-                    if (starts_blank && first_blank == 0 && token == 0)
-                    {
-                        // The page the view starts with: the shim is not asked.
-                        first_blank = identifier;
-                        return navigation_decided(arguments, identifier, true, document, true);
-                    }
-                    url = narrow(begun.url);
-                }
+                if (begun.blank) blanks.insert(identifier);
+                if (begun.blank && starts_blank && first_blank == 0 && token == 0) first_blank = identifier;
                 if (token && stopped_tokens.erase(token) > 0)
                 {
-                    // Stopped before the engine had begun it: it ends as cancelled, and asks nothing.
+                    // Stopped before the engine had begun it: it ends as cancelled.
+                    approved.erase(token);
                     arguments->put_Cancel(TRUE);
                     stopped.insert(identifier);
                     return decide_document(document, Decision{identifier, true, false});
                 }
+                // The shim's own load, which it allowed already, and the blank page the view starts with.
+                if (approved.erase(token) > 0 || identifier == first_blank)
+                    return navigation_decided(arguments, identifier, true, document, true);
             }
         }
         bool allow = true;
         if (callbacks.navigation_starting)
         {
             const uint64_t decision = next_identifier++;
-            const WSUWebNavigation navigation{identifier, token, url.c_str(), main_frame, redirected != FALSE, false};
-            if (waits_by_request(document))
-            {
-                pending[decision] = Pending{identifier, main_frame, document};
-                callbacks.navigation_starting(callbacks.context, decision, &navigation);
-                return;
-            }
-            std::vector<std::function<void()>> failed;
             {
                 std::lock_guard lock(mutex);
                 awaited = decision;
                 answered = false;
-                // What asks the page and was posted already would wait for this thread too.
-                for (auto entry = posted.begin(); entry != posted.end();)
-                {
-                    if (!entry->fail)
-                    {
-                        ++entry;
-                        continue;
-                    }
-                    failed.push_back(std::move(entry->fail));
-                    entry = posted.erase(entry);
-                }
             }
-            for (auto &fail : failed) fail();
+            const WSUWebNavigation navigation{identifier, token, url.c_str(), main_frame, redirected != FALSE, false};
             callbacks.navigation_starting(callbacks.context, decision, &navigation);
-            for (;;)
+            for (DWORD wait = patience;;)
             {
+                std::vector<std::function<void()>> failed;
                 {
                     std::lock_guard lock(mutex);
                     if (released) { allow = false; break; }
                     if (answered) { allow = allowed; break; }
+                    if (wait == INFINITE && !failing)
+                    {
+                        // The answer is long in coming: what asks the page, now and from now on, is told that it cannot.
+                        failing = true;
+                        for (auto entry = posted.begin(); entry != posted.end();)
+                        {
+                            if (!entry->fail)
+                            {
+                                ++entry;
+                                continue;
+                            }
+                            failed.push_back(std::move(entry->fail));
+                            entry = posted.erase(entry);
+                        }
+                    }
                 }
-                WaitForSingleObject(decided, INFINITE);
+                for (auto &fail : failed) fail();
+                if (WaitForSingleObject(decided, wait) == WAIT_TIMEOUT) wait = INFINITE;
             }
             std::lock_guard lock(mutex);
             awaited = 0;
+            failing = false;
         }
         if (finished) return;
         navigation_decided(arguments, identifier, main_frame, document, allow);
     }
 
-    /// What follows the decision on a navigation. `arguments` is the
-    /// engine's while its thread waited in the event, and null where the
-    /// answer came later: then the navigation's request, which waited, is
-    /// what goes on or is refused.
+    /// What follows the decision on a navigation the engine told of.
     void navigation_decided(ICoreWebView2NavigationStartingEventArgs *arguments, uint64_t identifier, bool main_frame,
                             std::wstring const &document, bool allow)
     {
@@ -1100,7 +1092,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         }
         if (!allow)
         {
-            if (arguments) arguments->put_Cancel(TRUE);
+            arguments->put_Cancel(TRUE);
             if (main_frame && !unstoppable.count(identifier)) refused.insert(identifier);
         }
         else if (main_frame && !active.count(identifier))
@@ -1113,16 +1105,23 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         decide_document(document, Decision{identifier, main_frame, allow});
     }
 
-    /// The shim's answer to a decision that no thread waited for.
+    /// The shim's answer about a load it was asked about before the engine
+    /// knew of it: now the engine is told, or nothing more comes of it.
     void decide_pending(uint64_t decision, bool allow)
     {
         auto found = pending.find(decision);
         if (found == pending.end() || finished) return;
         const Pending asked = std::move(found->second);
         pending.erase(found);
-        if (!asked.same_document) return navigation_decided(nullptr, asked.navigation, asked.main_frame, asked.document, allow);
-        // A load within the document: the engine moves there and tells of no navigation.
-        if (allow) view->Navigate(asked.url.c_str());
+        if (!allow) return;
+        // Within the document the engine moves there and tells of no navigation.
+        if (asked.same_document)
+        {
+            view->Navigate(asked.url.c_str());
+            return;
+        }
+        approved.insert(asked.token);
+        begin(asked.url, asked.token);
     }
 
     // MARK: Page scripts
@@ -1184,8 +1183,10 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             Request request = std::move(waiting->second.front());
             waiting->second.erase(waiting->second.begin());
             if (waiting->second.empty()) undecided.erase(waiting);
+            // The request goes on to the network, is refused, or waits on for the shim's response, under the
+            // deferral it has: a second one would not hold it once this one is completed.
+            if (decision.allowed && is_own(document)) return answer_own(request.arguments.Get(), true, request.deferral);
             if (!decision.allowed) refuse(request.arguments.Get());
-            else if (is_own(document)) answer_own(request.arguments.Get(), true);
             request.deferral->Complete();
             return;
         }
@@ -1249,13 +1250,30 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     void stop()
     {
         stopped.insert(active.begin(), active.end());
-        // Also what has not begun for the engine yet, and what waits for the shim's answer: the engine reports
-        // them as connections that were lost, and they were cancelled.
+        // Also the loads the engine has not begun yet, which it would report as connections that were lost, and
+        // those the shim has not answered about, which the engine never hears of: they were cancelled.
         for (auto const &begun : tokens)
             if (begun.token) stopped_tokens.insert(begun.token);
-        for (auto const &asked : pending)
-            if (asked.second.main_frame && !asked.second.same_document) stopped.insert(asked.second.navigation);
+        std::vector<uint64_t> unanswered;
+        for (auto asked = pending.begin(); asked != pending.end();)
+        {
+            if (asked->second.same_document)
+            {
+                ++asked;
+                continue;
+            }
+            unanswered.push_back(asked->second.token);
+            asked = pending.erase(asked);
+        }
         view->Stop();
+        std::sort(unanswered.begin(), unanswered.end());
+        for (const uint64_t token : unanswered)
+        {
+            WSUWebNavigationEnd end{};
+            end.token = token;
+            end.error = WSUWebErrorCanceled;
+            if (callbacks.navigation_finished) callbacks.navigation_finished(callbacks.context, &end);
+        }
     }
 
     void navigation_completed(ICoreWebView2NavigationCompletedEventArgs *arguments)
@@ -1273,10 +1291,6 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         end.committed = committed.erase(identifier) > 0;
         active.erase(identifier);
         forget_decisions([identifier](Decision const &decision) { return decision.navigation == identifier; });
-        // An answer that comes after the navigation has ended decides nothing.
-        for (auto asked = pending.begin(); asked != pending.end();)
-            asked = !asked->second.same_document && asked->second.main_frame && asked->second.navigation == identifier ? pending.erase(asked)
-                                                                                                                       : std::next(asked);
         const bool was_stopped = stopped.erase(identifier) > 0;
         blanks.erase(identifier);
         if (identifier == first_blank && starts_blank)
@@ -1311,9 +1325,14 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     }
 
     /// Hands a request for a URL of the view's own schemes to the shim.
-    void answer_own(ICoreWebView2WebResourceRequestedEventArgs *arguments, bool document)
+    void answer_own(ICoreWebView2WebResourceRequestedEventArgs *arguments, bool document,
+                    ComPtr<ICoreWebView2Deferral> deferral = nullptr)
     {
-        if (!callbacks.resource_requested) return;
+        if (!callbacks.resource_requested)
+        {
+            if (deferral) deferral->Complete();
+            return;
+        }
         ComPtr<ICoreWebView2WebResourceRequest> request;
         if (FAILED(arguments->get_Request(&request)) || !request) return;
         LPWSTR text = nullptr;
@@ -1352,8 +1371,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             name_pointers.push_back(names[index].c_str());
             value_pointers.push_back(values[index].c_str());
         }
-        ComPtr<ICoreWebView2Deferral> deferral;
-        if (FAILED(arguments->GetDeferral(&deferral)) || !deferral) return;
+        if (!deferral && (FAILED(arguments->GetDeferral(&deferral)) || !deferral)) return;
         const uint64_t identifier = next_identifier++;
         requests[identifier] = Request{arguments, deferral, document};
         const WSUWebRequest details{url.c_str(), method.c_str(), name_pointers.data(), value_pointers.data(),
@@ -1395,30 +1413,38 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         return !shown.empty() && _wcsicmp(document_of(shown).c_str(), L"about:blank") != 0 && document_of(shown) == document_of(url);
     }
 
+    /// A load the shim asks for. The shim is asked about it here, before
+    /// the engine knows of it, and no thread waits for the answer: until
+    /// then the page shown can be asked anything.
     void navigate(std::wstring const &url, uint64_t token)
     {
-        if (stays_in_document(url))
+        if (!callbacks.navigation_starting)
         {
-            // No navigation will be told of: the shim is asked here, and no thread waits for its answer.
-            const uint64_t decision = next_identifier++;
-            Pending asked;
-            asked.document = document_of(url);
-            asked.same_document = true;
-            asked.url = url;
-            asked.token = token;
-            pending[decision] = std::move(asked);
-            if (!callbacks.navigation_starting) return decide_pending(decision, true);
-            const std::string address = narrow(url);
-            const WSUWebNavigation navigation{0, token, address.c_str(), true, false, true};
-            callbacks.navigation_starting(callbacks.context, decision, &navigation);
-            return;
+            approved.insert(token);
+            return begin(url, token);
         }
+        const uint64_t decision = next_identifier++;
+        Pending asked;
+        asked.url = url;
+        asked.token = token;
+        asked.same_document = stays_in_document(url);
+        const bool same_document = asked.same_document;
+        pending[decision] = std::move(asked);
+        const std::string address = narrow(url);
+        const WSUWebNavigation navigation{0, token, address.c_str(), true, false, same_document};
+        callbacks.navigation_starting(callbacks.context, decision, &navigation);
+    }
+
+    /// Tells the engine of a load the shim has allowed.
+    void begin(std::wstring const &url, uint64_t token)
+    {
         // A blank page the shim asks for would have no policy against scripts: the view's own takes its place.
         const bool blank = !page_scripts_enabled && _wcsnicmp(url.c_str(), L"about:", 6) == 0;
         tokens.push_back(Begun{token, blank, url});
         const HRESULT status = blank ? view->NavigateToString(blank_page) : view->Navigate(url.c_str());
         if (SUCCEEDED(status)) return;
         tokens.pop_back();
+        approved.erase(token);
         WSUWebNavigationEnd end{};
         end.token = token;
         end.error = WSUWebErrorUnknown;
