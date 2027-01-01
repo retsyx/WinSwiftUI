@@ -423,7 +423,8 @@ open class SCNRenderer: NSObject, SCNSceneRenderer {
     // MARK: Queries
     //
     // The queries read the scene under SCNTransaction's lock, the one a render
-    // thread holds while it reads the scene, and change nothing in it.
+    // thread holds while it reads the scene, and change nothing in it. They see
+    // what a frame would show: not yet what an open transaction has changed.
 
     /// The point of view as it is now, in the current viewport.
     func _viewpoint(of pointOfView: SCNNode?, fitsDepthToScene: Bool) -> SceneViewpoint {
@@ -455,9 +456,9 @@ open class SCNRenderer: NSObject, SCNSceneRenderer {
     open func isNode(_ node: SCNNode, insideFrustumOf pointOfView: SCNNode) -> Bool {
         SCNTransaction.lock()
         defer { SCNTransaction.unlock() }
-        guard let box = node._measuredBounds() else { return false }
+        guard let box = node._measuredBounds(asShown: true) else { return false }
         return _viewpoint(of: pointOfView, fitsDepthToScene: false)
-            .mayContain(box, worldTransform: SceneProjection.double(node.simdWorldTransform))
+            .mayContain(box, worldTransform: SceneProjection.double(node._shownWorldTransform))
     }
 
     /// The nodes of the scene that `pointOfView`'s camera would draw, parent

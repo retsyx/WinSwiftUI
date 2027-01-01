@@ -79,4 +79,19 @@ final class CGEventTests: XCTestCase {
         XCTAssertEqual(CGEventType.scrollWheel.rawValue, 22)
         XCTAssertEqual(CGEventFlags.maskCommand.rawValue, 1 << 20)
     }
+
+    /// As of a C enumeration: a number without a name makes a type and a field.
+    func testTypesAndFieldsWithoutANameAreKept() throws {
+        XCTAssertEqual(CGEventType(rawValue: 22), .scrollWheel)
+        XCTAssertEqual(CGEventField(rawValue: 99), .scrollWheelEventScrollPhase)
+        let event = try XCTUnwrap(CGEvent(source: nil))
+        event.type = try XCTUnwrap(CGEventType(rawValue: 29))
+        event.setIntegerValueField(try XCTUnwrap(CGEventField(rawValue: 110)), value: 8)
+        event.setDoubleValueField(try XCTUnwrap(CGEventField(rawValue: 113)), value: 0.25)
+        let copy = try XCTUnwrap(event.copy())
+        XCTAssertEqual(copy.type.rawValue, 29)
+        XCTAssertEqual(copy.getIntegerValueField(try XCTUnwrap(CGEventField(rawValue: 110))), 8)
+        XCTAssertEqual(copy.getDoubleValueField(try XCTUnwrap(CGEventField(rawValue: 113))), 0.25)
+        XCTAssertEqual(copy.getIntegerValueField(.mouseEventNumber), 0)
+    }
 }

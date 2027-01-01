@@ -92,17 +92,17 @@ final class RendererQueryTests: XCTestCase {
     func testAutomaticDepthRangeFitsTheSceneButNotTheFrustumQueries() {
         let (renderer, scene, camera) = makeRenderer()
         camera.camera?.automaticallyAdjustsZRange = true
-        // A box from z = -1 to 1: depths 9 to 11. With 1% of the span of 2 to
-        // spare at each end, the planes are at 8.98 and 11.02.
+        // A box from -1 to 1 each way, its middle at depth 10. Its corners
+        // are √3 from there, and the planes that and 2% more.
         scene.rootNode.addChildNode(SCNNode(geometry: SCNBox(width: 2, height: 2, length: 2, chamferRadius: 0)))
         let viewpoint = renderer._viewpoint(of: camera, fitsDepthToScene: true)
-        XCTAssertEqual(viewpoint.zNear, 8.98, accuracy: 1e-9)
-        XCTAssertEqual(viewpoint.zFar, 11.02, accuracy: 1e-9)
+        let n = 10 - 3.0.squareRoot() * 1.02, f = 10 + 3.0.squareRoot() * 1.02
+        XCTAssertEqual(viewpoint.zNear, n, accuracy: 1e-9)
+        XCTAssertEqual(viewpoint.zFar, f, accuracy: 1e-9)
         // The camera's own planes are unchanged.
         XCTAssertEqual(camera.camera?.zNear, 1)
         XCTAssertEqual(camera.camera?.zFar, 100)
         // The box's front face, at depth 9: (1/n - 1/d) / (1/n - 1/f).
-        let n = 8.98, f = 11.02
         XCTAssertEqual(Double(renderer.projectPoint(SCNVector3(0, 0, 1)).z), (1 / n - 1 / 9) / (1 / n - 1 / f), accuracy: 1e-9)
         // A node fifty units away is beyond the fitted far plane, but inside
         // the camera's own, which the frustum queries use.
@@ -120,7 +120,7 @@ final class RendererQueryTests: XCTestCase {
         unseen.categoryBitMask = 4
         camera.camera?.categoryBitMask = 3
         scene.rootNode.addChildNode(unseen)
-        XCTAssertEqual(renderer._viewpoint(of: camera, fitsDepthToScene: true).zFar, 11.02, accuracy: 1e-9)
+        XCTAssertEqual(renderer._viewpoint(of: camera, fitsDepthToScene: true).zFar, f, accuracy: 1e-9)
         // With the planes fitted, the renderer's own frame matrix agrees.
         let frame = renderer._viewpoint(of: camera, fitsDepthToScene: true).clipSpaceProjection(usesReverseZ: true)
         let front = frame * SIMD4(0, 0, -(n), 1)

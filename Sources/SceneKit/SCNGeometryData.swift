@@ -300,8 +300,9 @@ final class GeometryMesh: @unchecked Sendable {
 // MARK: SCNGeometry's access to its cache
 
 extension SCNGeometry {
-    /// The mesh of the geometry's current sources and elements.
-    func _mesh() -> GeometryMesh {
-        _queryCache.mesh(sources: sources, elements: elements)
+    /// The mesh of the geometry's sources and elements with the given values.
+    func _mesh(_ values: Values) -> GeometryMesh {
+        let data = _data(values)
+        return _queryCache.mesh(sources: data.sources, elements: data.elements)
     }
 }

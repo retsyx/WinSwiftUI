@@ -8,7 +8,27 @@ import ShimSupport
 /// A node keeps one local transform as a matrix of Float. `position`,
 /// `orientation`, `rotation`, `eulerAngles` and `scale` are views of it:
 /// setting one rebuilds the matrix from translation, rotation and scale.
-open class SCNNode: NSObject, NSCopying, SCNBoundingVolume {
+open class SCNNode: NSObject, NSCopying, SCNBoundingVolume, SceneObject {
+    /// What renderers read of a node.
+    struct Values {
+        var light: SCNLight?
+        var camera: SCNCamera?
+        var geometry: SCNGeometry?
+        var isHidden = false
+        var opacity: CGFloat = 1
+        var renderingOrder = 0
+        var categoryBitMask = 1
+        weak var rendererDelegate: (any SCNNodeRendererDelegate)?
+        /// The local transform. Everything about it is derived from this.
+        var matrix = matrix_identity_float4x4
+        weak var parent: SCNNode?
+        var childNodes: [SCNNode] = []
+        /// A box set through `boundingBox`, which replaces the measured one.
+        var assignedBoundingBox: (min: SCNVector3, max: SCNVector3)?
+    }
+
+    final var _state = SceneValues(Values())
+
     public override init() {
         super.init()
     }
@@ -22,37 +42,64 @@ open class SCNNode: NSObject, NSCopying, SCNBoundingVolume {
     // MARK: Attachments
 
     open var name: String?
-    open var light: SCNLight?
-    open var camera: SCNCamera?
-    open var geometry: SCNGeometry?
+    open var light: SCNLight? {
+        get { _state.current.light }
+        set { _change { $0.light = newValue } }
+    }
+    open var camera: SCNCamera? {
+        get { _state.current.camera }
+        set { _change { $0.camera = newValue } }
+    }
+    open var geometry: SCNGeometry? {
+        get { _state.current.geometry }
+        set { _change { $0.geometry = newValue } }
+    }
 
     // MARK: Appearance
 
     /// Whether the node and its descendants are left out of rendering.
-    open var isHidden: Bool = false
+    open var isHidden: Bool {
+        get { _state.current.isHidden }
+        set { _change { $0.isHidden = newValue } }
+    }
 
     /// The opacity of the node, multiplied down the tree.
-    open var opacity: CGFloat = 1
+    open var opacity: CGFloat {
+        get { _state.current.opacity }
+        set { _change { $0.opacity = newValue } }
+    }
 
     /// Where the node is drawn relative to others: lower values first.
-    open var renderingOrder: Int = 0
+    open var renderingOrder: Int {
+        get { _state.current.renderingOrder }
+        set { _change { $0.renderingOrder = newValue } }
+    }
 
     open var castsShadow: Bool = true
 
     /// Bits that cameras, lights and hit tests match against their own masks.
-    open var categoryBitMask: Int = 1
+    open var categoryBitMask: Int {
+        get { _state.current.categoryBitMask }
+        set { _change { $0.categoryBitMask = newValue } }
+    }
 
     /// Whether actions and animations of the node and its descendants are paused.
     open var isPaused: Bool = false
 
     /// An object that draws the node in place of SceneKit. The node does not
     /// keep it alive.
-    open weak var rendererDelegate: (any SCNNodeRendererDelegate)?
+    open var rendererDelegate: (any SCNNodeRendererDelegate)? {
+        get { _state.current.rendererDelegate }
+        set { _change { $0.rendererDelegate = newValue } }
+    }
 
     // MARK: Local transform, simd
 
     /// The local transform. Everything below is derived from it.
-    private var matrix = matrix_identity_float4x4
+    private var matrix: simd_float4x4 {
+        get { _state.current.matrix }
+        set { _change { $0.matrix = newValue } }
+    }
 
     /// The rotation angles last assigned through `eulerAngles`, kept so that
     /// they read back as written. Cleared when the rotation changes otherwise.
@@ -73,7 +120,7 @@ open class SCNNode: NSObject, NSCopying, SCNBoundingVolume {
 
     open var simdPosition: SIMD3<Float> {
         get { SIMD3(matrix.columns.3.x, matrix.columns.3.y, matrix.columns.3.z) }
-        set { matrix.columns.3 = SIMD4(newValue, matrix.columns.3.w) }
+        set { _change { $0.matrix.columns.3 = SIMD4(newValue, $0.matrix.columns.3.w) } }
     }
 
     /// The rotation as a unit quaternion.
@@ -236,38 +283,47 @@ open class SCNNode: NSObject, NSCopying, SCNBoundingVolume {
     // MARK: Hierarchy
 
     /// The node this one is a child of.
-    open private(set) weak var parent: SCNNode?
+    open var parent: SCNNode? { _state.current.parent }
 
-    open private(set) var childNodes: [SCNNode] = []
+    open var childNodes: [SCNNode] { _state.current.childNodes }
 
     /// Adds a node after the other children, taking it out of any tree it was in.
     open func addChildNode(_ child: SCNNode) {
-        child.removeFromParentNode()
-        child.parent = self
-        childNodes.append(child)
+        insert(child, at: nil)
     }
 
     /// Adds a node at an index among the children.
     open func insertChildNode(_ child: SCNNode, at index: Int) {
+        insert(child, at: index)
+    }
+
+    /// Renderers see the child leave one parent for the other in one step.
+    private func insert(_ child: SCNNode, at index: Int?) {
+        SCNTransaction.lock()
+        defer { SCNTransaction.unlock() }
         child.removeFromParentNode()
-        child.parent = self
-        childNodes.insert(child, at: index)
+        child._change { $0.parent = self }
+        _change { $0.childNodes.insert(child, at: index ?? $0.childNodes.count) }
     }
 
     open func removeFromParentNode() {
+        SCNTransaction.lock()
+        defer { SCNTransaction.unlock() }
         guard let parent else { return }
-        parent.childNodes.removeAll { $0 === self }
-        self.parent = nil
+        parent._change { $0.childNodes.removeAll { $0 === self } }
+        _change { $0.parent = nil }
     }
 
     /// Puts `newChild` where `oldChild` is among the children.
     open func replaceChildNode(_ oldChild: SCNNode, with newChild: SCNNode) {
+        SCNTransaction.lock()
+        defer { SCNTransaction.unlock() }
         guard oldChild !== newChild, oldChild.parent === self else { return }
         newChild.removeFromParentNode()
         guard let index = childNodes.firstIndex(where: { $0 === oldChild }) else { return }
-        oldChild.parent = nil
-        newChild.parent = self
-        childNodes[index] = newChild
+        oldChild._change { $0.parent = nil }
+        newChild._change { $0.parent = self }
+        _change { $0.childNodes[index] = newChild }
     }
 
     /// The first node with a name, among the children or, with `recursively`,
@@ -340,20 +396,14 @@ open class SCNNode: NSObject, NSCopying, SCNBoundingVolume {
     /// Copies everything `clone()` copies into a new node.
     func copyProperties(to copy: SCNNode) {
         copy.name = name
-        copy.light = light
-        copy.camera = camera
-        copy.geometry = geometry
-        copy.isHidden = isHidden
-        copy.opacity = opacity
-        copy.renderingOrder = renderingOrder
+        var values = _state.current
+        values.parent = nil
+        values.childNodes = []
+        copy._change { $0 = values }
         copy.castsShadow = castsShadow
-        copy.categoryBitMask = categoryBitMask
         copy.isPaused = isPaused
-        copy.rendererDelegate = rendererDelegate
-        copy.matrix = matrix
         copy.assignedEulerAngles = assignedEulerAngles
         copy.assignedRotation = assignedRotation
-        copy.assignedBoundingBox = assignedBoundingBox
         for child in childNodes { copy.addChildNode(child.clone()) }
     }
 
@@ -371,7 +421,7 @@ open class SCNNode: NSObject, NSCopying, SCNBoundingVolume {
         let parsed = HitTestOptions(options)
         SCNTransaction.lock()
         defer { SCNTransaction.unlock() }
-        let world = SceneProjection.double(simdWorldTransform)
+        let world = SceneProjection.double(_shownWorldTransform)
         let a = SceneProjection.transform(world, SIMD3<Double>(pointA))
         let b = SceneProjection.transform(world, SIMD3<Double>(pointB))
         let ray = SceneRay(origin: a, direction: b - a, tMin: 0, tMax: 1,
@@ -384,8 +434,9 @@ open class SCNNode: NSObject, NSCopying, SCNBoundingVolume {
     /// The node as it is being displayed, with the values that running
     /// animations and transactions give its animatable properties.
     ///
-    /// Changes take effect at once in this layer (see SCNTransaction), so the
-    /// displayed values are the node's own and the node stands for itself.
+    /// Nothing is animated in this layer, so the displayed values are the
+    /// node's own and the node stands for itself, also while an open
+    /// transaction keeps its changes from renderers.
     open var presentation: SCNNode { self }
 
     // MARK: Moving and turning in place
@@ -498,19 +549,16 @@ open class SCNNode: NSObject, NSCopying, SCNBoundingVolume {
 
     // MARK: Bounding volume
 
-    /// A box set through `boundingBox`, which replaces the measured one.
-    private var assignedBoundingBox: (min: SCNVector3, max: SCNVector3)?
-
     /// The smallest box, with sides along the node's axes, that holds the
     /// node's geometry and everything below the node. Without any geometry
     /// both corners are zero. Assigning a box replaces the measured one.
     open var boundingBox: (min: SCNVector3, max: SCNVector3) {
         get {
-            if let assignedBoundingBox { return assignedBoundingBox }
-            guard let box = measuredBounds() else { return (SCNVector3Zero, SCNVector3Zero) }
+            if let assigned = _state.current.assignedBoundingBox { return assigned }
+            guard let box = _measuredBounds() else { return (SCNVector3Zero, SCNVector3Zero) }
             return (SCNVector3(box.min), SCNVector3(box.max))
         }
-        set { assignedBoundingBox = newValue }
+        set { _change { $0.assignedBoundingBox = newValue } }
     }
 
     /// A sphere that holds the node's geometry and everything below the node,
@@ -525,14 +573,14 @@ open class SCNNode: NSObject, NSCopying, SCNBoundingVolume {
     }
 
     private func measuredSphere() -> (center: SIMD3<Float>, radius: Float)? {
-        if let assignedBoundingBox {
-            let box = (min: SIMD3<Float>(assignedBoundingBox.min), max: SIMD3<Float>(assignedBoundingBox.max))
+        if let assigned = _state.current.assignedBoundingBox {
+            let box = (min: SIMD3<Float>(assigned.min), max: SIMD3<Float>(assigned.max))
             return ((box.min + box.max) / 2, simd_distance(box.min, box.max) / 2)
         }
         var result = geometry.flatMap { $0._measuredBounds() == nil ? nil : $0._measuredSphere() }
         for child in childNodes {
             guard let sphere = child.measuredSphere() else { continue }
-            let m = child.matrix
+            let m = child.simdTransform
             let moved = m * SIMD4(sphere.center, 1)
             let scale = max(simd_length(SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z)),
                             simd_length(SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z)),
@@ -555,24 +603,19 @@ open class SCNNode: NSObject, NSCopying, SCNBoundingVolume {
     }
 
     /// The node's box in its own coordinates, or nil when there is no
-    /// geometry at or below the node.
-    func _measuredBounds() -> (min: SIMD3<Float>, max: SIMD3<Float>)? { measuredBounds() }
-
-    /// The node's box in its own coordinates, or nil when there is no
-    /// geometry at or below the node.
-    private func measuredBounds() -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
-        if let assignedBoundingBox {
-            return (SIMD3<Float>(assignedBoundingBox.min), SIMD3<Float>(assignedBoundingBox.max))
-        }
-        var result = geometry?._measuredBounds()
-        for child in childNodes {
-            guard let box = child.measuredBounds() else { continue }
+    /// geometry at or below the node. `asShown`, the box renderers show.
+    func _measuredBounds(asShown: Bool = false) -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
+        if let box = _state[asShown: asShown].assignedBoundingBox { return (SIMD3<Float>(box.min), SIMD3<Float>(box.max)) }
+        var result = _state[asShown: asShown].geometry?._measuredBounds(asShown: asShown)
+        for child in _state[asShown: asShown].childNodes {
+            guard let box = child._measuredBounds(asShown: asShown) else { continue }
+            let transform = child._state[asShown: asShown].matrix
             // The child's box, turned by the child's transform, no longer has
             // sides along this node's axes; take the box around its corners.
             for corner in 0..<8 {
                 let point = SIMD3(corner & 1 == 0 ? box.min.x : box.max.x, corner & 2 == 0 ? box.min.y : box.max.y,
                                   corner & 4 == 0 ? box.min.z : box.max.z)
-                let moved = child.matrix * SIMD4(point, 1)
+                let moved = transform * SIMD4(point, 1)
                 let position = SIMD3(moved.x, moved.y, moved.z)
                 result = result.map { (simd_min($0.min, position), simd_max($0.max, position)) } ?? (position, position)
             }

@@ -27,6 +27,10 @@
 // added for `.eventTracking` alone fires in the default mode too. A run made
 // by code outside app modules (the general layer's own) runs the mode as
 // named, and inside one `currentMode` is Foundation's.
+//
+// Foundation's loop tells no observer of its stages (WSUCoreFoundation keeps
+// them), so a run made here does: that a pass begins and that it is over. It
+// cannot tell when the loop waits.
 
 extension RunLoop.Mode {
     /// The mode the loop runs for this one: the default mode for AppKit's
@@ -47,14 +51,22 @@ extension RunLoop {
     public func _wsuRun(mode: RunLoop.Mode, before limitDate: Date) -> Bool {
         AskedModes.push(mode, on: self)
         defer { AskedModes.pop(on: self) }
-        return run(mode: mode._wsuRunnable, before: limitDate)
+        return Self.tellingObservers(of: mode) { run(mode: mode._wsuRunnable, before: limitDate) }
     }
 
     /// Windows Foundation takes the mode's name here; Apple's takes the mode.
     public func _wsuAcceptInput(forMode mode: RunLoop.Mode, before limitDate: Date) {
         AskedModes.push(mode, on: self)
         defer { AskedModes.pop(on: self) }
-        acceptInput(forMode: mode._wsuRunnable.rawValue, before: limitDate)
+        Self.tellingObservers(of: mode) { acceptInput(forMode: mode._wsuRunnable.rawValue, before: limitDate) }
+    }
+
+    /// Reports the stages of a pass of the calling thread's loop around `pass`.
+    private static func tellingObservers<Result>(of mode: RunLoop.Mode, _ pass: () -> Result) -> Result {
+        let loop = CFRunLoopGetCurrent()!, mode = CFRunLoopMode(mode.rawValue as CFString)
+        for stage in [CFRunLoopActivity.entry, .beforeTimers, .beforeSources] { loop._notifyObservers(stage, in: mode) }
+        defer { loop._notifyObservers(.exit, in: mode) }
+        return pass()
     }
 
     public func _wsuLimitDate(forMode mode: RunLoop.Mode) -> Date? {

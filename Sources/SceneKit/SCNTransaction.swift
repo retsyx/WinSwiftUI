@@ -1,11 +1,12 @@
 // SCNTransaction: groups changes to a scene.
 //
-// This scene graph has no implicit animation and no separate presentation
-// copy yet: a change to a node, material or camera takes effect when it is
-// made. A transaction therefore only carries its properties and its
-// completion block, which runs when the transaction is committed because no
-// animation outlives it. A renderer that draws on another thread will also
-// take its consistent view of the scene at `commit()` and `flush()`.
+// What is changed between `begin()` and `commit()` reaches renderers at the
+// outermost commit (SceneState.swift). Without animations there is nothing
+// more to a transaction than that, its properties and its completion block,
+// which runs when the transaction is committed because no animation outlives
+// it. Changes made outside a transaction take effect as they are made, where
+// Apple's wait in an implicit one for the run loop's next turn, for `flush()`
+// or for a commit on any thread.
 
 /// The transactions of one thread, innermost last.
 private final class SceneTransactionStack {
@@ -16,6 +17,9 @@ private final class SceneTransactionStack {
 
     /// Transactions opened by `begin()`.
     var explicit: [Transaction] = []
+    /// The objects the open transactions have changed.
+    var changed: [any SceneObject] = []
+    var changedIdentifiers: Set<ObjectIdentifier> = []
     /// The transaction that properties set outside `begin()` belong to. It is
     /// committed by `flush()`.
     var implicit: Transaction?
@@ -57,17 +61,46 @@ open class SCNTransaction: NSObject {
     private static let animationDurationKey = "animationDuration"
     private static let disableActionsKey = "disableActions"
     private static let renderLock = NSRecursiveLock()
+    /// How many threads have a transaction open. Guarded by the lock.
+    private static var threadsInTransaction = 0
 
     /// Opens a transaction nested in the current one.
     open class func begin() {
-        SceneTransactionStack.current.explicit.append(SceneTransactionStack.Transaction())
+        let stack = SceneTransactionStack.current
+        if stack.explicit.isEmpty {
+            renderLock.lock()
+            threadsInTransaction += 1
+            renderLock.unlock()
+        }
+        stack.explicit.append(SceneTransactionStack.Transaction())
     }
 
-    /// Commits the innermost open transaction.
+    /// Commits the innermost open transaction. The outermost one's commit is
+    /// what shows the changes of all of them.
     open class func commit() {
         let stack = SceneTransactionStack.current
         guard let finished = stack.explicit.popLast() else { return }
+        if stack.explicit.isEmpty {
+            let changed = stack.changed
+            stack.changed = []
+            stack.changedIdentifiers = []
+            renderLock.lock()
+            threadsInTransaction -= 1
+            for object in changed { object._transactionEnded() }
+            renderLock.unlock()
+        }
         finished.completion?()
+    }
+
+    /// Whether renderers must go on seeing an object as it is now, because
+    /// this thread is about to change it in a transaction for the first
+    /// time. The caller holds the lock.
+    static func _keepsShownValues(of object: any SceneObject) -> Bool {
+        guard threadsInTransaction > 0 else { return false }
+        let stack = SceneTransactionStack.current
+        guard !stack.explicit.isEmpty, stack.changedIdentifiers.insert(ObjectIdentifier(object)).inserted else { return false }
+        stack.changed.append(object)
+        return true
     }
 
     /// Commits the implicit transaction, if one is open, so that every change

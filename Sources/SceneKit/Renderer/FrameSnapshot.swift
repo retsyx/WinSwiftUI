@@ -1,7 +1,8 @@
 // A frame's view of the scene: everything the renderer draws, taken in one
 // pass over the scene while SCNTransaction's lock is held, so that the frame
 // shows the scene as it was at one moment and the encoding that follows does
-// not read the scene again.
+// not read the scene again. Everything is read as shown (SceneState.swift):
+// what a transaction still open has changed is not in the frame.
 //
 // The nodes drawn are those `SceneViewpoint.visibleNodes(in:)` returns (not
 // hidden, sharing a category bit with the camera, with geometry whose box
@@ -78,7 +79,8 @@ struct FrameSnapshot {
     /// Reads the scene. The caller holds SCNTransaction's lock.
     static func take(scene: SCNScene, viewpoint: SceneViewpoint, autoenablesDefaultLighting: Bool,
                      sceneTime: Double) -> FrameSnapshot {
-        if scene.lightingEnvironment.contents != nil {
+        let environment = scene.lightingEnvironment._state.shown
+        if environment.contents != nil {
             unimplemented(case: "SCNScene.lightingEnvironment with contents, for rendering (image-based lighting)")
         }
         if viewpoint.camera.wantsHDR {
@@ -97,64 +99,66 @@ struct FrameSnapshot {
             -(view * model * SIMD4(point, 1)).z
         }
 
-        func visit(_ node: SCNNode, world: simd_float4x4, opacity: Float) {
-            if node.isHidden { return }
+        func visit(_ node: SCNNode, _ values: SCNNode.Values, world: simd_float4x4, opacity: Float) {
+            if values.isHidden { return }
             let order = sequence
             sequence += 1
             let model = SceneProjection.double(world)
-            if let light = node.light {
+            if let light = values.light {
                 lightNodeCount += 1
-                take(light, world: model, view: view, lights: &lights, ambientLights: &ambientLights)
+                take(light._state.shown, world: model, view: view, lights: &lights, ambientLights: &ambientLights)
             }
-            if node.categoryBitMask & mask != 0 {
-                if let delegate = node.rendererDelegate {
-                    items.append(FrameItem(kind: .delegate(node, delegate), model: world, renderingOrder: node.renderingOrder,
+            if values.categoryBitMask & mask != 0 {
+                if let delegate = values.rendererDelegate {
+                    items.append(FrameItem(kind: .delegate(node, delegate), model: world, renderingOrder: values.renderingOrder,
                                            sequence: order, element: 0, depth: depth(of: .zero, model: model)))
-                } else if let geometry = node.geometry, let box = geometry._measuredBounds(),
+                } else if let geometry = values.geometry, let box = geometry._measuredBounds(asShown: true),
                           viewpoint.mayContain(box, worldTransform: model) {
-                    let sources = geometry.sources
-                    let elements = geometry.elements
-                    let geometryModifiers = geometry.shaderModifiers.map {
+                    let shape = geometry._state.shown
+                    let (sources, elements) = geometry._data(shape)
+                    let geometryModifiers = shape.shaderModifiers.map {
                         Dictionary(uniqueKeysWithValues: $0.map { ($0.key.rawValue, $0.value) })
                     } ?? [:]
-                    let geometryValues = geometry._customValues
+                    let geometryValues = shape.customValues
                     let centre = SIMD3<Double>((box.min + box.max) / 2)
                     let distance = depth(of: centre, model: model)
-                    let geometryMaterials = geometry.materials
+                    let geometryMaterials = shape.materials
                     for (index, element) in elements.enumerated() {
                         let material = geometryMaterials.isEmpty ? FrameSnapshot.defaultMaterial
                             : geometryMaterials[index % geometryMaterials.count]
                         let id = ObjectIdentifier(material)
-                        let snapshot = materials[id] ?? MaterialSnapshot(material)
+                        let snapshot = materials[id] ?? MaterialSnapshot(material, asShown: true)
                         materials[id] = snapshot
                         let record = DrawRecord(sources: sources, element: element, material: snapshot,
                                                 geometryModifiers: geometryModifiers, geometryValues: geometryValues,
-                                                opacity: opacity, categoryBitMask: node.categoryBitMask, bounds: box,
+                                                opacity: opacity, categoryBitMask: values.categoryBitMask, bounds: box,
                                                 memo: .init(material: id, geometry: ObjectIdentifier(geometry)))
-                        items.append(FrameItem(kind: .draw(record), model: world, renderingOrder: node.renderingOrder,
+                        items.append(FrameItem(kind: .draw(record), model: world, renderingOrder: values.renderingOrder,
                                                sequence: order, element: index, depth: distance))
                     }
                 }
             }
-            for child in node.childNodes {
-                visit(child, world: world * child.simdTransform, opacity: opacity * Float(child.opacity))
+            for child in values.childNodes {
+                let shown = child._state.shown
+                visit(child, shown, world: world * shown.matrix, opacity: opacity * Float(shown.opacity))
             }
         }
         let root = scene.rootNode
-        visit(root, world: root.simdTransform, opacity: Float(root.opacity))
+        let shown = root._state.shown
+        visit(root, shown, world: shown.matrix, opacity: Float(shown.opacity))
 
         if autoenablesDefaultLighting && lightNodeCount == 0 {
             // SceneKit's default light: white, from the point of view.
             lights.append(FrameLight(color: SIMD3(1, 1, 1), vector: SIMD4(0, 0, 1, 0), attenuation: .zero, categoryBitMask: -1))
         }
         return FrameSnapshot(viewpoint: viewpoint, lights: lights, ambientLights: ambientLights, items: items,
-                             sceneTime: sceneTime, environmentIntensity: Float(scene.lightingEnvironment.intensity))
+                             sceneTime: sceneTime, environmentIntensity: Float(environment.intensity))
     }
 
     /// What a geometry with no materials is drawn with.
     static let defaultMaterial = SCNMaterial()
 
-    private static func take(_ light: SCNLight, world: simd_double4x4, view: simd_double4x4,
+    private static func take(_ light: SCNLight.Values, world: simd_double4x4, view: simd_double4x4,
                              lights: inout [FrameLight], ambientLights: inout [FrameAmbientLight]) {
         guard let rgba = RenderValues.linearColor(light.color) else {
             unimplemented(case: "SCNLight.color of type \(type(of: light.color)), for rendering")

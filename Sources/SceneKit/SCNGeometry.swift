@@ -148,7 +148,23 @@ open class SCNGeometryElement: NSObject {
 
 /// A three-dimensional shape: vertex sources, the elements that connect the
 /// vertices, and one material for each element.
-open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume {
+open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume, SceneObject {
+    /// The sources and elements of a geometry made from them never change, so
+    /// they are not among the values.
+    struct Values {
+        var materials: [SCNMaterial] = [SCNMaterial()]
+        var shaderModifiers: [SCNShaderModifierEntryPoint: String]?
+        /// What `setValue(_:forKey:)` has set, which the renderer reads for
+        /// the modifiers' arguments.
+        var customValues: [String: Any] = [:]
+        /// A box set through `boundingBox`, which replaces the measured one.
+        var assignedBoundingBox: (min: SCNVector3, max: SCNVector3)?
+        /// Of a plane, a box or a sphere.
+        var measurements = ShapeMeasurements()
+    }
+
+    final var _state = SceneValues(Values())
+
     public override init() {
         super.init()
     }
@@ -167,6 +183,10 @@ open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume {
     open private(set) var sources: [SCNGeometrySource] = []
     open private(set) var elements: [SCNGeometryElement] = []
 
+    /// The sources and elements with the given values. A subclass whose
+    /// shape depends on them overrides this.
+    func _data(_ values: Values) -> (sources: [SCNGeometrySource], elements: [SCNGeometryElement]) { (sources, elements) }
+
     /// The sources that carry one attribute.
     open func sources(for semantic: SCNGeometrySource.Semantic) -> [SCNGeometrySource] {
         sources.filter { $0.semantic == semantic }
@@ -183,7 +203,10 @@ open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume {
     /// The materials, matched to the elements by index. A geometry with fewer
     /// materials than elements reuses them in turn. A new geometry has one
     /// default material.
-    open var materials: [SCNMaterial] = [SCNMaterial()]
+    open var materials: [SCNMaterial] {
+        get { _state.current.materials }
+        set { _change { $0.materials = newValue } }
+    }
 
     /// The first material, or nil when there is none. Assigning a material
     /// replaces the first one; assigning nil removes it.
@@ -217,30 +240,24 @@ open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume {
 
     // MARK: Shader modifiers and their arguments
 
-    open var shaderModifiers: [SCNShaderModifierEntryPoint: String]?
-
-    private var customValues: [String: Any] = [:]
+    open var shaderModifiers: [SCNShaderModifierEntryPoint: String]? {
+        get { _state.current.shaderModifiers }
+        set { _change { $0.shaderModifiers = newValue } }
+    }
 
     /// Sets the value of a custom shader argument, such as one a shader
     /// modifier declares. This stands in for key-value coding, which SceneKit
     /// uses for these values and which has no general form here.
     open func setValue(_ value: Any?, forKey key: String) {
-        customValues[key] = value
+        _change { $0.customValues[key] = value }
     }
 
     /// The value last set for a custom shader argument.
     open func value(forKey key: String) -> Any? {
-        customValues[key]
+        _state.current.customValues[key]
     }
 
-    /// Every value set with `setValue(_:forKey:)`, which the renderer reads
-    /// for the modifiers' arguments.
-    var _customValues: [String: Any] { customValues }
-
     // MARK: Bounding volume
-
-    /// A box set through `boundingBox`, which replaces the measured one.
-    private var assignedBoundingBox: (min: SCNVector3, max: SCNVector3)?
 
     /// The smallest box, with sides along the axes, that holds the geometry's
     /// vertices. Without vertices both corners are zero. Assigning a box
@@ -250,7 +267,7 @@ open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume {
             guard let box = _measuredBounds() else { return (SCNVector3Zero, SCNVector3Zero) }
             return (SCNVector3(box.min), SCNVector3(box.max))
         }
-        set { assignedBoundingBox = newValue }
+        set { _change { $0.assignedBoundingBox = newValue } }
     }
 
     /// A sphere that holds the geometry's vertices: centred on the middle of
@@ -267,18 +284,16 @@ open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume {
     let _queryCache = GeometryQueryCache()
 
     /// The box around the geometry, or nil when it has no vertices. A node
-    /// uses this to measure itself.
-    func _measuredBounds() -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
-        if let assignedBoundingBox {
-            return (SIMD3<Float>(assignedBoundingBox.min), SIMD3<Float>(assignedBoundingBox.max))
-        }
-        return _vertexBounds()
+    /// uses this to measure itself. `asShown`, the box renderers show.
+    func _measuredBounds(asShown: Bool = false) -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
+        if let box = _state[asShown: asShown].assignedBoundingBox { return (SIMD3<Float>(box.min), SIMD3<Float>(box.max)) }
+        return _vertexBounds(_state[asShown: asShown])
     }
 
     /// The sphere `boundingSphere` reports.
     func _measuredSphere() -> (center: SIMD3<Float>, radius: Float) {
-        if let assignedBoundingBox {
-            let box = (min: SIMD3<Float>(assignedBoundingBox.min), max: SIMD3<Float>(assignedBoundingBox.max))
+        if let assigned = _state.current.assignedBoundingBox {
+            let box = (min: SIMD3<Float>(assigned.min), max: SIMD3<Float>(assigned.max))
             return ((box.min + box.max) / 2, simd_distance(box.min, box.max) / 2)
         }
         return _vertexSphere()
@@ -289,7 +304,7 @@ open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume {
     func _vertexSphere() -> (center: SIMD3<Float>, radius: Float) {
         let vertexSources = sources(for: .vertex)
         return _queryCache.sphere(of: vertexSources) {
-            guard let box = _vertexBounds() else { return (.zero, 0) }
+            guard let box = _vertexBounds(_state.current) else { return (.zero, 0) }
             let center = (box.min + box.max) / 2
             var radius: Float = 0
             for source in vertexSources {
@@ -308,7 +323,7 @@ open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume {
     /// The box around the vertices, measured once for each set of vertex
     /// sources. A subclass that knows its shape without building vertices
     /// overrides this.
-    func _vertexBounds() -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
+    func _vertexBounds(_ values: Values) -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
         let vertexSources = sources(for: .vertex)
         return _queryCache.bounds(of: vertexSources) { Self._bounds(of: vertexSources) }
     }
@@ -354,8 +369,11 @@ open class SCNGeometry: NSObject, NSCopying, SCNShadable, SCNBoundingVolume {
     /// Copies what every geometry carries besides its shape.
     func _copyAttributes(to copy: SCNGeometry) {
         copy.name = name
-        copy.materials = materials
-        copy.shaderModifiers = shaderModifiers
-        copy.assignedBoundingBox = assignedBoundingBox
+        let values = _state.current
+        copy._change {
+            $0.materials = values.materials
+            $0.shaderModifiers = values.shaderModifiers
+            $0.assignedBoundingBox = values.assignedBoundingBox
+        }
     }
 }

@@ -112,6 +112,25 @@ final class EventQueueTests: XCTestCase {
         }
     }
 
+    /// A pinch on a trackpad, as its Quartz event describes it.
+    func testAQuartzZoomGestureIsAMagnifyEvent() throws {
+        try onMainActor {
+            let (_, window, view) = makeScene()
+            let place = window.convertPoint(toScreen: view.convert(NSPoint(x: 5, y: 5), to: nil))
+            let made = try XCTUnwrap(CGEvent(source: nil))
+            made.type = try XCTUnwrap(CGEventType(rawValue: 29))
+            made.setIntegerValueField(try XCTUnwrap(CGEventField(rawValue: 110)), value: 8)
+            made.setDoubleValueField(try XCTUnwrap(CGEventField(rawValue: 113)), value: -0.25)
+            made.location = CGPoint(x: place.x, y: try XCTUnwrap(NSScreen.screens.first).frame.maxY - place.y)
+            NSApp.postEvent(try XCTUnwrap(NSEvent(cgEvent: made)), atStart: true)
+            let event = try XCTUnwrap(NSApp.nextEvent(matching: [.scrollWheel, .magnify], until: Date(), inMode: .default,
+                                                      dequeue: true))
+            XCTAssertEqual(event.type, .magnify)
+            XCTAssertEqual(event.magnification, -0.25)
+            XCTAssertEqual(event.locationInWindow, place)
+        }
+    }
+
     func testADequeuedEventBecomesTheCurrentEvent() {
         onMainActor {
             let (_, _, view) = makeScene()

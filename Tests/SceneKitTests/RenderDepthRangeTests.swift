@@ -1,8 +1,8 @@
 import XCTest
 @testable import WSUSceneKit
 
-/// `automaticallyAdjustsZRange` for a scene with no depth of its own: a flat
-/// surface seen face-on.
+/// `automaticallyAdjustsZRange`, above all for a scene with no depth of its
+/// own: a flat surface seen face-on.
 ///
 /// The camera is at z = 10 looking down negative z, 64 × 64 pixels. A red
 /// square of side 1 lies in the plane z = 0 and a smaller green one in the
@@ -30,7 +30,7 @@ final class RenderDepthRangeTests: RenderTestCase {
 
     func testSomethingDrawnJustInFrontOfAFlatSceneIsNeitherClippedNorHidden() {
         for orthographic in [true, false] {
-            for lift: Float in [2e-5, 1e-4, 5e-4] {
+            for lift: Float in [2e-5, 1e-4, 5e-4, 0.6] {
                 XCTAssertEqual(centre(orthographic: orthographic, lift: lift), [0, 255, 0, 255],
                                "orthographic \(orthographic), \(lift) in front of the plane")
             }
@@ -42,14 +42,21 @@ final class RenderDepthRangeTests: RenderTestCase {
         camera.camera!.automaticallyAdjustsZRange = true
         add(quad(size: 1), constant(1, 0, 0), to: scene)
         let viewpoint = renderer._viewpoint(of: camera, fitsDepthToScene: true)
-        // The plane is at depth 10; the planes enclose it with room to spare
-        // of a hundredth of a percent of its distance on each side.
-        XCTAssertLessThanOrEqual(viewpoint.zNear, 10 - 0.9e-3)
-        XCTAssertGreaterThanOrEqual(viewpoint.zFar, 10 + 0.9e-3)
-        // A scene with depth of its own keeps 1% of its span to spare.
+        // The plane is at depth 10; before and behind it there is as much
+        // room as from its middle to its corners, and 2% more.
+        let corner = 0.5.squareRoot() * 1.02
+        XCTAssertEqual(viewpoint.zNear, 10 - corner, accuracy: 1e-9)
+        XCTAssertEqual(viewpoint.zFar, 10 + corner, accuracy: 1e-9)
+        // The planes of a scene with depth of its own: the middle is at depth
+        // 11, and the corners are as far from it as half of (1, 1, 2) is long.
         add(quad(size: 1, z: -2), constant(1, 0, 0), to: scene)
-        let deep = renderer._viewpoint(of: camera, fitsDepthToScene: true)
-        XCTAssertEqual(deep.zNear, 9.98, accuracy: 1e-9)
-        XCTAssertEqual(deep.zFar, 12.02, accuracy: 1e-9)
+        for turn in [Float(0), 0.7, 1.5] {
+            // Turned about the middle, the camera keeps its planes.
+            camera.simdOrientation = simd_quatf(angle: turn, axis: SIMD3(0, 1, 0))
+            camera.simdPosition = SIMD3(0, 0, -1) + camera.simdOrientation.act(SIMD3(0, 0, 11))
+            let deep = renderer._viewpoint(of: camera, fitsDepthToScene: true)
+            XCTAssertEqual(deep.zNear, 11 - 1.5.squareRoot() * 1.02, accuracy: 1e-5)
+            XCTAssertEqual(deep.zFar, 11 + 1.5.squareRoot() * 1.02, accuracy: 1e-5)
+        }
     }
 }
