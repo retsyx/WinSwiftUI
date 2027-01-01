@@ -266,27 +266,9 @@ Tests: `DarwinTests.PathFormTests` (the folder, the conversion, a text, a folder
 
 ## Names Windows refuses
 
-A Mac's file name may hold any character but `/`. LAD names files after what its user typed: a design titled `3" bracket` is kept in `3" bracket.lad`, a part named `Bob's \lid` is exported as `Bob's \lid.step`. On a Mac those are ordinary names.
+A Mac's file name may hold any character but `/`, and an app names files after what its user typed: LAD keeps a design titled `3" bracket` in `3" bracket.lad` and exports a part named `Bob's \lid` as `Bob's \lid.step`. Windows refuses `" * ? < > | \ :` and the control characters in a name (error 123), writes `a:b` as a hidden stream `b` of a file `a`, drops a name's last dots and spaces, and takes `NUL` (on Windows 10 also `CON.txt` and the like) for a device, so that a write succeeds and nothing is on the disk (measured, Windows 11 build 26300). Such a design stayed "Not saved" under its former file name.
 
-### Measured
-
-Windows 11 (build 26300), Win32 and Windows Foundation alone, in a folder of the probe's own:
-
-| Name | What Windows makes of it |
-| --- | --- |
-| `3" x`, `Lid?`, `A\|B`, `a<b`, `star*`, a tab in a name | Refused: error 123, `NSCocoaErrorDomain` 514 |
-| `a:b` | A hidden stream `b` of a file `a`, also by the `\\?\` path; `fileExists("a:b")` is then true, and the folder lists `a` |
-| `dot.`, `space ` | Written as `dot` and `space`; by the `\\?\` path under the very name, which Explorer cannot open or remove |
-| `NUL` (also `NUL.`, `NUL `, `NUL:`) | The device: `Data.write` succeeds and nothing is on the disk |
-| `NUL.txt`, `CON`, `CON.lad`, `COM1`, `AUX.step`, `PRN`, `LPT1` | Ordinary files on this build; devices on Windows 10 |
-| `Bob's \lid.step` in `URL(fileURLWithPath:)`, `URL(filePath:)`, `appendingPathComponent`, `appending(path:)`, `appending(component:)` | Two components, `Bob's ` and `lid.step`: Windows Foundation takes `\` for a separator wherever it makes or lengthens a file URL, and in `standardizedFileURL`, `resolvingSymlinksInPath()` and `NSString`'s `lastPathComponent` and `deletingLastPathComponent` |
-| The same name in a URL made from a string with `%5C` | Kept, through `path`, `lastPathComponent`, `pathComponents`, `deletingLastPathComponent`, `deletingPathExtension`, `appendingPathExtension`, `standardized`, an archive and JSON |
-
-In LAD, before: a design with such a title was written under its former file name and never renamed; the header said "Not saved: The design's file could not be renamed. … No such file or directory", LAD went on retrying, and the design counted as unsaved at every quit. Exporting parts one by one failed for `Bob's \lid`.
-
-### The rule
-
-A name crosses into Windows with each such character written as another that looks like it, and comes back with the original. The app always sees its own name; Explorer shows one that reads the same.
+**The rule.** A name crosses into Windows with each such character written as another that looks like it, and comes back with the original: the app always sees its own name, and Explorer shows one that reads the same.
 
 | Forbidden | Written | |
 | --- | --- | --- |
@@ -301,59 +283,33 @@ A name crosses into Windows with each such character written as another that loo
 | a name's last `.` | `․` U+2024 | one dot leader |
 | a name's last space | U+2004 | three-per-em space |
 
-**Why these.** Each was chosen from a picture of the candidates drawn with Segoe UI and the fonts GDI falls back to, which is what Explorer draws names with: it reads as the original at its size and in its place. None is a fullwidth or CJK form (`？`, `：`), which Japanese and Chinese names really hold and which would come back changed. Each is unchanged by NFC, NFD and the case mappings, and was made on NTFS, listed back the same and found again in upper case. `?` has no look-alike with a dot outside the fullwidth and small forms, so it is the dotless one that nobody types (`ʔ` U+0294 looks the same and is a letter of several languages).
+- **Why these.** Each was chosen from a picture of the candidates drawn with Segoe UI and the fonts GDI falls back to, which is what Explorer draws names with. None is a fullwidth or CJK form, which real names hold; each is unchanged by NFC, NFD and the case mappings, and was made on NTFS, listed back the same and found again in upper case. `?` has no look-alike with a dot outside those forms, so it is the dotless one nobody types.
+- **One to one.** A name that really holds one of those characters is written with U+2060 WORD JOINER before it, which shows nothing, and joiners the name really holds before such a character or a forbidden one are doubled. Every Mac name has one written name and every name Windows takes is one Mac name's, but for two: a one dot leader alone, and one after a dot, would be `.` and `..`, and are given as they are.
+- **Devices.** A name this Windows takes for a device is written with a joiner before it. Windows is asked (`GetFullPathNameW` answers `\\.\NUL`), not a list, after a test of the first letters that nearly every name fails.
+- **The very name wins.** An item that is there under the name as it stands, a real dot at its end, is the one named, as before (Docs/mac-file-semantics.md, "Long paths"): by a whole path and relative to a folder's descriptor.
+- **Never touched**: the drive's colon of `/C:/…`, `.` and `..`, and the stream names that extended attributes and quarantine add, which are opened relative to the file's handle.
+- A length is counted on the name as written.
 
-**One to one.** A name that really holds one of those characters is written with U+2060 WORD JOINER before it, which shows nothing, and the joiners a name really holds before such a character or a forbidden one are doubled: `a:b` is `a꞉b`, and the look-alike itself is written joiner, `꞉`. Every Mac name has one written name, and every name Windows takes is the written form of one Mac name, but for two: a one dot leader alone, and one after a dot, would be `.` and `..`, and are given as they are.
+**Which strings hold a Mac app's names.** A path in a Mac app's form (`/…`) and a relative path: only `/` separates there, and `\` and `:` are part of a name. `X:\…`, `\…`, `.\…` and `/X:\…` are Windows' own and never touched. `X:/…` is Windows Foundation's spelling, which the layer's own code holds with either kind: what Windows forbids is replaced, a look-alike is left, and `\` separates; code that turns an app's URL into a path uses `URL._wsuPath`, the Mac form. A path whose names were rewritten comes out in one of Windows' own forms, so a second pass leaves it alone.
 
-**Devices.** A name this Windows takes for a device is written with a joiner before it, and one that really begins with joiners before such a name has those doubled first. Windows is asked, not a list (`GetFullPathNameW` answers `\\.\NUL`), after a test of the first letters that nearly every name fails; so `CON.lad` is itself here and written with a joiner on Windows 10.
+**Where names cross** (`Sources/Darwin/NameForm.swift`, `Sources/FoundationCompat/NamePaths.swift`):
 
-**An item that is there under the very name is the one named**, as before (Docs/mac-file-semantics.md, "Long paths"): what a program that goes past Win32 left with a real dot at its end is still reached, by a whole path and relative to a folder's descriptor. Foundation's own members cannot reach such an item and go by the written name.
+- Into Windows: `_wsuWin32Path` and all behind it (every Darwin call); `_wsuFileSystemPath/URL`, which the Foundation pins go through; a child's argument or environment value that is, as a whole, the path of an item that is there; a save panel's suggested name and folder, promised files' names, file URLs on the clipboard and in a drag, `NSWorkspace`'s calls, a file URL a web view loads.
+- Back: `_wsuMacPath` for a path Windows gave (`realpath`, `getcwd`, the lookups, a link's destination), `_wsuMacName` for a name (the tree walk, `contentsOfDirectory(atPath:)`, `URLResourceValues.name`, `displayName(atPath:)`), `_wsuAppURL` for a URL (`contentsOfDirectory(at:)`, the enumerators, `resolvingSymlinksInPath()`, the panels' choices, files the application is handed, the clipboard and drops, a presented item's watcher).
+- Another program's JSON (`_wsuMacFormPaths`): absolute paths as before, and a relative path Windows separates with `\` (`Sources\App\x.swift`), told from other text by its look. That is where such a path is separated, never later.
+- A `\` in a URL: Windows Foundation takes it for a separator wherever it makes or lengthens a file URL, but keeps one written `%5C`. The members that do are pinned and write it so for a Mac app's path; `URL.path`'s pin changes the form and no name. An app adapter that pins `appendingPathComponent(_:)` pins `_wsuAppendingPathComponent(_:)` in its place.
 
-**Never touched**: the drive's colon of `/C:/…`, `.` and `..`, and the stream names the layer's own extended attributes and quarantine add behind a path, which are opened relative to the file's handle after its path is made.
+A path whose names need nothing costs one pass over its bytes and is the very string it was.
 
-A length is counted on the name as written: 255 UTF-16 units, a joiner one of them.
+**Not covered:**
 
-### Which strings hold a Mac app's names
+- A path inside a longer text for another program only loses its first slash, as before: nothing says where it ends, and a text that begins with a path may be a command line. The same holds for the path of an item the other program is to make.
+- Names a Mac wrote over SMB (U+F020 to U+F029) are left as they are: read as their originals they would be written back as other files, and finding them again would cost a second lookup on every miss.
+- Names a shell script or a Python program reads and writes itself; `ProcessInfo.arguments` after the first and `CommandLine.arguments`.
+- Foundation members not pinned (`NSURL(fileURLWithPath:)`, `NSData(contentsOfFile:)`, the streams, `Bundle(path:)`), ImageIO's and Core Graphics' functions that take a URL, `URLResourceValues.path`, and the path in an error's `userInfo`, which is the written one.
+- A `\` in a name through code in `Sources/` that still takes `url.path`.
 
-- **A path in a Mac app's form (`/…`) and a relative path**: only `/` separates, and `\` and `:` are part of a name. `C:name`, which Windows would read against the drive's current directory, is a name.
-- **`X:\…`, `\…`, `\\server\…`, `.\…`, `/X:\…`**: Windows' own. They hold the names Windows gave, and are never touched.
-- **`X:/…`**: Windows Foundation's spelling of a file URL's path, which the layer's own code holds. What Windows forbids is replaced there too, since no name Windows gave holds it, but `\` separates and a look-alike is left as it is, since such a path may as well hold Windows' names. The layer's code that turns a URL the app gave into a path uses `URL._wsuPath`, the Mac form, so that a `\` in a name stays one.
-
-A path whose names were rewritten comes out in one of Windows' own forms (`X:/…`, backslashes, `.\…`), so a second pass leaves it alone.
-
-### Where names cross
-
-Into Windows:
-
-- `_wsuWin32Path`, and so `_wsuExtendedPath`, `_wsuWindowsPath`, every Darwin call, also relative to a directory's descriptor, and everything in `Sources/` behind them (`NameForm.swift`).
-- `_wsuFileSystemPath` and `_wsuFileSystemURL`, which every Foundation pin of "A Mac's /tmp" goes through, and `resourceValues`, `setResourceValues`, `displayName(atPath:)`, `replaceItemAt`; the pins of `subpathsOfDirectory`, `subpaths`, `createSymbolicLink` and `linkItem`, with the names alone.
-- A child's argument or environment value that is, as a whole, the path of an item that is there (`_wsuWin32Text`).
-- The save panel's suggested name and folder; the names of promised files; file URLs on the clipboard and in a drag (`_NSFlatPasteboard`); `NSWorkspace`'s calls; a file URL a web view loads; `NSImage(contentsOf:)` and an attributed string read from a URL.
-
-Back from Windows:
-
-- `_wsuMacPath`, for a path Windows gave: `realpath`, `getcwd`, the directory lookups, `Bundle`'s paths, a link's destination; `_wsuMacName`, for one name: the tree walk, `contentsOfDirectory(atPath:)`, `URLResourceValues.name` and `localizedName`, `displayName(atPath:)`.
-- `_wsuAppURL`, for a URL the file system gave: `contentsOfDirectory(at:)`, both enumerators, `resolvingSymlinksInPath()`, `URLResourceValues.parentDirectory`, the panels' chosen URLs and the name the user left or typed in a save panel, the files the application is started with or handed, file URLs from the clipboard and a drop, the place a promised file is written to, what a presented item's watcher tells its presenter.
-- `_wsuMacFormPaths`, for another program's JSON: absolute paths as before, and a relative path that Windows separates with `\` (`Sources\LAD\x.swift` is `Sources/LAD/x.swift`), told from other text by its look alone. That is where such a path is separated, never later: a relative path the app holds is a Mac app's.
-
-`URL.path`'s pin changes the form and no name (`_wsuMacForm(ofURLPath:)`); it used to turn every `\` into `/`. The members that make a file URL from a path or lengthen one are pinned (`FoundationCompat/NamePaths.swift`): each makes the URL with `%5C` when the path is a Mac app's and a name holds a `\`, and is Foundation's own otherwise. An app adapter that pins `appendingPathComponent(_:)` pins `_wsuAppendingPathComponent(_:)` in its place, as LAD's does.
-
-### What it costs, and what stays uncovered
-
-A path whose names need nothing costs one pass over its bytes, and is the very string it was: 500 ordinary names in Hebrew, Japanese, emoji, decomposed accents and the rest give byte for byte the paths they gave before (`DarwinTests.NameFormTests`, `StandardOverlayTests.NamePinsTests`).
-
-Not covered:
-
-- **A path inside a longer text for another program** only loses its first slash, as before: nothing says where it ends, and a text that begins with a path and goes on is as likely a command line, whose quotes are not a name's. So is the path of an item the other program is to make. That program is refused the name, as before.
-- **Names a Mac wrote over SMB** (the private use characters U+F020 to U+F029) are left as they are: read as their originals, they would be written back as other files, and finding them again would cost a second lookup on every miss.
-- Names a shell script or a Python program reads and writes itself: Git's `sh` writes `:` as U+F03A, a Mac's python3 stand-in and LAD's worker open the names they are given.
-- `ProcessInfo.arguments` after the first, `CommandLine.arguments`, and environment values: what the program was given, in Windows' names.
-- Foundation members not pinned (`NSURL(fileURLWithPath:)`, `NSData(contentsOfFile:)`, the streams, `Bundle(path:)`, `FileManager.componentsToDisplay`), ImageIO's and Core Graphics' functions that take a URL, and `URLResourceValues.path` and `canonicalPath`.
-- The path in an error's `userInfo` is the written one.
-- A `\` in a name through code in `Sources/` that still takes `url.path`; every other forbidden character is covered there.
-- Names stored inside an app's own files, archive entries and JSON, stay the Mac's: they are text, not names on this disk.
-
-Tests: `DarwinTests.NameFormTests` (the characters, one to one over random names, the forms, devices, the Darwin calls on the disk, an attribute on `a:b"?.txt`, the very name, lengths), `FoundationCompatTests.NamePathsTests` (another program's paths, a child's argument, URLs), `StandardOverlayTests.NamePinsTests` (each pin as an app calls it, a design's package, ordinary names).
+Tests: `DarwinTests.NameFormTests`, `FoundationCompatTests.NamePathsTests`, `StandardOverlayTests.NamePinsTests`, `AppKitTests.RefusedNameTests`.
 
 ## LAD's agents (app-specific, in `WinSwiftUI-LAD/Overlay/AgentMessages.swift`)
 
