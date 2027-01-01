@@ -25,12 +25,15 @@
 // has a member beyond the basic plane, and are Foundation's own otherwise:
 // none of the 324 pairs wrong, in any operation.
 //
-// A bitmap costs Windows Foundation 0.8 ms for each plane with a member
-// (measured; it asks every character of the plane), against half a
-// microsecond for its own union, and Mac code forms such unions where it
-// uses them, `CharacterSet.alphanumerics.union(...)` in a function called for
-// every name. The last results are therefore remembered, by operation and
-// operands, and so are the bitmaps of the last operands.
+// A bitmap costs Windows Foundation 0.8 ms for each plane that has a member
+// (measured; it asks every character of the plane), and Mac code forms such
+// unions where it uses them, `CharacterSet.alphanumerics.union(...)` in a
+// function called for every name. The last results are therefore remembered,
+// by operation and operands, and so are the bitmaps of the last operands.
+// Measured for `alphanumerics` with a set made of a string on the spot: the
+// two bitmaps the first time, about 6 ms, then 12 to 96 microseconds, most of
+// it Foundation's hashing of the new set, against 21 for Foundation's own
+// union.
 //
 // The standard overlay pins the operations to these in app modules. Code
 // that reaches them through `SetAlgebra` as a generic constraint still gets
@@ -38,9 +41,10 @@
 //
 // Not covered, measured wrong on the same sets, and Foundation's still:
 // `insert` and `remove` of characters beyond the basic plane in a set made
-// of a string or an inverted one; of a range that crosses planes (U+FFF0 to
-// U+1000F) in nearly any set; and any change to a set made of such a range.
-// A union with `CharacterSet(charactersIn:)` is right in each of those cases.
+// of a string or in an inverted one; of a range that crosses planes (U+FFF0
+// to U+1000F) in nearly any set; and any change to a set made of such a
+// range. The union here with `CharacterSet(charactersIn:)` of the same
+// characters is right in each of those cases.
 
 import Foundation
 
