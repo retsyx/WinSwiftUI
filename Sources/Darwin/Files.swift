@@ -730,7 +730,7 @@ private func renameFile(
 /// works it out again from the new folder's the next time that folder's list
 /// changes. Within one folder, or between private folders, nothing changes.
 /// Returns 0, or -1 with `errno` set.
-private func lockLeavingPrivateFolder(_ source: Location, for destination: Location) -> Int32 {
+internal func lockLeavingPrivateFolder(_ source: Location, for destination: Location) -> Int32 {
     guard let from = PrivateFolder.finalPath(source.directory), let to = PrivateFolder.finalPath(destination.directory),
           from.lowercased() != to.lowercased(),
           PrivateFolder.keepsPrivate(from), !PrivateFolder.keepsPrivate(to)
@@ -812,26 +812,45 @@ private func isSameFile(_ handle: HANDLE, _ location: Location) -> Bool {
     return first == second
 }
 
+/// How the layer's tests stop an exchange between its renames.
+internal enum ExchangeSeam {
+    /// Called between two renames. False ends the exchange there (`ECANCELED`)
+    /// and undoes nothing, as the end of the program would.
+    @TaskLocal static var betweenRenames: (@Sendable () -> Bool)?
+    /// Takes the volume for one without transactions.
+    @TaskLocal static var hasNoTransactions = false
+}
+
 /// `RENAME_SWAP`: exchanges two entries.
 ///
-/// Windows has no call that does this in one step. It is done as three
-/// renames through a temporary name beside the first entry, each refusing to
-/// replace anything, and a failure undoes the renames already made. It is
-/// not atomic: for a moment the first name does not exist, and a process
-/// that dies between two of the steps leaves the temporary name,
-/// `<first>.wsu-swap-<random>`, behind with one of the two entries under it.
+/// Windows has no call that does this. It is done as three renames through a
+/// temporary name beside the second entry, `<second>.wsu-swap-<random>`, in
+/// one transaction (TransactedRenames.swift). Where there is none the renames
+/// are made one after the other, each refusing to replace anything, and a
+/// failure undoes those already made. That is not atomic: for a moment the
+/// second name does not exist, and a process that dies then leaves its entry
+/// under the temporary name. It is the second entry that waits there because
+/// Mac code names what it prepared first, often in a temporary folder, and
+/// second the item to replace, which must not end up in such a folder alone.
 private func exchange(_ first: Location, _ second: Location) -> Int32 {
-    let parked = first.sibling(first.name + ".wsu-swap-" + randomName())
-    guard move(first, to: parked, replacing: false) == 0 else { return -1 }
-    guard move(second, to: first, replacing: false) == 0 else {
+    let parked = second.sibling(String(second.name.prefix(200)) + ".wsu-swap-" + randomName())
+    let goesOn = ExchangeSeam.betweenRenames ?? { true }
+    if !ExchangeSeam.hasNoTransactions {
+        if renameTogether([(second, parked), (first, second), (parked, first)], between: goesOn) == 0 { return 0 }
+        if errno == ECANCELED { return -1 }
+    }
+    guard move(second, to: parked, replacing: false) == 0 else { return -1 }
+    guard goesOn() else { return fail(ECANCELED) }
+    guard move(first, to: second, replacing: false) == 0 else {
         let reason = errno
-        _ = move(parked, to: first, replacing: false)
+        _ = move(parked, to: second, replacing: false)
         return fail(reason)
     }
-    guard move(parked, to: second, replacing: false) == 0 else {
+    guard goesOn() else { return fail(ECANCELED) }
+    guard move(parked, to: first, replacing: false) == 0 else {
         let reason = errno
-        _ = move(first, to: second, replacing: false)
-        _ = move(parked, to: first, replacing: false)
+        _ = move(second, to: first, replacing: false)
+        _ = move(parked, to: second, replacing: false)
         return fail(reason)
     }
     return 0
