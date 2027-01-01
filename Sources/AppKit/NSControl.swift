@@ -489,14 +489,16 @@ extension NSControlTextEditingDelegate {
         _show(image: image)
         self.target = target as AnyObject?
         self.action = action
-        imagePosition = .imageOnly
+        _place(image: .imageOnly)
     }
 
     // A convenience initialiser that set its class's own stored properties
-    // would pass a subclass's overrides by. Set from here, they are called,
-    // as they are on a Mac: a pop-up button's title is an item of its menu.
+    // would pass a subclass's overrides, and the observers, by. Set from a
+    // method, as in the other controls too, they are called, as they are on
+    // a Mac: a pop-up button's title is an item of its menu.
     private func _show(title: String) { self.title = title }
     private func _show(image: NSImage) { self.image = image }
+    private func _place(image position: NSControl.ImagePosition) { imagePosition = position }
 
     /// Every button has a cell.
     open override var cell: NSCell? {
@@ -513,7 +515,7 @@ extension NSControlTextEditingDelegate {
     public convenience init(title: String, image: NSImage, target: Any?, action: Selector?) {
         self.init(title: title, target: target, action: action)
         _show(image: image)
-        imagePosition = .imageLeading
+        _place(image: .imageLeading)
     }
 
     /// A checkbox.
@@ -793,6 +795,23 @@ extension NSControlTextEditingDelegate {
     public convenience init(labelWithString stringValue: String) {
         self.init(frame: .zero)
         self.stringValue = stringValue
+        _becomeLabel()
+    }
+
+    /// A label that wraps and whose text can be selected.
+    public convenience init(wrappingLabelWithString stringValue: String) {
+        self.init(labelWithString: stringValue)
+        _becomeWrappingLabel()
+    }
+
+    public convenience init(labelWithAttributedString attributedStringValue: NSAttributedString) {
+        self.init(labelWithString: attributedStringValue.string)
+        self.attributedStringValue = attributedStringValue
+    }
+
+    // In methods, so that a subclass's overrides are called (see `NSButton`).
+
+    private func _becomeLabel() {
         isEditable = false
         isSelectable = false
         isBezeled = false
@@ -801,16 +820,9 @@ extension NSControlTextEditingDelegate {
         lineBreakMode = .byClipping
     }
 
-    /// A label that wraps and whose text can be selected.
-    public convenience init(wrappingLabelWithString stringValue: String) {
-        self.init(labelWithString: stringValue)
+    private func _becomeWrappingLabel() {
         isSelectable = true
         lineBreakMode = .byWordWrapping
-    }
-
-    public convenience init(labelWithAttributedString attributedStringValue: NSAttributedString) {
-        self.init(labelWithString: attributedStringValue.string)
-        self.attributedStringValue = attributedStringValue
     }
 
     open weak var delegate: (any NSTextFieldDelegate)?
@@ -1158,8 +1170,11 @@ extension NSControlTextEditingDelegate {
 
     public convenience init(image: NSImage) {
         self.init(frame: .zero)
-        self.image = image
+        _show(image)
     }
+
+    // A method, so that a subclass's override is called (see `NSButton`).
+    private func _show(_ image: NSImage) { self.image = image }
 
     open var image: NSImage? {
         didSet {
@@ -1257,8 +1272,11 @@ extension NSControlTextEditingDelegate {
 
     public convenience init(style: Style) {
         self.init(frame: .zero)
-        colorWellStyle = style
+        _take(style)
     }
+
+    // A method, so that a subclass's override is called (see `NSButton`).
+    private func _take(_ style: Style) { colorWellStyle = style }
 
     open var color: NSColor = .black {
         didSet { needsDisplay = true }

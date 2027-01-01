@@ -108,6 +108,19 @@ WSUSize measure_twin(ControlState &twin, WSUSize proposed)
         if (combo.SelectedIndex() != shown) combo.SelectedIndex(shown);
         break;
     }
+    case WSUElementToggle:
+    case WSUElementCheckBox:
+    case WSUElementRadioButton: {
+        // The templates keep room between the switch, box or circle and its
+        // title also when there is none; then the control is as wide as that.
+        if (!twin.title.empty()) break;
+        const wchar_t *part = twin.kind == WSUElementToggle     ? L"OuterBorder"
+                              : twin.kind == WSUElementCheckBox ? L"NormalRectangle"
+                                                                : L"OuterEllipse";
+        if (auto indicator = find_named_descendant(twin.view, part).try_as<mux::UIElement>())
+            result.width = indicator.DesiredSize().Width;
+        break;
+    }
     // Controls that fill their width take the width proposed, as their
     // templates stretch to it; an editor takes the height too.
     case WSUElementTextEditor:
@@ -119,6 +132,9 @@ WSUSize measure_twin(ControlState &twin, WSUSize proposed)
         if (finite_w) result.width = std::max(result.width, proposed.width);
         break;
     case WSUElementProgress:
+        // A spinner of a small size is half as large, as AppKit's is, which
+        // is also the least WinUI draws.
+        if (twin.circular && (twin.size == WSUControlSizeSmall || twin.size == WSUControlSizeMini)) result = {16, 16};
         if (!twin.circular && finite_w) result.width = std::max(result.width, proposed.width);
         break;
     default:
