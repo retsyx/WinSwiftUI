@@ -24,22 +24,28 @@ final class HeldFileRenameTests: XCTestCase {
         try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
     }
 
+    private func put(_ text: String, _ descriptor: Int32) -> Int {
+        let bytes = Array(text.utf8)
+        return WSUDarwin.write(descriptor, bytes, bytes.count)
+    }
+
     /// Whether another opening of the file can have the lock.
     private func canLock(_ file: URL, _ mode: Int32) -> Bool {
-        let other = WSUDarwin.open(file.path, O_RDWR)
+        let other = WSUDarwin.open(file.path, WSUDarwin.O_RDWR)
         XCTAssertGreaterThanOrEqual(other, 0)
         defer { WSUDarwin.close(other) }
-        return flock(other, mode | LOCK_NB) == 0
+        return WSUDarwin.flock(other, mode | WSUDarwin.LOCK_NB) == 0
     }
 
     func testAFolderIsRenamedAroundAFileThisProcessHoldsOpenAndLocked() throws {
-        for (mode, move) in [(LOCK_EX, "rename"), (LOCK_SH, "rename"), (LOCK_EX, "moveItem")] {
-            let held = WSUDarwin.open(folder.appendingPathComponent(".in-use").path, O_RDWR | O_CREAT, 0o600)
+        let rounds: [(mode: Int32, move: String)] = [(WSUDarwin.LOCK_EX, "rename"), (WSUDarwin.LOCK_SH, "rename"), (WSUDarwin.LOCK_EX, "moveItem")]
+        for (mode, move) in rounds {
+            let held = WSUDarwin.open(folder.appendingPathComponent(".in-use").path, WSUDarwin.O_RDWR | WSUDarwin.O_CREAT, 0o600)
             XCTAssertGreaterThanOrEqual(held, 0, "errno \(WSUDarwin.errno)")
-            XCTAssertEqual(WSUDarwin.write(held, "abc", 3), 3)
-            XCTAssertEqual(flock(held, mode | LOCK_NB), 0)
+            XCTAssertEqual(put("abc", held), 3)
+            XCTAssertEqual(WSUDarwin.flock(held, mode | WSUDarwin.LOCK_NB), 0)
             // A duplicate shares the position and the lock.
-            let twin = dup(held)
+            let twin = WSUDarwin.fcntl(held, WSUDarwin.F_DUPFD_CLOEXEC, 0)
             XCTAssertGreaterThanOrEqual(twin, 0)
             try Data("beside".utf8).write(to: folder.appendingPathComponent("other.txt"))
 
@@ -51,18 +57,18 @@ final class HeldFileRenameTests: XCTestCase {
             XCTAssertEqual(try names(), ["moved"], "a name was left beside the folder, or the folder did not move")
 
             // The descriptors are the file still, where they stood.
-            XCTAssertEqual(WSUDarwin.write(twin, "de", 2), 2)
-            XCTAssertEqual(WSUDarwin.write(held, "f", 1), 1)
+            XCTAssertEqual(put("de", twin), 2)
+            XCTAssertEqual(put("f", held), 1)
             let file = moved.appendingPathComponent(".in-use")
             XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "abcdef")
             XCTAssertEqual(try String(contentsOf: moved.appendingPathComponent("other.txt"), encoding: .utf8), "beside")
             // And the lock is held still, through both.
-            XCTAssertFalse(canLock(file, LOCK_EX), "the lock went with the rename")
-            XCTAssertEqual(canLock(file, LOCK_SH), mode == LOCK_SH)
+            XCTAssertFalse(canLock(file, WSUDarwin.LOCK_EX), "the lock went with the rename")
+            XCTAssertEqual(canLock(file, WSUDarwin.LOCK_SH), mode == WSUDarwin.LOCK_SH)
             XCTAssertEqual(WSUDarwin.close(held), 0)
-            XCTAssertFalse(canLock(file, LOCK_EX), "the duplicate holds it")
+            XCTAssertFalse(canLock(file, WSUDarwin.LOCK_EX), "the duplicate holds it")
             XCTAssertEqual(WSUDarwin.close(twin), 0)
-            XCTAssertTrue(canLock(file, LOCK_EX), "nobody holds it now")
+            XCTAssertTrue(canLock(file, WSUDarwin.LOCK_EX), "nobody holds it now")
 
             // Back, for the next round: with nothing open it renames as ever.
             XCTAssertEqual(WSUDarwin.rename(moved.path, folder.path), 0)
@@ -82,17 +88,17 @@ final class HeldFileRenameTests: XCTestCase {
         }
         XCTAssertNotEqual(theirs, INVALID_HANDLE_VALUE)
         // One of this layer's beside it, which alone would not have been in the way.
-        let own = WSUDarwin.open(file.path, O_RDONLY)
+        let own = WSUDarwin.open(file.path, WSUDarwin.O_RDONLY)
         XCTAssertGreaterThanOrEqual(own, 0)
-        XCTAssertEqual(flock(own, LOCK_SH | LOCK_NB), 0)
+        XCTAssertEqual(WSUDarwin.flock(own, WSUDarwin.LOCK_SH | WSUDarwin.LOCK_NB), 0)
 
         XCTAssertEqual(WSUDarwin.rename(folder.path, moved.path), -1)
-        XCTAssertEqual(WSUDarwin.errno, EACCES)
+        XCTAssertEqual(WSUDarwin.errno, WSUDarwin.EACCES)
         XCTAssertEqual(try names(), ["runtime"])
         var byte: UInt8 = 0
         XCTAssertEqual(WSUDarwin.read(own, &byte, 1), 1)
         XCTAssertEqual(byte, UInt8(ascii: "a"))
-        XCTAssertFalse(canLock(file, LOCK_EX), "the lock was lost on the way")
+        XCTAssertFalse(canLock(file, WSUDarwin.LOCK_EX), "the lock was lost on the way")
 
         CloseHandle(theirs)
         XCTAssertEqual(WSUDarwin.rename(folder.path, moved.path), 0, "errno \(WSUDarwin.errno)")
