@@ -247,6 +247,136 @@ final class WebViewProcessTests: XCTestCase {
         try? FileManager.default.removeItem(at: first)
     }
 
+    /// A web view that is let go while its engine starts has begun a
+    /// browser already: that is ended with the view, as a ready view's is,
+    /// and not left to go by itself, which takes it seconds; and the view's
+    /// data is removed.
+    func testAWebViewLetGoWhileItStartsEndsTheBrowserItHadBegun() async throws {
+        let before = dataFolders()
+        var webView: WKWebView? = site.makeWebView()
+        // The browser process is there some time before the view is ready: the view is let go in between.
+        var browser: UInt32?
+        let came = await WebKitTesting.wait(30) {
+            browser = ProcessFamily.browsersStartedByThisProgram().first
+            return browser != nil
+        }
+        XCTAssertTrue(came, "The view's browser process comes.")
+        let family = ProcessFamily(browser: try XCTUnwrap(browser))
+        let wasReady = (webView?._page?.processIdentifier ?? 0) != 0
+        let start = ContinuousClock.now
+        webView = nil
+        try XCTSkipIf(wasReady, "The view was ready before it could be let go: nothing of its start was seen.")
+        let ended = await WebKitTesting.wait(30) { family.unended.isEmpty }
+        let taken = ContinuousClock.now - start
+        XCTAssertTrue(ended, "The browser that had begun is ended.")
+        XCTAssertLessThan(taken, .seconds(3), "It is ended with the view, not left to go by itself: \(taken)")
+        let removed = await WebKitTesting.wait(60) { self.dataFolders().filter { !before.contains($0) }.isEmpty }
+        XCTAssertTrue(removed, "The view's data is removed: \(dataFolders())")
+        let browsers = try ProcessFamily.browsersOfThisProgram()
+        XCTAssertEqual(browsers, [], "And no browser of its is left.")
+    }
+
+    /// The first web view of a program removes what programs that are gone
+    /// left behind. That is the view's own thread's work: the main thread,
+    /// which made the view and asks things of it, does not wait for it. The
+    /// program is this test product again, running
+    /// `testMakesAWebViewBesideOldDataForAnotherTest`.
+    func testTheMainThreadDoesNotWaitForOldDataToBeRemoved() async throws {
+        // What a program that is gone left: a folder with enough in it that removing it takes a while.
+        let stale = FileManager.default.temporaryDirectory.appendingPathComponent("WSUWebView-7fffffe0-1d0000000000000-1")
+        try? FileManager.default.removeItem(at: stale)
+        defer { try? FileManager.default.removeItem(at: stale) }
+        for folder in 0..<40 {
+            let inside = stale.appendingPathComponent("EBWebView/\(folder)")
+            try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+            for file in 0..<100 { try Data("left".utf8).write(to: inside.appendingPathComponent("\(file)")) }
+        }
+
+        let holder = Foundation.Process()
+        holder.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        holder.arguments = ["WebKitTests.WebViewProcessTests/testMakesAWebViewBesideOldDataForAnotherTest"]
+        var environment = ProcessInfo.processInfo.environment
+        environment["WSU_WEBKIT_TEST_HOLD"] = "3"
+        environment["WSU_WEBKIT_TEST_STALE"] = stale.path
+        holder.environment = environment
+        let output = Pipe()
+        holder.standardOutput = output
+        holder.standardError = FileHandle.nullDevice
+        try holder.run()
+        defer { if holder.isRunning { holder.terminate() } }
+        let reader = LineReader(output.fileHandleForReading)
+        let ended = await WebKitTesting.wait(120) { !holder.isRunning }
+        XCTAssertTrue(ended, "The other program must end by itself.")
+        let line = try XCTUnwrap(reader.lines.last { $0.hasPrefix("ASKED ") }, "\(reader.lines.suffix(3))")
+        let parts = line.split(separator: " ")
+        let milliseconds = try XCTUnwrap(parts.count == 3 ? Double(parts[1]) : nil, line)
+        XCTAssertEqual(String(parts[2]), "true", "The old data was still being removed when the main thread had its answer: \(line)")
+        XCTAssertLessThan(milliseconds, 100, "What the main thread asked of the new view took \(milliseconds) ms.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path), "The old data is removed by the time the program ends.")
+    }
+
+    func testMakesAWebViewBesideOldDataForAnotherTest() async throws {
+        guard ProcessInfo.processInfo.environment["WSU_WEBKIT_TEST_HOLD"] == "3",
+              let stale = ProcessInfo.processInfo.environment["WSU_WEBKIT_TEST_STALE"] else {
+            throw XCTSkip("Only run by testTheMainThreadDoesNotWaitForOldDataToBeRemoved.")
+        }
+        let webView = site.makeWebView()
+        // The view's thread has begun by now; what the main thread asks next meets it at its work.
+        Sleep(50)
+        let start = ContinuousClock.now
+        webView.setFrameSize(NSSize(width: 120, height: 90))
+        let taken = ContinuousClock.now - start
+        let there = FileManager.default.fileExists(atPath: stale)
+        let milliseconds = Double(taken.components.seconds) * 1000 + Double(taken.components.attoseconds) / 1e15
+        print("ASKED \(milliseconds) \(there)")
+        fflush(stdout)
+        try await site.load(webView, "page")
+    }
+
+    /// With its process gone and no load since, the page has nothing to run
+    /// a script in: the call fails, it does not wait.
+    func testAScriptCalledAfterThePagesProcessEndedFailsAndDoesNotWait() async throws {
+        let webView = site.makeWebView()
+        try await site.load(webView, "page")
+        let family = ProcessFamily(browser: try XCTUnwrap(webView._page?.processIdentifier))
+        let content = try family.contentProcesses()
+        XCTAssertFalse(content.isEmpty)
+        for process in content { family.end(process) }
+        let told = await WebKitTesting.wait { self.site.events.contains("terminated") }
+        XCTAssertTrue(told, "\(site.events)")
+        do {
+            _ = try await webView.run("return 1", timeout: 5)
+            XCTFail("There is no process to run the script.")
+        } catch let error as WKError {
+            XCTAssertEqual(error.code, .webContentProcessTerminated)
+        } catch {
+            XCTFail("The call must fail, not wait: \(error)")
+        }
+        // A load brings a process, and scripts run again.
+        try await site.load(webView, "page")
+        let sum = try await webView.run("return 2 + 2")
+        XCTAssertEqual(sum as? Int, 4)
+    }
+
+    /// A task the handler still owes an answer is stopped when the page's
+    /// process ends: nobody is left to take the answer.
+    func testAPagesProcessEndingStopsItsTasks() async throws {
+        let webView = site.makeWebView()
+        try await site.load(webView, "page")
+        site.holdsTasks = true
+        webView.callAsyncJavaScript("await fetch('held'); return 1", in: nil, in: .defaultClient) { _ in }
+        let asked = await WebKitTesting.wait { self.site.held.count == 1 }
+        XCTAssertTrue(asked, "\(site.events)")
+        let family = ProcessFamily(browser: try XCTUnwrap(webView._page?.processIdentifier))
+        for process in try family.contentProcesses() { family.end(process) }
+        let told = await WebKitTesting.wait { self.site.events.contains("terminated") }
+        XCTAssertTrue(told, "\(site.events)")
+        let stop = site.events.firstIndex(of: "stop wsu-test://site/held"), terminated = site.events.firstIndex(of: "terminated")
+        XCTAssertNotNil(stop, "The handler is told that its task is not wanted: \(site.events)")
+        if let stop, let terminated { XCTAssertLessThan(stop, terminated, "\(site.events)") }
+        XCTAssertTrue(site.stopped.first === site.held.first)
+    }
+
     /// The web view that outlives `testEndsWithAWebViewOpenForAnotherTest`.
     private static var keptOpen: WKWebView?
 

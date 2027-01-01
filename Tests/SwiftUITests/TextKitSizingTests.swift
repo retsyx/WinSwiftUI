@@ -7,7 +7,8 @@ import XCTest
 // A read-only AppKit text view in SwiftUI breaks the lines SwiftUI's Text
 // breaks for the same text and spaces them alike, as LAD's conversation
 // needs; its lines are whole points high, where Text's are the font's own
-// height, as the platform draws them. The headless
+// height, as the platform draws them, and only its whole size is rounded up to
+// whole pixels. The headless
 // platform measures Text here with Core Graphics's text engine, which makes
 // the bridge's decisions (the bridge platform check compares the two); the
 // text view's layout manager lays its lines out with the same engine.
@@ -84,7 +85,8 @@ final class TextKitSizingTests: XCTestCase {
             let text = NSAttributedString(string: sample, attributes: [.font: font, .paragraphStyle: style])
             let message = NSHostingView(rootView: MessageText(text: text).frame(width: 440, alignment: .leading))
             let size = swiftUI.fittingSize, lines = ((size.height + spacing) / (line + spacing)).rounded()
-            XCTAssertEqual(size.height, max(0, lines * (line + spacing) - spacing), accuracy: 0.01, sample.debugDescription)
+            XCTAssertEqual(size.height, max(0, (lines * (line + spacing) - spacing).rounded(.up)), accuracy: 0.01,
+                           sample.debugDescription)
             XCTAssertEqual(message.fittingSize.width, size.width, sample.debugDescription)
             XCTAssertEqual(message.fittingSize.height, max(0, lines * (whole + spacing) - spacing), accuracy: 0.01,
                            sample.debugDescription)

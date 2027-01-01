@@ -408,6 +408,50 @@ final class CommitTests: XCTestCase {
         XCTAssertEqual(shown.root.children.first?.frame, rect(40, 40, 20, 20))
     }
 
+    // MARK: Whole pixels
+
+    /// Layout is not rounded; what is drawn is, each edge to the nearest
+    /// pixel, so that a shape 30 high covers 30 rows wherever it is.
+    func testAShapeBetweenPixelsIsDrawnOnWholePixels() {
+        let shown = show(Rectangle().frame(width: 30, height: 30), width: 101, height: 101)
+        XCTAssertEqual(shown.root.children.first?.frame, rect(36, 36, 30, 30), "a half goes to the next pixel")
+        shown.host.size = CGSize(width: 100.5, height: 100.5)
+        shown.host.update()
+        XCTAssertEqual(shown.root.children.first?.frame, rect(35, 35, 30, 30))
+        // Shapes that meet between pixels still meet.
+        let stack = show(VStack(spacing: 0) {
+            Rectangle().frame(width: 10, height: 10.4)
+            Rectangle().frame(width: 10, height: 10.2)
+        }, width: 10, height: 20.6)
+        XCTAssertEqual(stack.root.children.map(\.frame), [rect(0, 0, 10, 10), rect(0, 10, 10, 11)])
+    }
+
+    /// At two pixels to a point, halves are whole pixels.
+    func testTheGridIsTheDisplays() {
+        let shown = show(Rectangle().frame(width: 30, height: 30), width: 100, height: 100)
+        shown.host.environment.displayScale = 2
+        shown.host.size = CGSize(width: 101, height: 100.5)
+        shown.host.update()
+        XCTAssertEqual(shown.root.children.first?.frame, rect(35.5, 35.5, 30, 30))
+    }
+
+    /// What is in a container is rounded where it is in the host, not in the
+    /// container, and keeps its place in it.
+    func testContentOfAContainerBetweenPixelsIsOnThePixels() throws {
+        let shown = show(Rectangle().frame(width: 30, height: 30).padding(0.25).opacity(0.5), width: 101, height: 101)
+        let container = try XCTUnwrap(shown.root.children.first)
+        XCTAssertEqual(container.frame, rect(35, 35, 31, 31))
+        XCTAssertEqual(container.children.first?.frame, rect(1, 1, 30, 30))
+    }
+
+    /// Text has a size in whole pixels, so that it is not wrapped or cut off
+    /// by where it is.
+    func testTextIsMeasuredInWholePixels() {
+        let shown = show(Text("abc").font(.system(size: 9.1)), width: 101, height: 101)
+        // 27.3 by 18.2, measured.
+        XCTAssertEqual(shown.root.children.first?.frame, rect(37, 41, 28, 19))
+    }
+
     func testAnotherRootElementTakesTheContent() {
         let shown = show(Text("ab"))
         let element = shown.root.children.first

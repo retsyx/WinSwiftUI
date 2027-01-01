@@ -375,7 +375,7 @@ The actor-isolation handling needs a prototype before the design is relied on. L
 - **Where it is not WebKit.** Chromium draws the page. Two differences show in LAD: an SVG `<image>` whose file was not loaded is drawn as a broken-image mark, where WebKit draws nothing; and an SVG image that states a size under a pixel, or beyond some 33 million pixels, is not drawn onto a canvas.
 - **Without the WebView2 Runtime** a load fails with an error.
 
-The measurements and rules are in `Bridge/INTERFACE-NOTES.md` (172 to 176 and 178) and `Bridge/INTERFACE-RULINGS.md` (versions 11 and 12).
+The measurements and rules are in `Bridge/INTERFACE-NOTES.md` (172 to 176, 178 and 180) and `Bridge/INTERFACE-RULINGS.md` (versions 11, 12 and 15).
 
 ## 7. Milestones
 

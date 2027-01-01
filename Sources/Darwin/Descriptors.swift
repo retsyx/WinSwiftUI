@@ -29,24 +29,21 @@ public func getdtablesize() -> Int32 {
 @discardableResult
 public func read(_ fd: Int32, _ buf: UnsafeMutableRawPointer!, _ nbyte: Int) -> Int {
     guard nbyte >= 0 else { return Int(fail(EINVAL)) }
-    guard let reference = DescriptorTable.shared.find(fd) else { return -1 }
-    return withExtendedLifetime(reference) { reference.file.read(buf, nbyte) }
+    return DescriptorTable.shared.use(fd) { $0.read(buf, nbyte) } ?? -1
 }
 
 /// Writes up to `nbyte` bytes at the descriptor's position.
 @discardableResult
 public func write(_ fd: Int32, _ buf: UnsafeRawPointer!, _ nbyte: Int) -> Int {
     guard nbyte >= 0 else { return Int(fail(EINVAL)) }
-    guard let reference = DescriptorTable.shared.find(fd) else { return -1 }
-    return withExtendedLifetime(reference) { reference.file.write(buf, nbyte) }
+    return DescriptorTable.shared.use(fd) { $0.write(buf, nbyte) } ?? -1
 }
 
 /// Reads up to `nbyte` bytes at `offset` without moving the descriptor's position.
 @discardableResult
 public func pread(_ fd: Int32, _ buf: UnsafeMutableRawPointer!, _ nbyte: Int, _ offset: off_t) -> Int {
     guard nbyte >= 0, offset >= 0 else { return Int(fail(EINVAL)) }
-    guard let reference = DescriptorTable.shared.find(fd) else { return -1 }
-    return withExtendedLifetime(reference) { reference.file.read(buf, nbyte, at: offset) }
+    return DescriptorTable.shared.use(fd) { $0.read(buf, nbyte, at: offset) } ?? -1
 }
 
 /// Writes the descriptor's file through to the device.
@@ -172,8 +169,7 @@ public func poll(_ fds: UnsafeMutablePointer<pollfd>!, _ nfds: nfds_t, _ timeout
 @_cdecl("flock")
 @discardableResult
 public func flock(_ fd: Int32, _ operation: Int32) -> Int32 {
-    guard let reference = DescriptorTable.shared.find(fd) else { return -1 }
-    return withExtendedLifetime(reference) { reference.file.lock(operation) }
+    DescriptorTable.shared.use(fd) { $0.lock(operation) } ?? -1
 }
 
 // MARK: Control
@@ -193,6 +189,18 @@ private func control(_ fd: Int32, _ command: Int32, _ value: Int32) -> Int32 {
     // A duplicate is made of the entry as it is, and the flags are the entry's.
     guard let reference = table.entry(fd) else { return -1 }
     let file = reference.file
+    if command == F_DUPFD || command == F_DUPFD_CLOEXEC, file.kind == .regularFile {
+        // Made while the file's descriptors stay with the handles they have.
+        let made = withExtendedLifetime(reference) {
+            file.description.keepingHandles { file.isFormer ? nil : control(reference, fd, command, value) }
+        }
+        return made ?? control(fd, command, value)
+    }
+    return control(reference, fd, command, value)
+}
+
+private func control(_ reference: Reference, _ fd: Int32, _ command: Int32, _ value: Int32) -> Int32 {
+    let table = DescriptorTable.shared, file = reference.file
     return withExtendedLifetime(reference) {
         switch command {
         case F_GETFL:

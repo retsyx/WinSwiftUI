@@ -77,6 +77,60 @@ final class HeldFileRenameTests: XCTestCase {
         }
     }
 
+    /// A descriptor that stayed open through the rename can be watched for
+    /// its file's lock to be let go of.
+    func testALockIsWatchedThroughADescriptorWhoseFolderWasRenamed() throws {
+        let held = WSUDarwin.open(folder.appendingPathComponent("lock").path, WSUDarwin.O_RDWR | WSUDarwin.O_CREAT, 0o600)
+        XCTAssertGreaterThanOrEqual(held, 0, "errno \(WSUDarwin.errno)")
+        XCTAssertEqual(WSUDarwin.rename(folder.path, moved.path), 0, "errno \(WSUDarwin.errno)")
+        let other = WSUDarwin.open(moved.appendingPathComponent("lock").path, WSUDarwin.O_RDWR)
+        XCTAssertEqual(WSUDarwin.flock(other, WSUDarwin.LOCK_EX | WSUDarwin.LOCK_NB), 0)
+
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: held, eventMask: .funlock, queue: .global())
+        let registered = DispatchSemaphore(value: 0), released = DispatchSemaphore(value: 0), cancelled = DispatchSemaphore(value: 0)
+        source.setRegistrationHandler { registered.signal() }
+        source.setEventHandler { released.signal() }
+        source.setCancelHandler { cancelled.signal() }
+        source.activate()
+        XCTAssertEqual(registered.wait(timeout: .now() + 10), .success)
+        XCTAssertEqual(released.wait(timeout: .now() + 0.3), .timedOut)
+        XCTAssertEqual(WSUDarwin.flock(other, WSUDarwin.LOCK_UN), 0)
+        XCTAssertEqual(released.wait(timeout: .now() + 10), .success)
+        source.cancel()
+        XCTAssertEqual(cancelled.wait(timeout: .now() + 10), .success)
+        XCTAssertEqual(WSUDarwin.close(other), 0)
+        XCTAssertEqual(WSUDarwin.close(held), 0)
+    }
+
+    /// A file handle is made over a descriptor in steps, by the handle the
+    /// descriptor had at the first. Another thread's rename of the folder,
+    /// which puts another handle under the descriptor, waits for the last.
+    func testAFolderIsRenamedWhileAFileHandleIsMadeOverADescriptor() throws {
+        for takesOver in [false, true] {
+            let file = folder.appendingPathComponent("file")
+            try Data("abc".utf8).write(to: file)
+            let held = WSUDarwin.open(file.path, WSUDarwin.O_RDONLY)
+            XCTAssertGreaterThanOrEqual(held, 0, "errno \(WSUDarwin.errno)")
+            let (from, to) = (folder.path, moved.path), renamed = DispatchSemaphore(value: 0)
+            let rename: @Sendable () -> Void = {
+                Thread {
+                    let result = WSUDarwin.rename(from, to)
+                    XCTAssertEqual(result, 0, "errno \(WSUDarwin.errno)")
+                    renamed.signal()
+                }.start()
+                XCTAssertEqual(renamed.wait(timeout: .now() + 0.3), .timedOut, "the folder was renamed meanwhile")
+            }
+            let handle = FileHandleSeam.$handleFound.withValue(rename) { FileHandle(_wsuFileDescriptor: held, closeOnDealloc: takesOver) }
+            XCTAssertEqual(try handle.readToEnd(), Data("abc".utf8))
+            // What the file handle has open is in the way until it is closed.
+            try _wsuClose(handle)
+            XCTAssertEqual(renamed.wait(timeout: .now() + 10), .success)
+            XCTAssertEqual(WSUDarwin.close(held), takesOver ? -1 : 0)
+            try XCTSkipIf(testRun?.failureCount != 0, "a handle that somebody closed is not handed over")
+            XCTAssertEqual(WSUDarwin.rename(to, from), 0, "errno \(WSUDarwin.errno)")
+        }
+    }
+
     /// A handle that is not a descriptor of this layer's, as another
     /// process's is not, stays in the way, and the rename is refused as
     /// before, with nothing changed and nothing left behind.

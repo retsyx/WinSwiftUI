@@ -15,6 +15,8 @@ internal enum Native {
         UnsafeMutablePointer<LARGE_INTEGER>?, ULONG, ULONG, ULONG, ULONG, UnsafeMutableRawPointer?, ULONG) -> NTSTATUS
     typealias FileInformation = @convention(c) (
         HANDLE, UnsafeMutablePointer<IO_STATUS_BLOCK>, UnsafeMutableRawPointer, ULONG, Int32) -> NTSTATUS
+    typealias ObjectInformation = @convention(c) (
+        HANDLE, Int32, UnsafeMutableRawPointer, ULONG, UnsafeMutablePointer<ULONG>?) -> NTSTATUS
     typealias StatusToError = @convention(c) (NTSTATUS) -> ULONG
     typealias CreateNamedPipeFile = @convention(c) (
         UnsafeMutablePointer<HANDLE?>, DWORD, UnsafeMutablePointer<OBJECT_ATTRIBUTES>, UnsafeMutablePointer<IO_STATUS_BLOCK>,
@@ -23,6 +25,7 @@ internal enum Native {
     static let createFile: CreateFile = function("NtCreateFile")
     static let setInformationFile: FileInformation = function("NtSetInformationFile")
     static let queryInformationFile: FileInformation = function("NtQueryInformationFile")
+    static let queryObject: ObjectInformation = function("NtQueryObject")
     static let statusToError: StatusToError = function("RtlNtStatusToDosError")
     static let createNamedPipeFile: CreateNamedPipeFile = function("NtCreateNamedPipeFile")
 
@@ -37,6 +40,7 @@ internal enum Native {
     static let fileDispositionInformation: Int32 = 13
     static let filePipeLocalInformation: Int32 = 24
     static let fileAccessInformation: Int32 = 8
+    static let fileHardLinkInformation: Int32 = 46
     static let fileDispositionInformationEx: Int32 = 64
     static let fileRenameInformationEx: Int32 = 65
 

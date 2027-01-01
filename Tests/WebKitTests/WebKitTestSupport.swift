@@ -79,6 +79,8 @@ final class TestSite: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
     var resources: [String: Resource] = [:]
     /// What each navigation is answered with. The default allows it.
     var policy: (WKNavigationAction) -> WKNavigationActionPolicy = { _ in .allow }
+    /// When set, a navigation's answer is the test's to give, at once or later.
+    var decides: ((WKNavigationAction, @escaping (WKNavigationActionPolicy) -> Void) -> Void)?
     /// When set, a task is kept and answered by the test with `answer(_:)`.
     var holdsTasks = false
     private(set) var held: [any WKURLSchemeTask] = []
@@ -156,7 +158,7 @@ final class TestSite: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         events.append("policy \(navigationAction.request.url?.absoluteString ?? "")")
         actions.append(navigationAction)
-        decisionHandler(policy(navigationAction))
+        if let decides { decides(navigationAction, decisionHandler) } else { decisionHandler(policy(navigationAction)) }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -238,14 +240,15 @@ struct ListenerError: Error {}
 /// A port on the loopback address that tells which connections reached it.
 /// The test's own: it listens on a port the system picks, and a thread of
 /// its own accepts what comes and closes it at once, so that a request made
-/// to it fails and nothing waits for an answer.
+/// to it fails and nothing waits for an answer. One made with a page
+/// answers every request with that page first.
 final class LoopbackListener: @unchecked Sendable {
     let port: UInt16
     private let socket: SOCKET
     private let lock = NSLock()
     private var reached: [UInt16] = []
 
-    init() throws {
+    init(serving page: String? = nil) throws {
         var data = WSADATA()
         guard WSAStartup(0x0202, &data) == 0 else { throw ListenerError() }
         socket = WinSDK.socket(WinSDK.AF_INET, WinSDK.SOCK_STREAM, 0)
@@ -270,6 +273,26 @@ final class LoopbackListener: @unchecked Sendable {
                 }
                 // The socket was closed: the listener is gone.
                 guard connection != INVALID_SOCKET else { return }
+                if let page {
+                    // The request, to the end of its header, then the page.
+                    var buffer = [CChar](repeating: 0, count: 4096)
+                    var request = ""
+                    while !request.contains("\r\n\r\n") {
+                        let count = WinSDK.recv(connection, &buffer, Int32(buffer.count), 0)
+                        guard count > 0 else { break }
+                        request += String(decoding: buffer[0..<Int(count)].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                    }
+                    let body = Array(page.utf8)
+                    let answer = Array("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8) + body
+                    if request.contains("\r\n\r\n") {
+                        answer.withUnsafeBufferPointer { bytes in
+                            bytes.baseAddress!.withMemoryRebound(to: CChar.self, capacity: bytes.count) {
+                                _ = WinSDK.send(connection, $0, Int32(bytes.count), 0)
+                            }
+                        }
+                        _ = WinSDK.shutdown(connection, SD_SEND)
+                    }
+                }
                 closesocket(connection)
                 lock.lock()
                 reached.append(UInt16(bigEndian: address.sin_port))

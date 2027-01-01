@@ -16,10 +16,18 @@ private struct ItemIdentity: Equatable {
     var file: [UInt8]
 }
 
-/// Watches what the registered presenters present. All of its state belongs
-/// to `queue`.
+/// Watches what one registered presenter presents.
+///
+/// A presenter is added and removed on an app's main thread. So nobody waits
+/// for a look at the file system or for an answer of the presenter's for
+/// long: a share that does not answer takes its time, and a presenter may
+/// ask the main thread where its item is. Both happen on a queue of the
+/// watcher's own, where they hold up no other presenter's either.
 internal final class PresentedItemWatcher: @unchecked Sendable {
-    static let shared = PresentedItemWatcher()
+    /// For tests: called before anything at a path is looked at. It stands
+    /// for a share that does not answer by taking its time and then saying
+    /// true, that nothing is there.
+    nonisolated(unsafe) static var _unreachableForTesting: (@Sendable (String) -> Bool)?
 
     /// Changes are told together once this long nothing more came: a program
     /// writes a file in several steps.
@@ -31,82 +39,80 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
     private static let patience: UInt64 = 250_000_000
     /// How often a folder that is not there is looked for.
     private static let returning = DispatchTimeInterval.seconds(2)
+    /// How long `start` waits for an item that looks to be on this machine.
+    private static let reach = DispatchTimeInterval.seconds(1)
+
+    private(set) weak var presenter: (any NSFilePresenter)?
+    /// Tells the presenter from others once it has gone, too.
+    let key: ObjectIdentifier
 
     private let queue = DispatchQueue(label: "WSUFoundationCompat.PresentedItemWatcher")
-    private static let isOnQueue = DispatchSpecificKey<Bool>()
-    private var items: [Item] = []
-    private var folders: [String: Folder] = [:]
-    private var looksForFolders = false
+    private let lock = NSLock()
+    // `lock` guards these two.
+    /// `start` has not returned yet.
+    private var isAwaited = true
+    private var hasStopped = false
 
-    /// A folder that is watched, for all the items in it.
-    private final class Folder: @unchecked Sendable {
-        let key: String
-        var watch: DirectoryWatch?
-        init(key: String) { self.key = key }
+    // The rest belongs to `queue`.
+    /// Where the item is, as the presenter says, and the same as Windows' path.
+    private var url: URL?
+    private var path = ""
+    /// Its name as the disk keeps it.
+    private var name = ""
+    private var identity: ItemIdentity?
+    /// The watch of its folder, and how many there were before.
+    private var watch: DirectoryWatch?
+    private var watchNumber = 0
+    private var looksForFolder = false
+
+    /// What was seen since the presenter was last told.
+    private var isTouched = false
+    private var changes: [DirectoryWatch.Change] = []
+    /// It is looked at soon.
+    private var isDue = false
+    /// When the first and the last of the changes came.
+    private var first: UInt64 = 0
+    private var last: UInt64 = 0
+    /// Somebody is writing it under a coordinator: it is looked at afterwards.
+    private var isHeld = false
+    /// It was not in its place the last time.
+    private var isMissed = false
+
+    init(_ presenter: any NSFilePresenter) {
+        self.presenter = presenter
+        key = ObjectIdentifier(presenter)
     }
 
-    /// An item and the presenter that presents it.
-    private final class Item {
-        weak var presenter: (any NSFilePresenter)?
-        let presenterKey: ObjectIdentifier
-        /// Where it is, as the presenter says, and the same as Windows' path.
-        var url: URL?
-        var path = ""
-        /// Its name as the disk keeps it.
-        var name = ""
-        var identity: ItemIdentity?
-        var folder: Folder?
+    private var isStopped: Bool { lock.withLock { hasStopped } }
 
-        /// What was seen since the presenter was last told.
-        var isTouched = false
-        var changes: [DirectoryWatch.Change] = []
-        /// It is looked at soon.
-        var isDue = false
-        /// When the first and the last of the changes came.
-        var first: UInt64 = 0
-        var last: UInt64 = 0
-        /// Somebody is writing it under a coordinator: it is looked at afterwards.
-        var isHeld = false
-        /// It was not in its place the last time.
-        var isMissed = false
+    // MARK: From when to when
 
-        init(_ presenter: any NSFilePresenter) {
-            self.presenter = presenter
-            presenterKey = ObjectIdentifier(presenter)
+    /// Starts watching the item at `url`. What happens to it after this
+    /// returns is not missed. An item on another machine, and one that takes
+    /// longer than a moment to be reached, is not waited for: once it is
+    /// watched, the presenter is told that it has changed, since it may have.
+    func start(at url: URL?) {
+        let begun = DispatchSemaphore(value: 0)
+        queue.async { [self] in
+            if let url, Self.isRemote(Self.windowsPath(url)) {
+                lock.withLock { isAwaited = false }
+                begun.signal()
+            }
+            place(at: url)
+            let isLate = lock.withLock {
+                defer { isAwaited = false }
+                return !isAwaited
+            }
+            if isLate, watch != nil { touch() }
+            begun.signal()
         }
+        if begun.wait(timeout: .now() + Self.reach) == .timedOut { lock.withLock { isAwaited = false } }
     }
 
-    private init() {
-        queue.setSpecific(key: Self.isOnQueue, value: true)
-    }
-
-    /// Also for a presenter that goes away on the queue itself, where the
-    /// last hold on it may be.
-    private func wait(for body: () -> Void) {
-        if DispatchQueue.getSpecific(key: Self.isOnQueue) == true { body() } else { queue.sync(execute: body) }
-    }
-
-    // MARK: Which presenters
-
-    /// What happens to the presenter's item after this returns is not missed.
-    func add(_ presenter: any NSFilePresenter) {
-        let url = presenter.presentedItemURL
-        wait {
-            items.removeAll { $0.presenter == nil || $0.presenterKey == ObjectIdentifier(presenter) }
-            let item = Item(presenter)
-            items.append(item)
-            place(item, at: url)
-            releaseFolders()
-        }
-    }
-
-    /// The presenter may be going away: it is not asked anything.
-    func remove(_ presenter: any NSFilePresenter) {
-        let key = ObjectIdentifier(presenter)
-        wait {
-            items.removeAll { $0.presenter == nil || $0.presenterKey == key }
-            releaseFolders()
-        }
+    /// The presenter is told nothing more. It may be going away: it is not asked anything.
+    func stop() {
+        lock.withLock { hasStopped = true }
+        queue.async { [self] in stopWatching() }
     }
 
     /// A coordinated write is over: what it changed is told. And a presenter
@@ -114,196 +120,195 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
     /// usually has.
     func coordinatedWriteEnded() {
         queue.async { [self] in
-            for item in items {
-                if item.presenter?.presentedItemURL != item.url {
-                    place(item, at: item.presenter?.presentedItemURL)
-                    if item.isHeld { (item.changes, item.isTouched) = ([], true) }
-                }
-                guard item.isHeld else { continue }
-                item.isHeld = false
-                schedule(item, in: 0)
+            guard !isStopped, let presenter else { return }
+            let next = presenter.presentedItemURL
+            if next != url {
+                place(at: next)
+                if isHeld { (changes, isTouched) = ([], true) }
             }
-            releaseFolders()
+            guard isHeld else { return }
+            isHeld = false
+            schedule(in: 0)
         }
     }
 
-    // MARK: Where an item is
+    // MARK: Where the item is
 
-    private func place(_ item: Item, at url: URL?) {
-        item.url = url
-        // The path Windows knows the item by: what it reports is compared with this.
-        item.path = url.map { $0.isFileURL ? _wsuWindowsPath($0._wsuPath) : "" } ?? ""
-        item.name = FolderEntry.entry(ofItemAtPath: item.path)?.name ?? NSString(string: item.path).lastPathComponent
-        item.folder = nil
-        guard !item.path.isEmpty else { item.identity = nil; return }
-        watchFolder(of: item)
-        item.identity = Self.find(item.path)?.identity
+    /// The path Windows knows the item by: what it reports is compared with
+    /// this, and the presenter's URL has the app's names (NamePaths.swift).
+    private static func windowsPath(_ url: URL) -> String { url.isFileURL ? _wsuWindowsPath(url._wsuPath) : "" }
+
+    /// Whether a path leads to another machine, which may not answer.
+    static func isRemote(_ path: String) -> Bool {
+        if path.hasPrefix("//") || path.hasPrefix(#"\\"#) { return true }
+        guard path.dropFirst().first == ":" else { return false }
+        return (path.prefix(2) + "\\").withCString(encodedAs: UTF16.self) { GetDriveTypeW($0) } == UINT(DRIVE_REMOTE)
+    }
+
+    private func place(at url: URL?) {
+        stopWatching()
+        self.url = url
+        path = url.map(Self.windowsPath) ?? ""
+        name = NSString(string: path).lastPathComponent
+        identity = nil
+        if !path.isEmpty { watchFolder() }
     }
 
     /// Watches the folder the item is in, never the item: an open handle on a
     /// folder keeps every folder around it from being renamed. Below a file
     /// there is nothing to watch; an item that is not there can become either.
-    private func watchFolder(of item: Item) {
-        let parent = NSString(string: item.path).deletingLastPathComponent
-        guard !parent.isEmpty, parent != item.path else { return }
-        let isFile = Self.find(item.path).map { !$0.isDirectory } ?? false
-        let key = FileCoordination.key(URL(fileURLWithPath: parent, isDirectory: true)) + (isFile ? "" : "/**")
-        if let folder = folders[key] { item.folder = folder; return }
-
+    private func watchFolder() {
+        guard !isStopped else { return }
+        if Self._unreachableForTesting?(path) == true { return lookForFolder() }
+        let parent = NSString(string: path).deletingLastPathComponent
+        guard !parent.isEmpty, parent != path else { return }
+        let isFile = Self.find(path).map { !$0.isDirectory } ?? false
         let handle = _wsuExtendedPath(parent).withCString(encodedAs: UTF16.self) {
             CreateFileW(
                 $0, DWORD(FILE_LIST_DIRECTORY), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
                 DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS) | DWORD(FILE_FLAG_OVERLAPPED), nil)
         }
-        guard let handle, handle != INVALID_HANDLE_VALUE else { return lookForFolders() }
-        let folder = Folder(key: key)
-        let watch = DirectoryWatch(directory: handle, watchesBelow: !isFile, filter: DirectoryWatch.everything) { [weak self, weak folder] event in
-            guard let self, let folder else { return }
-            self.queue.async { self.note(event, in: folder) }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { return lookForFolder() }
+        watchNumber += 1
+        let watch = DirectoryWatch(directory: handle, watchesBelow: !isFile, filter: DirectoryWatch.everything) { [weak self, watchNumber] event in
+            guard let self else { return }
+            self.queue.async { if self.watchNumber == watchNumber { self.note(event) } }
         }
-        folder.watch = watch
-        folders[key] = folder
-        item.folder = folder
+        self.watch = watch
         watch.start()
+        name = FolderEntry.entry(ofItemAtPath: path)?.name ?? name
+        identity = Self.find(path)?.identity
     }
 
-    private func releaseFolders() {
-        let used = Set(items.compactMap { $0.folder.map(ObjectIdentifier.init) })
-        for folder in folders.values where !used.contains(ObjectIdentifier(folder)) {
-            folders[folder.key] = nil
-            folder.watch?.stop(then: nil)
-        }
+    private func stopWatching() {
+        watch?.stop(then: nil)
+        watch = nil
+        // What the watch has on its way is nobody's any more.
+        watchNumber += 1
     }
 
-    /// Looks now and then for the folders of items that have none, until each has one.
-    private func lookForFolders() {
-        guard !looksForFolders else { return }
-        looksForFolders = true
-        queue.asyncAfter(deadline: .now() + Self.returning) { [self] in
-            looksForFolders = false
-            for item in items where item.presenter != nil && !item.path.isEmpty && item.folder == nil {
-                watchFolder(of: item)
-                if item.folder != nil { touch(item) }
-            }
-            if items.contains(where: { $0.presenter != nil && !$0.path.isEmpty && $0.folder == nil }) { lookForFolders() }
+    /// Looks now and then for a folder that is not there, until it is.
+    private func lookForFolder() {
+        guard !looksForFolder else { return }
+        looksForFolder = true
+        queue.asyncAfter(deadline: .now() + Self.returning) { [weak self] in
+            guard let self else { return }
+            looksForFolder = false
+            guard presenter != nil, !path.isEmpty, watch == nil else { return }
+            watchFolder()
+            if watch != nil { touch() }
         }
     }
 
     // MARK: What happened
 
-    private func note(_ event: DirectoryWatch.Event, in folder: Folder) {
-        let isOver = if case .ended = event { true } else { false }
-        if isOver, folders[folder.key] === folder {
-            folders[folder.key] = nil
-            folder.watch?.stop(then: nil)
-        }
-        for item in items where item.folder === folder {
-            switch event {
-            case .changes(let changes):
-                let prefix = item.name + "\\"
-                let own = changes.filter {
-                    $0.path.compare(item.name, options: .caseInsensitive) == .orderedSame
-                        || $0.path.range(of: prefix, options: [.caseInsensitive, .anchored]) != nil
-                }
-                guard !own.isEmpty else { continue }
-                item.changes += own
-                gather(item)
-            case .tooMany:
-                touch(item)
-            case .ended:
-                item.folder = nil
-                touch(item)
-                lookForFolders()
+    private func note(_ event: DirectoryWatch.Event) {
+        switch event {
+        case .changes(let all):
+            let prefix = name + "\\"
+            let own = all.filter {
+                $0.path.compare(name, options: .caseInsensitive) == .orderedSame
+                    || $0.path.range(of: prefix, options: [.caseInsensitive, .anchored]) != nil
             }
+            guard !own.isEmpty else { return }
+            changes += own
+            gather()
+        case .tooMany:
+            touch()
+        case .ended:
+            stopWatching()
+            touch()
+            lookForFolder()
         }
     }
 
     /// Something happened that may concern the item.
-    private func touch(_ item: Item) {
-        item.isTouched = true
-        gather(item)
+    private func touch() {
+        isTouched = true
+        gather()
     }
 
     /// Something came: the item is looked at once nothing more does.
-    private func gather(_ item: Item) {
-        item.last = DispatchTime.now().uptimeNanoseconds
-        guard !item.isDue else { return }
-        item.first = item.last
-        schedule(item, in: Self.quiet)
+    private func gather() {
+        last = DispatchTime.now().uptimeNanoseconds
+        guard !isDue else { return }
+        first = last
+        schedule(in: Self.quiet)
     }
 
-    private func schedule(_ item: Item, in time: UInt64) {
-        guard !item.isDue else { return }
-        item.isDue = true
-        queue.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + time)) { [weak self, weak item] in
-            guard let self, let item else { return }
-            item.isDue = false
-            let now = DispatchTime.now().uptimeNanoseconds, next = min(item.last + Self.quiet, item.first + Self.limit)
-            if next > now { self.schedule(item, in: next - now) } else { self.look(at: item) }
+    private func schedule(in time: UInt64) {
+        guard !isDue else { return }
+        isDue = true
+        queue.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + time)) { [weak self] in
+            guard let self else { return }
+            isDue = false
+            let now = DispatchTime.now().uptimeNanoseconds, next = min(last + Self.quiet, first + Self.limit)
+            if next > now { schedule(in: next - now) } else { look() }
         }
     }
 
-    /// Tells an item's presenter what became of it.
-    private func look(at item: Item) {
-        guard let presenter = item.presenter, items.contains(where: { $0 === item }) else { return }
+    /// Tells the presenter what became of its item.
+    private func look() {
+        guard !isStopped, let presenter else { return }
         // Who moved it may have told the presenter.
-        let url = presenter.presentedItemURL
-        if url != item.url {
-            place(item, at: url)
-            releaseFolders()
-            (item.changes, item.isTouched) = ([], true)
+        let said = presenter.presentedItemURL
+        if said != url {
+            place(at: said)
+            (changes, isTouched) = ([], true)
         }
-        guard let place = item.url, !item.path.isEmpty else { return }
+        guard let place = url, !path.isEmpty else { return }
         // As on a Mac, a coordinated write is told when it is done, not in its midst.
-        guard !FileCoordination.shared.isWriting(place) else { item.isHeld = true; return }
+        guard !FileCoordination.shared.isWriting(place) else { isHeld = true; return }
 
-        if let found = Self.find(item.path) {
-            (item.identity, item.isMissed) = (found.identity, false)
-            tell(presenter, of: item, at: place)
-            return
+        if let found = Self.find(path) {
+            (identity, isMissed) = (found.identity, false)
+            return tellChanges(presenter, at: place)
         }
-        guard item.isMissed else {
-            item.isMissed = true
-            return schedule(item, in: Self.patience)
+        guard isMissed else {
+            isMissed = true
+            return schedule(in: Self.patience)
         }
-        item.isMissed = false
-        defer { (item.changes, item.isTouched) = ([], false) }
-        guard let moved = item.identity.flatMap({ Self.path(of: $0, onVolumeOf: item.path) }) ?? renamedPath(of: item) else {
-            presenter.presentedItemOperationQueue.addOperation { presenter.presentedItemDidChange() }
-            return
+        isMissed = false
+        defer { (changes, isTouched) = ([], false) }
+        guard let moved = identity.flatMap({ Self.path(of: $0, onVolumeOf: path) }) ?? renamedPath() else {
+            return tell(presenter) { $0.presentedItemDidChange() }
         }
         let name = NSString(string: moved).lastPathComponent
         let folder = NSString(string: moved).deletingLastPathComponent
-        let isBeside = FileCoordination.key(URL(fileURLWithPath: folder, isDirectory: true)) == FileCoordination.key(place.deletingLastPathComponent())
         // The presenter is told the names the app has, not Windows' (NamePaths.swift).
+        let isBeside = FileCoordination.key(_wsuAppURL(fileSystemPath: folder, isDirectory: true)) == FileCoordination.key(place.deletingLastPathComponent())
         let next = isBeside
             ? place.deletingLastPathComponent()._wsuAppendingPathComponent(_wsuMacName(name), isDirectory: place.hasDirectoryPath)
             : _wsuAppURL(fileSystemPath: moved, isDirectory: place.hasDirectoryPath)
-        self.place(item, at: next)
-        releaseFolders()
-        presenter.presentedItemOperationQueue.addOperation { presenter.presentedItemDidMove(to: next) }
+        self.place(at: next)
+        tell(presenter) { $0.presentedItemDidMove(to: next) }
     }
 
     /// The item's next name in its folder, as its renaming told it: for a
     /// volume that finds no item by its number.
-    private func renamedPath(of item: Item) -> String? {
-        guard let index = item.changes.lastIndex(where: { $0.next != nil && !$0.path.contains("\\") }), let next = item.changes[index].next else { return nil }
-        let path = NSString(string: item.path).deletingLastPathComponent + "/" + next
+    private func renamedPath() -> String? {
+        guard let index = changes.lastIndex(where: { $0.next != nil && !$0.path.contains("\\") }), let next = changes[index].next else { return nil }
+        let path = NSString(string: self.path).deletingLastPathComponent + "/" + next
         return Self.find(path) == nil ? nil : path
     }
 
     // MARK: Telling
 
-    private func tell(_ presenter: any NSFilePresenter, of item: Item, at place: URL) {
+    /// Has the presenter told something on its queue, unless it is removed before.
+    private func tell(_ presenter: any NSFilePresenter, _ body: @escaping @Sendable (any NSFilePresenter) -> Void) {
+        presenter.presentedItemOperationQueue.addOperation { [self] in if !isStopped { body(presenter) } }
+    }
+
+    private func tellChanges(_ presenter: any NSFilePresenter, at place: URL) {
         /// What became of something below the item.
         struct Below {
             var isNew = false
             var former: String?
         }
         var below: [String: Below] = [:], order: [String] = []
-        var isChanged = item.isTouched
-        let start = item.name.utf16.count + 1
-        for change in item.changes {
+        var isChanged = isTouched
+        let start = name.utf16.count + 1
+        for change in changes {
             guard change.path.utf16.count > start else { isChanged = isChanged || change.kind != .modified; continue }
             func name(_ path: String) -> String { String(path.utf16.dropFirst(start)) ?? path }
             let path = name(change.path)
@@ -321,14 +326,14 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
         }
         // An item itself "modified" says no more than that an entry below
         // changed, unless none did.
-        isChanged = isChanged || (order.isEmpty && !item.changes.isEmpty)
-        (item.changes, item.isTouched) = ([], false)
+        isChanged = isChanged || (order.isEmpty && !changes.isEmpty)
+        (changes, isTouched) = ([], false)
 
         var calls: [@Sendable (any NSFilePresenter) -> Void] = []
         if isChanged { calls.append { $0.presentedItemDidChange() } }
         for path in order {
             guard let entry = below[path] else { continue }
-            let attributes = _wsuExtendedPath(item.path + "/" + path).withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+            let attributes = _wsuExtendedPath(self.path + "/" + path).withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
             let isThere = attributes != INVALID_FILE_ATTRIBUTES
             let isDirectory = isThere && attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
             func url(_ path: String) -> URL {
@@ -345,7 +350,7 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
             }
         }
         guard !calls.isEmpty else { return }
-        presenter.presentedItemOperationQueue.addOperation { [calls] in for call in calls { call(presenter) } }
+        tell(presenter) { [calls] presenter in for call in calls { call(presenter) } }
     }
 
     // MARK: Items by name and by number

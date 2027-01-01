@@ -111,7 +111,8 @@ extension FileManager {
             backup = (folder as NSString).appendingPathComponent(backupItemName)
         }
         let keepsBackup = backup != nil && options.contains(.withoutDeletingBackupItem)
-        guard Self.takesNewItems(folder) else { throw Self.replacementError(WSUDarwin.EACCES, originalItemURL) }
+        // The new item goes into the folder, and the original back if that fails.
+        guard Self.takes(files: !originalIsDirectory || !newIsDirectory, folders: originalIsDirectory || newIsDirectory, in: folder) else { throw Self.replacementError(WSUDarwin.EACCES, originalItemURL) }
         if originalIsDirectory, backup == nil, newStatus.st_dev == folderStatus.st_dev {
             var newFolderStatus = WSUDarwin.stat()
             let leavesItsFolder = lstat((suppliedNew as NSString).deletingLastPathComponent, &newFolderStatus) != 0
@@ -245,11 +246,12 @@ extension FileManager {
 
     // MARK: Helpers
 
-    /// Whether an item can be added to a folder, a directory too.
-    private static func takesNewItems(_ folder: String) -> Bool {
+    /// Whether items of the kinds asked for can be added to a folder.
+    private static func takes(files: Bool, folders: Bool, in folder: String) -> Bool {
+        let rights = (files ? DWORD(FILE_ADD_FILE) : 0) | (folders ? DWORD(FILE_ADD_SUBDIRECTORY) : 0)
         let handle = _wsuExtendedPath(folder.isEmpty ? "." : folder).withCString(encodedAs: UTF16.self) {
             CreateFileW(
-                $0, DWORD(FILE_ADD_FILE) | DWORD(FILE_ADD_SUBDIRECTORY), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
+                $0, rights, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
                 DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS), nil)
         }
         guard let handle, handle != INVALID_HANDLE_VALUE else { return GetLastError() != DWORD(ERROR_ACCESS_DENIED) }

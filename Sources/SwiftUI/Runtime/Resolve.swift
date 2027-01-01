@@ -107,7 +107,12 @@ extension Color {
             // A colour from an asset catalogue. The shim has no catalogues yet.
             fatalError("WinSwiftUI: Color(\"\(name)\") is not implemented yet: colours from asset catalogues")
         case .platform(let box):
-            return _platformColor(box.object)
+            // A colour of AppKit's that follows the appearance follows the
+            // environment's here, as every colour of a view does.
+            var color = PlatformColor.black
+            NSAppearance(named: environment.colorScheme == .dark ? .darkAqua : .aqua)?
+                .performAsCurrentDrawingAppearance { color = _platformColor(box.object) }
+            return color
         case .cgColor(let box):
             return _platformColor(box.object)
         case .opacity(let base, let factor):

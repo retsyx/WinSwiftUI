@@ -83,16 +83,66 @@ public func fchmod(_ fd: Int32, _ mode: mode_t) -> Int32 {
     guard reference.file.kind == .regularFile || reference.file.kind == .directory else { return fail(EINVAL) }
     return withExtendedLifetime(reference) {
         changeMode(mode) { access in
-            let handle = ReOpenFile(
-                reference.file.handle, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
-                DWORD(FILE_FLAG_BACKUP_SEMANTICS))
-            guard let handle, handle != INVALID_HANDLE_VALUE else {
+            guard let handle = reopen(reference.file.handle, access: access) else {
                 _ = fail(GetLastError() == DWORD(ERROR_ACCESS_DENIED) ? EPERM : errorNumber(forWindowsError: GetLastError()))
                 return nil
             }
             return handle
         }
     }
+}
+
+/// Opens the item open as `handle` once more, with the rights `access`. One
+/// that is open by a name that is gone, while it has another (a file whose
+/// folder was renamed around it, HeldFiles.swift), is opened by that: the
+/// list a folder passes on is found by the item's name.
+private func reopen(_ handle: HANDLE, access: DWORD) -> HANDLE? {
+    let sharing = DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), flags = DWORD(FILE_FLAG_BACKUP_SEMANTICS)
+    if PrivateFolder.finalPath(handle)?.contains(#"\$Extend\$Deleted\"#) == true, let identity = FileIdentity(handle), let path = linkedPath(handle) {
+        let found = path.withCString(encodedAs: UTF16.self) {
+            CreateFileW($0, access, sharing, nil, DWORD(OPEN_EXISTING), flags | DWORD(FILE_FLAG_OPEN_REPARSE_POINT), nil)
+        }
+        if let found, found != INVALID_HANDLE_VALUE {
+            if FileIdentity(found) == identity { return found }
+            CloseHandle(found)
+        }
+    }
+    guard let again = ReOpenFile(handle, access, sharing, flags), again != INVALID_HANDLE_VALUE else { return nil }
+    return again
+}
+
+/// A path of the file open as `handle` by a name it still has, whichever it
+/// was opened by. Nil when it has none.
+private func linkedPath(_ handle: HANDLE) -> String? {
+    // FILE_LINKS_INFORMATION: two counts, then entries of an offset to the
+    // next, the folder's number (at 8), and the name's length (at 16) and
+    // text. A name that is gone while the file is open is among them, in a
+    // folder of the system's that nobody opens.
+    let size = 64 * 1024
+    let links = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
+    defer { links.deallocate() }
+    var block = IO_STATUS_BLOCK()
+    guard Native.queryInformationFile(handle, &block, links, ULONG(size), Native.fileHardLinkInformation) >= 0 else { return nil }
+    let sharing = DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+    var entry = 8
+    for _ in 0..<links.load(fromByteOffset: 4, as: ULONG.self) {
+        let next = Int(links.load(fromByteOffset: entry, as: ULONG.self))
+        var item = FILE_ID_DESCRIPTOR()
+        item.dwSize = DWORD(MemoryLayout<FILE_ID_DESCRIPTOR>.size)
+        item.Type = FileIdType
+        item.FileId.QuadPart = links.load(fromByteOffset: entry + 8, as: Int64.self)
+        if let folder = OpenFileById(handle, &item, 0, sharing, nil, DWORD(FILE_FLAG_BACKUP_SEMANTICS)), folder != INVALID_HANDLE_VALUE {
+            defer { CloseHandle(folder) }
+            if let path = PrivateFolder.finalPath(folder), !path.contains(#":\$Extend\"#) {
+                let length = Int(links.load(fromByteOffset: entry + 16, as: ULONG.self))
+                let name = UnsafeRawBufferPointer(start: links + entry + 20, count: length * 2).bindMemory(to: UInt16.self)
+                return (path.hasSuffix("\\") ? path : path + "\\") + String(decoding: name, as: UTF16.self)
+            }
+        }
+        guard next > 0 else { break }
+        entry += next
+    }
+    return nil
 }
 
 internal func changeMode(_ directory: Int32, _ path: UnsafePointer<CChar>?, _ mode: mode_t, followsLink: Bool) -> Int32 {

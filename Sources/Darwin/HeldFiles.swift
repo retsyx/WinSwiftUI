@@ -36,13 +36,23 @@ import WinSDK
 // open; one this process has open by a handle the table does not own (a
 // Foundation file handle lends its own), or holds mapped; a directory open
 // inside the folder; a file with no name left to link; a volume without hard
-// links. A call on another thread that is using the descriptor at that moment
-// goes on over the old handle, and the rename waits for it like for any
-// other handle.
+// links. A call on another thread that is using the descriptor's position or
+// its lock at that moment keeps the handle, and the rename waits for it as
+// for any other handle.
+
+/// Where the layer's tests come in between.
+internal enum HeldFilesSeam {
+    /// Called with the name a file is opened by once more, before it is removed.
+    @TaskLocal static var linked: (@Sendable (String) -> Void)?
+    /// Called before the descriptors go over to the new handle.
+    @TaskLocal static var beforeSwitch: (@Sendable () -> Void)?
+}
 
 internal enum HeldFiles {
-    private static let counter = Lock()
+    private static let lock = Lock()
     nonisolated(unsafe) private static var made: UInt64 = 0
+    /// The names made here that could not be removed, by their files.
+    nonisolated(unsafe) private static var leftovers: [FileIdentity: String] = [:]
 
     /// Moves the regular files of the folder open as `folder` that this
     /// process has open by descriptors of the table's own off the folder's
@@ -53,18 +63,64 @@ internal enum HeldFiles {
         let prefix = (root.hasSuffix("\\") ? root : root + "\\").lowercased()
         // Descriptors duplicated from one open share its position and its
         // lock: they move together, over duplicates of one new handle.
-        var opens: [ObjectIdentifier: [(descriptor: Int32, file: OpenFile, path: String)]] = [:]
-        for (descriptor, file) in DescriptorTable.shared.ownedRegularFiles() {
+        var opens: [ObjectIdentifier: Description] = [:]
+        for (_, file) in DescriptorTable.shared.ownedRegularFiles() {
             guard let path = PrivateFolder.finalPath(file.handle), path.count > prefix.count, path.lowercased().hasPrefix(prefix)
             else { continue }
-            opens[ObjectIdentifier(file.description), default: []].append((descriptor, file, path))
+            opens[ObjectIdentifier(file.description)] = file.description
         }
-        return opens.values.reduce(0) { $0 + move($1, besideFolder: root) }
+        // One that a call is using now is left for the rename's next try.
+        return opens.values.reduce(0) { sum, description in
+            sum + (description.whileUnused { move(description, besideFolder: root) } ?? 0)
+        }
     }
 
-    private static func move(_ open: [(descriptor: Int32, file: OpenFile, path: String)], besideFolder root: String) -> Int {
-        guard let first = open.first, let end = root.lastIndex(of: "\\") else { return 0 }
-        let number: UInt64 = counter.withLock {
+    /// Call with the description to oneself (`Description.whileUnused`).
+    private static func move(_ description: Description, besideFolder root: String) -> Int {
+        let open = DescriptorTable.shared.ownedRegularFiles().filter { $0.file.description === description }
+        // Somebody else with a handle on the same opening, a child process or
+        // a file handle, shares its position and is in the way all the same.
+        guard let first = open.first, handleCount(first.file.handle) == open.count,
+              let opened = reopen(first.file, besideFolder: root) else { return 0 }
+        defer { CloseHandle(opened) }
+        // A handle for each, so that a descriptor closed meanwhile takes
+        // nothing from the others.
+        let process = GetCurrentProcess()
+        var handles = open.compactMap { _ -> HANDLE? in
+            var handle: HANDLE?
+            return DuplicateHandle(process, opened, process, &handle, 0, false, DWORD(DUPLICATE_SAME_ACCESS)) ? handle : nil
+        }
+        defer { for handle in handles { CloseHandle(handle) } }
+        var position = LARGE_INTEGER()
+        guard handles.count == open.count,
+              SetFilePointerEx(first.file.handle, LARGE_INTEGER(), &position, DWORD(FILE_CURRENT)),
+              SetFilePointerEx(opened, position, nil, DWORD(FILE_BEGIN)),
+              moveLock(description.lockHeld, from: first.file.handle, to: opened)
+        else { return 0 }
+
+        HeldFilesSeam.beforeSwitch?()
+        // The old handles close with the last reference to each, here or in a
+        // call that has one still. What was closed meanwhile takes none over.
+        var former: [OpenFile] = []
+        for (entry, handle) in zip(open, handles) {
+            guard let old = DescriptorTable.shared.replace(entry.descriptor, naming: entry.file, withHandle: handle) else { continue }
+            former.append(old)
+            handles.removeAll { $0 == handle }
+        }
+        return former.count
+    }
+
+    /// Opens a file once more by a name beside the folder, which is gone when
+    /// this returns. Nil when that cannot be had.
+    private static func reopen(_ file: OpenFile, besideFolder root: String) -> HANDLE? {
+        guard let path = PrivateFolder.finalPath(file.handle), let end = root.lastIndex(of: "\\"), let identity = FileIdentity(file.handle)
+        else { return nil }
+        // While a name made for the file cannot be removed, no other is made.
+        if let left = lock.withLock({ leftovers[identity] }) {
+            guard remove(left) else { return nil }
+            lock.withLock { leftovers[identity] = nil }
+        }
+        let number: UInt64 = lock.withLock {
             made += 1
             return made
         }
@@ -72,57 +128,44 @@ internal enum HeldFiles {
         // within a folder needs the right to add a name there anyway.
         let link = String(root[...end]) + ".wsu-held-\(GetCurrentProcessId())-\(number)"
         let linked = link.withCString(encodedAs: UTF16.self) { link in
-            first.path.withCString(encodedAs: UTF16.self) { CreateHardLinkW(link, $0, nil) }
+            path.withCString(encodedAs: UTF16.self) { CreateHardLinkW(link, $0, nil) }
         }
-        guard linked else { return 0 }
+        guard linked else { return nil }
+        HeldFilesSeam.linked?(link)
         var access: DWORD = 0
-        if first.file.canRead { access |= DWORD(GENERIC_READ) }
-        if first.file.canWrite { access |= DWORD(GENERIC_WRITE) }
+        if file.canRead { access |= DWORD(GENERIC_READ) }
+        if file.canWrite { access |= DWORD(GENERIC_WRITE) }
         let opened = link.withCString(encodedAs: UTF16.self) {
             CreateFileW(
                 $0, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil, DWORD(OPEN_EXISTING),
                 DWORD(FILE_FLAG_OPEN_REPARSE_POINT), nil)
         }
         // The name has served. The file stays open without it.
-        let unlinked = link.withCString(encodedAs: UTF16.self) { DeleteFileW($0) }
-        guard let opened, opened != INVALID_HANDLE_VALUE else { return 0 }
-        guard unlinked else {
-            // A name that would stay behind: nothing is moved, and it is asked to go once the handle has.
+        let isRemoved = remove(link)
+        if !isRemoved { lock.withLock { leftovers[identity] = link } }
+        guard let opened, opened != INVALID_HANDLE_VALUE else { return nil }
+        guard isRemoved else {
             CloseHandle(opened)
-            _ = link.withCString(encodedAs: UTF16.self) { DeleteFileW($0) }
-            return 0
+            return nil
         }
+        return opened
+    }
 
-        var position = LARGE_INTEGER()
-        guard SetFilePointerEx(first.file.handle, LARGE_INTEGER(), &position, DWORD(FILE_CURRENT)),
-              SetFilePointerEx(opened, position, nil, DWORD(FILE_BEGIN)),
-              moveLock(first.file.description.lockHeld, from: first.file.handle, to: opened)
-        else {
-            CloseHandle(opened)
-            return 0
-        }
+    /// Removes a name made here, of a read-only file too, in one try. True
+    /// when it is gone.
+    private static func remove(_ link: String) -> Bool {
+        guard let location = link.withCString({ Location(directory: AT_FDCWD, path: $0) }) else { return errno == ENOENT }
+        defer { location.close() }
+        return removeEntry(location, directory: false).result == 0 || errno == ENOENT
+    }
 
-        var moved = 0
-        var former: [OpenFile] = []
-        let process = GetCurrentProcess()
-        for (index, entry) in open.enumerated() {
-            var handle: HANDLE? = opened
-            if index > 0 {
-                handle = nil
-                guard DuplicateHandle(process, opened, process, &handle, 0, false, DWORD(DUPLICATE_SAME_ACCESS)) else { continue }
-            }
-            guard let handle else { continue }
-            // A descriptor that was closed meanwhile takes no handle over.
-            if let old = DescriptorTable.shared.replace(entry.descriptor, naming: entry.file, withHandle: handle) {
-                former.append(old)
-                moved += 1
-            } else {
-                CloseHandle(handle)
-            }
-        }
-        // The old handles close here, with the last reference to each.
-        former.removeAll()
-        return moved
+    /// How many handles there are on what `handle` has open, in all
+    /// processes: the duplicates of one opening. Nil if that cannot be had.
+    private static func handleCount(_ handle: HANDLE) -> Int? {
+        var information = PUBLIC_OBJECT_BASIC_INFORMATION()
+        let size = ULONG(MemoryLayout<PUBLIC_OBJECT_BASIC_INFORMATION>.size)
+        guard Native.queryObject(handle, 0, &information, size, nil) >= 0 else { return nil }
+        return Int(information.HandleCount)
     }
 
     /// Has the byte of a `flock` lock held through `old` locked through

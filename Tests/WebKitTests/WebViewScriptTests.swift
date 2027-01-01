@@ -15,6 +15,55 @@ final class WebViewScriptTests: XCTestCase {
         site.page("page", "<!DOCTYPE html><body></body>")
     }
 
+    /// Markup with a handler in it, put into the page by the app's script:
+    /// the handler is the page's, and says in the page whether it ran.
+    private static let handlerInMarkup = """
+        document.body.innerHTML = '<img src="x" onerror="document.body.setAttribute(\\'data-ran\\', \\'1\\')">';
+        await new Promise(done => setTimeout(done, 400));
+        return document.body.getAttribute('data-ran');
+        """
+
+    /// A blank page has no document of the app's schemes behind it whose
+    /// policy against scripts it would have: the one a web view starts
+    /// with, and one the app loads.
+    func testAHandlerInMarkupDoesNotRunOnABlankPageWhereThePagesScriptsAreNotAllowed() async throws {
+        let allowed = site.makeWebView()
+        let ran = try await allowed.run(Self.handlerInMarkup)
+        XCTAssertEqual(ran as? String, "1", "Where the page's scripts are allowed the handler runs, so the test can tell.")
+
+        let fresh = site.makeWebView(allowsPageScripts: false)
+        let before = try await fresh.run(Self.handlerInMarkup)
+        XCTAssertNotEqual(before as? String, "1", "Before anything is loaded no script of the page's runs.")
+
+        let blank = site.makeWebView(allowsPageScripts: false)
+        try await site.load(blank, url: URL(string: "about:blank")!)
+        let after = try await blank.run(Self.handlerInMarkup)
+        XCTAssertNotEqual(after as? String, "1", "On a blank page the app loaded no script of the page's runs.")
+        let address = try await blank.run("return location.href")
+        XCTAssertEqual(address as? String, "about:blank")
+    }
+
+    /// Printing would put a window on the desktop. The page's script says
+    /// what it finds where printing is, and calls none of it.
+    func testAPageFindsNoPrintingOfTheEngines() async throws {
+        site.page("printer", """
+            <!DOCTYPE html><body><script>
+            const frame = document.createElement("iframe");
+            document.body.append(frame);
+            const found = [window.print, Window.prototype.print, frame.contentWindow.print].map(String);
+            document.body.setAttribute("data-print", JSON.stringify(found));
+            </script></body>
+            """)
+        let webView = site.makeWebView()
+        try await site.load(webView, "printer")
+        let result = try await webView.run("return JSON.parse(document.body.getAttribute('data-print'))")
+        let found = try XCTUnwrap(result as? [String])
+        XCTAssertEqual(found.count, 3)
+        for (place, text) in zip(["window.print", "Window.prototype.print", "a new frame's print"], found) {
+            XCTAssertFalse(text.contains("[native code]"), "\(place) is the engine's own: \(text)")
+        }
+    }
+
     func testArgumentsAndResultsCrossAsFoundationValues() async throws {
         let webView = site.makeWebView()
         try await site.load(webView, "page")

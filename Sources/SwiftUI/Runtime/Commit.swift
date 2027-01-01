@@ -70,13 +70,44 @@ internal struct _CommittedState {
     var contentIsCurrent = false
 }
 
+/// The device's pixels, as frames are put on them. SwiftUI rounds where
+/// things are drawn to whole pixels, so that edges are crisp and something 30
+/// points high covers 30 rows wherever it is; layout itself is not rounded.
+internal struct _PixelGrid {
+    /// A point that is on a pixel's corner: the corner of the host, or of a
+    /// scroll view's content, which moves over the pixels as a whole.
+    var origin: CGPoint
+    /// Pixels per point.
+    var scale: CGFloat
+
+    /// Each edge at the nearest pixel edge. (The millionth is for sums that
+    /// should be half a pixel and come out a little less.)
+    func nearest(_ frame: CGRect) -> CGRect {
+        func edge(_ value: CGFloat, _ start: CGFloat) -> CGFloat {
+            start + ((value - start) * scale + 0.500001).rounded(.down) / scale
+        }
+        guard scale > 0, frame.minX.isFinite, frame.minY.isFinite, frame.maxX.isFinite, frame.maxY.isFinite else { return frame }
+        let x = edge(frame.minX, origin.x), y = edge(frame.minY, origin.y)
+        return CGRect(x: x, y: y, width: edge(frame.maxX, origin.x) - x, height: edge(frame.maxY, origin.y) - y)
+    }
+
+    /// The same for a text or a control, which is never made smaller than
+    /// layout made it: a text a fraction too narrow would wrap.
+    func nearest(ofContent frame: CGRect) -> CGRect {
+        let rounded = nearest(frame)
+        return CGRect(x: rounded.minX, y: rounded.minY, width: max(rounded.width, frame.width), height: max(rounded.height, frame.height))
+    }
+}
+
 /// Where the commit step is in the element tree.
 @MainActor
 internal struct _CommitCursor {
     /// The element that elements met next are children of.
     let parent: any PlatformElement
-    /// The parent's top-left corner in the host's coordinates.
+    /// The parent's top-left corner in the host's coordinates, on the grid.
     let origin: CGPoint
+    /// The pixels that the elements in the parent are put on.
+    let grid: _PixelGrid
     /// The AppKit views met so far whose container is the current one
     /// (the owner view, or a scroll view's document view), back to front.
     /// Nil in a host that is in no view.
@@ -93,9 +124,10 @@ internal struct _CommitCursor {
     /// which every leaf's element casts.
     var shadow: PlatformShadow?
 
-    init(parent: any PlatformElement, origin: CGPoint, views: _HostedViewOrder?) {
+    init(parent: any PlatformElement, origin: CGPoint, grid: _PixelGrid, views: _HostedViewOrder?) {
         self.parent = parent
         self.origin = origin
+        self.grid = grid
         self.views = views
     }
 
@@ -118,10 +150,15 @@ extension _ViewHost {
         guard let rootElement else { return }
         _StandIns.hostWillCommit(self, owner: ownerView)
         let views = ownerView.map { _HostedViewOrder(container: $0, origin: .zero) }
-        var cursor = _CommitCursor(parent: rootElement, origin: .zero, views: views)
+        var cursor = _CommitCursor(parent: rootElement, origin: .zero, grid: pixelGrid(from: .zero), views: views)
         commit(root, into: &cursor)
         _arrange(cursor.children, in: rootElement, replacing: &committedRootChildren)
         views?.apply()
+    }
+
+    /// The pixels of the display the host is on, counted from `origin`.
+    internal func pixelGrid(from origin: CGPoint) -> _PixelGrid {
+        _PixelGrid(origin: origin, scale: environment.displayScale)
     }
 
     private func commit(_ node: _ViewNode, into cursor: inout _CommitCursor) {
@@ -170,17 +207,20 @@ extension _ViewHost {
         }
         cursor.children.append(element)
 
-        let local = frame.offsetBy(dx: -cursor.origin.x, dy: -cursor.origin.y)
+        let holdsText = element is any PlatformTextElement || element is any PlatformControl
+        let placed = holdsText ? cursor.grid.nearest(ofContent: frame) : cursor.grid.nearest(frame)
+        let local = placed.offsetBy(dx: -cursor.origin.x, dy: -cursor.origin.y)
         if node.committed.frame != local {
             element.frame = local
             node.committed.frame = local
         }
-        owner.updateElement(element, size: frame.size)
+        owner.updateElement(element, size: placed.size)
 
         if owner.elementHoldsContent {
             if node.committed.contentIsCurrent, owner.keepsCommittedContent { return }
-            var inner = _CommitCursor(parent: element, origin: owner.elementContentOrigin ?? frame.origin,
-                                      views: cursor.views)
+            let content = owner.elementContentOrigin
+            var inner = _CommitCursor(parent: element, origin: content ?? placed.origin,
+                                      grid: content.map(pixelGrid(from:)) ?? cursor.grid, views: cursor.views)
             inner.inherit(from: cursor, through: node)
             for child in node.drawingChildren { commit(child, into: &inner) }
             _arrange(inner.children, in: element, replacing: &node.committed.children)
@@ -222,7 +262,7 @@ extension _ViewHost {
             node.committed = _CommittedState()
         }
         cursor.children.append(element)
-        let local = node.frame.offsetBy(dx: -cursor.origin.x, dy: -cursor.origin.y)
+        let local = cursor.grid.nearest(node.frame).offsetBy(dx: -cursor.origin.x, dy: -cursor.origin.y)
         if node.committed.frame != local {
             element.frame = local
             node.committed.frame = local
@@ -239,7 +279,8 @@ extension _ViewHost {
         commit(node as any _HostedViewNode, into: &cursor)
         guard let element = node.contentContainerElement else { return }
         let views = node.contentContainerView.map { _HostedViewOrder(container: $0, origin: node.contentContainerOrigin) }
-        var inner = _CommitCursor(parent: element, origin: node.contentContainerOrigin, views: views)
+        var inner = _CommitCursor(parent: element, origin: node.contentContainerOrigin,
+                                  grid: pixelGrid(from: node.contentContainerOrigin), views: views)
         inner.inherit(from: cursor, through: nil)
         for child in node.drawingChildren { commit(child, into: &inner) }
         _arrange(inner.children, in: element, replacing: &node.committedContentChildren)

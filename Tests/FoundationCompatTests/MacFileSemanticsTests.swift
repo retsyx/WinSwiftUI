@@ -445,6 +445,51 @@ final class ItemReplacementTests: XCTestCase {
         }
     }
 
+    /// Gives a folder a list that lets its owner do all but `rights`, which
+    /// it denies for the folder itself and not for what is inside.
+    private func deny(_ rights: Int32, in url: URL) throws {
+        let text = "D:P(D;;0x\(String(rights, radix: 16));;;WD)(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+        var descriptor: PSECURITY_DESCRIPTOR?, list: PACL?
+        var present = WindowsBool(false), defaulted = WindowsBool(false)
+        XCTAssertTrue(text.withCString(encodedAs: UTF16.self) { ConvertStringSecurityDescriptorToSecurityDescriptorW($0, 1, &descriptor, nil) })
+        defer { LocalFree(descriptor) }
+        XCTAssertTrue(GetSecurityDescriptorDacl(descriptor, &present, &list, &defaulted))
+        var name = Array(Probe.windows(url).utf16) + [0]
+        let code = SetNamedSecurityInfoW(&name, SE_FILE_OBJECT, DWORD(DACL_SECURITY_INFORMATION) | 0x8000_0000, nil, nil, list, nil)
+        XCTAssertEqual(code, DWORD(ERROR_SUCCESS))
+    }
+
+    /// A folder that takes files and no folders, or folders and no files: an
+    /// item is replaced where items of its kind may be added.
+    func testAFolderIsAskedOnlyForTheRightTheItemNeeds() throws {
+        let place = try directory("Place", holding: ["file": "old", "new": "new", "newer": "newer"])
+        for name in ["Package", "NewPackage", "NewerPackage"] {
+            let package = place.appendingPathComponent(name, isDirectory: true)
+            try manager.createDirectory(at: package, withIntermediateDirectories: false)
+            try Data(name.utf8).write(to: package.appendingPathComponent("a"))
+        }
+        let file = place.appendingPathComponent("file"), package = place.appendingPathComponent("Package", isDirectory: true)
+        let refused: (any Error) -> Void = { XCTAssertEqual(($0 as? CocoaError)?.code, .fileWriteNoPermission) }
+
+        try deny(FILE_ADD_SUBDIRECTORY, in: place)
+        _ = try manager._wsuReplaceItemAt(file, withItemAt: place.appendingPathComponent("new"))
+        XCTAssertEqual(try text(file), "new")
+        _ = try manager._wsuReplaceItemAt(file, withItemAt: place.appendingPathComponent("newer"), options: .usingNewMetadataOnly)
+        XCTAssertEqual(try text(file), "newer")
+        XCTAssertThrowsError(try manager._wsuReplaceItemAt(package, withItemAt: place.appendingPathComponent("NewPackage", isDirectory: true)), "", refused)
+        XCTAssertEqual(try text(package.appendingPathComponent("a")), "Package")
+
+        try deny(FILE_ADD_FILE, in: place)
+        _ = try manager._wsuReplaceItemAt(package, withItemAt: place.appendingPathComponent("NewPackage", isDirectory: true))
+        XCTAssertEqual(try text(package.appendingPathComponent("a")), "NewPackage")
+        _ = try manager._wsuReplaceItemAt(package, withItemAt: place.appendingPathComponent("NewerPackage", isDirectory: true), options: .usingNewMetadataOnly)
+        XCTAssertEqual(try text(package.appendingPathComponent("a")), "NewerPackage")
+        // A folder takes the file's place, and the file could not be put back.
+        let last = try directory("Last", holding: ["a": "last"])
+        XCTAssertThrowsError(try manager._wsuReplaceItemAt(file, withItemAt: last), "", refused)
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: place.path).sorted(), ["Package", "file"])
+    }
+
     /// A directory that may not be written keeps its parent: an item from
     /// another folder does not take its place, one from its own does.
     func testADirectoryThatMayNotBeWrittenStaysInItsFolder() throws {

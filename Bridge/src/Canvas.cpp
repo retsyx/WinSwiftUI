@@ -640,15 +640,16 @@ static void place_backgrounds(TextDrawing &drawing, size_t count, double ellipsi
         }
         if (cut && ellipsis > 0)
         {
-            // The sign follows the last character shown, and stands for what is cut from `end` on.
+            // The sign stands for what is cut from `end` on, and the layout has the first character cut where the
+            // sign is: after the last one shown, on the side its text runs to, which for text from right to left
+            // is the left.
             const size_t cut_run = run_at(end);
             if (runs[cut_run].background.alpha > 0)
             {
                 FLOAT x = 0, y = 0;
-                DWRITE_HIT_TEST_METRICS at{};
-                if (end > start) check_hresult(layout->HitTestTextPosition(end - 1, TRUE, &x, &y, &at));
-                else check_hresult(layout->HitTestTextPosition(end, FALSE, &x, &y, &at));
-                pieces.push_back({x, x + ellipsis, runs[cut_run].background});
+                DWRITE_HIT_TEST_METRICS sign{};
+                check_hresult(layout->HitTestTextPosition(end, FALSE, &x, &y, &sign));
+                pieces.push_back({sign.left, static_cast<double>(sign.left) + ellipsis, runs[cut_run].background});
             }
         }
         std::sort(pieces.begin(), pieces.end(), [](Piece const &a, Piece const &b) { return a.left < b.left; });

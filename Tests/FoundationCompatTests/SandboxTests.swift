@@ -1,4 +1,5 @@
 @testable import FoundationCompat
+import Synchronization
 import WinSDK
 import WSUDarwin
 import XCTest
@@ -1357,6 +1358,75 @@ final class SandboxTests: XCTestCase {
         message = refusal(sandboxArguments(operations, command: "/usr/bin/tar"))
         XCTAssertTrue(message.contains("process-exec"), message)
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "something ran")
+    }
+
+    /// A refused launch whose standard error is a pipe, with a refusal
+    /// longer than a pipe holds: it names what it refuses, and a profile can
+    /// say much.
+    private func refusedAtLength() -> (process: FoundationCompat.Process, errors: Pipe, name: String) {
+        let name = String(repeating: "x", count: 300_000)
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = sandboxArguments([], profile: "(version 1)\n(deny default)\n(allow \(name))")
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        let errors = Pipe()
+        process.standardError = errors
+        return (process, errors, name)
+    }
+
+    /// An app reads what a launch wrote once `run()` has returned, so
+    /// `run()` does not wait for the refusal to be read: it is written
+    /// meanwhile, and the launch ends when it has been, as a `sandbox-exec`
+    /// that writes it and then ends.
+    func testARefusalLongerThanAPipeHoldsIsWrittenWhileTheAppReadsIt() throws {
+        let (process, errors, name) = refusedAtLength()
+        // On a thread of its own: a `run()` that waited for its text to be
+        // read would never return.
+        let returned = DispatchSemaphore(value: 0)
+        let failure = Mutex<String?>(nil)
+        Thread {
+            do { try process.run() } catch { failure.withLock { $0 = error.localizedDescription } }
+            returned.signal()
+        }.start()
+        let inTime = returned.wait(timeout: .now() + 10) == .success
+        XCTAssertTrue(inTime, "run() waits for somebody to read what it writes")
+        if inTime {
+            XCTAssertNil(failure.withLock { $0 })
+            XCTAssertTrue(process.isRunning, "the launch ended before its text was read")
+        }
+        let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        if !inTime { returned.wait() }
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationReason, .exit)
+        XCTAssertEqual(process.terminationStatus, 71)
+        XCTAssertTrue(text.contains(name), "\(text.count) characters were read")
+        XCTAssertTrue(text.hasSuffix("sandbox-exec: sandbox_apply: Operation not permitted\n"), String(text.suffix(200)))
+    }
+
+    /// An app that ends such a launch without reading it is not kept
+    /// waiting either: the launch ends as one that was told to.
+    func testARefusedLaunchWhoseTextNobodyReadsCanBeEnded() throws {
+        let (process, errors, name) = refusedAtLength()
+        let returned = DispatchSemaphore(value: 0)
+        Thread {
+            _ = try? process.run()
+            returned.signal()
+        }.start()
+        guard returned.wait(timeout: .now() + 10) == .success else {
+            XCTFail("run() waits for somebody to read what it writes")
+            _ = errors.fileHandleForReading.readDataToEndOfFile()
+            returned.wait()
+            return
+        }
+        process.terminate()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationReason, .uncaughtSignal)
+        XCTAssertEqual(process.terminationStatus, WSUDarwin.SIGTERM)
+        // What it had to say can still be read, to its end.
+        let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        XCTAssertTrue(text.contains(name), "\(text.count) characters were read")
     }
 
     /// What a Mac app does to learn whether it can start a sandbox: it runs

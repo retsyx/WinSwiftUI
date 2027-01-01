@@ -376,6 +376,11 @@ open class Process: NSObject, @unchecked Sendable {
     /// rule, and then that line, and a process that never runs an
     /// instruction ends with 71 in `sandbox-exec`'s place. The command is not
     /// started, in a sandbox or out of one.
+    ///
+    /// The text is written by a thread of its own, after which the process
+    /// ends, as `sandbox-exec` writes it and then ends: a pipe takes what
+    /// its buffer holds and no more until the app reads it, and the app
+    /// reads it once `run()` has returned.
     private func startSandboxThatCannotBeApplied(_ refusal: SandboxProfileError) throws {
         for stream in [standardInput, standardOutput, standardError] {
             guard stream == nil || stream is Pipe || stream is FileHandle else {
@@ -385,8 +390,9 @@ open class Process: NSObject, @unchecked Sendable {
         let failure = LaunchFailure(code: WSUDarwin.EPERM, message: refusal.message + ". Nothing was started.")
 
         // The process that stands for `sandbox-exec`: the system's command
-        // interpreter, created suspended and ended with the status before it
-        // runs. It inherits nothing and is given nothing of the command.
+        // interpreter, created suspended and ended with the status without
+        // ever running. It inherits nothing and is given nothing of the
+        // command.
         var directory = [UInt16](repeating: 0, count: Int(MAX_PATH) + 1)
         let length = Int(GetSystemDirectoryW(&directory, DWORD(directory.count)))
         guard length > 0, length < directory.count else { throw failure }
@@ -401,12 +407,7 @@ open class Process: NSObject, @unchecked Sendable {
         }
         guard made else { throw failure }
         CloseHandle(information.hThread)
-        guard TerminateProcess(information.hProcess, UINT(Process.sandboxNotAppliedStatus)) else {
-            // It is suspended and holds nothing; it is not let run.
-            TerminateProcess(information.hProcess, 1)
-            CloseHandle(information.hProcess)
-            throw failure
-        }
+        let status = UINT(Process.sandboxNotAppliedStatus)
 
         // What `sandbox-exec` would have written, on the stream it would
         // have had: a pipe's writing end, a file, or this process's own
@@ -420,13 +421,29 @@ open class Process: NSObject, @unchecked Sendable {
         } else {
             destination = GetStdHandle(STD_ERROR_HANDLE)
         }
+        // The writing thread's own handles: to the stream, as `sandbox-exec`
+        // would have had its own (the app's closes below), and to the
+        // process, which it ends. A handle crosses to the thread as the
+        // number it is.
+        var writer: (stream: UInt, process: UInt)?
         if let destination, destination != INVALID_HANDLE_VALUE {
-            var written = 0
-            while written < text.count {
-                var count: DWORD = 0
-                let wrote = text[written...].withUnsafeBufferPointer { WriteFile(destination, $0.baseAddress, DWORD($0.count), &count, nil) }
-                guard wrote, count > 0 else { break }
-                written += Int(count)
+            let current = GetCurrentProcess()
+            var stream: HANDLE?, process: HANDLE?
+            if DuplicateHandle(current, destination, current, &stream, 0, false, DWORD(DUPLICATE_SAME_ACCESS)), let stream {
+                if DuplicateHandle(current, information.hProcess, current, &process, DWORD(PROCESS_TERMINATE), false, 0), let process {
+                    writer = (UInt(bitPattern: stream), UInt(bitPattern: process))
+                } else {
+                    CloseHandle(stream)
+                }
+            }
+        }
+        if writer == nil {
+            // Nothing is written: it ends at once.
+            guard TerminateProcess(information.hProcess, status) else {
+                // It is suspended and holds nothing; it is not let run.
+                TerminateProcess(information.hProcess, 1)
+                CloseHandle(information.hProcess)
+                throw failure
             }
         }
 
@@ -436,6 +453,26 @@ open class Process: NSObject, @unchecked Sendable {
         if let pipe = standardOutput as? Pipe { try? pipe.fileHandleForWriting.close() }
         if let pipe = standardError as? Pipe { try? pipe.fileHandleForWriting.close() }
         watch(information, session: nil, group: nil)
+
+        guard let writer else { return }
+        let thread = Thread {
+            guard let stream = HANDLE(bitPattern: writer.stream), let process = HANDLE(bitPattern: writer.process) else { return }
+            var written = 0
+            while written < text.count {
+                var count: DWORD = 0
+                let wrote = text[written...].withUnsafeBufferPointer { WriteFile(stream, $0.baseAddress, DWORD($0.count), &count, nil) }
+                // Nobody will read the rest.
+                guard wrote, count > 0 else { break }
+                written += Int(count)
+            }
+            CloseHandle(stream)
+            // It is suspended and holds nothing; it is not let run. Ended
+            // already, by `terminate()`, it keeps the status that gave it.
+            if !TerminateProcess(process, status) { TerminateProcess(process, 1) }
+            CloseHandle(process)
+        }
+        thread.name = "WSU sandbox-exec refusal"
+        thread.start()
     }
 
     /// A job for an unsandboxed child and what it starts: it only holds them

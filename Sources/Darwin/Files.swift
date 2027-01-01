@@ -121,7 +121,7 @@ public func rmdir(_ path: UnsafePointer<CChar>!) -> Int32 {
 
 /// One try of `unlinkat`: 0, or -1 with `errno` set and whether the refusal
 /// was momentary.
-private func removeEntry(_ location: Location, directory removesDirectory: Bool) -> (result: Int32, momentary: Bool) {
+internal func removeEntry(_ location: Location, directory removesDirectory: Bool) -> (result: Int32, momentary: Bool) {
     let opened: HANDLE
     switch Native.open(
         relativeTo: location.directory, name: location.name, access: DWORD(DELETE), disposition: FILE_OPEN,

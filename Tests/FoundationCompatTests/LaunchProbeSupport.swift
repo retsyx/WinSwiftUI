@@ -123,7 +123,11 @@ final class HeldAccessListLock: @unchecked Sendable {
     init(beat: TimeInterval? = nil) throws {
         let holding = DispatchSemaphore(value: 0)
         Thread { [self] in
-            let mutex = AccessList.lockName.withCString(encodedAs: UTF16.self) { CreateMutexW(nil, false, $0) }
+            // Made as a launch makes it, if this is the first to: the
+            // list a mutex is made with is the one it keeps.
+            let mutex = UserNamed.withSecurity { security in
+                AccessList.lockName.withCString(encodedAs: UTF16.self) { CreateMutexW(security, false, $0) }
+            }
             let waited = mutex.map { WaitForSingleObject($0, 60_000) }
             let has = waited == 0 || waited == 0x80
             state.lock()
@@ -253,6 +257,19 @@ enum Probe {
         guard ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, 0x4, &text, nil), let text else { return nil }
         defer { LocalFree(text) }
         return String(decodingCString: text, as: UTF16.self)
+    }
+
+    /// Who the list of a mutex or an event lets in, and for what: one line
+    /// for each entry, "allow <rights, in hexadecimal> <identifier>". Nil if
+    /// the list cannot be read.
+    static func kernelObjectList(_ handle: HANDLE) -> [String]? {
+        AccessList.read(handle, type: SE_KERNEL_OBJECT) { entries, _ in
+            guard let entries else { return ["no list"] }
+            return entries.map { entry in
+                let who = entry.identifier.flatMap { SecurityIdentifier(copying: $0)?.text } ?? "?"
+                return "\(entry.isAllow ? "allow" : "other") \(String(entry.mask, radix: 16)) \(who)"
+            }
+        }
     }
 }
 

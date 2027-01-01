@@ -729,8 +729,7 @@ extension _ViewHost {
         if view.superview !== views.container { views.container.addSubview(view) }
         // The container is flipped and unscaled: its coordinates are the
         // host's, moved to its origin.
-        let local = NSRect(x: frame.minX - views.origin.x, y: frame.minY - views.origin.y,
-                           width: frame.width, height: frame.height)
+        let local = cursor.grid.nearest(frame).offsetBy(dx: -views.origin.x, dy: -views.origin.y)
         if view.frame != local { view.frame = local }
         if view.isHidden != cursor.hidesStandIns { view.isHidden = cursor.hidesStandIns }
         view.takesHits = cursor.standInsTakeHits

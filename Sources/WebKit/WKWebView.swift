@@ -47,9 +47,12 @@ import WSUPlatform
 
     public required init?(coder: NSCoder) { unimplemented() }
 
-    /// Letting go of the web view ends its page and the processes that draw it.
-    deinit {
+    /// Letting go of the web view ends its page and the processes that draw
+    /// it. The handlers of tasks still awaited are told that nobody wants
+    /// their answers.
+    isolated deinit {
         _page?.close()
+        _stopTasks { _ in true }
     }
 
     /// A copy of the settings the web view was made with.
@@ -205,7 +208,12 @@ import WSUPlatform
 
     fileprivate func _decidePolicy(for navigation: WebNavigation, decide: @escaping @MainActor (Bool) -> Void) {
         let allow: @MainActor (Bool) -> Void = { [weak self] allowed in
-            if allowed, navigation.isMainFrame, !navigation.isRedirect { self?._documents += 1 }
+            if navigation.isSameDocument {
+                // The page moves within its document: no new one comes, and WebKit tells the delegate of no end.
+                self?._navigations[navigation.token] = nil
+            } else if allowed, navigation.isMainFrame, !navigation.isRedirect {
+                self?._documents += 1
+            }
             decide(allowed)
         }
         guard let delegate = navigationDelegate else { return allow(true) }
@@ -252,6 +260,8 @@ import WSUPlatform
     }
 
     fileprivate func _processDidEnd() {
+        // Nobody is left to take what the handlers still owed.
+        _stopTasks { _ in true }
         navigationDelegate?.webViewWebContentProcessDidTerminate(self)
     }
 

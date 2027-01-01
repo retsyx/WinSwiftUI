@@ -72,12 +72,16 @@ public struct WebNavigation: Sendable {
     public var isMainFrame: Bool
     /// A server redirected an earlier request of this navigation here.
     public var isRedirect: Bool
+    /// A load that stays in the document shown, at another of its parts:
+    /// nothing is requested, and no end of it is reported.
+    public var isSameDocument: Bool
 
-    public init(token: UInt64, url: String, isMainFrame: Bool, isRedirect: Bool) {
+    public init(token: UInt64, url: String, isMainFrame: Bool, isRedirect: Bool, isSameDocument: Bool = false) {
         self.token = token
         self.url = url
         self.isMainFrame = isMainFrame
         self.isRedirect = isRedirect
+        self.isSameDocument = isSameDocument
     }
 }
 
@@ -179,7 +183,11 @@ public protocol PlatformWebPage: AnyObject {
 @MainActor
 public protocol PlatformWebPageDelegate: AnyObject {
     /// A navigation is about to start, or a redirect of one: nothing is
-    /// requested until `decide` is called, with false to cancel it.
+    /// requested until `decide` is called, with false to cancel it. For a
+    /// load that `load` began the page shown can be asked before that (a
+    /// script, a snapshot). For a navigation the page began, a frame's or a
+    /// redirect the engine answers nothing until the decision: what is
+    /// asked of the page waits a quarter of a second for it, then fails.
     func webPage(_ page: any PlatformWebPage, decidePolicyFor navigation: WebNavigation,
                  decide: @escaping @MainActor (Bool) -> Void)
     /// A navigation of the page itself ended. One that was refused is not

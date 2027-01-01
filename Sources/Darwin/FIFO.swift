@@ -42,9 +42,12 @@ internal final class FIFO: @unchecked Sendable {
     /// first writer's open sets it, and `fcntl` changes it for all.
     private var shared: Description?
     private var descriptors = 0
-    /// A FIFO made here carries one conversation. Once its descriptor has
-    /// been closed, or its marker removed, there is nothing left to open.
-    private var finished = false
+    /// The marker has been removed: nobody opens the FIFO any more. Who has
+    /// it open goes on, as on a Mac.
+    private var isNameless = false
+    /// The last of its descriptors has been closed: a FIFO made here carries
+    /// one conversation, which is over.
+    private var isOver = false
     /// Whether the reader has been seen to have the pipe open. A descriptor
     /// opened for reading and writing exists before that.
     private var connected = false
@@ -217,7 +220,7 @@ internal final class FIFO: @unchecked Sendable {
     static func forget(_ marker: Marker) {
         let handle: HANDLE? = lock.withLock {
             guard let fifo = known.removeValue(forKey: marker) else { return nil }
-            fifo.finished = true
+            fifo.isNameless = true
             defer { fifo.listening = nil }
             return fifo.listening
         }
@@ -261,7 +264,7 @@ internal final class FIFO: @unchecked Sendable {
             var description: Description?
             var hasReader = true
             let handle: HANDLE? = FIFO.lock.withLock {
-                guard !finished else { return nil }
+                guard !isOver, !isNameless else { return nil }
                 let process = GetCurrentProcess()
                 if descriptors > 0 {
                     // A further writer shares the end the first one has.
@@ -317,7 +320,7 @@ internal final class FIFO: @unchecked Sendable {
             }
             // `ENXIO` means no reader has the FIFO open yet. A non-blocking
             // open reports that; a blocking one waits for the reader.
-            guard failure == ENXIO, !nonBlocking, !FIFO.lock.withLock({ finished }) else { return fail(failure) }
+            guard failure == ENXIO, !nonBlocking, !FIFO.lock.withLock({ isOver || isNameless }) else { return fail(failure) }
             Sleep(FIFO.connectInterval)
         }
     }
@@ -354,7 +357,7 @@ internal final class FIFO: @unchecked Sendable {
     func writeEarly(_ buffer: UnsafeRawPointer?, _ count: Int, nonBlocking: Bool) -> Early {
         while true {
             let outcome: Early? = FIFO.lock.withLock {
-                guard !finished else { return .failed(EPIPE) }
+                guard !isOver else { return .failed(EPIPE) }
                 let reader = readerArrived()
                 if reader.here, pending.isEmpty, !delivering { return .proceed }
                 // A reader that came and went before anything reached it.
@@ -396,7 +399,7 @@ internal final class FIFO: @unchecked Sendable {
     /// One look by the delivering thread: whether to look again.
     private func deliver() -> Bool {
         FIFO.lock.withLock {
-            guard !finished, let spare else {
+            guard !isOver, let spare else {
                 pending = []
                 delivering = false
                 return false
@@ -443,7 +446,7 @@ internal final class FIFO: @unchecked Sendable {
         let last: HANDLE? = FIFO.lock.withLock {
             descriptors -= 1
             guard descriptors <= 0 else { return nil }
-            finished = true
+            isOver = true
             shared = nil
             defer { spare = nil }
             return spare
