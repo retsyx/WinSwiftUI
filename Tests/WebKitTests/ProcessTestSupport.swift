@@ -56,21 +56,12 @@ final class ProcessFamily {
         Set(handles.filter { WaitForSingleObject($0.value, 0) == WAIT_TIMEOUT }.keys)
     }
 
-    /// DIAGNOSTIC: what each of some processes of the family is.
-    func describe(_ processes: Set<UInt32>) -> String {
-        let shell = Foundation.Process()
-        let system = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
-        shell.executableURL = URL(fileURLWithPath: system + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
-        let filter = processes.map { "ProcessId=\($0)" }.joined(separator: " OR ")
-        shell.arguments = ["-NoProfile", "-NonInteractive", "-Command",
-                           "Get-CimInstance Win32_Process -Filter '\(filter)' | ForEach-Object { '{0} parent {1} created {2:HH:mm:ss.fff}: {3}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate, ($_.CommandLine -replace '--(field-trial-handle|metrics-shmem-handle|mojo-platform-channel-handle|variations-seed-version|user-data-dir|webview-exe-name|embedded-browser-webview-dpi-awareness|enable-features|disable-features|database|annotation|initial-client-data)=\\S+', '') }"]
-        let output = Pipe()
-        shell.standardOutput = output
-        shell.standardError = FileHandle.nullDevice
-        guard (try? shell.run()) != nil else { return "no description" }
-        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        shell.waitUntilExit()
-        return "family of \(browser): \(identifiers.sorted()); still running \(processes.sorted()):\n" + text
+    /// Those of the family that nobody has ended yet. Windows refuses to
+    /// end a process that is being ended already or is gone, so the answer
+    /// is had by ending each: one that lets itself be ended was running
+    /// freely, and is ended by this. They are the test's own processes.
+    func stillFree() -> Set<UInt32> {
+        Set(handles.filter { TerminateProcess($0.value, 1) }.keys)
     }
 
     /// Ends one process of the family.

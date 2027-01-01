@@ -166,9 +166,11 @@ std::vector<HANDLE> assign_process_tree(HANDLE job, DWORD browser_id, uint64_t b
         for (auto const &process : processes)
         {
             if (!family.count(process.th32ParentProcessID) || family.count(process.th32ProcessID)) continue;
-            const HANDLE child = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
-                                             process.th32ProcessID);
-            if (!child) { std::fprintf(stderr, "DIAG %lu: child %lu of %lu could not be opened (error %lu)\n", GetCurrentProcessId(), process.th32ProcessID, process.th32ParentProcessID, GetLastError()); std::fflush(stderr); continue; }
+            HANDLE child = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION |
+                                       PROCESS_SET_INFORMATION | SYNCHRONIZE, FALSE, process.th32ProcessID);
+            // One that gives fewer rights can still be ended, once it is known to be the browser's.
+            if (!child) child = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, process.th32ProcessID);
+            if (!child) continue;
             // An identifier is used again once its process has ended: a child is younger than its parent.
             if (creation_time(child) >= browser_created)
             {
@@ -176,11 +178,9 @@ std::vector<HANDLE> assign_process_tree(HANDLE job, DWORD browser_id, uint64_t b
                 grew = true;
                 if (!AssignProcessToJobObject(job, child))
                 {
-                    std::fprintf(stderr, "DIAG %lu: child %lu refused the job (error %lu)\n", GetCurrentProcessId(), process.th32ProcessID, GetLastError()); std::fflush(stderr);
                     refused.push_back(child);
                     continue;
                 }
-                std::fprintf(stderr, "DIAG %lu: child %lu is in the job\n", GetCurrentProcessId(), process.th32ProcessID); std::fflush(stderr);
             }
             CloseHandle(child);
         }
@@ -233,6 +233,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         if (job) CloseHandle(job);
         if (browser) CloseHandle(browser);
         for (const HANDLE process : others) CloseHandle(process);
+        for (const HANDLE process : ending) CloseHandle(process);
     }
 
     // Set before the thread starts.
@@ -257,6 +258,9 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     HANDLE browser = nullptr;
     /// The browser's processes that are not in the job.
     std::vector<HANDLE> others;
+    /// Once the processes were ended: those of the job that were open to the
+    /// bridge then, to be waited for.
+    std::vector<HANDLE> ending;
     bool processes_ended = false;
     std::wstring data_folder;
 
@@ -321,7 +325,6 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     void release_view()
     {
         std::lock_guard lock(mutex);
-        std::fprintf(stderr, "DIAG %lu: released at %llu\n", GetCurrentProcessId(), GetTickCount64()); std::fflush(stderr);
         released = true;
         SetEvent(decided);
         if (hwnd) PostMessageW(hwnd, run_message, 0, 0);
@@ -337,23 +340,70 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     }
 
     /// Ends the browser's processes now. Any thread; once.
+    ///
+    /// Windows ends a process at once in that none of its code runs again,
+    /// but the process is there, and holds its files, until a last thread of
+    /// its own has closed its handles and given back its memory. The
+    /// browser runs its processes at a low priority when nothing of theirs
+    /// is on screen, and on a busy machine that thread then waits for a
+    /// processor: a minute and more was measured (note 177). So each process
+    /// is first given a high priority, which it uses for nothing but to go.
     void end_processes()
     {
-        HANDLE process = nullptr;
+        std::lock_guard lock(mutex);
+        if (processes_ended) return;
+        processes_ended = true;
+        if (job)
+        {
+            // The processes the browser started since it is in the job, the page's own among them.
+            std::vector<BYTE> buffer(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + 255 * sizeof(ULONG_PTR));
+            auto list = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST *>(buffer.data());
+            if (QueryInformationJobObject(job, JobObjectBasicProcessIdList, list, static_cast<DWORD>(buffer.size()), nullptr) ||
+                GetLastError() == ERROR_MORE_DATA)
+            {
+                for (DWORD index = 0; index < list->NumberOfProcessIdsInList; index++)
+                    if (const HANDLE member = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE,
+                                                          static_cast<DWORD>(list->ProcessIdList[index])))
+                        ending.push_back(member);
+            }
+        }
+        std::vector<HANDLE> all = ending;
+        all.insert(all.end(), others.begin(), others.end());
+        if (browser) all.push_back(browser);
+        for (const HANDLE process : all)
+        {
+            SetPriorityClass(process, HIGH_PRIORITY_CLASS);
+            PROCESS_POWER_THROTTLING_STATE throttling{};
+            throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+            throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+            SetProcessInformation(process, ProcessPowerThrottling, &throttling, sizeof throttling);
+        }
+        if (job) TerminateJobObject(job, 0);
+        for (const HANDLE process : all) TerminateProcess(process, 0);
+        browser_process_id = 0;
+    }
+
+    /// Waits until the processes that were ended are gone, at most
+    /// `milliseconds`: their files can be removed then. Any thread.
+    bool wait_for_end(DWORD milliseconds)
+    {
+        std::vector<HANDLE> all;
         {
             std::lock_guard lock(mutex);
-            if (processes_ended) return;
-            processes_ended = true;
-            const BOOL ended = job ? TerminateJobObject(job, 0) : FALSE;
-            std::fprintf(stderr, "DIAG %lu: end: job %p ended %d (error %lu), browser %p, %zu others\n", GetCurrentProcessId(), job, (int)ended, ended ? 0 : GetLastError(), browser, others.size()); std::fflush(stderr);
-            process = browser;
-            if (process) TerminateProcess(process, 0);
-            for (const HANDLE other : others) { const BOOL killed = TerminateProcess(other, 0); std::fprintf(stderr, "DIAG %lu: other %lu ended %d (error %lu)\n", GetCurrentProcessId(), GetProcessId(other), (int)killed, killed ? 0 : GetLastError()); }
-            std::fflush(stderr);
+            all = ending;
+            all.insert(all.end(), others.begin(), others.end());
+            if (browser) all.push_back(browser);
         }
-        browser_process_id = 0;
-        // Its files can be removed once it is gone.
-        if (process) WaitForSingleObject(process, 5000);
+        const ULONGLONG deadline = GetTickCount64() + milliseconds;
+        for (size_t first = 0; first < all.size(); first += MAXIMUM_WAIT_OBJECTS)
+        {
+            const DWORD count = static_cast<DWORD>(std::min<size_t>(MAXIMUM_WAIT_OBJECTS, all.size() - first));
+            const ULONGLONG now = GetTickCount64();
+            const DWORD left = now < deadline ? static_cast<DWORD>(deadline - now) : 0;
+            const DWORD waited = WaitForMultipleObjects(count, all.data() + first, TRUE, left);
+            if (waited == WAIT_TIMEOUT || waited == WAIT_FAILED) return false;
+        }
+        return true;
     }
 
     /// Removes the view's data folder, trying for up to `seconds`: a
@@ -514,8 +564,8 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     {
         UINT32 identifier = 0;
         if (FAILED(view->get_BrowserProcessId(&identifier)) || !identifier) return;
-        const HANDLE process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
-                                           FALSE, identifier);
+        const HANDLE process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION |
+                                           PROCESS_SET_INFORMATION | SYNCHRONIZE, FALSE, identifier);
         if (!process) return;
         const HANDLE made = CreateJobObjectW(nullptr, nullptr);
         std::vector<HANDLE> outside;
@@ -524,9 +574,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             SetInformationJobObject(made, JobObjectExtendedLimitInformation, &limits, sizeof limits);
-            const BOOL assigned = AssignProcessToJobObject(made, process);
-            std::fprintf(stderr, "DIAG %lu: browser %u assigned to the job: %d (error %lu)\n", GetCurrentProcessId(), identifier, (int)assigned, assigned ? 0 : GetLastError()); std::fflush(stderr);
-            if (assigned) outside = assign_process_tree(made, identifier, creation_time(process));
+            if (AssignProcessToJobObject(made, process)) outside = assign_process_tree(made, identifier, creation_time(process));
         }
         {
             std::lock_guard lock(mutex);
@@ -1056,7 +1104,6 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     /// `closed` is the last the shim hears.
     void end()
     {
-        std::fprintf(stderr, "DIAG %lu: end() begins at %llu\n", GetCurrentProcessId(), GetTickCount64()); std::fflush(stderr);
         waiting.clear();
         requests.clear();
         undecided.clear();
@@ -1071,6 +1118,8 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             std::swap(window, hwnd);
         }
         if (window) DestroyWindow(window);
+        // The view's thread has nothing else to do: it waits as long as the processes take.
+        wait_for_end(300000);
         remove_data(10);
         if (callbacks.closed) callbacks.closed(callbacks.context);
     }
@@ -1175,7 +1224,13 @@ void web_views_end_all() noexcept
             if (auto core = weak.lock()) views.push_back(std::move(core));
     }
     for (auto const &core : views) core->end_processes();
-    for (auto const &core : views) core->remove_data(1);
+    // The application is ending and does not wait long: a folder left now goes with the next program's first view.
+    const ULONGLONG deadline = GetTickCount64() + 3000;
+    for (auto const &core : views)
+    {
+        const ULONGLONG now = GetTickCount64();
+        if (core->wait_for_end(now < deadline ? static_cast<DWORD>(deadline - now) : 0)) core->remove_data(1);
+    }
 }
 
 } // namespace wsu
