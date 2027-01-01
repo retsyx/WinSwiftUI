@@ -83,16 +83,30 @@ public func fchmod(_ fd: Int32, _ mode: mode_t) -> Int32 {
     guard reference.file.kind == .regularFile || reference.file.kind == .directory else { return fail(EINVAL) }
     return withExtendedLifetime(reference) {
         changeMode(mode) { access in
-            let handle = ReOpenFile(
-                reference.file.handle, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
-                DWORD(FILE_FLAG_BACKUP_SEMANTICS))
-            guard let handle, handle != INVALID_HANDLE_VALUE else {
+            guard let handle = reopen(reference.file.handle, access: access) else {
                 _ = fail(GetLastError() == DWORD(ERROR_ACCESS_DENIED) ? EPERM : errorNumber(forWindowsError: GetLastError()))
                 return nil
             }
             return handle
         }
     }
+}
+
+/// Opens the item open as `handle` once more, with the rights `access`. One
+/// that is open by a name that is gone, while it has another (a file whose
+/// folder was renamed around it, HeldFiles.swift), is opened by that: the
+/// list a folder passes on is found by the item's name.
+private func reopen(_ handle: HANDLE, access: DWORD) -> HANDLE? {
+    let sharing = DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), flags = DWORD(FILE_FLAG_BACKUP_SEMANTICS)
+    if PrivateFolder.finalPath(handle)?.contains(#"\$Extend\$Deleted\"#) == true, let identity = FileIdentity(handle) {
+        var item = FILE_ID_DESCRIPTOR()
+        item.dwSize = DWORD(MemoryLayout<FILE_ID_DESCRIPTOR>.size)
+        item.Type = FileIdType
+        item.FileId.QuadPart = Int64(bitPattern: identity.index)
+        if let found = OpenFileById(handle, &item, access, sharing, nil, flags), found != INVALID_HANDLE_VALUE { return found }
+    }
+    guard let again = ReOpenFile(handle, access, sharing, flags), again != INVALID_HANDLE_VALUE else { return nil }
+    return again
 }
 
 internal func changeMode(_ directory: Int32, _ path: UnsafePointer<CChar>?, _ mode: mode_t, followsLink: Bool) -> Int32 {

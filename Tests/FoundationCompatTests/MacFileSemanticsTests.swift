@@ -463,7 +463,7 @@ final class ItemReplacementTests: XCTestCase {
     /// item is replaced where items of its kind may be added.
     func testAFolderIsAskedOnlyForTheRightTheItemNeeds() throws {
         let place = try directory("Place", holding: ["file": "old", "new": "new", "newer": "newer"])
-        for name in ["Package", "New", "Newer"] {
+        for name in ["Package", "NewPackage", "NewerPackage"] {
             let package = place.appendingPathComponent(name, isDirectory: true)
             try manager.createDirectory(at: package, withIntermediateDirectories: false)
             try Data(name.utf8).write(to: package.appendingPathComponent("a"))
@@ -476,14 +476,14 @@ final class ItemReplacementTests: XCTestCase {
         XCTAssertEqual(try text(file), "new")
         _ = try manager._wsuReplaceItemAt(file, withItemAt: place.appendingPathComponent("newer"), options: .usingNewMetadataOnly)
         XCTAssertEqual(try text(file), "newer")
-        XCTAssertThrowsError(try manager._wsuReplaceItemAt(package, withItemAt: place.appendingPathComponent("New", isDirectory: true)), "", refused)
+        XCTAssertThrowsError(try manager._wsuReplaceItemAt(package, withItemAt: place.appendingPathComponent("NewPackage", isDirectory: true)), "", refused)
         XCTAssertEqual(try text(package.appendingPathComponent("a")), "Package")
 
         try deny(FILE_ADD_FILE, in: place)
-        _ = try manager._wsuReplaceItemAt(package, withItemAt: place.appendingPathComponent("New", isDirectory: true))
-        XCTAssertEqual(try text(package.appendingPathComponent("a")), "New")
-        _ = try manager._wsuReplaceItemAt(package, withItemAt: place.appendingPathComponent("Newer", isDirectory: true), options: .usingNewMetadataOnly)
-        XCTAssertEqual(try text(package.appendingPathComponent("a")), "Newer")
+        _ = try manager._wsuReplaceItemAt(package, withItemAt: place.appendingPathComponent("NewPackage", isDirectory: true))
+        XCTAssertEqual(try text(package.appendingPathComponent("a")), "NewPackage")
+        _ = try manager._wsuReplaceItemAt(package, withItemAt: place.appendingPathComponent("NewerPackage", isDirectory: true), options: .usingNewMetadataOnly)
+        XCTAssertEqual(try text(package.appendingPathComponent("a")), "NewerPackage")
         // A folder takes the file's place, and the file could not be put back.
         let last = try directory("Last", holding: ["a": "last"])
         XCTAssertThrowsError(try manager._wsuReplaceItemAt(file, withItemAt: last), "", refused)

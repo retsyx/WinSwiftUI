@@ -188,7 +188,7 @@ open class NSFileVersion: NSObject, @unchecked Sendable {
     nonisolated(unsafe) static var _storeForTesting: URL?
 
     private enum Store {
-        static let recordName = "Version.plist", contentsName = "Contents"
+        static let recordName = "Version.plist", contentsName = "Contents", copyName = "Copy"
         static let pathKey = "Path", computerKey = "Computer", dateKey = "ModificationDate", addedKey = "Added"
 
         /// The name of this computer as its user knows it.
@@ -232,6 +232,11 @@ open class NSFileVersion: NSObject, @unchecked Sendable {
             return found.sorted { $0.1 > $1.1 }.map(\.0)
         }
 
+        private static func isOneVolume(_ first: URL, _ second: URL) -> Bool {
+            var one = WSUDarwin.stat(), other = WSUDarwin.stat()
+            return lstat(first.path, &one) == 0 && lstat(second.path, &other) == 0 && one.st_dev == other.st_dev
+        }
+
         static func add(_ contents: URL, to item: URL, moving: Bool) throws -> NSFileVersion {
             guard let parent = folder(of: item) else { throw CocoaError(.fileWriteUnknown, userInfo: [NSURLErrorKey: item]) }
             let manager = FileManager.default, contents = _wsuFileSystemURL(contents)
@@ -240,17 +245,27 @@ open class NSFileVersion: NSObject, @unchecked Sendable {
             let place = parent.appendingPathComponent(identifier, isDirectory: true)
             let inside = place.appendingPathComponent(contentsName, isDirectory: true)
             let url = inside.appendingPathComponent(item.lastPathComponent)
+            // The contents come last and by one rename, which makes the
+            // version: until then there is none, and they are where they were.
             do {
                 try manager._wsuCreateDirectory(at: inside, withIntermediateDirectories: true, attributes: nil)
                 try VersionSeam.betweenSteps?()
-                if moving { try manager._wsuMoveItem(at: contents, to: url) } else { try manager._wsuCopyItem(at: contents, to: url) }
-                try VersionSeam.betweenSteps?()
-                // Written last: without it there is no version.
                 var record: [String: Any] = [pathKey: FileCoordination.key(item), addedKey: Date()]
                 record[computerKey] = computer
                 record[dateKey] = date
                 try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
                     .write(to: place.appendingPathComponent(recordName))
+                try VersionSeam.betweenSteps?()
+                if moving, isOneVolume(contents, place) {
+                    try manager._wsuMoveItem(at: contents, to: url)
+                } else {
+                    let copy = place.appendingPathComponent(copyName)
+                    try manager._wsuCopyItem(at: contents, to: copy)
+                    try VersionSeam.betweenSteps?()
+                    try manager._wsuMoveItem(at: copy, to: url)
+                    // The version is there: what cannot be removed stays as well.
+                    if moving { try? manager._wsuRemoveItem(at: contents) }
+                }
             } catch {
                 if error is VersionSeam.Ended { throw error }
                 try? manager._wsuRemoveItem(at: place)

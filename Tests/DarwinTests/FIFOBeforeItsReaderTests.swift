@@ -71,7 +71,11 @@ final class FIFOBeforeItsReaderTests: DarwinTestCase {
             assertFails(open(fifo, O_WRONLY | O_NONBLOCK), ENOENT)
             // Time for what was kept to be let go of.
             Thread.sleep(forTimeInterval: 0.05)
-            XCTAssertEqual(writeAll(descriptor, "second\n"), 7, "errno \(errno)")
+            guard writeAll(descriptor, "second\n") == 7 else {
+                XCTFail("errno \(errno)")
+                close(descriptor)
+                return
+            }
             let twin = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
             XCTAssertEqual(close(descriptor), 0)
 

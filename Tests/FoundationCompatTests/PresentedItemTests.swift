@@ -187,10 +187,13 @@ final class PresentedItemTests: XCTestCase {
         let presenter = presenter(of: nil), url = folder.appendingPathComponent("Later.txt")
         presenter.presentedItemURL = url
         NSFileCoordinator(filePresenter: presenter).coordinate(writingItemAt: url, options: [], error: nil) { try? Data("1".utf8).write(to: $0) }
-        PresentedItemWatcher.shared.add(presenter)
-        presenter.forget()
-        try Data("22".utf8).write(to: url)
-        wait(for: presenter, toHear: "changed")
+        // It is followed once the write is over, which nobody is told.
+        let end = Date() + 10
+        while !presenter.calls.contains("changed"), Date() < end {
+            try Data("22".utf8).write(to: url)
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertTrue(presenter.calls.contains("changed"))
     }
 
     /// A share that does not answer holds up nobody but the presenters of

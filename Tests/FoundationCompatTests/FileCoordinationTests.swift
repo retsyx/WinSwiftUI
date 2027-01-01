@@ -98,7 +98,8 @@ final class FileCoordinationTests: XCTestCase {
             isOver.withLock { $0 = true }
             ended.leave()
         }
-        XCTAssertEqual(ended.wait(timeout: .now() + 20), .success, "somebody waits for the list")
+        // Asking for the list would wait as well.
+        guard ended.wait(timeout: .now() + 20) == .success else { return XCTFail("somebody waits for the list") }
         XCTAssertEqual(NSFileCoordinator.filePresenters.count, 0)
     }
 }
