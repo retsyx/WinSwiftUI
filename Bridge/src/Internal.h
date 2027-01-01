@@ -563,6 +563,8 @@ struct TextRunSpec
     bool underline = false;
     bool strikethrough = false;
     double tracking = 0;
+    /// Behind the run; an alpha of 0 for none.
+    WSUColor background{};
 };
 
 struct TextSpec

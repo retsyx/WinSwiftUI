@@ -128,6 +128,10 @@ void apply_layout(muxc::TextBlock const &block, TextSpec const &original, TextLa
     TextSpec const &spec = layout.truncated ? *layout.truncated : original;
     auto inlines = block.Inlines();
     inlines.Clear();
+    // The measuring block is used again and again.
+    auto highlighters = block.TextHighlighters();
+    highlighters.Clear();
+    int32_t position = 0;
     bool first = true;
     for (auto const &run : spec.runs)
     {
@@ -161,6 +165,16 @@ void apply_layout(muxc::TextBlock const &block, TextSpec const &original, TextLa
         if (font.description.monospaced_digits)
             muxd::Typography::SetNumeralAlignment(element, mux::FontNumeralAlignment::Tabular);
         inlines.Append(element);
+        const int32_t length = static_cast<int32_t>(run.text.size());
+        if (run.background.a > 0 && length > 0)
+        {
+            muxd::TextHighlighter highlighter;
+            highlighter.Ranges().Append({position, length});
+            highlighter.Background(muxm::SolidColorBrush(to_color(run.background)));
+            highlighter.Foreground(muxm::SolidColorBrush(to_color(run.color)));
+            highlighters.Append(highlighter);
+        }
+        position += length;
     }
     switch (spec.options.alignment)
     {
@@ -451,6 +465,7 @@ TextSpec make_text_spec(const char *text, const WSUTextRun *runs, int32_t run_co
         run.underline = runs[i].underline;
         run.strikethrough = runs[i].strikethrough;
         run.tracking = std::isfinite(runs[i].tracking) ? runs[i].tracking : 0;
+        run.background = runs[i].background;
         spec.runs.push_back(std::move(run));
         offset += count;
     }
