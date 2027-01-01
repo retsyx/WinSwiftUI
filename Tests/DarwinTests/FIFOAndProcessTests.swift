@@ -194,12 +194,14 @@ final class ProcessTests: DarwinTestCase {
     /// A test that stands for a crash of a child sends it the fault's signal,
     /// and an app reads from the signal's number what ended the child.
     func testEverySignalThatEndsAProcessEndsItAsThatSignal() throws {
-        for signal in [SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT, SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGALRM, SIGUSR1, SIGUSR2] {
+        let numbers: [Int32] = [SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT, SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGALRM, SIGUSR1, SIGUSR2]
+        for number in numbers {
             let process = try startSleeper()
-            XCTAssertEqual(kill(process.processIdentifier, signal), 0, "signal \(signal): errno \(errno)")
+            let sent = kill(process.processIdentifier, number)
+            XCTAssertEqual(sent, 0, "signal \(number): errno \(errno)")
             process.waitUntilExit()
-            XCTAssertEqual(process.terminationReason, .uncaughtSignal, "signal \(signal)")
-            XCTAssertEqual(process.terminationStatus, signal)
+            XCTAssertEqual(process.terminationReason, .uncaughtSignal, "signal \(number)")
+            XCTAssertEqual(process.terminationStatus, number)
         }
     }
 
