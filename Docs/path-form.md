@@ -309,7 +309,7 @@ A path whose names need nothing costs one pass over its bytes and is the very st
 - Foundation members not pinned (`NSURL(fileURLWithPath:)`, `NSData(contentsOfFile:)`, the streams, `Bundle(path:)`), ImageIO's and Core Graphics' functions that take a URL, `URLResourceValues.path`, and the path in an error's `userInfo`, which is the written one.
 - A `\` in a name through code in `Sources/` that still takes `url.path`.
 
-Tests: `DarwinTests.NameFormTests`, `FoundationCompatTests.NamePathsTests`, `StandardOverlayTests.NamePinsTests`, `AppKitTests.RefusedNameTests`.
+Tests: `DarwinTests.NameFormTests`, `FoundationCompatTests.NamePathsTests` and `PresentedItemTests`, `StandardOverlayTests.NamePinsTests`, `AppKitTests.RefusedNameTests`.
 
 ## LAD's agents (app-specific, in `WinSwiftUI-LAD/Overlay/AgentMessages.swift`)
 
