@@ -52,7 +52,7 @@ final class MacEnvironmentTests: XCTestCase {
     /// Sets a variable of this process's environment for the length of `body`.
     private func withEnvironment<T>(_ name: String, _ value: String?, _ body: () throws -> T) rethrows -> T {
         let key = Array(name.utf16) + [0]
-        let original = ProcessInfo.processInfo.environment[name]
+        let original = ProcessInfo.processInfo.environment.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
         _ = value.map { SetEnvironmentVariableW(key, Array($0.utf16) + [0]) } ?? SetEnvironmentVariableW(key, nil)
         defer { _ = original.map { SetEnvironmentVariableW(key, Array($0.utf16) + [0]) } ?? SetEnvironmentVariableW(key, nil) }
         return try body()
@@ -713,7 +713,7 @@ final class MacEnvironmentTests: XCTestCase {
             XCTAssertEqual(try run("""
                 kill -0 $$ && echo self
                 sleep 20 & sleep 1; kill $!; wait $! 2>/dev/null; echo $?
-                read -r orphan < <(sleep 20 >/dev/null & echo $!); sleep 1; kill -KILL "$orphan" && echo orphan
+                orphan=$(sleep 20 >/dev/null 2>&1 & echo $!); sleep 1; kill -KILL "$orphan" && echo orphan
                 sleep 1; kill -0 "$orphan" 2>/dev/null || echo gone
                 trap 'echo caught; exit' TERM; kill -s TERM $$; echo not reached
                 """), "self\n143\norphan\ngone\ncaught\n")
@@ -817,7 +817,7 @@ final class MacEnvironmentTests: XCTestCase {
             echo not reached
 
             """,
-            "#!/bin/sh\n: 'PATH'\nset -u\necho \"$unset\"\necho not reached\n",
+            "#!/bin/sh\n: 'PATH'\nset -eu\necho \"$unset\"\necho not reached\n",
             "#!/bin/sh\n: 'PATH'\nexec sh -c 'echo \"$0\"; exit 4' replaced\necho not reached\n",
         ]
         try withShell(shell) {
