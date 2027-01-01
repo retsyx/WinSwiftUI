@@ -192,19 +192,20 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
     // lines come from), so that a line of the font is ascender − descender +
     // leading high and its baseline is the ascender below its top, as on a
     // Mac. The engine's descent takes in the font's line gap, so the leading
-    // is zero. The other metrics are the platform's for the face it resolves
-    // the font to.
+    // is zero.
 
     open var ascender: CGFloat { CGContext.textLineMetrics(cgTextFont).ascent }
     /// The distance the font reaches below the baseline, as a negative number.
     open var descender: CGFloat { -CGContext.textLineMetrics(cgTextFont).descent }
     open var leading: CGFloat { 0 }
-    open var capHeight: CGFloat { CGFloat(_platformMetrics.capHeight) }
-    open var xHeight: CGFloat { CGFloat(_platformMetrics.xHeight) }
+
     // These are the font's own, from the tables of the face text is laid
     // out in.
 
     private var _facts: CGFontFacts { CGContext.fontFacts(cgTextFont) }
+
+    open var capHeight: CGFloat { _facts.capHeight * pointSize }
+    open var xHeight: CGFloat { _facts.xHeight * pointSize }
 
     /// Where the underline goes, below the baseline and so negative.
     open var underlinePosition: CGFloat { _facts.underlinePosition * pointSize }

@@ -179,7 +179,7 @@ open class NSAppearance: NSObject, @unchecked Sendable {
 
     /// The appearance that matches the system's theme and contrast setting.
     static func _system() -> NSAppearance {
-        let system = _onMain { Platform.current.appearance }
+        let system = _SystemLook.current
         let name: Name
         switch (system.isDark, system.isHighContrast) {
         case (false, false): name = .aqua
@@ -217,6 +217,29 @@ open class NSAppearance: NSObject, @unchecked Sendable {
     }
 
     open override var hash: Int { name.hashValue }
+}
+
+/// What the system looks like: its theme, contrast and accent colour.
+///
+/// Colours resolve on any thread, also while the main one waits for that
+/// thread, so another thread is given what the main one saw last. The
+/// application looks as it launches and whenever the system's settings
+/// change; before anyone has looked, another thread waits for the main one.
+enum _SystemLook {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var last: SystemAppearance?
+
+    static var current: SystemAppearance {
+        if !Thread.isMainThread, let last = lock.withLock({ last }) { return last }
+        return _onMain { refresh() }
+    }
+
+    @MainActor @discardableResult
+    static func refresh() -> SystemAppearance {
+        let now = Platform.current.appearance
+        lock.withLock { last = now }
+        return now
+    }
 }
 
 /// An object whose appearance can be set and that reports the one in effect.

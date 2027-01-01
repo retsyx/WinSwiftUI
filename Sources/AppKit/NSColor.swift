@@ -801,7 +801,7 @@ enum _NSSystemColors {
     /// A system colour's value in an appearance, as an sRGB colour.
     static func resolve(_ name: String, in appearance: NSAppearance) -> NSColor {
         if let alpha = accentDerived[name] {
-            let accent = _onMain { Platform.current.appearance.accent }
+            let accent = _SystemLook.current.accent
             return NSColor(srgbRed: CGFloat(accent.red), green: CGFloat(accent.green), blue: CGFloat(accent.blue),
                            alpha: CGFloat(Double(accent.alpha) * alpha))
         }
