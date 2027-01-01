@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import WSUAppKit
 import WSUPlatform
 
@@ -394,12 +393,18 @@ internal class _ViewNode: _LayoutItem {
         }
     }
 
-    /// Reads what the node shows of a binding, in the node's own update. When
-    /// what it read of an observable model changes, the node is refreshed.
-    /// Making a binding (`$model.isOn`) reads nothing, so the body that made
-    /// it is not evaluated again, and only the reader learns of the change.
+    private final lazy var reading = _ObservedReading()
+
+    /// Evaluates the node's body, or reads what it shows of a binding, in the
+    /// node's own update. When what was read of an observable model changes,
+    /// the node is refreshed. Making a binding (`$model.isOn`) reads nothing,
+    /// so the body that made it is not evaluated again, and only the reader
+    /// learns of the change.
+    ///
+    /// A reading takes the place of the one before it: a node that reads at
+    /// several places has an `_ObservedReading` for each of the others.
     final func observing<Value>(_ read: () -> Value) -> Value {
-        withObservationTracking(read) { [weak self] in self?.invalidate() }
+        reading.read(read) { [weak self] in self?.invalidate() }
     }
 
     // MARK: Layout
@@ -566,6 +571,10 @@ internal final class _ViewHost {
     private var dirty: [_ViewNode] = []
     private var isScheduled = false
     private(set) var isUpdating = false
+    private var isTakingRoot = false
+    /// Whether nodes are being given values, in a pass or by `setRoot(_:)`:
+    /// what is read then is read by the content, not by an action.
+    var isMakingContent: Bool { isUpdating || isTakingRoot }
     private var updateObservers: [_ViewNode] = []
     private var layoutObservers: [_ViewNode] = []
     private(set) var needsLayout = true
@@ -675,7 +684,9 @@ internal final class _ViewHost {
     func setRoot(_ view: any View) {
         rootView = view
         updateRound += 1
+        isTakingRoot = true
         rootNode.apply(view, environment: environment)
+        isTakingRoot = false
         schedule()
     }
 

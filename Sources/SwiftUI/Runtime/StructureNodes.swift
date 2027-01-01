@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 
 // Nodes for views that only give structure: they have no layout of their own,
 // and their children's layout items join the enclosing container's list.
@@ -167,7 +166,7 @@ internal final class _ForEachNode<Data: RandomAccessCollection, ID: Hashable, Co
         views.reserveCapacity(forEach.data.count)
         // The closure runs after the body that wrote it, whose observation
         // does not see what it reads: it has its own.
-        withObservationTracking {
+        observing {
             var seen: Set<ID> = []
             for element in forEach.data {
                 let id = forEach._id(element)
@@ -177,8 +176,6 @@ internal final class _ForEachNode<Data: RandomAccessCollection, ID: Hashable, Co
                 newOrder.append(id)
                 views.append(forEach.content(element))
             }
-        } onChange: { [weak self] in
-            self?.invalidate()
         }
         for (id, view) in zip(newOrder, views) {
             newNodes[id] = reconcile(nodes[id], with: view, environment: environment)
