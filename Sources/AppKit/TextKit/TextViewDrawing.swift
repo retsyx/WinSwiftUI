@@ -17,6 +17,8 @@ import WSUPlatform
 //   double click selects a word and a triple click a paragraph, and a drag
 //   after either grows the selection by words or paragraphs; a click with
 //   Shift extends the selection to the click.
+//   Drags posted to the application's queue before the press is handled are
+//   part of it, as in AppKit, whose text view tracks the mouse itself.
 // - A click on a link that the mouse comes up on without dragging is
 //   `clicked(onLink:at:)`: the delegate's `textView(_:clickedOnLink:at:)`,
 //   else the link opens with the system.
@@ -111,6 +113,20 @@ extension NSTextView {
                 _selectionAnchor = (NSRange(location: index, length: 0), .selectByCharacter)
                 setSelectedRange(NSRange(location: index, length: 0))
             }
+        }
+        _followQueuedMouse()
+    }
+
+    /// AppKit's text view follows the mouse itself until it comes up, taking
+    /// the drags from the application's queue. Here the platform's input comes
+    /// through `mouseDragged(with:)` and `mouseUp(with:)`, and the queue holds
+    /// what the program posted: the view's own window's share of that is taken
+    /// before `mouseDown(with:)` returns, without waiting for more.
+    private func _followQueuedMouse() {
+        guard let window else { return }
+        while let next = NSApplication.shared._takePostedEvent(matching: [.leftMouseDragged, .leftMouseUp], of: window, dequeue: true) {
+            if next.type == .leftMouseUp { return mouseUp(with: next) }
+            mouseDragged(with: next)
         }
     }
 

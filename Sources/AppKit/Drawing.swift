@@ -576,6 +576,19 @@ open class NSGraphicsContext: NSObject {
                                .image(image, in: bounds, interpolation: .high, tint: nil))
     }
 
+    /// The rectangle around the whole pixels a rectangle reaches, unless the
+    /// context is turned. What a view's drawing records is taken to have the
+    /// view's own coordinates.
+    func _pixels(covering rect: NSRect) -> NSRect {
+        let toPixels = _cgContext?.ctm ?? CGAffineTransform(scaleX: _backingScale, y: _backingScale)
+        guard toPixels.b == 0, toPixels.c == 0, toPixels.a != 0, toPixels.d != 0, !rect.isEmpty else { return rect }
+        // Less what is only rounding in the sums.
+        let pixels = rect.applying(toPixels), close: CGFloat = 1e-3
+        let left = (pixels.minX + close).rounded(.down), top = (pixels.minY + close).rounded(.down)
+        return NSRect(x: left, y: top, width: (pixels.maxX - close).rounded(.up) - left,
+                      height: (pixels.maxY - close).rounded(.up) - top).applying(toPixels.inverted())
+    }
+
     public let isFlipped: Bool
     /// Whether drawing is antialiased. In a Core Graphics context it is set
     /// on the `CGContext` too.

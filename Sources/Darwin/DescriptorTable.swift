@@ -168,6 +168,10 @@ internal final class OpenFile: @unchecked Sendable {
     }
 
     let handle: HANDLE
+    /// For a directory the entry holds no handle on: `handle` is then one on
+    /// its volume. `DescriptorTable.find` opens the directory for each call,
+    /// so that only what asks for the entry itself ever meets this.
+    let unheld: UnheldDirectory?
     let kind: Kind
     /// `O_RDONLY`, `O_WRONLY` or `O_RDWR`.
     let access: Int32
@@ -189,9 +193,10 @@ internal final class OpenFile: @unchecked Sendable {
 
     init(
         handle: HANDLE, kind: Kind, access: Int32, description: Description, owner: Owner = .table,
-        closeOnExec: Bool = false, fifo: FIFO? = nil, socketOptions: SocketOptions? = nil
+        closeOnExec: Bool = false, fifo: FIFO? = nil, socketOptions: SocketOptions? = nil, unheld: UnheldDirectory? = nil
     ) {
         self.handle = handle
+        self.unheld = unheld
         self.kind = kind
         self.access = access
         self.description = description
@@ -335,9 +340,46 @@ internal final class DescriptorTable: @unchecked Sendable {
         return descriptor >= 0 ? descriptor : fail(EMFILE)
     }
 
-    /// The entry for a descriptor, or nil with `errno` set to `EBADF` when
-    /// the descriptor is closed, was never opened, or is dead.
+    /// What a descriptor names, for a call to work on, or nil with `errno`
+    /// set to `EBADF` when the descriptor is closed, was never opened, or is
+    /// dead. A directory the entry holds no handle on is open for as long as
+    /// the caller has the result; `ENOENT` once it is removed.
     func find(_ descriptor: Int32) -> Reference? {
+        guard let found = entry(descriptor) else { return nil }
+        return found.file.unheld == nil ? found : opened(found.file).map { Reference(file: $0, lender: nil) }
+    }
+
+    /// An entry over a directory that `file` holds no handle on, with a handle.
+    private func opened(_ file: OpenFile) -> OpenFile? {
+        guard let handle = file.unheld?.open(on: file.handle) else { return nil }
+        return OpenFile(
+            handle: handle, kind: file.kind, access: file.access, description: file.description,
+            closeOnExec: lock.withLock { file.closeOnExec })
+    }
+
+    /// What `find` finds, for a caller that keeps the handle: the descriptor
+    /// holds its directory open from now on.
+    func findHeld(_ descriptor: Int32) -> Reference? {
+        guard let found = entry(descriptor) else { return nil }
+        guard found.file.unheld != nil else { return found }
+        guard let held = opened(found.file) else { return nil }
+        let isTheSame = lock.withLock {
+            guard entries[Int(descriptor)] === found.file else { return false }
+            _ = vacate(Int(descriptor))
+            entries[Int(descriptor)] = held
+            descriptors[Self.key(held.handle)] = descriptor
+            return true
+        }
+        guard isTheSame else {
+            errno = EBADF
+            return nil
+        }
+        return Reference(file: held, lender: nil)
+    }
+
+    /// The entry for a descriptor, as it is. Nil with `errno` set to `EBADF`
+    /// when there is none.
+    func entry(_ descriptor: Int32) -> Reference? {
         let (found, dead): (Reference?, OpenFile?) = lock.withLock {
             guard descriptor >= 0, descriptor < entries.count, let file = entries[Int(descriptor)] else { return (nil, nil) }
             let (alive, lender) = liveness(of: file)
@@ -470,7 +512,7 @@ internal final class DescriptorTable: @unchecked Sendable {
     /// Reads or changes `FD_CLOEXEC`. Returns the flag as it was, or nil with
     /// `errno` set to `EBADF`.
     func closeOnExec(_ descriptor: Int32, set value: Bool? = nil) -> Bool? {
-        guard let reference = find(descriptor) else { return nil }
+        guard let reference = entry(descriptor) else { return nil }
         return lock.withLock {
             let previous = reference.file.closeOnExec
             if let value { reference.file.closeOnExec = value }
@@ -495,7 +537,7 @@ internal final class DescriptorTable: @unchecked Sendable {
 /// the handle is borrowed from a file handle or is one of the process's
 /// standard handles. Either way the handle stays where it is.
 public func _wsuHandle(forDescriptor descriptor: Int32) -> (handle: UnsafeMutableRawPointer, isOwned: Bool)? {
-    guard let reference = DescriptorTable.shared.find(descriptor) else { return nil }
+    guard let reference = DescriptorTable.shared.findHeld(descriptor) else { return nil }
     return (reference.file.handle, DescriptorTable.shared.owns(reference.file))
 }
 
@@ -547,10 +589,14 @@ public func _wsuRebind(
 /// Returns nil with `errno` set: `EBADF`, or `ENOTDIR` if the descriptor
 /// names something else.
 public func _wsuOpenForChangeNotification(descriptor: Int32) -> UnsafeMutableRawPointer? {
-    guard let reference = DescriptorTable.shared.find(descriptor) else { return nil }
+    guard let entry = DescriptorTable.shared.entry(descriptor),
+          let reference = DescriptorTable.shared.find(descriptor) else { return nil }
     guard reference.file.kind == .directory else {
         errno = ENOTDIR
         return nil
+    }
+    if entry.file.unheld != nil {
+        return withExtendedLifetime(reference) { UnheldDirectory.openForChanges(reference.file.handle) }
     }
     return withExtendedLifetime(reference.lender) {
         // No synchronous option: the handle is for overlapped use.

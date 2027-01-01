@@ -252,7 +252,10 @@ private final class FileSystemObjectSource: DispatchSourceFileSystemObject, @unc
             }
             return nil
         }
-        return DirectoryWatch(directory: directory) { [weak self] in self?.note(.write) }
+        return DirectoryWatch(directory: directory) { [weak self] event in
+            if case .ended = event { return }
+            self?.note(.write)
+        }
     }
 
     /// An event came. Called on the watch's thread.
@@ -295,25 +298,55 @@ protocol FileSystemWatch: AnyObject, Sendable {
     func stop(then completion: (@Sendable () -> Void)?)
 }
 
-/// Watches one directory for entries being created, removed or renamed.
+/// Watches one directory for entries being created, removed or renamed, and
+/// for more when asked.
 ///
 /// It owns a handle of its own on the directory, opened for overlapped
 /// reads, and a thread that waits for either a change or the order to stop.
 /// A descriptor's own handle would not do: it is opened for one blocking call
 /// at a time, and a pending wait on it would hold up every other call on the
 /// descriptor.
-private final class DirectoryWatch: FileSystemWatch, @unchecked Sendable {
+internal final class DirectoryWatch: FileSystemWatch, @unchecked Sendable {
+    /// What happened to an entry. Paths are below the directory, in Windows' form.
+    struct Change: Sendable {
+        enum Kind: Sendable { case added, removed, modified, renamed }
+        var kind: Kind
+        var path: String
+        /// What it is called now, for a renamed one.
+        var next: String?
+    }
+
+    enum Event: Sendable {
+        case changes([Change])
+        /// More happened than the system could note down.
+        case tooMany
+        /// The directory is gone: nothing more will come.
+        case ended
+    }
+
+    /// Entries created, removed and renamed: what changes a directory's
+    /// contents, and so what `.write` means for a directory on Darwin.
+    static let names = DWORD(FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME)
+    /// The entries' contents and attributes too.
+    static let everything = names | DWORD(
+        FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_CREATION
+            | FILE_NOTIFY_CHANGE_SECURITY)
+
     private let directory: HANDLE
+    private let watchesBelow: Bool
+    private let filter: DWORD
     private let stopEvent: HANDLE
-    private let changed: @Sendable () -> Void
+    private let changed: @Sendable (Event) -> Void
     private let watching = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var whenStopped: (@Sendable () -> Void)?
     private var stopped = false
 
-    /// Takes ownership of `directory`.
-    init(directory: HANDLE, changed: @escaping @Sendable () -> Void) {
+    /// Takes ownership of `directory`. `changed` runs on the watch's thread.
+    init(directory: HANDLE, watchesBelow: Bool = false, filter: DWORD = names, changed: @escaping @Sendable (Event) -> Void) {
         self.directory = directory
+        self.watchesBelow = watchesBelow
+        self.filter = filter
         self.changed = changed
         stopEvent = CreateEventW(nil, true, false, nil)
     }
@@ -350,7 +383,8 @@ private final class DirectoryWatch: FileSystemWatch, @unchecked Sendable {
     }
 
     private func run() {
-        let bufferSize = 16_384
+        // No more than 64 KB: a file server takes no more.
+        let bufferSize = watchesBelow ? 65_536 : 16_384
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: bufferSize, alignment: MemoryLayout<DWORD>.alignment)
         // The system writes to this structure until the request completes,
         // so it has to stay where it is.
@@ -369,16 +403,13 @@ private final class DirectoryWatch: FileSystemWatch, @unchecked Sendable {
             completion?()
         }
 
-        // Entries created, removed and renamed: what changes a directory's
-        // contents, and so what `.write` means for a directory on Darwin.
-        let filter = DWORD(FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME)
         var announced = false
         var usable = true
         while usable {
             overlapped.initialize(to: OVERLAPPED())
             overlapped.pointee.hEvent = completed
             ResetEvent(completed)
-            let requested = ReadDirectoryChangesW(directory, buffer, DWORD(bufferSize), false, filter, nil, overlapped, nil)
+            let requested = ReadDirectoryChangesW(directory, buffer, DWORD(bufferSize), watchesBelow, filter, nil, overlapped, nil)
             if !announced {
                 announced = true
                 watching.signal()
@@ -390,11 +421,12 @@ private final class DirectoryWatch: FileSystemWatch, @unchecked Sendable {
             let signalled = WaitForMultipleObjects(2, &handles, false, INFINITE)
             var transferred: DWORD = 0
             if signalled == WAIT_OBJECT_0 {
-                // Which entries changed does not matter, only that some did.
-                // That includes the case where more changed than the buffer
-                // holds, which the system reports as success with no data.
+                // Where more changed than the buffer holds, the system says
+                // so by success with no data.
                 usable = GetOverlappedResult(directory, overlapped, &transferred, false)
-                if usable { changed() }
+                if usable {
+                    changed(transferred == 0 ? .tooMany : .changes(Self.changes(in: UnsafeRawBufferPointer(start: buffer, count: Int(transferred)))))
+                }
             } else {
                 CancelIoEx(directory, overlapped)
                 // The buffer must not be freed while the request is live.
@@ -403,6 +435,43 @@ private final class DirectoryWatch: FileSystemWatch, @unchecked Sendable {
             }
         }
         if !announced { watching.signal() }
+        changed(.ended)
         WaitForSingleObject(stopEvent, INFINITE)
+    }
+
+    /// The entries of a filled buffer (`FILE_NOTIFY_INFORMATION`).
+    private static func changes(in buffer: UnsafeRawBufferPointer) -> [Change] {
+        guard let nameOffset = MemoryLayout<FILE_NOTIFY_INFORMATION>.offset(of: \.FileName),
+              let actionOffset = MemoryLayout<FILE_NOTIFY_INFORMATION>.offset(of: \.Action),
+              let lengthOffset = MemoryLayout<FILE_NOTIFY_INFORMATION>.offset(of: \.FileNameLength) else { return [] }
+        var changes: [Change] = []
+        /// A new name follows the former one.
+        var former: String?
+        var offset = 0
+        while offset + nameOffset <= buffer.count {
+            let length = Int(buffer.load(fromByteOffset: offset + lengthOffset, as: DWORD.self))
+            let start = offset + nameOffset
+            guard start + length <= buffer.count else { break }
+            let path = String(decoding: buffer[start..<start + length].withMemoryRebound(to: UInt16.self) { Array($0) }, as: UTF16.self)
+            let action = Int32(buffer.load(fromByteOffset: offset + actionOffset, as: DWORD.self))
+            if let gone = former, action != FILE_ACTION_RENAMED_NEW_NAME {
+                changes.append(Change(kind: .removed, path: gone))
+                former = nil
+            }
+            switch action {
+            case FILE_ACTION_ADDED: changes.append(Change(kind: .added, path: path))
+            case FILE_ACTION_REMOVED: changes.append(Change(kind: .removed, path: path))
+            case FILE_ACTION_RENAMED_OLD_NAME: former = path
+            case FILE_ACTION_RENAMED_NEW_NAME:
+                changes.append(former.map { Change(kind: .renamed, path: $0, next: path) } ?? Change(kind: .added, path: path))
+                former = nil
+            default: changes.append(Change(kind: .modified, path: path))
+            }
+            let next = Int(buffer.load(fromByteOffset: offset, as: DWORD.self))
+            guard next > 0 else { break }
+            offset += next
+        }
+        if let former { changes.append(Change(kind: .removed, path: former)) }
+        return changes
     }
 }

@@ -192,8 +192,8 @@ internal enum PrivateFolder {
 
     /// The path of the object open as `handle`, in the extended-length form
     /// (`\\?\C:\...`, `\\?\UNC\server\share\...`), with links resolved.
-    static func finalPath(_ handle: HANDLE) -> String? {
-        let flags = DWORD(FILE_NAME_NORMALIZED | VOLUME_NAME_DOS)
+    static func finalPath(_ handle: HANDLE, naming volume: DWORD = DWORD(VOLUME_NAME_DOS)) -> String? {
+        let flags = DWORD(FILE_NAME_NORMALIZED) | volume
         var wide = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 1)
         var length = Int(GetFinalPathNameByHandleW(handle, &wide, DWORD(wide.count), flags))
         if length >= wide.count {

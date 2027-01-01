@@ -40,19 +40,23 @@ import WinSDK
 //   POSIX semantics over it. Atomic.
 // - Any other pair (NTFS renames neither a file over a directory, nor a
 //   directory over a file or a directory with anything in it): the original
-//   is renamed aside, under the backup name or a temporary one, and the new
-//   item renamed into its place. Between the two renames the original's name
-//   is absent; the original itself is never removed before the new item is
-//   in place, and is renamed back if the second rename fails. The original
-//   set aside is then removed, if it is not a backup to keep; one that cannot
-//   be removed (something inside it is open and does not share deletion)
-//   stays under its temporary name, `.<name>.wsu-replaced-<UUID>`.
-// - An original that is no backup is set aside in the folder the new item
-//   comes from, where a Mac's exchange of the two leaves it: the original's
-//   own folder is somebody's, who would see it there, if only for a moment.
-//   It is beside the original only where that folder will not take it, and
-//   when it can neither be replaced nor have its name back: the new item's
-//   folder is often one that its maker removes.
+//   is renamed aside, under the backup name or a temporary one,
+//   `.<name>.wsu-replaced-<UUID>`, and the new item renamed into its place,
+//   both in one NTFS transaction (Sources/Darwin/TransactedRenames.swift).
+//   Atomic: whenever the program or the machine ends, the name names the
+//   whole original or the whole new item. An original that is no backup is
+//   set aside in the folder the new item comes from, where a Mac's exchange
+//   of the two leaves it, and nobody sees it there before the new item is in
+//   place.
+// - The same pair where there is no transaction (another file system than
+//   NTFS, or one refused): the two renames one after the other. Between them
+//   the original's name is absent, and a program that ends there leaves it
+//   so. The original is therefore set aside beside its own place, never in
+//   the new item's folder, which is often a temporary one that its maker, or
+//   Windows, clears. It is renamed back if the second rename fails.
+// - The original set aside is removed once the new item is in place, if it is
+//   not a backup to keep; one that cannot be removed (something inside it is
+//   open and does not share deletion) stays under its temporary name.
 // - Nothing is moved out of a folder that takes no new items, because nothing
 //   could be put in its place, the original included. Windows would let the
 //   original go, by the right to remove the item itself.
@@ -66,6 +70,16 @@ import WinSDK
 /// is the URL of the original item when the failure left it somewhere other
 /// than its own location. Windows Foundation does not declare it.
 public let NSFileOriginalItemLocationKey = "NSFileOriginalItemLocationKey"
+
+/// How the layer's tests stop a replacement between its two renames.
+internal enum ReplacementSeam {
+    /// Called between the renames. False ends the replacement there and undoes
+    /// nothing, as the end of the program would.
+    @TaskLocal static var betweenRenames: (@Sendable () -> Bool)?
+    /// Takes the volume for one without transactions.
+    @TaskLocal static var hasNoTransactions = false
+    struct Ended: Error {}
+}
 
 extension FileManager {
     /// `replaceItemAt(_:withItemAt:backupItemName:options:)`. Not Apple API:
@@ -164,7 +178,8 @@ extension FileManager {
 
     /// `ReplaceFileW`, always with a backup name, so that the original survives a failure at any step.
     private func replaceFileKeepingMetadata(_ original: String, with new: String, backup: String?, url: URL) throws {
-        let aside = backup ?? Self.temporaryName(for: original, inFolderOf: new)
+        // Beside the original: Windows may leave it there (see above).
+        let aside = backup ?? Self.temporaryName(for: original, inFolderOf: original)
         let flags = DWORD(REPLACEFILE_IGNORE_MERGE_ERRORS) | DWORD(REPLACEFILE_IGNORE_ACL_ERRORS)
         struct Refused: Error { var code: DWORD }
         var code = DWORD(NO_ERROR)
@@ -203,15 +218,23 @@ extension FileManager {
         throw Self.replacementError(Self.errorNumber(forWindowsError: code), url)
     }
 
-    /// The original renamed aside, the new item renamed into its place, and
-    /// the original renamed back if that fails.
+    /// The original renamed aside and the new item renamed into its place, in
+    /// one step where the volume has one, else one after the other.
     private func replaceBySettingAside(_ original: String, with new: String, backup: String?, url: URL) throws {
+        let goesOn = ReplacementSeam.betweenRenames ?? { true }
         var aside = backup ?? Self.temporaryName(for: original, inFolderOf: new)
-        if renamex_np(original, aside, UInt32(RENAME_EXCL)) != 0 {
-            guard backup == nil else { throw Self.replacementError(WSUDarwin.errno, url) }
-            aside = Self.temporaryName(for: original, inFolderOf: original)
-            guard renamex_np(original, aside, UInt32(RENAME_EXCL)) == 0 else { throw Self.replacementError(WSUDarwin.errno, url) }
+        if !ReplacementSeam.hasNoTransactions {
+            if _wsuRenameTogether([(original, aside), (new, original)], between: goesOn) == 0 {
+                if backup == nil { try? removeItemTryingAgain(atPath: aside) }
+                return
+            }
+            if WSUDarwin.errno == WSUDarwin.ECANCELED { throw ReplacementSeam.Ended() }
         }
+
+        // What ends the program from here on leaves the original under this name.
+        aside = backup ?? Self.temporaryName(for: original, inFolderOf: original)
+        guard renamex_np(original, aside, UInt32(RENAME_EXCL)) == 0 else { throw Self.replacementError(WSUDarwin.errno, url) }
+        guard goesOn() else { throw ReplacementSeam.Ended() }
         guard renamex_np(new, original, UInt32(RENAME_EXCL)) == 0 else {
             let reason = WSUDarwin.errno
             throw Self.replacementError(reason, url, originalLocation: Self.putBack(aside, to: original))
@@ -234,13 +257,10 @@ extension FileManager {
         return true
     }
 
-    /// Gives an original that was set aside its name back. If something has
-    /// the name, it stays beside it under its temporary one. Returns where it
-    /// is when that is not its own place.
+    /// Gives an original that was set aside its name back. Returns where it
+    /// is when it cannot have it: something else may have taken it.
     private static func putBack(_ aside: String, to original: String) -> URL? {
-        if renamex_np(aside, original, UInt32(RENAME_EXCL)) == 0 { return nil }
-        let beside = ((original as NSString).deletingLastPathComponent as NSString).appendingPathComponent((aside as NSString).lastPathComponent)
-        return URL(fileURLWithPath: beside == aside || renamex_np(aside, beside, UInt32(RENAME_EXCL)) != 0 ? aside : beside)
+        renamex_np(aside, original, UInt32(RENAME_EXCL)) == 0 ? nil : URL(fileURLWithPath: aside)
     }
 
     /// A name for the original while it is set aside, in the folder of
