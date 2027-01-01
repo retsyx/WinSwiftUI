@@ -255,9 +255,9 @@ final class TextTests: XCTestCase {
         c.drawText(one, options: CGTextOptions(), in: CGRect(x: 10, y: 10, width: line.width, height: line.height), flipped: false)
         let left = 10 + Int(boxes[0].rect.minX.rounded(.up)), right = 10 + Int(boxes[0].rect.maxX)
         let top = 40 - 10 - Int(line.height)
-        for x in left..<right { XCTAssertEqual(pixel(c, x, top + 1), [0, 0, 255, 255], "column \(x)") }
-        XCTAssertEqual(pixel(c, left - 3, top + 1)[3], 0)
-        XCTAssertEqual(pixel(c, right + 3, top + 1)[3], 0)
+        for x in left..<right { XCTAssertEqual(pixel(c, x, top), [0, 0, 255, 255], "column \(x)") }
+        XCTAssertEqual(pixel(c, left - 3, top)[3], 0)
+        XCTAssertEqual(pixel(c, right + 3, top)[3], 0)
         XCTAssertTrue((left..<right).contains { pixel(c, $0, top + 8)[0] > 200 }, "the letters are over it")
 
         // On every line the run is on, without the spacing between lines and
