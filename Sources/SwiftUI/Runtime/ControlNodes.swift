@@ -555,12 +555,16 @@ private func _contextualToggleStyle(_ style: Any, in environment: EnvironmentVal
     return environment._isInGroupedForm ? SwitchToggleStyle() : CheckboxToggleStyle()
 }
 
-extension View {
-    /// Beside a control, a label of several lines has the control at its
-    /// first one.
-    fileprivate func _centredOnItsFirstLine() -> some View {
-        alignmentGuide(VerticalAlignment.center) { ($0.height - ($0[.lastTextBaseline] - $0[.firstTextBaseline])) / 2 }
+extension VerticalAlignment {
+    private enum FirstLineCentre: AlignmentID {
+        static func defaultValue(in context: ViewDimensions) -> CGFloat {
+            (context.height - (context[.lastTextBaseline] - context[.firstTextBaseline])) / 2
+        }
     }
+
+    /// The middle of a view's first line of text, and of a view without text
+    /// the middle: it puts a control beside the first line of its label.
+    fileprivate static let _firstLineCentre = VerticalAlignment(FirstLineCentre.self)
 }
 
 /// What a built-in toggle style shows. A check box (macOS's default) has its
@@ -587,8 +591,8 @@ internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration
                              toggle: _ButtonToggle(isOn: { isOn.wrappedValue }, setOn: { isOn.wrappedValue = $0 }),
                              label: label)
     case is SwitchToggleStyle:
-        return HStack(spacing: _controlLabelSpacing) {
-            if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart()._centredOnItsFirstLine() }
+        return HStack(alignment: ._firstLineCentre, spacing: _controlLabelSpacing) {
+            if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart() }
             if isRow { Spacer(minLength: 0) }
             _ControlLeaf(kind: .toggle, value: { isOn.wrappedValue ? 1 : 0 },
                          valueChanged: { isOn.wrappedValue = $0 != 0 })
@@ -598,16 +602,16 @@ internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration
         let checkBox = _ControlLeaf(kind: .checkBox, value: { isOn.wrappedValue ? 1 : 0 },
                                     valueChanged: { isOn.wrappedValue = $0 != 0 })
         if isRow {
-            return HStack(spacing: _controlLabelSpacing) {
-                if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart()._centredOnItsFirstLine() }
+            return HStack(alignment: ._firstLineCentre, spacing: _controlLabelSpacing) {
+                if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart() }
                 Spacer(minLength: 0)
                 checkBox
             }
             ._controlLabelScope()
         }
-        return HStack(spacing: _controlLabelSpacing) {
+        return HStack(alignment: ._firstLineCentre, spacing: _controlLabelSpacing) {
             checkBox
-            if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart()._centredOnItsFirstLine() }
+            if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart() }
         }
         ._controlLabelScope()
     }
