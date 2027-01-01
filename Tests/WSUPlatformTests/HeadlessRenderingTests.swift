@@ -125,6 +125,36 @@ final class HeadlessRenderingTests: XCTestCase {
         XCTAssertEqual(pixel(again, 10, 17), [0, 0, 255, 255])
     }
 
+    /// A symbol is the icon font's glyph in its tint, stretched to its
+    /// element. One the font lacks, or not named by its code point, is
+    /// nothing, and not a box.
+    func testSymbols() throws {
+        let f = Fixture()
+        let top = f.container(rect(0, 0, 60, 60))
+        let symbol = f.platform.makeImageElement() as! HeadlessImageElement
+        symbol.frame = rect(10, 20, 40, 40)
+        top.insertChild(symbol, at: nil)
+        func inked(_ name: String) throws -> [(x: Int, y: Int)] {
+            let image = try XCTUnwrap(f.platform.makeSymbolImage(named: name, pointSize: 20, weight: 700))
+            symbol.setImage(image, interpolation: .default, tint: red)
+            let bitmap = try XCTUnwrap(top.renderImage(scale: 1)?.pixels)
+            return (0..<60).flatMap { y in (0..<60).filter { bitmap.pixel(x: $0, y: y).alpha > 128 }.map { ($0, y) } }
+        }
+        // A plus: in the middle of its box, as wide as high, one stroke across and one down.
+        let plus = try inked("U+E710")
+        let columns = plus.map(\.x), rows = plus.map(\.y)
+        let (left, right) = (try XCTUnwrap(columns.min()), try XCTUnwrap(columns.max()))
+        let (top1, bottom) = (try XCTUnwrap(rows.min()), try XCTUnwrap(rows.max()))
+        XCTAssertEqual(Double(left + right + 1) / 2, 30, accuracy: 1.5)
+        XCTAssertEqual(Double(top1 + bottom + 1) / 2, 40, accuracy: 1.5)
+        XCTAssertEqual(right - left, bottom - top1, accuracy: 2)
+        XCTAssertGreaterThan(right - left, 24, "the glyph at twice its 20 points")
+        XCTAssertLessThan(plus.count, 5 * (right - left), "two strokes, and no box")
+        XCTAssertEqual(pixel(top.renderImage(scale: 1), 30, 40), [255, 0, 0, 255])
+        XCTAssertTrue(try inked("U+F8FF").isEmpty)
+        XCTAssertTrue(try inked("Search").isEmpty)
+    }
+
     /// Text in a text element and on a canvas is drawn at its place, in its
     /// runs' colours, as wide as the platform measures it with DirectWrite.
     func testText() throws {

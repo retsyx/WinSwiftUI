@@ -13,9 +13,11 @@ import WSUCoreGraphics
 /// transforms, opacity and clips; background colours; shapes' fills and
 /// strokes; images, stretched to the element and tinted when they are
 /// templates; text; a canvas's commands; a scroll element's content at its
-/// offset, cut at the viewport. Not drawn: stock controls, shadows,
-/// materials, swap-chain content, and images without pixels (symbols, file
-/// icons, snapshots, encoded formats other than PNG and JPEG).
+/// offset, cut at the viewport; a symbol named by its code point, as that
+/// glyph of Segoe Fluent Icons. Not drawn: stock controls, shadows,
+/// materials, swap-chain content, symbols that font lacks or named
+/// otherwise, and other images without pixels (file icons, snapshots,
+/// encoded formats other than PNG and JPEG).
 /// A gradient is drawn in the colour halfway along it.
 @MainActor
 enum HeadlessRendering {
@@ -185,7 +187,12 @@ enum HeadlessRendering {
     /// tint, with the image's coverage.
     private static func drawImage(_ image: any PlatformImage, in rect: CGRect, interpolation: ImageInterpolation,
                                   tint: PlatformColor?, in context: CGContext) {
-        guard rect.width > 0, rect.height > 0, var picture = cgImage(of: image) else { return }
+        guard rect.width > 0, rect.height > 0 else { return }
+        if let symbol = image as? HeadlessImage, let glyph = glyph(of: symbol) {
+            drawGlyph(glyph, sized: symbol.size, in: rect, color: image.isTemplate ? tint : nil, context: context)
+            return
+        }
+        guard var picture = cgImage(of: image) else { return }
         if image.isTemplate, let tint, let tinted = tinted(picture, with: tint) { picture = tinted }
         context.saveGState()
         defer { context.restoreGState() }
@@ -199,6 +206,33 @@ enum HeadlessRendering {
         context.translateBy(x: rect.minX, y: rect.maxY)
         context.scaleBy(x: 1, y: -1)
         context.draw(picture, in: CGRect(origin: .zero, size: rect.size))
+    }
+
+    private static func iconFont(_ size: CGFloat) -> CGTextFont { CGTextFont(family: "Segoe Fluent Icons", size: size) }
+
+    /// The character of the icon font a symbol ("U+E710") is, if it is
+    /// named by its code point and the font has it.
+    private static func glyph(of image: HeadlessImage) -> String? {
+        guard case .symbol(let name, _) = image.source, name.hasPrefix("U+"), let code = UInt32(name.dropFirst(2), radix: 16),
+              let scalar = Unicode.Scalar(code) else { return nil }
+        let character = String(scalar)
+        return CGContext.nominalGlyphs(Array(character.utf16), font: iconFont(1)).contains { $0 != 0 } ? character : nil
+    }
+
+    /// A symbol's glyph as the bridge makes its image: in the middle of a box
+    /// of the symbol's size, at that point size whatever the weight, which
+    /// is then stretched to `rect`. Without a colour it is black.
+    private static func drawGlyph(_ glyph: String, sized size: CGSize, in rect: CGRect, color tint: PlatformColor?, context: CGContext) {
+        guard size.width > 0, size.height > 0 else { return }
+        let ink = color(tint ?? PlatformColor(red: 0, green: 0, blue: 0, alpha: 1))
+        let runs = [CGTextRun(glyph, font: iconFont(size.width), color: ink)]
+        let options = CGTextOptions(alignment: .center, lineLimit: 1, truncation: .clip)
+        let height = CGContext.measureText(runs, options: options, proposed: CGSize(width: CGFloat.infinity, height: .infinity)).height
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: rect.minX, y: rect.minY)
+        context.scaleBy(x: rect.width / size.width, y: rect.height / size.height)
+        context.drawText(runs, options: options, in: CGRect(x: 0, y: (size.height - height) / 2, width: size.width, height: height), flipped: true)
     }
 
     /// The pixels of a platform image, decoding PNG and JPEG data.
