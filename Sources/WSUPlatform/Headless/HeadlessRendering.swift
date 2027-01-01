@@ -14,8 +14,8 @@ import WSUCoreGraphics
 /// strokes; images, stretched to the element and tinted when they are
 /// templates; text; a canvas's commands; a scroll element's content at its
 /// offset, cut at the viewport; a symbol named by its code point, as that
-/// glyph of Segoe Fluent Icons; what a field or an editor holds and the
-/// titles of a segmented control, without the control around them. Not
+/// glyph of Segoe Fluent Icons; what a field or an editor holds, a picker's
+/// choice and a segmented control's titles, without the control. Not
 /// drawn: anything else of a stock control, shadows,
 /// materials, swap-chain content, symbols that font lacks or named
 /// otherwise, and other images without pixels (file icons, snapshots,
@@ -185,9 +185,9 @@ enum HeadlessRendering {
         context.drawText(text.runs, options: text.options, in: rect, flipped: true)
     }
 
-    /// The text of a field or an editor, or its placeholder, or a segmented
-    /// control's titles, each in the middle of its share of the width. A
-    /// colour the control was not given is the theme's.
+    /// The text of a field or an editor, or its placeholder, or a picker's
+    /// selected item, or a segmented control's titles, each in the middle of
+    /// its share of the width. A colour the control was not given is the theme's.
     private static func drawText(of control: HeadlessControl, in context: CGContext) {
         let theme = control.headlessWindow?.effectiveTheme ?? control.platform.theme
         let isDark = theme == .dark || theme == .system && control.platform.appearance.isDark
@@ -219,8 +219,15 @@ enum HeadlessRendering {
             drawText([run], options: options, in: CGRect(origin: box.origin, size: CGSize(width: max(box.width, size.width), height: size.height)),
                      context: context)
             context.restoreGState()
+            return
+        }
+        let font = FontDescription(size: HeadlessControl.sizeMetrics(control.controlSize).fontSize)
+        if control.controlKind == .picker, control.value >= 0, Int(control.value) < control.items.count {
+            let insets = control.contentInsets
+            drawLine(TextRun(control.items[Int(control.value)], font: font, color: control.isEffectivelyEnabled ? primary : disabled), .leading,
+                     in: CGRect(x: insets.leading, y: 0, width: Double(control.bounds.width) - insets.leading - insets.trailing,
+                                height: Double(control.bounds.height)))
         } else if control.controlKind == .segmented, !control.items.isEmpty {
-            let font = FontDescription(size: HeadlessControl.sizeMetrics(control.controlSize).fontSize)
             let width = control.bounds.width / CGFloat(control.items.count)
             for (index, title) in control.items.enumerated() where !title.isEmpty {
                 let isEnabled = control.isEffectivelyEnabled && !control.disabledItems.contains(index)

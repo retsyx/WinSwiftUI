@@ -157,8 +157,9 @@ final class HeadlessRenderingTests: XCTestCase {
     }
 
     /// A control's own text is drawn and nothing else of it: a field's text
-    /// in its colour or its placeholder, an editor's lines, and the titles of
-    /// a segmented control, paler when the control or the segment is disabled.
+    /// in its colour or its placeholder, an editor's lines, a picker's choice,
+    /// and a segmented control's titles, paler when the control or the
+    /// segment is disabled.
     func testTheTextOfControls() throws {
         let f = Fixture()
         let top = f.container(rect(0, 0, 200, 100))
@@ -215,6 +216,17 @@ final class HeadlessRenderingTests: XCTestCase {
             XCTAssertEqual(Double(columns.lowerBound + columns.upperBound + 1) / 2, middle, accuracy: 2)
         }
         XCTAssertGreaterThan(front.strength, 2 * back.strength)
+        segments.removeFromParent()
+
+        let picker = f.platform.makeControl(.picker) as! HeadlessControl
+        picker.frame = rect(0, 0, 200, 32)
+        picker.items = ["A", "The longer of the two"]
+        top.insertChild(picker, at: nil)
+        let short = try XCTUnwrap(try ink(picker.frame).columns)
+        picker.value = 1
+        XCTAssertGreaterThan(try XCTUnwrap(try ink(picker.frame).columns).count, 5 * short.count, "the chosen item alone")
+        picker.value = -1
+        XCTAssertNil(try ink(picker.frame).columns)
     }
 
     /// Text in a text element and on a canvas is drawn at its place, in its
