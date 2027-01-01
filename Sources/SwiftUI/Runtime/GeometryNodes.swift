@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 
 // GeometryReader, named coordinate spaces, and the frames a GeometryProxy
 // reports.
@@ -63,8 +62,8 @@ internal final class _GeometryReaderNode<Content: View>: _ViewNode, _GeometryRea
     }
 
     func note(_ read: _GeometryRead) {
-        // What an action reads later, outside an update, makes nothing.
-        guard host?.isUpdating == true else { return }
+        // What an action reads later makes nothing.
+        guard host?.isMakingContent == true else { return }
         reads.removeAll { $0.question == read.question }
         reads.append(read)
     }
@@ -74,11 +73,7 @@ internal final class _GeometryReaderNode<Content: View>: _ViewNode, _GeometryRea
         contentFrame = frame
         reads = []
         let proxy = GeometryProxy(size: frame.size, node: self)
-        let content = withObservationTracking {
-            makeContent(proxy)
-        } onChange: { [weak self] in
-            self?.invalidate()
-        }
+        let content = observing { makeContent(proxy) }
         self.content = content
         child = reconcile(child, with: content, environment: environment)
     }

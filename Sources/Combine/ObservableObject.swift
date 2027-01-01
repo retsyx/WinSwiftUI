@@ -57,12 +57,23 @@ private enum ChangePublishers {
     }
 
     private static func kept(for object: AnyObject) -> ObservableObjectPublisher {
-        lock.withLock {
-            let key = ObjectIdentifier(object)
-            // An object made where one that is gone was has that one's key.
-            if let entry = entries[key], entry.object === object { return entry.publisher }
+        let key = ObjectIdentifier(object)
+        // What is let go of may be the last of it, and what then ends, a
+        // subscriber or an object, may ask for a publisher: after the lock.
+        var released: [AnyObject] = []
+        defer { withExtendedLifetime(released) {} }
+        return lock.withLock {
+            if let entry = entries[key] {
+                if entry.object === object { return entry.publisher }
+                // An object made where one that is gone was has that one's key.
+                released.append(entry.publisher)
+            }
             if entries.count >= limit {
-                entries = entries.filter { $0.value.object != nil }
+                entries = entries.filter { _, entry in
+                    let object = entry.object
+                    released.append(object ?? entry.publisher)
+                    return object != nil
+                }
                 limit = max(64, 2 * entries.count)
             }
             let publisher = ObservableObjectPublisher()

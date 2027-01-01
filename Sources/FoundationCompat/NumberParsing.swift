@@ -6,7 +6,7 @@
 // and "1e3" is none where the locale writes its exponents another way.
 // Windows Foundation gives the number it reads at the start and leaves the
 // rest: 5, 1.2 and 1. Mac code tells numbers from other text by that nil
-// (LAD reads what is typed into its fields so, and falls back to plain
+// (an app reads what is typed into a field so, and falls back to plain
 // decimals). A lenient formatter guesses, and may leave text unread on a Mac
 // too: it is Foundation's as it is.
 //

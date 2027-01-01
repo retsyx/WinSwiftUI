@@ -7,8 +7,7 @@
 // repeated at the same places of every later row of the plane, over the
 // variation selectors and over code points nothing is assigned to (measured:
 // every scalar against the standard library's general category). Mac code
-// that refuses control characters in a name (LAD's names of designs, parts
-// and files) then refused what a Mac takes.
+// that refuses control characters in a name then refused what a Mac takes.
 //
 // The set here is made from the standard library's general categories, so it
 // is as new as the toolchain's Unicode tables. The standard overlay pins

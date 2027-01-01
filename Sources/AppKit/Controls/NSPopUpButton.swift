@@ -9,8 +9,7 @@ import WSUPlatform
 /// an `NSMenu` can be (separators, section headers, submenus, images, marks,
 /// disabled items), which its drop-down list of strings does not. The
 /// platform opens a button's menu under it, so a pop-up menu's selected item
-/// is not placed over the button, and `preferredEdge` is only kept; and it
-/// draws no arrow, so `arrowPosition` is only kept too.
+/// is not placed over the button.
 ///
 /// A menu knows the button it belongs to (`NSMenu._popUpButton`): an item
 /// with no action of its own is enabled and sends the button's, choosing an
@@ -116,8 +115,11 @@ import WSUPlatform
     /// not in the menu.
     var _hidesFirstItem: Bool { pullsDown && usesItemFromMenu }
 
-    /// The edge the menu opens at where there is little room.
-    open var preferredEdge: NSRectEdge = .maxY
+    /// The edge the menu opens at where there is little room, which the
+    /// platform chooses itself.
+    open var preferredEdge: NSRectEdge = .maxY {
+        didSet { if preferredEdge != .maxY { unimplemented("NSPopUpButton.preferredEdge other than .maxY") } }
+    }
 
     /// Whether the menu enables its items itself (`NSMenu.autoenablesItems`).
     open var autoenablesItems: Bool {
@@ -496,8 +498,10 @@ import WSUPlatform
         set { _button?.preferredEdge = newValue }
     }
 
-    /// The platform's button draws no arrow; the position is kept.
-    open var arrowPosition: NSPopUpButton.ArrowPosition = .arrowAtBottom
+    /// Where the arrow is; the platform's button draws its own.
+    open var arrowPosition: NSPopUpButton.ArrowPosition = .arrowAtBottom {
+        didSet { if arrowPosition != .arrowAtBottom { unimplemented("NSPopUpButtonCell.arrowPosition other than .arrowAtBottom") } }
+    }
 
     open var selectedItem: NSMenuItem? { _button?.selectedItem }
     open var indexOfSelectedItem: Int { _button?.indexOfSelectedItem ?? -1 }

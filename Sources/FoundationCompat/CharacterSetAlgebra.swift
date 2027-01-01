@@ -16,7 +16,7 @@
 // the eight. No pair of sets within the basic plane was wrong. Mac code that
 // builds the characters a name may not hold as
 // `controlCharacters.union(.newlines).subtracting(...)` let the format
-// characters of plane 1 through (LAD's names).
+// characters of plane 1 through.
 //
 // What was right for every one of those sets: `bitmapRepresentation`, the
 // set made from one, `inverted`, `hasMember(inPlane:)`, and `contains` (but

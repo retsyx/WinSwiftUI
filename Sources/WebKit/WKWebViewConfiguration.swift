@@ -133,5 +133,7 @@ import ShimSupport
     open var rect: CGRect = .null
     /// The picture's width in points; nil is the width of `rect`.
     open var snapshotWidth: NSNumber?
+    /// Whether the picture waits for changes the page has not shown yet. The
+    /// engine draws the page for each picture, so it has them either way.
     open var afterScreenUpdates = true
 }

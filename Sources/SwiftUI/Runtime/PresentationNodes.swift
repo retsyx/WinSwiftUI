@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import WSUAppKit
 import WSUPlatform
 
@@ -78,10 +77,11 @@ internal final class _PostedReference<Node: AnyObject>: @unchecked Sendable {
 @MainActor
 internal final class _PresenterReading {
     private(set) var hasChanged = false
+    private let reading = _ObservedReading()
 
     func read<Value>(for node: _ViewNode, _ body: () -> Value) -> Value {
         hasChanged = false
-        return withObservationTracking(body) { [weak self, weak node] in
+        return reading.read(body) { [weak self, weak node] in
             _onMainActor { self?.hasChanged = true }
             node?.invalidate()
         }

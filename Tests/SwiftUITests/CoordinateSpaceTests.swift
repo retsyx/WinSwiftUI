@@ -266,6 +266,26 @@ private struct Omitted: View, Equatable {
     }
 }
 
+/// Rows that have content only while they are in the visible area.
+private struct RowsInView: View {
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(0..<40) { number in
+                    GeometryReader { geometry in
+                        if let visible = geometry.bounds(of: .scrollView), visible.maxY > 0, visible.minY < geometry.size.height {
+                            Text("row \(number)")
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .frame(height: 50)
+                }
+            }
+        }
+    }
+}
+
 private struct Conversation: View {
     let count: Int
     var target: Int?
@@ -363,6 +383,55 @@ final class ListOfWhatIsNearTests: XCTestCase {
         host.update()
         layoutViewsShow(Conversation(count: 1016, target: 1000, captured: captured), in: host)
         XCTAssertEqual(scrollView(in: host).contentOffset.y, 12500)
+    }
+
+    /// What is read while a root view or an environment is taken, outside a
+    /// pass, is followed like what is read in one.
+    func testWhatIsReadOutsideAPassIsFollowed() {
+        NSApplication.shared._resetRuntimeState()
+        let platform = HeadlessPlatform()
+        platform.characterWidthFactor = 1
+        platform.lineHeightFactor = 2
+        Platform.install(platform)
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 200, width: 200, height: 300),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let hosting = NSHostingView(rootView: RowsInView())
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        hosting.layoutSubtreeIfNeeded()
+        let host = hosting._core.host
+        XCTAssertEqual(host.layoutTexts, (0..<6).map { "row \($0)" })
+        hosting.rootView = RowsInView()
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(host.layoutTexts.count, 6)
+        window.setContentSize(NSSize(width: 200, height: 500))
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(host.layoutTexts, (0..<10).map { "row \($0)" })
+
+        host.environment.lineLimit = 3
+        host.update()
+        window.setContentSize(NSSize(width: 200, height: 600))
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(host.layoutTexts.count, 12)
+        window.close()
+    }
+
+    func testWhatAnActionReadsMakesNothing() {
+        let captured = Captured()
+        var made = 0
+        let host = layoutViewsHost(ScrollView {
+            GeometryReader { geometry in
+                let _ = (captured.geometry = geometry, made += 1)
+                Color.clear
+            }
+            .frame(height: 1000)
+        }, width: 200, height: 300)
+        let before = made
+        XCTAssertEqual(captured.geometry?.bounds(of: .scrollView)?.height, 300)
+        host.size = CGSize(width: 200, height: 400)
+        host.update()
+        XCTAssertEqual(captured.geometry?.bounds(of: .scrollView)?.height, 400)
+        XCTAssertEqual(made, before)
     }
 
     func testInAnNSScrollView() throws {

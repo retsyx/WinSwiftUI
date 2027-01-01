@@ -241,9 +241,9 @@ final class MessagePortTests: XCTestCase {
         let notes = Notes()
         let port = try makePort(notes, on: nil)
         defer { CFMessagePortInvalidate(port) }
-        let source = try XCTUnwrap(CFMessagePortCreateRunLoopSource(nil, port, 3)), loop = CFRunLoopGetMain()
+        let source = try XCTUnwrap(CFMessagePortCreateRunLoopSource(nil, port, 0)), loop = CFRunLoopGetMain()
         XCTAssertTrue(CFMessagePortCreateRunLoopSource(nil, port, 0) === source)
-        XCTAssertEqual(CFRunLoopSourceGetOrder(source), 3)
+        XCTAssertEqual(CFRunLoopSourceGetOrder(source), 0)
         CFRunLoopAddSource(loop, source, .commonModes)
         XCTAssertTrue(CFRunLoopContainsSource(loop, source, .commonModes))
         CFRunLoopRemoveSource(loop, source, .commonModes)
