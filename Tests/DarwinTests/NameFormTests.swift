@@ -119,7 +119,8 @@ final class NameFormTests: DarwinTestCase {
         // The drive's colon, `.` and `..` are never names.
         XCTAssertEqual(_wsuWin32Path("/C:/x/./../y./z"), "C:/x/./../y\u{2024}/z")
         XCTAssertEqual(_wsuWin32Path("/c:/a:b/"), "c:/a\u{A789}b/")
-        XCTAssertEqual(_wsuWin32Path("/C:/x/\(joiner)a:b"), "C:/x/\(joiner)\(joiner)a\u{A789}b".replacingOccurrences(of: "\(joiner)\(joiner)a", with: "\(joiner)a"))
+        XCTAssertEqual(_wsuWin32Path("/C:/x/\(joiner)a:b"), "C:/x/\(joiner)a\u{A789}b")
+        XCTAssertEqual(_wsuWin32Path("/C:/x/a\(joiner):b"), "C:/x/a\(joiner)\(joiner)\u{A789}b")
         XCTAssertEqual(_wsuWin32Path("/C:/x/a\u{A789}b"), "C:/x/a\(joiner)\u{A789}b")
         // A path with no drive, and a relative one: in Windows' own form afterwards, so that a second pass leaves it.
         XCTAssertEqual(_wsuWin32Path("/usr/local/a:b"), #"\usr\local\a"# + "\u{A789}b")
@@ -297,8 +298,8 @@ final class NameFormTests: DarwinTestCase {
     }
 
     func testAFolderOfSuchANameHoldsItemsAndIsWalked() throws {
-        XCTAssertEqual(mkdir(macPath("3\" rack"), 0o755), 0)
-        XCTAssertEqual(mkdir(macPath("3\" rack/Bob's \\parts"), 0o755), 0)
+        XCTAssertEqual(mkdirat(WSUDarwin.AT_FDCWD, macPath("3\" rack"), 0o755), 0)
+        XCTAssertEqual(mkdirat(WSUDarwin.AT_FDCWD, macPath("3\" rack/Bob's \\parts"), 0o755), 0)
         for (mac, _) in names {
             let descriptor = open(macPath("3\" rack/Bob's \\parts/" + mac), O_WRONLY | O_CREAT, 0o644)
             XCTAssertGreaterThanOrEqual(descriptor, 0, mac.debugDescription)
