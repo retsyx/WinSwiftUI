@@ -506,7 +506,7 @@ final class SandboxRulesTests: XCTestCase {
                 var index = 0
                 while index < 100, stop.wait(timeout: .now() + .milliseconds(1)) == .timedOut {
                     let folder = "\(out)/r\(round)-\(index)"
-                    guard WSUDarwin.mkdir(folder, 0o700) == 0, SandboxRulesTests.makeLease(folder + "/.kept-lease") else { break }
+                    guard WSUDarwin.mkdirat(WSUDarwin.AT_FDCWD, folder, 0o700) == 0, SandboxRulesTests.makeLease(folder + "/.kept-lease") else { break }
                     made.withLock { $0.append(index) }
                     index += 1
                 }
