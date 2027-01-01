@@ -51,8 +51,8 @@ public func _wsuWindowsFormStrings(in value: Any) -> Any {
 /// A JSON value with every string in it that is, as a whole, a path in a
 /// Windows form, in a Mac app's form: an absolute drive or UNC path (`C:\x`,
 /// `C:/x`, `\\server\share`; `_wsuMacPath`), and a relative path that
-/// Windows separates with `\` (`Sources\LAD\x.swift` is
-/// `Sources/LAD/x.swift`; `_wsuMacNames(inRelativePath:)`). The names are
+/// Windows separates with `\` (`Sources\App\x.swift` is
+/// `Sources/App/x.swift`; `_wsuMacNames(inRelativePath:)`). The names are
 /// read back as a Mac app has them. For what another program sends an app
 /// back. Text that merely contains a path is kept.
 ///

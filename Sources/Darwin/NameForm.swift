@@ -543,7 +543,7 @@ internal func macNames(inSlashedPath path: String, from start: Int = 0) -> Strin
 
 /// A relative path another Windows program or Windows itself gave, in a Mac
 /// app's form: separated by `/` wherever it had `\`, with its names as the
-/// Mac app has them. `Sources\LAD\x.swift` is `Sources/LAD/x.swift`.
+/// Mac app has them. `Sources\App\x.swift` is `Sources/App/x.swift`.
 ///
 /// For the place where such a path comes in and is known to be one: a
 /// listing's relative paths, a link's destination, a path in another
