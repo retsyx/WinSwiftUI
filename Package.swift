@@ -82,6 +82,8 @@ let shims: [Shim] = [
     ]),
     // Web pages, shown by the platform seam's engine.
     Shim(apple: "WebKit", dependencies: [shim("AppKit"), "WSUPlatform", "ShimSupport"]),
+    // Power assertions, listed beside FoundationCompat's process activities.
+    Shim(apple: "IOKit", dependencies: [shim("CoreFoundation"), "FoundationCompat"]),
 ]
 
 /// Modules that carry their own names: nothing on macOS is called this.
@@ -138,7 +140,7 @@ let support: [Target] = [
 
 /// The Apple modules the app-shaped test below imports under Apple's names.
 let overlayTestModules = [
-    "ObjectiveC", "Darwin", "CoreFoundation", "UniformTypeIdentifiers", "Network", "Combine", "CryptoKit", "zlib",
+    "ObjectiveC", "Darwin", "CoreFoundation", "UniformTypeIdentifiers", "Network", "Combine", "CryptoKit", "zlib", "IOKit",
 ]
 
 /// Tests for the system modules (work package 1.5A).
@@ -162,7 +164,7 @@ let systemTests: [Target] = [
     .testTarget(name: "CoreFoundationTests", dependencies: [shim("CoreFoundation")]),
     .testTarget(name: "FoundationCompatTests", dependencies: ["FoundationCompat"]),
     .testTarget(name: "UniformTypeIdentifiersTests", dependencies: [shim("UniformTypeIdentifiers")]),
-    .testTarget(name: "NetworkTests", dependencies: [shim("Network")]),
+    .testTarget(name: "NetworkTests", dependencies: [shim("Network"), "FoundationCompat"]),
     .testTarget(name: "ZlibTests", dependencies: [shim("zlib")]),
     .testTarget(name: "CombineCryptoTests", dependencies: [shim("Combine"), shim("CryptoKit")]),
 ]
@@ -226,6 +228,7 @@ let package = Package(
         // The bridge platform for its web engine, Microsoft Edge WebView2.
         .testTarget(name: "WebKitTests", dependencies: [shim("WebKit"), shim("AppKit"), "WSUPlatform", "WSUBridgePlatform"]),
         .testTarget(name: "AccelerateTests", dependencies: [shim("Accelerate")]),
+        .testTarget(name: "IOKitTests", dependencies: [shim("IOKit"), "FoundationCompat"]),
         // A module built the way an app is, with Apple's module names through
         // aliases: it draws an SVG file off screen with WebKit and measures
         // the picture with Accelerate, in the shapes LAD does.

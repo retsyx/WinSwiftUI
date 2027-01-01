@@ -240,11 +240,16 @@ final class PopUpButtonTests: XCTestCase {
             XCTAssertEqual(self.menu(pullDown).items.map(\.title), ["A", "B"])
             XCTAssertEqual(control(pullDown).title, "Actions")
 
-            for button in [popUp, pullDown, icon, NSPopUpButton()] {
+            // What it has from `NSButton` makes a pop-up button too.
+            let inherited = NSPopUpButton(title: "A", target: target, action: "chose:")
+            XCTAssertEqual(inherited.itemTitles, ["A"])
+
+            for button in [popUp, pullDown, icon, inherited, NSPopUpButton()] {
                 let cell = button.cell as? NSPopUpButtonCell
                 XCTAssertTrue(cell?.controlView === button)
                 XCTAssertTrue(cell?.menu === button.menu)
                 XCTAssertEqual(cell?.pullsDown, button.pullsDown)
+                XCTAssertEqual(cell?.title, button.title)
             }
         }
     }

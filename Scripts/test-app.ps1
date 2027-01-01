@@ -40,8 +40,8 @@ try {
     $arguments = @('--output', (Join-Path $target.Work "Generated\$($target.Tests)"),
                    '--input', $target.TestsFolder, '--input', (Join-Path $root 'Overlay\Standard'))
     foreach ($file in $target.TestsExclude) { $arguments += @('--exclude', $file) }
-    $arguments += @('--runtime', 'ObjectiveC', '--prelude', 'FoundationCompat',
-                    '--xctest-entry-point', (Join-Path $target.Work 'Generated\XCTMain.swift'),
+    $arguments += Get-LoweringOptions
+    $arguments += @('--xctest-entry-point', (Join-Path $target.Work 'Generated\XCTMain.swift'),
                     '--module-name', $target.Tests)
     & (Get-Lowerer) @arguments
     if ($LASTEXITCODE -ne 0) { throw 'lowering the tests failed' }

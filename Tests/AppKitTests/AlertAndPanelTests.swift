@@ -361,6 +361,26 @@ final class AlertAndPanelTests: XCTestCase {
         }
     }
 
+    /// A save panel's title is an optional in Mac code, which may set it to
+    /// nil, and a window's string; it compiles as both, without a warning.
+    func testAPanelsTitleIsAnOptionalAndTheWindows() {
+        onMainActor {
+            _ = setUpPlatform()
+            for panel in [NSSavePanel(), NSOpenPanel()] {
+                XCTAssertEqual(panel.title ?? "none", "")
+                panel.title = "Export design"
+                XCTAssertEqual("\(panel.title ?? ""): x", "Export design: x")
+                XCTAssertEqual(panel.title, "Export design")
+                XCTAssertEqual((panel as NSWindow).title, "Export design")
+                let title: String = panel.title
+                XCTAssertEqual(title.count, 13)
+                if let title = panel.title { XCTAssertFalse(title.isEmpty) }
+                panel.title = nil
+                XCTAssertEqual((panel as NSWindow).title, "")
+            }
+        }
+    }
+
     func testAccessoryCheckBoxesBecomeOptions() {
         onMainActor {
             let platform = setUpPlatform()

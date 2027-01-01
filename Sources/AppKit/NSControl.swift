@@ -479,18 +479,24 @@ extension NSControlTextEditingDelegate {
     /// A push button.
     public convenience init(title: String, target: Any?, action: Selector?) {
         self.init(frame: .zero)
-        self.title = title
+        _show(title: title)
         self.target = target as AnyObject?
         self.action = action
     }
 
     public convenience init(image: NSImage, target: Any?, action: Selector?) {
         self.init(frame: .zero)
-        self.image = image
+        _show(image: image)
         self.target = target as AnyObject?
         self.action = action
         imagePosition = .imageOnly
     }
+
+    // A convenience initialiser that set its class's own stored properties
+    // would pass a subclass's overrides by. Set from here, they are called,
+    // as they are on a Mac: a pop-up button's title is an item of its menu.
+    private func _show(title: String) { self.title = title }
+    private func _show(image: NSImage) { self.image = image }
 
     /// Every button has a cell.
     open override var cell: NSCell? {
@@ -506,7 +512,7 @@ extension NSControlTextEditingDelegate {
 
     public convenience init(title: String, image: NSImage, target: Any?, action: Selector?) {
         self.init(title: title, target: target, action: action)
-        self.image = image
+        _show(image: image)
         imagePosition = .imageLeading
     }
 

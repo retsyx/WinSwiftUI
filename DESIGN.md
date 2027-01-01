@@ -351,6 +351,7 @@ Windows has no Objective-C runtime, so the shim supplies a small one for the fea
 | `NSAttributedString()`, `NSMutableAttributedString()` | `(string: "")`: Windows Foundation's classes do not inherit `NSObject`'s `init()`, and an extension cannot add it | Yes |
 | A class that inherits from `UserDefaults` | It inherits from the shim's `_WSUUserDefaults`, the class of every store an app has, which keeps a store where the app's are and saves it moments after it changes: a pin, a member of an extension, can be neither overridden nor called as a superclass's designated initializer | Its tests |
 | `UserDefaults()` | `UserDefaults(suiteName: nil)!`, the same store on a Mac, whose initializer the overlay can pin | No |
+| `import IOKit.pwr_mgt`, a submodule of a framework the layer has | `import IOKit`: a shim is one Swift module, which has no submodules | Its tests |
 | `@Entry` in an extension of `EnvironmentValues` or `FocusedValues` | The property's accessors and its key, as Apple's macro writes them; the compiler infers a type that is not written from the key's default. Other extensions are a build error | Yes |
 | Anything it cannot lower | A build error naming the construct and its location | |
 

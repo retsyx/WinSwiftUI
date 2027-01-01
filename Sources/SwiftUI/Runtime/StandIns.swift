@@ -30,7 +30,7 @@ import WSUPlatform
 //
 // - is an `NSView`, or of the AppKit class that Mac code finds there: an
 //   `NSButton` for a button in the borderless and link styles, an `NSSwitch`
-//   for a toggle in the switch style, an `NSProgressIndicator` for a progress
+//   for a toggle shown as a switch, an `NSProgressIndicator` for a progress
 //   view (those are the same on every release), an `NSPopUpButton` for a menu
 //   and for a picker in the menu style. It says what the control shows (a
 //   title, a state, a value), and `performClick(_:)` does what a click does;
@@ -159,13 +159,8 @@ extension _MenuNode: _PopUpStandInNode {
     var standInKind: _StandInKind { .popUpButton }
     var standInPullsDown: Bool { true }
 
-    /// The label's text, where the label chooses among several
-    /// (`ViewThatFits`) that of the one shown.
-    var standInTitle: String {
-        var parts: [String] = []
-        display?.walk { if let text = $0 as? _TextNode, text.elementFrame != nil { parts.append(text.string) } }
-        return parts.joined(separator: " ")
-    }
+    /// The label's text as shown.
+    var standInTitle: String { _textTitle(of: display) }
 
     func standInMenu() -> _StandInMenuContent {
         guard let platform = _controlPlatform else { return _StandInMenuContent() }

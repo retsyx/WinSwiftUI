@@ -210,7 +210,8 @@ internal struct _ControlLeaf: View, _PrimitiveView {
 
     var kind: ControlKind
     /// The value the control shows. Read when the node is updated, and again
-    /// after the user changes the control, so that it follows its binding.
+    /// after the user changes the control or a model it was read from
+    /// changes, so that it follows its binding.
     var value: @MainActor () -> Double = { 0 }
     var range: _ControlRange?
     var items: [String] = []
@@ -249,17 +250,17 @@ internal final class _ControlLeafNode: _ViewNode, _ElementNode, _FocusableContro
         guard let leaf = view as? _ControlLeaf else { return }
         let previous = self.leaf.map { (kind: $0.kind, look: look) }
         self.leaf = leaf
-        value = leaf.value()
+        value = observing(leaf.value)
         isEnabled = environment.isEnabled
         size = environment.controlSize._platformSize
         // What it is measured with.
         keepsLayout = previous?.kind == leaf.kind && previous?.look == look
     }
 
-    /// Reads the value again: the user changed the control, and the binding
-    /// may not have taken the change.
+    /// Reads the value again: a model changed, or the user changed the
+    /// control, and the binding may not have taken the change.
     override func refresh() {
-        if let leaf { value = leaf.value() }
+        if let leaf { value = observing(leaf.value) }
     }
 
     private var look: _ControlLook {
@@ -530,7 +531,10 @@ extension Toggle {
 /// `NSSwitch`, which has no title, and covers the switch only. A menu's item
 /// has none. See Runtime/StandIns.swift.
 extension _ToggleNode: _SwitchStandInNode {
-    var standInKind: _StandInKind { environment._toggleStyle is SwitchToggleStyle ? .toggleSwitch : .view }
+    var standInKind: _StandInKind {
+        let style = _contextualToggleStyle(environment._toggleStyle ?? DefaultToggleStyle(), in: environment)
+        return style is SwitchToggleStyle ? .toggleSwitch : .view
+    }
 
     var standInFrame: CGRect? {
         if isMenuItem { return nil }
@@ -540,6 +544,15 @@ extension _ToggleNode: _SwitchStandInNode {
 
     var isOn: Bool { toggle?._isOn.wrappedValue ?? false }
     func flip() { toggle?._isOn.wrappedValue.toggle() }
+}
+
+/// The style that `style` is where the environment is: the automatic style is
+/// the switch style in a grouped form and the check-box style elsewhere, as
+/// on macOS. Apple says only that it varies by context.
+@MainActor
+private func _contextualToggleStyle(_ style: Any, in environment: EnvironmentValues) -> Any {
+    guard style is DefaultToggleStyle else { return style }
+    return environment._isInGroupedForm ? SwitchToggleStyle() : CheckboxToggleStyle()
 }
 
 /// What a built-in toggle style shows. A check box (macOS's default) has its
@@ -558,7 +571,7 @@ internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration
     let label = configuration.label
     let showsLabel = !environment._labelsHidden
     let isRow = environment._isGroupedFormRow
-    switch style {
+    switch _contextualToggleStyle(style, in: environment) {
     case is ButtonToggleStyle:
         return _SystemButton(prominence: .standard, labelStyle: isOn.wrappedValue ? .prominent : .standard,
                              action: nil,
@@ -776,8 +789,9 @@ internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _Focu
         pushToView()
     }
 
-    /// Reads the binding again: the user edited the text, or editing ended
-    /// and a formatted field's text is its value's canonical form again.
+    /// Reads the binding again: a model changed, the user edited the text, or
+    /// editing ended and a formatted field's text is its value's canonical
+    /// form again.
     override func refresh() {
         read()
         pushToView()
@@ -786,7 +800,7 @@ internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _Focu
     private func read() {
         guard let source else { return }
         var look = _TextFieldLook()
-        look.text = source.text.wrappedValue
+        look.text = observing { source.text.wrappedValue }
         look.placeholder = source.prompt?._plainString ?? source.title ?? ""
         // The field's text is drawn as a `Text` would be in this environment.
         if let run = Text(verbatim: "M")._resolve(in: environment).runs.first {

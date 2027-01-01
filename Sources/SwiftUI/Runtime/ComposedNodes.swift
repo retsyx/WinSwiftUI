@@ -157,17 +157,20 @@ internal final class _DisclosureGroupNode<Label: View, Content: View>: _Forwardi
 
     private func compose() {
         guard let group else { return }
-        let expanded = isExpanded
         let toggle: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
             self.setExpanded(!self.isExpanded)
         }
-        let built = HStack(alignment: .top) {
-            _SystemButton(prominence: .borderless, labelStyle: .standard, action: toggle,
-                          label: Image(systemName: expanded ? "chevron.down" : "chevron.right"))
-            VStack(alignment: .leading) {
-                group._label
-                if expanded { group._content() }
+        // Both the binding and the content's closure may read a model.
+        let built = observing {
+            let expanded = isExpanded
+            return HStack(alignment: .top) {
+                _SystemButton(prominence: .borderless, labelStyle: .standard, action: toggle,
+                              label: Image(systemName: expanded ? "chevron.down" : "chevron.right"))
+                VStack(alignment: .leading) {
+                    group._label
+                    if expanded { group._content() }
+                }
             }
         }
         child = reconcile(child, with: built, environment: environment)

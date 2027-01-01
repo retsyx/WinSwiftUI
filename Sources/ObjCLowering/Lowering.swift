@@ -24,6 +24,10 @@ public struct LoweringOptions: Sendable {
     /// listed, as the Objective-C runtime lists them on macOS. See
     /// TestDiscovery.swift.
     public var listsTests = false
+    /// The Apple frameworks the layer has a module for. Each is one Swift
+    /// module, which has no submodules, so an import of a submodule of one,
+    /// `import IOKit.pwr_mgt`, is written as an import of the module.
+    public var frameworks: Set<String> = []
 
     public init() {}
 }
@@ -493,6 +497,21 @@ private final class LoweringPass: SyntaxVisitor {
         return .visitChildren
     }
     override func visitPost(_ node: IfConfigClauseSyntax) { conditions.removeLast() }
+
+    // MARK: Imports
+
+    /// `import IOKit.pwr_mgt`, a submodule of a framework that is one Swift
+    /// module here, imports the module: the rest of the path is blanked in
+    /// place. `import struct Foundation.URL` names a declaration, and a
+    /// module that is not the layer's has the submodules it has: both stay.
+    override func visit(_ node: ImportDeclSyntax) -> SyntaxVisitorContinueKind {
+        guard node.importKindSpecifier == nil, node.path.count > 1, let framework = node.path.first?.name,
+              options.frameworks.contains(framework.text), let last = node.path.last?.name else { return .visitChildren }
+        let start = framework.endPositionBeforeTrailingTrivia.utf8Offset
+        let end = last.endPositionBeforeTrailingTrivia.utf8Offset
+        edits.append(Edit(start: start, end: end, replacement: String(repeating: " ", count: end - start)))
+        return .visitChildren
+    }
 
     // MARK: Attributes
 
