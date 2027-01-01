@@ -169,6 +169,40 @@ final class TextViewDrawingTests: XCTestCase {
         }
     }
 
+    /// A text's headings stay bold and its paragraphs indented when the view
+    /// is given a colour, and its colours stay when it is given a font.
+    func testTheViewsColourAndFontLeaveTheTextsOtherAttributes() {
+        onMainActor {
+            installHeadlessPlatform()
+            let window = makeShownWindow()
+            let indented = NSMutableParagraphStyle()
+            indented.firstLineHeadIndent = 12
+            indented.headIndent = 12
+            let bold = NSFont.boldSystemFont(ofSize: 13)
+            let content = NSMutableAttributedString(attributedString: text("Reason\n", [.font: bold]))
+            content.append(text("Reason", [.paragraphStyle: indented]))
+            let view = makeView(content, in: window), storage = view.textStorage!
+            func box(_ location: Int) -> NSRect {
+                view.layoutManager!.boundingRect(forGlyphRange: NSRange(location: location, length: 6), in: view.textContainer!)
+            }
+            let heading = box(0), words = box(7)
+            XCTAssertGreaterThan(heading.width, words.width)
+            XCTAssertEqual(words.minX, heading.minX + 12, accuracy: 0.01)
+            view.textColor = .magenta
+            XCTAssertEqual(box(0), heading)
+            XCTAssertEqual(box(7), words)
+            for location in [0, 7] {
+                XCTAssertEqual(storage.attribute(.foregroundColor, at: location, effectiveRange: nil) as? NSColor, .magenta)
+            }
+            view.font = .systemFont(ofSize: 20)
+            for location in [0, 7] {
+                XCTAssertEqual(storage.attribute(.font, at: location, effectiveRange: nil) as? NSFont, .systemFont(ofSize: 20))
+                XCTAssertEqual(storage.attribute(.foregroundColor, at: location, effectiveRange: nil) as? NSColor, .magenta)
+            }
+            XCTAssertEqual(box(7).minX, words.minX, accuracy: 0.01)
+        }
+    }
+
     func testAnEditableTextViewKeepsThePlatformsEditor() {
         onMainActor {
             let platform = installHeadlessPlatform()

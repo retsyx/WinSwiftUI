@@ -15,7 +15,10 @@ final class _NSApplicationPlatformDelegate: PlatformApplicationDelegate {
     func applicationWillTerminate() { NSApplication.shared._platformWillTerminate() }
     func application(open urls: [URL]) { NSApplication.shared._platformOpen(urls) }
     func applicationDidReopen() { NSApplication.shared._platformDidReopen() }
-    func applicationAppearanceDidChange() { NSApplication.shared._effectiveAppearanceDidChange() }
+    func applicationAppearanceDidChange() {
+        _SystemLook.refresh()
+        NSApplication.shared._effectiveAppearanceDidChange()
+    }
     func applicationWillWait() { NSApplication.shared._platformWillWait() }
     func applicationDidChangeActive(_ isActive: Bool) { NSApplication.shared._setActive(isActive) }
     func applicationVolumesDidChange(mounted: [URL], unmounted: [URL]) {
@@ -48,6 +51,7 @@ extension NSApplication {
 
     func _platformDidLaunch() {
         _didStartPlatform = true
+        _SystemLook.refresh()
         // Defaults are saved as they change, as on a Mac (FoundationCompat's
         // UserDefaultsPersistence.swift); not on the headless platform, where
         // tests run and write nothing outside their own folders.

@@ -68,6 +68,14 @@ private enum SystemClock {
         case CLOCK_MONOTONIC, CLOCK_MONOTONIC_RAW, CLOCK_MONOTONIC_RAW_APPROX: sinceStart(&time)
         case CLOCK_UPTIME_RAW, CLOCK_UPTIME_RAW_APPROX: awake(&time)
         case CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID:
+            var cycles: ULONG64 = 0
+            if let megahertz = cycleMegahertz,
+               clock == CLOCK_THREAD_CPUTIME_ID ? QueryThreadCycleTime(GetCurrentThread(), &cycles)
+                   : QueryProcessCycleTime(GetCurrentProcess(), &cycles) {
+                // Two parts: ten times the cycles of a long-lived process
+                // on many processors could pass 64 bits.
+                return cycles / megahertz * 10 + cycles % megahertz * 10 / megahertz
+            }
             var created = FILETIME(), ended = FILETIME(), kernel = FILETIME(), user = FILETIME()
             let read = clock == CLOCK_THREAD_CPUTIME_ID
                 ? GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user)
@@ -78,6 +86,25 @@ private enum SystemClock {
         }
         return time
     }
+
+    /// What counts as a cycle of a thread's or a process's time, in
+    /// millions a second: on x86-64 those of the time stamp counter, which
+    /// runs at the processor's nominal speed whatever its present one. The
+    /// processor times proper move in the scheduler's ticks, 64 a second,
+    /// where macOS's clocks tell microseconds apart.
+    private static let cycleMegahertz: UInt64? = {
+        #if arch(x86_64)
+        var speed: DWORD = 0, size = DWORD(MemoryLayout<DWORD>.size)
+        let status = #"HARDWARE\DESCRIPTION\System\CentralProcessor\0"#.withCString(encodedAs: UTF16.self) { key in
+            "~MHz".withCString(encodedAs: UTF16.self) { value in
+                RegGetValueW(HKEY_LOCAL_MACHINE, key, value, DWORD(RRF_RT_REG_DWORD), nil, &speed, &size)
+            }
+        }
+        return status == ERROR_SUCCESS && speed > 0 ? UInt64(speed) : nil
+        #else
+        return nil
+        #endif
+    }()
 
     private static func ticks(_ time: FILETIME) -> UInt64 {
         UInt64(time.dwHighDateTime) << 32 | UInt64(time.dwLowDateTime)

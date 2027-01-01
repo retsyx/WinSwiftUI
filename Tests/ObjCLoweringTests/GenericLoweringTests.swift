@@ -27,6 +27,7 @@ final class GenericLoweringTests: XCTestCase {
         return String(module.sources[position].text[start.lowerBound...])
     }
 
+    private let word = "private let __objcTypeInformation: UInt64 = WSUObjectiveC._objcTypeInformation; "
     private let token = "private let __objcToken: WSUObjectiveC._ObjCToken? = WSUObjectiveC._objcEnsure("
 
     func testAClassNestedInAGenericTypeRegistersWhenAnInstanceIsMade() {
@@ -49,7 +50,7 @@ final class GenericLoweringTests: XCTestCase {
         XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
         // Inside its body the class's bare name is the class with the body's
         // own type arguments.
-        XCTAssertTrue(text.contains("    final class Coordinator: NSObject { \(token)__objcLoweredModule, Coordinator.self, "
+        XCTAssertTrue(text.contains("    final class Coordinator: NSObject { \(word)\(token)__objcLoweredModule, Coordinator.self, "
             + "Coordinator.__objcLowered_SegmentedChoice_Coordinator);\n        var choice: SegmentedChoice\n"), text)
         XCTAssertTrue(text.contains("""
             extension SegmentedChoice.Coordinator {
@@ -84,7 +85,7 @@ final class GenericLoweringTests: XCTestCase {
             }
             """)
         XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
-        XCTAssertTrue(text.contains("class Row<Item>: NSObject, NSWindowDelegate { \(token)__objcLoweredModule, Row.self, Row.__objcLowered_Row);\n"), text)
+        XCTAssertTrue(text.contains("class Row<Item>: NSObject, NSWindowDelegate { \(word)\(token)__objcLoweredModule, Row.self, Row.__objcLowered_Row);\n"), text)
         XCTAssertTrue(text.contains("""
             extension Row {
                 fileprivate nonisolated static func __objcLowered_Row() {
@@ -147,8 +148,8 @@ final class GenericLoweringTests: XCTestCase {
             }
             """)
         XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
-        XCTAssertTrue(text.contains("final class Mid<T>: NSObject { \(token)__objcLoweredModule, Mid.self, Mid.__objcLowered_Space_Mid);\n"), text)
-        XCTAssertTrue(text.contains("final class Leaf: NSObject { \(token)__objcLoweredModule, Leaf.self, Leaf.__objcLowered_Space_Mid_Leaf);\n"), text)
+        XCTAssertTrue(text.contains("final class Mid<T>: NSObject { \(word)\(token)__objcLoweredModule, Mid.self, Mid.__objcLowered_Space_Mid);\n"), text)
+        XCTAssertTrue(text.contains("final class Leaf: NSObject { \(word)\(token)__objcLoweredModule, Leaf.self, Leaf.__objcLowered_Space_Mid_Leaf);\n"), text)
         XCTAssertTrue(text.contains("extension Space.Mid {\n    fileprivate nonisolated static func __objcLowered_Space_Mid() {\n"
             + "        WSUObjectiveC._objcRegisterMethod(Self.self, \"mid\")"), text)
         XCTAssertTrue(text.contains("extension Space.Mid.Leaf {\n    fileprivate nonisolated static func __objcLowered_Space_Mid_Leaf() {\n"
@@ -169,9 +170,9 @@ final class GenericLoweringTests: XCTestCase {
         ])
         XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
         let text = module.sources[1].text
-        XCTAssertTrue(text.contains("final class Inner: NSObject { \(token)__objcLoweredModule, Inner.self, Inner.__objcLowered_Outer_Inner);       func go() {} }\n"), text)
+        XCTAssertTrue(text.contains("final class Inner: NSObject { \(word)\(token)__objcLoweredModule, Inner.self, Inner.__objcLowered_Outer_Inner);       func go() {} }\n"), text)
         XCTAssertTrue(text.contains("        WSUObjectiveC._objcRegisterMethod(Self.self, \"go\") { o, a in o.go() }\n"), text)
-        XCTAssertTrue(text.contains("final class Inner: NSObject { \(token)__objcLoweredModule);"), text)
+        XCTAssertTrue(text.contains("final class Inner: NSObject { \(word)\(token)__objcLoweredModule);"), text)
         XCTAssertTrue(text.contains("        WSUObjectiveC._objcRegisterMethod(Plain.Inner.self, \"go\") { o, a in o.go() }\n"), text)
         XCTAssertEqual(fileFunction(module, 1),
                        "func \(module.sources[1].registrationFunction!)() {\n    Plain.Inner.__objcLowered_Plain_Inner()\n}\n")
@@ -206,7 +207,7 @@ final class GenericLoweringTests: XCTestCase {
             #endif
             """)
         XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
-        let call = "{ \(token)__objcLoweredModule, Coordinator.self, Coordinator.__objcLowered_Picker_Coordinator);"
+        let call = "{ \(word)\(token)__objcLoweredModule, Coordinator.self, Coordinator.__objcLowered_Picker_Coordinator);"
         XCTAssertEqual(text.components(separatedBy: call).count, 3, text)
         XCTAssertTrue(text.contains("#if (os(macOS))\n        WSUObjectiveC._objcRegisterMethod(Picker.Coordinator.self, \"plain\")"), text)
         XCTAssertTrue(text.contains("#if (!(os(macOS)))\n        WSUObjectiveC._objcRegisterMethod(Self.self, \"generic\")"), text)
