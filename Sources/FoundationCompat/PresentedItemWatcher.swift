@@ -37,7 +37,7 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
     private var looksForFolders = false
 
     /// A folder that is watched, for all the items in it.
-    private final class Folder {
+    private final class Folder: @unchecked Sendable {
         let key: String
         var watch: DirectoryWatch?
         init(key: String) { self.key = key }
@@ -141,8 +141,8 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
         guard let handle, handle != INVALID_HANDLE_VALUE else { return lookForFolders() }
         let folder = Folder(key: key)
         let watch = DirectoryWatch(directory: handle, watchesBelow: !isFile, filter: DirectoryWatch.everything) { [weak self, weak folder] event in
-            guard let self else { return }
-            self.queue.async { if let folder { self.note(event, in: folder) } }
+            guard let self, let folder else { return }
+            self.queue.async { self.note(event, in: folder) }
         }
         folder.watch = watch
         folders[key] = folder
@@ -316,7 +316,7 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
             }
         }
         guard !calls.isEmpty else { return }
-        presenter.presentedItemOperationQueue.addOperation { for call in calls { call(presenter) } }
+        presenter.presentedItemOperationQueue.addOperation { [calls] in for call in calls { call(presenter) } }
     }
 
     // MARK: Items by name and by number
