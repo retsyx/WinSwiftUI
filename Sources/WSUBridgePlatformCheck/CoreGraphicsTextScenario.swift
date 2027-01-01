@@ -2,7 +2,7 @@
 // AppKit's string drawing into a bitmap) against the same text measured by
 // the bridge (XAML's TextBlock): they must agree within a point. And the
 // runs' backgrounds, which both fill by the same rules (version 14's T1 to
-// T3): they must be the same pixels. Nothing is shown: both sides only
+// T3): they must fill the same pixels. Nothing is shown: both sides only
 // measure, and draw into an image.
 import Foundation
 import WSUBridgePlatform
@@ -123,7 +123,9 @@ func coreGraphicsTextScenario(_ h: Harness, _ runner: Runner) async {
 }
 
 /// The runs' backgrounds by themselves, their text in no colour, drawn by the
-/// bridge and by Core Graphics.
+/// bridge and by Core Graphics. Where an edge is inside a pixel the two may
+/// differ by an eighth of it: one draws with the graphics processor, the other
+/// does not.
 @MainActor
 private func compareBackgrounds(_ h: Harness) {
     struct Case {
@@ -180,6 +182,6 @@ private func compareBackgrounds(_ h: Harness) {
                 worst = max(worst, abs(alpha - Int(bridge.pixel(x: x, y: y).alpha)))
             }
         }
-        h.check(filled > 0 && worst <= 16, "backgrounds, \(item.name): \(filled) pixels filled, the largest difference \(worst) of 255")
+        h.check(filled > 0 && worst <= 32, "backgrounds, \(item.name): \(filled) pixels filled, the largest difference \(worst) of 255")
     }
 }
