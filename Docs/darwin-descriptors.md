@@ -204,7 +204,7 @@ No single Windows mechanism behaves so. Two are used together.
 
 A kernel object changes nothing on disk and blocks nothing. It follows the file through a rename and outlasts its unlinking, because it is named by the file's identity and not its path. It disappears by itself when its last holder has gone.
 
-**Giving a lock to a child.** A child holds a lock by holding the marker's handle; it needs to do nothing and knows nothing of it. Whoever starts a process calls `_wsuWithLockHandles(heldThrough:_:)` with the descriptors it gives the child as standard streams, and adds the handles it is called with to the handles the child inherits.
+**Giving a lock to a child.** A child holds a lock by holding the marker's handle; it needs to do nothing and knows nothing of it. Whoever starts a process calls `_wsuWithLockHandles(heldThrough:_:)` with the descriptors it gives the child as standard streams, and adds the handles it is called with to the handles the child inherits. They may be waited on and nothing else (`SYNCHRONIZE`): the child is not to set a marker or rewrite its list.
 
 - The handles are duplicates that can be inherited, made for the one launch and closed when the call returns.
 - The child should be created with an explicit list of the handles it inherits. A process created with inheritance on and no list gets every inheritable handle in the process, so a lock could end up held by an unrelated child that was started at the same moment. Foundation's `Process` creates children that way.
