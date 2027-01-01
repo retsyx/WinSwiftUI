@@ -232,7 +232,14 @@ which it differs from Windows' Python. This makes them as on a Mac:
    path that is wholly in one of those forms is read differently: read
    Windows' way it names nothing. That is open and io.open, the os functions
    that reach a file by its path, os.path's queries, and pathlib, whose
-   Path("/C:/x") is Path("C:/x").
+   Path("/C:/x") is Path("C:/x"). And a path this Python makes up itself is
+   in the app's form, as the app compares it with its own and takes a path
+   for an absolute one by its first slash: os.getcwd() and the text of a
+   pathlib path, str(Path("C:/x/y")), are /C:/x/y, with a Mac's slashes, a
+   relative path's too; so is what os.path's join, normpath, abspath,
+   realpath and relpath make of a path in that form, and abspath and realpath
+   of a relative one. os.fspath(path) stays Windows' own form, for what is
+   not Python. A folder in that form on sys.path is looked in.
 2. Line ends. A file opened in text mode for writing, and standard output and
    error, write "\n" as it is written, where Windows' Python writes "\r\n".
    Reading is as before: universal newlines, as on a Mac.
@@ -241,7 +248,9 @@ which it differs from Windows' Python. This makes them as on a Mac:
    table names, as for the app itself; and its arguments and working
    directory reach it as the launcher gives a Windows program the app's: a
    path in a Mac app's form, whole or inside an argument, and a path in /tmp
-   that begins an argument or follows an = in it, in Windows' form.
+   that begins an argument or follows an = in it, in Windows' form; so do the
+   values of its environment but PATH's. A shell is given a script that holds
+   such a path as the launcher gives it one (MacShell.swift).
 4. A child and a pipe being read. On a Mac a child may share its parent's
    standard input while a thread of the parent reads it. On Windows such a
    pipe is synchronous, and a child that shares it cannot start until the
@@ -322,6 +331,12 @@ def native(text):
     return text
 
 
+def mac(text):
+    """A path Windows' Python made, as a Mac app writes it: its slashes, and /C:/Users/me/... for a drive's path."""
+    text = text.replace("\\", "/")
+    return "/" + text if re.match(r"[A-Za-z]:(?:/|\Z)", text) else text
+
+
 def windows_text(text):
     """A text a Windows program is given, with every path in a Mac app's form or in /tmp in it in Windows' form."""
     text = _EMBEDDED_TEMPORARY.sub(lambda match: _temporary_folder(), text)
@@ -355,6 +370,102 @@ def _taking_paths(function, count):
     return call
 
 
+def _install_given_paths():
+    """The paths that Python makes up itself, in the app's form (1.)."""
+    import importlib
+    import pathlib
+    import posixpath
+    folder = os.getcwd
+
+    @functools.wraps(folder)
+    def getcwd():
+        return mac(folder())
+
+    os.getcwd = getcwd
+
+    def is_mac(path):
+        return isinstance(path, str) and native(path) != path
+
+    def is_relative(path):
+        return isinstance(path, str) and "\\" not in path and not path.startswith("/") and not ntpath.splitdrive(path)[0]
+
+    full = ntpath.abspath   # Windows' own
+
+    def giving(name, mac_result):
+        function = getattr(ntpath, name)
+
+        @functools.wraps(function)
+        def call(*args, **kwargs):
+            return mac_result(function, *args, **kwargs)
+        setattr(ntpath, name, call)
+
+    def common(function, paths):
+        paths = [os.fspath(path) for path in paths]
+        return posixpath.commonpath(map(mac, paths)) if any(map(is_mac, paths)) else function(paths)
+
+    def join(function, path, *paths):
+        if any(is_mac(part) for part in (path, *paths)):
+            return posixpath.join(*(mac(os.fspath(part)) for part in (path, *paths)))
+        return function(path, *paths)
+
+    def absolute(function, path):
+        return posixpath.normpath(path) if is_mac(path) else mac(function(path)) if is_relative(path) else function(path)
+
+    def real(function, path, **options):
+        path = os.fspath(path)
+        # The original makes a relative path absolute with os.getcwd(), which is a Mac's now.
+        found = function(full(native(path)) if isinstance(path, str) else path, **options)
+        return mac(found) if is_mac(path) or is_relative(path) else found
+
+    def relative(function, path, start=None):
+        path, start = os.fspath(path), os.fspath(start or (os.curdir if isinstance(path, str) else b"."))
+        if not isinstance(path, str):
+            return function(path, start)
+        found = function(full(native(path)), full(native(start)))
+        return mac(found) if is_mac(path) or is_mac(start) or is_relative(path) else found
+
+    giving("join", join)
+    giving("commonpath", common)
+    giving("normpath", lambda function, path: posixpath.normpath(path) if is_mac(path) else function(path))
+    giving("abspath", absolute)
+    giving("realpath", real)
+    giving("relpath", relative)
+
+    written, addressed = pathlib.PurePath.__str__, pathlib.PurePath.as_uri
+
+    def __str__(self):
+        text = native(written(self)).replace("/", "\\")
+        # pathlib takes its own paths apart as Windows', and gives them to the system as they are.
+        inside = sys._getframe(1).f_globals.get("__name__", "").partition(".")[0] == "pathlib"
+        return text if inside else mac(text)
+
+    def as_posix(self):
+        return mac(os.fspath(self))
+
+    def as_uri(self):
+        from urllib.parse import quote
+        text = as_posix(self)
+        return "file://" + quote(text) if is_mac(text) else addressed(self)
+
+    pathlib.PureWindowsPath.__str__ = __str__
+    pathlib.PureWindowsPath.as_posix = as_posix
+    pathlib.PureWindowsPath.as_uri = as_uri
+
+    def finder(entry):
+        """A folder in a Mac app's form on sys.path, as the folder it is."""
+        if not is_mac(entry):
+            raise ImportError
+        for hook in sys.path_hooks:
+            if hook is not finder:
+                try:
+                    return hook(native(entry))
+                except ImportError:
+                    pass
+        raise ImportError
+
+    sys.path_hooks.append(finder)
+
+
 def _install_paths():
     for count, table in ((1, {os: ("access", "chdir", "chmod", "listdir", "lstat", "makedirs", "mkdir", "open",
                                    "remove", "removedirs", "rmdir", "scandir", "startfile", "stat", "truncate",
@@ -367,6 +478,7 @@ def _install_paths():
                 function = getattr(module, name, None)
                 if function is not None:
                     setattr(module, name, _taking_paths(function, count))
+    io.open_code = _taking_paths(io.open_code, 1)
 
     if sys.version_info >= (3, 12):
         import pathlib
@@ -549,6 +661,7 @@ def _install_input():
 
 # What the launcher gives a shell that stands for a Mac's sh, and why: WinSwiftUI's MacShell.swift.
 _SHELL_KILL = "\#(MacShell.variable)", r'''\#(MacShell.kill)'''
+_SHELL_SCRIPT = r'''\#(MacShell.script)'''
 
 
 def _install_programs():
@@ -569,6 +682,20 @@ def _install_programs():
         if isinstance(name, str):
             return table.get(name) or windows_text(name)
         return name
+
+    def shell_command(command, folder):
+        """A shell's command line, its script read as the launcher has a shell read one (MacShell.swift)."""
+        for index, argument in enumerate(command[1:], 1):
+            if not isinstance(argument, str) or argument[:1] in "-+" and not re.fullmatch(r"[-+][abefhkmnptuvxBCEHPT]+", argument):
+                break
+            if argument[:1] not in "-+":
+                try:
+                    with io.open(os.path.join(folder or "", argument), encoding="utf-8", errors="surrogateescape") as script:
+                        holds = _EMBEDDED_DRIVE.search(script.read())
+                except OSError:
+                    break
+                return command[:index] + ["-c", _SHELL_SCRIPT] + command[index:] if holds else command
+        return command
 
     @functools.wraps(execute)
     def _execute_child(*args, **kwargs):
@@ -593,10 +720,19 @@ def _install_programs():
             target = table.get(os.fspath(named)) if named else None
         if values.get("cwd") is not None:
             values["cwd"] = _path(values["cwd"])
-        if target and values.get("env") is not None and os.path.basename(target).lower() in ("sh.exe", "bash.exe"):
-            # os.environ's names are in capitals, this one among them if this process was given it.
-            values["env"] = {name: value for name, value in values["env"].items() if str(name).upper() != _SHELL_KILL[0].upper()}
-            values["env"][_SHELL_KILL[0]] = _SHELL_KILL[1]
+        is_shell = bool(target) and os.path.basename(target).lower() in ("sh.exe", "bash.exe")
+        if is_shell and isinstance(values.get("args"), list):
+            values["args"] = shell_command(values["args"], values.get("cwd"))
+        given = values.get("env")
+        environment = {name: windows_text(value) if isinstance(value, str) and str(name).upper() != "PATH" else value
+                       for name, value in (os.environ if given is None else given).items()}
+        # A child that is given no environment inherits this process's, the shell's function with it.
+        if given is not None or environment != dict(os.environ):
+            if is_shell or given is None:
+                # os.environ's names are in capitals, this one among them if this process was given it.
+                environment = {name: value for name, value in environment.items() if str(name).upper() != _SHELL_KILL[0].upper()}
+                environment[_SHELL_KILL[0]] = _SHELL_KILL[1]
+            values["env"] = environment
         values["self"]._wsu_program = target
         return execute(*bound.args, **bound.kwargs)
 
@@ -948,6 +1084,7 @@ def _chain():
 
 _install_files()
 _install_paths()
+_install_given_paths()
 _install_text()
 _install_input()
 _install_programs()
