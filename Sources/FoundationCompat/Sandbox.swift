@@ -95,60 +95,144 @@ internal enum AccessList {
         var isAllow: Bool { type == 0 }
     }
 
-    /// Runs `body` while no other launch in this user's session changes an
-    /// access list.
-    ///
-    /// A list is changed by reading it, editing the copy and writing the
-    /// copy back, and the system then works out again what the items below
-    /// inherit. Two launches that change one list at once lose each other's
-    /// entries: measured, four threads each adding an entry to one folder
-    /// left 37 of 40 entries missing from the folder or a file below it
-    /// (`GrantRaceTests`). Two sandboxed launches of two apps, or of two test
-    /// workers, granting read on a runtime or an engine folder they share
-    /// did so, and a child was then refused its own interpreter's script
-    /// ("can't open file …\Engine\worker.py: [Errno 13]"). So every change a
-    /// launch makes to lists, the grants, their removal and the sweep of
-    /// abandoned ones, is made under one named mutex of the session's.
-    ///
-    /// The wait for it is bounded (`lockWait`), and when it runs out, or the
-    /// mutex cannot be made at all, `body` runs without it. Any program of
-    /// the user's can hold a named mutex, or be stopped while holding it,
-    /// and a wait without end would then stop every launch, and the end of
-    /// every launch, for ever. Going ahead without the lock errs towards a
-    /// closed door: an update lost to another launch's leaves a child
-    /// without a grant it was to have, or leaves an entry for a capability
-    /// that no process holds. It cannot let a child into anything.
-    static func serialized<Result>(wait: DWORD = AccessList.lockWait, _ body: () throws -> Result) rethrows -> Result {
-        try withLock(wait: wait) { _ in try body() }
+    // MARK: One change at a time
+
+    // A list is changed by reading it, editing the copy and writing the copy
+    // back, and the system then works out again what the items below
+    // inherit. Two launches that change one list at once lose each other's
+    // entries: measured, four threads each adding an entry to one folder
+    // left 37 of 40 entries missing from the folder or a file below it
+    // (`GrantRaceTests`). Two sandboxed launches of two apps, or of two test
+    // workers, granting read on a runtime or an engine folder they share did
+    // so, and a child was then refused its own interpreter's script ("can't
+    // open file …\Engine\worker.py: [Errno 13]"). So every change a launch
+    // makes to lists, the grants, their removal and the sweep of abandoned
+    // ones, is made under one named mutex of the session's, and none is made
+    // without it.
+    //
+    // The wait for it has an end, since any program of the user's can hold a
+    // named mutex, or be stopped while holding it. But the lock is held
+    // honestly for long: the first grant of read access on a whole runtime
+    // has the system rewrite the list of every file below it (measured: 3.1 s
+    // for 20,000 files in 200 folders on an idle machine), a dozen apps that
+    // share a new runtime each make one, and a launch that gave up after a
+    // fixed wait and went ahead lost entries to the others (measured with
+    // twelve test workers on a runtime of 18,797 items: a child could not
+    // read its own standard library). So a wait ends only when the holder
+    // shows no sign of life, or at a cap that no honest queue reaches:
+    //
+    // - Whoever holds the lock raises a number all launches share (`beat`)
+    //   when it takes the lock, once a second while it holds it, and when it
+    //   lets go. A process that is stopped raises nothing.
+    // - A launch that waits gives up when the number has stood still for
+    //   `lockWait`, or when it has waited `lockCap` in all.
+    // - A launch that gave up has not got the lock, and changes no list. A
+    //   launch that was to grant fails, with a message that says so; one that
+    //   was to take its entries away leaves them to the next launch's sweep,
+    //   as a launch whose app was killed does (they name a capability no
+    //   process holds any more, and allow nobody anything).
+
+    /// How a wait for the lock ended.
+    enum Turn: Equatable {
+        case held
+        /// Not had, and why, in words for a message.
+        case gaveUp(String)
+
+        var isHeld: Bool { self == .held }
     }
 
-    /// How long a change of access lists waits for the lock, in
-    /// milliseconds. Ten times what holds it longest honestly: the first
-    /// grant of read access on a whole runtime, when the system rewrites the
-    /// list of every file below it (measured: 3.1 s for 20,000 files in 200
-    /// folders, on the machine this was written on). A wait that ran out
-    /// while such a grant was being made would bring back the lost updates
-    /// the lock is for. And short enough that an app whose lock a stopped
-    /// process holds is slow to start and end a sandboxed child, and not
-    /// stopped itself.
-    static let lockWait: DWORD = 30_000
+    /// How long a launch waits for a holder that shows no sign of life, in
+    /// milliseconds. Many of the beats an honest holder gives, one a second,
+    /// and short enough that an app whose lock a stopped process holds is
+    /// told so before its user gives up on it. Tests set a shorter one.
+    nonisolated(unsafe) static var lockWait: DWORD = 30_000
 
-    /// `serialized`, telling `body` whether it has the lock.
-    static func withLock<Result>(wait: DWORD = AccessList.lockWait, _ body: (_ locked: Bool) throws -> Result) rethrows -> Result {
-        let mutex = "Local\\WSU.sandbox.access-lists".withCString(encodedAs: UTF16.self) { CreateMutexW(nil, false, $0) }
-        var locked = false
-        if let mutex {
-            // WAIT_OBJECT_0, or WAIT_ABANDONED: a launch died holding it, and the lock is this one's now.
-            let waited = WaitForSingleObject(mutex, wait)
-            locked = waited == 0 || waited == 0x80
+    /// How long a launch waits for the lock in all, in milliseconds, while
+    /// its holders do show life: far more than a dozen first grants on a
+    /// runtime one after another take on a machine that is busy, and an end
+    /// to waiting on a program that raises the number for ever. Tests set a
+    /// shorter one.
+    nonisolated(unsafe) static var lockCap: DWORD = 600_000
+
+    static let lockName = "Local\\WSU.sandbox.access-lists"
+
+    /// The number the holders of the lock raise: eight bytes of memory that
+    /// every launch of this user's session shares by name. Nil if it cannot
+    /// be had, and a wait is then bounded by `lockWait` alone.
+    nonisolated(unsafe) private static let beat: UnsafeMutablePointer<UInt64>? = {
+        // PAGE_READWRITE; FILE_MAP_WRITE | FILE_MAP_READ. The mapping stays for the life of the process.
+        guard let mapping = (lockName + ".beat").withCString(encodedAs: UTF16.self, {
+            CreateFileMappingW(INVALID_HANDLE_VALUE, nil, 0x04, 0, 8, $0)
+        }), let view = MapViewOfFile(mapping, 0x0002 | 0x0004, 0, 0, 8) else { return nil }
+        return view.assumingMemoryBound(to: UInt64.self)
+    }()
+
+    /// Raised by a holder only, so two raises never meet but a holder's own
+    /// two threads', and a raise lost between those loses nothing: the
+    /// number still moved.
+    static func raiseBeat() {
+        if let beat { beat.pointee &+= 1 }
+    }
+
+    /// Runs `body` with the lock on access lists, or, if the wait for it
+    /// ended first, without it, telling `body` which: a body that was told
+    /// it has no lock changes no list.
+    static func withLock<Result>(
+        quiet: DWORD = AccessList.lockWait, cap: DWORD = AccessList.lockCap, _ body: (Turn) throws -> Result
+    ) rethrows -> Result {
+        guard let mutex = lockName.withCString(encodedAs: UTF16.self, { CreateMutexW(nil, false, $0) }) else {
+            return try body(.gaveUp("the lock on access control lists could not be made (Windows error \(GetLastError()))"))
         }
-        defer {
-            if let mutex {
-                if locked { ReleaseMutex(mutex) }
-                CloseHandle(mutex)
+        defer { CloseHandle(mutex) }
+        let started = GetTickCount64()
+        var seen = beat?.pointee ?? 0
+        var moved = started
+        var turn: Turn?
+        while turn == nil {
+            // WAIT_OBJECT_0, or WAIT_ABANDONED: a launch died holding it, and the lock is this one's now.
+            let waited = WaitForSingleObject(mutex, min(quiet, 250))
+            let now = GetTickCount64()
+            if waited == 0 || waited == 0x80 {
+                turn = .held
+            } else if waited != 0x102 {  // WAIT_TIMEOUT
+                turn = .gaveUp("the lock on access control lists could not be waited for (Windows error \(GetLastError()))")
+            } else {
+                if let beat, beat.pointee != seen {
+                    seen = beat.pointee
+                    moved = now
+                }
+                if now - moved >= UInt64(quiet) {
+                    turn = .gaveUp("whatever holds the lock on access control lists (\(lockName)) has shown no sign of life for \((now - moved) / 1000) seconds")
+                } else if now - started >= UInt64(cap) {
+                    turn = .gaveUp("the lock on access control lists (\(lockName)) was held by others for \((now - started) / 1000) seconds, the most a launch waits")
+                }
             }
         }
-        return try body(locked)
+        guard turn == .held else { return try body(turn!) }
+
+        // The holder's sign of life, for as long as `body` runs.
+        raiseBeat()
+        let stop = CreateEventW(nil, true, false, nil)
+        let stopNumber = UInt(bitPattern: stop)
+        let finished = DispatchSemaphore(value: 0)
+        if stop != nil {
+            let ticker = Thread {
+                while WaitForSingleObject(HANDLE(bitPattern: stopNumber), 1000) == 0x102 { raiseBeat() }
+                finished.signal()
+            }
+            ticker.name = "WSU access-list lock"
+            ticker.start()
+        }
+        defer {
+            if let stop {
+                SetEvent(stop)
+                finished.wait()
+                CloseHandle(stop)
+            }
+            raiseBeat()
+            ReleaseMutex(mutex)
+        }
+        return try body(.held)
     }
 
     /// Opens a file or directory to read and change its list. A symbolic
@@ -271,6 +355,102 @@ internal enum AccessList {
         guard code == DWORD(ERROR_SUCCESS), type == SE_FILE_OBJECT else { return code }
         restoreMark(handle, isProtected: isProtected, wasAutoInherited: control & 0x0400 != 0)
         return code
+    }
+
+    /// Whether the object's own list, not what it inherits, has an entry that
+    /// allows `mask` to the identifier on the object itself and on nothing
+    /// below it: the form `addOwnEntry` writes.
+    static func hasOwnEntry(_ handle: HANDLE, mask: DWORD, for identifier: SecurityIdentifier) -> Bool {
+        read(handle) { entries, _ in
+            (entries ?? []).contains { entry in
+                entry.isAllow && !entry.isInherited && entry.flags & (subtree | inheritOnly) == 0 && specific(entry.mask) & mask == mask
+                    && entry.identifier.map { EqualSid($0, identifier.pointer) } == true
+            }
+        } ?? false
+    }
+
+    /// Adds to an open object's own list an entry that allows `mask` to the
+    /// identifier on the object itself and on nothing below it, and writes
+    /// the list as it then is: nothing below is looked at or rewritten, as it
+    /// is when `edit` writes a list. Returns a Windows error code, 0 for
+    /// success.
+    ///
+    /// With `flags`, the entry is one that what is below would inherit, and
+    /// has not: the list of a folder whose grant did not get below, which
+    /// tests build with it.
+    static func addOwnEntry(_ handle: HANDLE, mask: DWORD, for identifier: SecurityIdentifier, flags: UInt8 = 0) -> DWORD {
+        var list: PACL?
+        var descriptor: PSECURITY_DESCRIPTOR?
+        let status = GetSecurityInfo(handle, SE_FILE_OBJECT, dacl, nil, nil, &list, nil, &descriptor)
+        guard status == DWORD(ERROR_SUCCESS) else { return status }
+        defer { LocalFree(descriptor) }
+        // No list at all lets everyone in.
+        guard let list else { return 0 }
+        var control: WORD = 0
+        var revision: DWORD = 0
+        GetSecurityDescriptorControl(descriptor, &control, &revision)
+
+        // The object's own entries come before those it inherits, and the
+        // new one is the last of its own.
+        var own: [(pointer: UnsafeMutableRawPointer, size: Int)] = []
+        var fromAbove: [(pointer: UnsafeMutableRawPointer, size: Int)] = []
+        for index in 0..<DWORD(list.pointee.AceCount) {
+            var pointer: UnsafeMutableRawPointer?
+            guard GetAce(list, index, &pointer), let pointer else { continue }
+            let header = pointer.load(as: ACE_HEADER.self)
+            if header.AceFlags & inherited != 0 {
+                fromAbove.append((pointer, Int(header.AceSize)))
+            } else {
+                own.append((pointer, Int(header.AceSize)))
+            }
+        }
+        let size = MemoryLayout<ACL>.size + (own + fromAbove).reduce(0) { $0 + $1.size } + 8 + Int(GetLengthSid(identifier.pointer))
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
+        defer { storage.deallocate() }
+        let rewritten = storage.assumingMemoryBound(to: ACL.self)
+        let listRevision = DWORD(list.pointee.AclRevision)
+        guard InitializeAcl(rewritten, DWORD(size), listRevision) else { return GetLastError() }
+        for entry in own {
+            guard AddAce(rewritten, listRevision, DWORD.max, entry.pointer, DWORD(entry.size)) else { return GetLastError() }
+        }
+        guard AddAccessAllowedAceEx(rewritten, listRevision, DWORD(flags), mask, identifier.pointer) else { return GetLastError() }
+        for entry in fromAbove {
+            guard AddAce(rewritten, listRevision, DWORD.max, entry.pointer, DWORD(entry.size)) else { return GetLastError() }
+        }
+        let written = UnsafeMutableRawPointer.allocate(byteCount: 64, alignment: 8)  // SECURITY_DESCRIPTOR_MIN_LENGTH is 40
+        defer { written.deallocate() }
+        // The marks of the list stay as they are: SE_DACL_AUTO_INHERIT_REQ
+        // and SE_DACL_AUTO_INHERITED together keep the one that says it was
+        // worked out by inheritance, SE_DACL_PROTECTED the one that says it
+        // takes nothing from above.
+        let marks: WORD = (control & 0x0400 != 0 ? 0x0100 | 0x0400 : 0) | (control & 0x1000)
+        guard InitializeSecurityDescriptor(written, DWORD(SECURITY_DESCRIPTOR_REVISION)),
+              SetSecurityDescriptorDacl(written, true, rewritten, false),
+              SetSecurityDescriptorControl(written, 0x0100 | 0x0400 | 0x1000, marks),
+              SetKernelObjectSecurity(handle, dacl, written)
+        else { return GetLastError() }
+        return 0
+    }
+
+    /// Lets an identifier read a folder and everything below it, in two
+    /// steps, so that the folder counts as granted only once all of it is.
+    ///
+    /// The system writes a folder's list first and then, one by one, the
+    /// lists of what is below, which takes seconds for a runtime. An entry
+    /// on the folder that let the identifier in at once would say "granted"
+    /// to a second launch while files below were still shut, and for ever
+    /// if the first was killed on the way. So the first step adds an entry
+    /// for what is below only (INHERIT_ONLY), which the system hands down;
+    /// and the second, when that has come back, adds the folder's own entry,
+    /// which nothing inherits and so is written without going below again.
+    /// Only that entry says the tree is granted (`hasOwnEntry`). A tree
+    /// found without it is granted again from the first step, which also
+    /// takes away whatever entries of the identifier's the folder had.
+    /// Returns a Windows error code, 0 for success.
+    static func grantTree(_ handle: HANDLE, mask: DWORD, to identifier: SecurityIdentifier) -> DWORD {
+        let code = edit(handle, removing: { EqualSid($0, identifier.pointer) }, adding: (identifier, mask, subtree | below))
+        guard code == 0 else { return code }
+        return addOwnEntry(handle, mask: mask, for: identifier)
     }
 
     /// Puts the mark that says a list was worked out by inheritance
@@ -1118,10 +1298,13 @@ internal enum Sandbox {
     }
 
     /// Cleans up after launches whose app was killed before they ended.
-    /// Under the lock on access lists (`AccessList.serialized`), or without
-    /// it if it cannot be had in time: a stale entry allows nobody anything.
+    /// Under the lock on access lists, or not at all if the lock is not to
+    /// be had while something shows life on it: a stale entry allows nobody
+    /// anything, and the next launch sweeps.
     static func sweepAbandonedGrants() {
-        AccessList.serialized(sweepAbandonedGrantsNow)
+        AccessList.withLock(cap: AccessList.lockWait) { turn in
+            if turn.isHeld { sweepAbandonedGrantsNow() }
+        }
     }
 
     private static func sweepAbandonedGrantsNow() {
@@ -1413,9 +1596,15 @@ internal enum Sandbox {
         /// Read locations go to the app's capability and stay: they are the
         /// runtime, granted once. Write locations go to this launch alone.
         /// Under the lock on access lists: another launch may be granting on
-        /// the same location (`AccessList.serialized`).
+        /// the same location. A launch that cannot have the lock starts
+        /// nothing ("One change at a time", in `AccessList`).
         private func grantLocations() throws {
-            try AccessList.serialized { try grantLocationsNow() }
+            try AccessList.withLock { turn in
+                guard case .gaveUp(let why) = turn else { return try grantLocationsNow() }
+                throw LaunchFailure(
+                    code: WSUDarwin.EPERM,
+                    message: "The sandbox cannot be made: \(why), and no access control list is changed without that lock. Nothing was started.")
+            }
         }
 
         private func grantLocationsNow() throws {
@@ -1427,17 +1616,26 @@ internal enum Sandbox {
                     if code == DWORD(ERROR_FILE_NOT_FOUND) || code == DWORD(ERROR_PATH_NOT_FOUND) { continue }
                     throw failure(location, "its access control list cannot be read", code)
                 }
-                let reachable = AccessList.allows(
-                    handle, mask: AccessList.read, toAnyOf: [shared] + groups)
+                // A folder with all below it is the app's to read when
+                // its own list says so in the entry that is written last
+                // (`AccessList.grantTree`), or when it lets in a group every sandboxed
+                // child belongs to, which is Windows' doing all the way down.
+                // What a folder inherits for the capability says nothing of
+                // what is below it: the grant that handed it down may not
+                // have got further.
+                let reachable = location.coversSubtree
+                    ? AccessList.allows(handle, mask: AccessList.read, toAnyOf: groups)
+                        || AccessList.hasOwnEntry(handle, mask: AccessList.read, for: shared)
+                    : AccessList.allows(handle, mask: AccessList.read, toAnyOf: [shared] + groups)
                 CloseHandle(handle)
                 if reachable { continue }
                 guard let writer = AccessList.open(location.path) else {
                     throw failure(location, "its access control list cannot be changed", GetLastError())
                 }
                 defer { CloseHandle(writer) }
-                let code = AccessList.edit(
-                    writer, removing: { _ in false },
-                    adding: (shared, AccessList.read, location.coversSubtree ? AccessList.subtree : 0))
+                let code = location.coversSubtree
+                    ? AccessList.grantTree(writer, mask: AccessList.read, to: shared)
+                    : AccessList.edit(writer, removing: { _ in false }, adding: (shared, AccessList.read, 0))
                 guard code == 0 else { throw failure(location, "its access control list cannot be changed", code) }
             }
             if !writable.isEmpty {
@@ -1566,7 +1764,9 @@ internal enum Sandbox {
         /// Ends the launch: whatever is still in the job is killed, the
         /// entries added for this launch are taken away, and its
         /// AppContainer is removed. Safe to call twice. It never waits
-        /// without end: the wait for the lock is bounded.
+        /// without end: the wait for the lock is bounded, and entries that
+        /// could not be taken away under it are left, with the launch's
+        /// note, to the next launch's sweep.
         func end() {
             lock.lock()
             let already = ended
@@ -1583,10 +1783,14 @@ internal enum Sandbox {
                 CloseHandle(job)
             }
             job = nil
-            // Under the lock on access lists, or without it if it cannot be
-            // had in time: the entries are this launch's, and must go either way.
-            AccessList.serialized(removeGrants)
-            try? FileManager.default.removeItem(at: Sandbox.journal(for: random))
+            // Under the lock on access lists. A launch that granted nothing
+            // of its own has nothing to take away and does not wait for it.
+            let removed = granted.isEmpty || AccessList.withLock(cap: AccessList.lockWait) { turn -> Bool in
+                guard turn.isHeld else { return false }
+                removeGrants()
+                return true
+            }
+            if removed { try? FileManager.default.removeItem(at: Sandbox.journal(for: random)) }
             // The AppContainer was this launch's alone. If it cannot be
             // removed now, the marker's going leaves it to the next sweep.
             Sandbox.removeProfile(named: containerName)
