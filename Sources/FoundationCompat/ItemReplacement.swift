@@ -56,6 +56,9 @@ import WinSDK
 // - Nothing is moved out of a folder that takes no new items, because nothing
 //   could be put in its place, the original included. Windows would let the
 //   original go, by the right to remove the item itself.
+// - Nor is a directory that may not be written exchanged with an item of
+//   another folder: a directory holds its parent, as `..`, so a Mac moves one
+//   to another parent only for who may write it. Windows asks nothing of it.
 // - A new item on another volume is first copied beside the original, and
 //   removed from where it was after the replacement.
 
@@ -95,6 +98,14 @@ extension FileManager {
         }
         let keepsBackup = backup != nil && options.contains(.withoutDeletingBackupItem)
         guard Self.takesNewItems(folder) else { throw Self.replacementError(WSUDarwin.EACCES, originalItemURL) }
+        if originalIsDirectory, backup == nil, newStatus.st_dev == folderStatus.st_dev {
+            var newFolderStatus = WSUDarwin.stat()
+            let leavesItsFolder = lstat((suppliedNew as NSString).deletingLastPathComponent, &newFolderStatus) != 0
+                || newFolderStatus.st_ino != folderStatus.st_ino
+            guard !leavesItsFolder || WSUDarwin.access(original, WSUDarwin.W_OK) == 0 else {
+                throw Self.replacementError(WSUDarwin.EACCES, originalItemURL)
+            }
+        }
 
         // A new item on another volume cannot be renamed into place: it is
         // copied beside the original first.

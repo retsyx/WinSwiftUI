@@ -388,6 +388,34 @@ final class ItemReplacementTests: XCTestCase {
         }
     }
 
+    /// A directory that may not be written keeps its parent: an item from
+    /// another folder does not take its place, one from its own does.
+    func testADirectoryThatMayNotBeWrittenStaysInItsFolder() throws {
+        let original = try directory("Original", holding: ["a": "old"]), staging = try directory("Staging", holding: [:])
+        defer { _ = _wsuChangeMode(ofItemAtPath: original.path, to: 0o755) }
+        let new = staging.appendingPathComponent("Original", isDirectory: true)
+        try manager.createDirectory(at: new, withIntermediateDirectories: false)
+        try Data("new".utf8).write(to: new.appendingPathComponent("a"))
+
+        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: original.path, to: 0o555), 0)
+        for options: FileManager.ItemReplacementOptions in [[], .usingNewMetadataOnly] {
+            XCTAssertThrowsError(try manager._wsuReplaceItemAt(original, withItemAt: new, options: options)) { error in
+                XCTAssertEqual((error as? CocoaError)?.code, .fileWriteNoPermission)
+            }
+            XCTAssertEqual(try text(original.appendingPathComponent("a")), "old")
+            XCTAssertEqual(try text(new.appendingPathComponent("a")), "new")
+        }
+        XCTAssertEqual(try names(), ["Original", "Staging"])
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: staging.path), ["Original"])
+
+        let beside = try directory("Beside", holding: ["a": "beside"])
+        _ = try manager._wsuReplaceItemAt(original, withItemAt: beside, options: .usingNewMetadataOnly)
+        XCTAssertEqual(try text(original.appendingPathComponent("a")), "beside")
+        _ = try manager._wsuReplaceItemAt(original, withItemAt: new, options: .usingNewMetadataOnly)
+        XCTAssertEqual(try text(original.appendingPathComponent("a")), "new")
+        XCTAssertEqual(try names(), ["Original", "Staging"])
+    }
+
     func testWhatIsNotAFileURLOrAFileNameIsRefused() throws {
         let original = try write("Original", "old"), new = try write("New", "new")
         XCTAssertThrowsError(try manager._wsuReplaceItemAt(URL(string: "https://example.com/x")!, withItemAt: new)) { error in
