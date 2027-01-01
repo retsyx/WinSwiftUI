@@ -194,6 +194,8 @@ final class LoweringTests: XCTestCase {
         XCTAssertNotNil(module.sources[0].registrationFunction)
         XCTAssertTrue(module.bootstrapSource.contains(module.sources[0].registrationFunction! + "()"))
         XCTAssertTrue(module.bootstrapSource.contains("let __objcLoweredModule: Void"))
+        XCTAssertTrue(module.bootstrapSource.contains("enum __ObjCLoweredModule: WSUObjectiveC._ObjCLoweredModule {"))
+        XCTAssertTrue(module.bootstrapSource.hasSuffix("}\n"))
     }
 
     func testAttributesAreBlankedInPlace() {
@@ -290,7 +292,7 @@ final class LoweringTests: XCTestCase {
         // An override of a real member of NSObject is left alone.
         XCTAssertTrue(text.contains("    override func isEqual(_ object: Any?) -> Bool { false }"), text)
         XCTAssertTrue(text.contains(#"_objcRegisterMethod(Info.self, "namesOfPromisedFilesDroppedAtDestination:") { o, a in o.namesOfPromisedFilesDropped(atDestination: a[0] as URL) }"#), text)
-        XCTAssertTrue(text.contains("private final class Info: NSObject, NSDraggingInfo { private let __objcToken:"), text)
+        XCTAssertTrue(text.contains("private final class Info: NSObject, NSDraggingInfo { private let __objcTypeInformation: UInt64 = WSUObjectiveC._objcTypeInformation; private let __objcToken:"), text)
         XCTAssertFalse(text.contains("\"isEqual:\""), text)
     }
 
@@ -328,8 +330,55 @@ final class LoweringTests: XCTestCase {
         let source = "final class Info: NSObject {\n    func namesOfPromisedFilesDropped(atDestination d: URL) -> [String]? { nil }\n}\n"
         let (text, module) = lowerOne(source)
         XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
-        XCTAssertTrue(text.hasSuffix(source), text)
+        XCTAssertTrue(text.hasSuffix("    func namesOfPromisedFilesDropped(atDestination d: URL) -> [String]? { nil }\n}\n"), text)
         XCTAssertNil(module.sources[0].registrationFunction)
+    }
+
+    // MARK: Core Foundation's type word
+
+    func testClassesThatDeriveFromNSObjectBeginWithTheTypeWord() {
+        let (text, module) = lowerOne("""
+            final class Origin: NSObject {
+                let run: Run
+            }
+            class Base: Foundation.NSObject, Sendable { }
+            final class Derived: Base {}
+            final class Plain {}
+            final class Saved: NSObject, Codable {}
+            final class Kept: NSObject {}
+            extension Kept: Encodable {}
+            final class Keyed: NSObject, Codable { enum CodingKeys: CodingKey { case x } }
+            protocol Asked: NSObject {}
+            extension Origin: CustomReflectable {}
+            func make() {
+                final class Local: NSObject { var x = 0 }
+            }
+            """)
+        XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
+        let word = "private let __objcTypeInformation: UInt64 = WSUObjectiveC._objcTypeInformation;"
+        XCTAssertEqual(text, "import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n" + """
+            final class Origin: NSObject { \(word)
+                let run: Run
+            }
+            class Base: Foundation.NSObject, Sendable { \(word) }
+            final class Derived: Base {}
+            final class Plain {}
+            final class Saved: NSObject, Codable {}
+            final class Kept: NSObject {}
+            extension Kept: Encodable {}
+            final class Keyed: NSObject, Codable { \(word) enum CodingKeys: CodingKey { case x } }
+            protocol Asked: NSObject {}
+            extension Origin: CustomReflectable {}
+            func make() {
+                final class Local: NSObject { \(word) var x = 0 }
+            }
+            """)
+    }
+
+    /// A class of the module's own that is named `NSObject` is not the root.
+    func testAModulesOwnNSObjectGetsNoTypeWord() {
+        let source = "class NSObject {}\nfinal class Mine: NSObject {}\n"
+        XCTAssertFalse(lowerOne(source).text.contains("__objcTypeInformation"))
     }
 
     // MARK: XCTest discovery

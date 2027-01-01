@@ -7,13 +7,15 @@
 /// them, so text without a colour has none in the HTML. A link is an `a`
 /// around its runs. An empty paragraph holds a `br`; runs of spaces keep
 /// their width with non-breaking spaces, and tabs are kept in pre-formatted
-/// spans.
+/// spans. The paragraphs of a text table are in a `table`, and those of any
+/// other text block in a `div`, with the block's sizes, borders and colours.
 ///
 /// The document is in UTF-8 unless the attributes name another encoding;
 /// characters the encoding lacks are character references. The elements
 /// listed under `excludedElements` are left out (of `doctype`, `html`,
-/// `head`, `body`, `meta`, `title`, `p`, `span` and `a`); `prefixSpaces`
-/// indents what the head and body hold.
+/// `head`, `body`, `meta`, `title`, `p`, `span`, `a`, `div`, `table`,
+/// `tbody`, `tr` and `td`); `prefixSpaces` indents what the head and body
+/// hold.
 struct _NSHTMLWriter {
     private let document: _NSDocumentText
     private let attributes: [NSAttributedString.DocumentAttributeKey: Any]
@@ -70,24 +72,155 @@ struct _NSHTMLWriter {
                 lines.append("<body>")
             }
         }
-        let paragraphs = document.paragraphs
-        for (index, paragraph) in paragraphs.enumerated() {
-            var line = runs(paragraph)
-            if uses("p") {
-                if line.isEmpty { line = "<br>" }
-                let style = paragraphStyle(paragraph)
-                line = (style.isEmpty ? "<p>" : "<p style=\"\(style)\">") + line + "</p>"
-            } else if index < paragraphs.count - 1 || paragraph.mark != nil {
-                line += "<br>"
-            }
-            lines.append((uses("body") ? indent : "") + line)
-        }
+        write(document.paragraphs[...], depth: 0, indent: uses("body") ? indent : "", to: &lines)
         if uses("body") { lines.append("</body>") }
         if uses("html") { lines.append("</html>") }
         return lines.joined(separator: "\n") + "\n"
     }
 
+    // MARK: Blocks
+
+    /// Writes paragraphs whose first `depth` text blocks are written around
+    /// them already: each run of them in one text block as a `div`, and each
+    /// run in one text table as a `table`.
+    private func write(_ paragraphs: ArraySlice<_NSDocumentText.Paragraph>, depth: Int, indent: String, to lines: inout [String]) {
+        func block(_ index: Int) -> NSTextBlock? {
+            let blocks = paragraphs[index].style?.textBlocks ?? []
+            return blocks.count > depth ? blocks[depth] : nil
+        }
+        var index = paragraphs.startIndex
+        while index < paragraphs.endIndex {
+            guard let first = block(index) else {
+                write(paragraphs[index], isLast: index == document.paragraphs.count - 1, indent: indent, to: &lines)
+                index += 1
+                continue
+            }
+            var end = index + 1
+            if let cell = first as? NSTextTableBlock {
+                while end < paragraphs.endIndex, (block(end) as? NSTextTableBlock)?.table === cell.table { end += 1 }
+                write(cell.table, paragraphs[index..<end], depth: depth, indent: indent, to: &lines)
+            } else {
+                while end < paragraphs.endIndex, block(end) === first { end += 1 }
+                if uses("div") { lines.append(indent + "<div\(attribute(style: blockStyle(first)))>") }
+                write(paragraphs[index..<end], depth: depth + 1, indent: indent, to: &lines)
+                if uses("div") { lines.append(indent + "</div>") }
+            }
+            index = end
+        }
+    }
+
+    /// A table: its cells in rows, each as the paragraphs in it. A place no
+    /// cell covers, as in a part of a table, is an empty cell.
+    private func write(_ table: NSTextTable, _ paragraphs: ArraySlice<_NSDocumentText.Paragraph>, depth: Int, indent: String,
+                       to lines: inout [String]) {
+        var cells: [(block: NSTextTableBlock, paragraphs: ArraySlice<_NSDocumentText.Paragraph>)] = []
+        for index in paragraphs.indices {
+            guard let cell = paragraphs[index].style?.textBlocks[depth] as? NSTextTableBlock else { continue }
+            if let last = cells.last, last.block === cell {
+                cells[cells.count - 1].paragraphs = paragraphs[last.paragraphs.startIndex...index]
+            } else {
+                cells.append((cell, paragraphs[index...index]))
+            }
+        }
+        let rows = Dictionary(grouping: cells) { $0.block.startingRow }
+        /// The first row each column is free in again, past a cell that
+        /// spans rows.
+        var free: [Int: Int] = [:]
+        if uses("table") {
+            lines.append(indent + "<table cellspacing=\"0\" cellpadding=\"0\"\(attribute(style: tableStyle(table)))>")
+        }
+        if uses("tbody") { lines.append(indent + "<tbody>") }
+        for row in rows.keys.sorted() {
+            if uses("tr") { lines.append(indent + "<tr>") }
+            var column = 0
+            for (cell, content) in rows[row]!.sorted(by: { $0.block.startingColumn < $1.block.startingColumn }) {
+                while column < cell.startingColumn {
+                    if free[column, default: 0] <= row, uses("td") { lines.append(indent + "<td></td>") }
+                    column += 1
+                }
+                let columns = max(1, cell.columnSpan), height = max(1, cell.rowSpan)
+                for spanned in column..<column + columns { free[spanned] = row + height }
+                column += columns
+                if uses("td") {
+                    let spans = (height > 1 ? " rowspan=\"\(height)\"" : "") + (columns > 1 ? " colspan=\"\(columns)\"" : "")
+                    lines.append(indent + "<td valign=\"\(verticalAlignment(cell))\"\(spans)\(attribute(style: blockStyle(cell)))>")
+                }
+                write(content, depth: depth + 1, indent: indent, to: &lines)
+                if uses("td") { lines.append(indent + "</td>") }
+            }
+            if uses("tr") { lines.append(indent + "</tr>") }
+        }
+        if uses("tbody") { lines.append(indent + "</tbody>") }
+        if uses("table") { lines.append(indent + "</table>") }
+    }
+
+    private func attribute(style: String) -> String { style.isEmpty ? "" : " style=\"\(style)\"" }
+
+    private func verticalAlignment(_ block: NSTextBlock) -> String {
+        switch block.verticalAlignment {
+        case .topAlignment: return "top"
+        case .middleAlignment: return "middle"
+        case .bottomAlignment: return "bottom"
+        case .baselineAlignment: return "baseline"
+        }
+    }
+
+    private func tableStyle(_ table: NSTextTable) -> String {
+        var properties = boxStyle(table)
+        if table.collapsesBorders { properties.append("border-collapse: collapse") }
+        if table.hidesEmptyCells { properties.append("empty-cells: hide") }
+        if table.layoutAlgorithm == .fixedLayoutAlgorithm { properties.append("table-layout: fixed") }
+        return properties.joined(separator: "; ")
+    }
+
+    private func blockStyle(_ block: NSTextBlock) -> String { boxStyle(block).joined(separator: "; ") }
+
+    /// What a text block says of its box: its size, margins, borders,
+    /// padding and background.
+    private func boxStyle(_ block: NSTextBlock) -> [String] {
+        // The edges as CSS has them, from the top clockwise.
+        let edges: [NSRectEdge] = [.minY, .maxX, .maxY, .minX]
+        func widths(_ layer: NSTextBlock.Layer) -> String? {
+            guard edges.contains(where: { block.width(for: layer, edge: $0) != 0 }) else { return nil }
+            return edges.map { length(block.width(for: layer, edge: $0), block.widthValueType(for: layer, edge: $0)) }.joined(separator: " ")
+        }
+        var properties: [String] = []
+        let dimensions: [(NSTextBlock.Dimension, String)] = [
+            (.width, "width"), (.minimumWidth, "min-width"), (.maximumWidth, "max-width"),
+            (.height, "height"), (.minimumHeight, "min-height"), (.maximumHeight, "max-height"),
+        ]
+        for (dimension, name) in dimensions where block.value(for: dimension) > 0 {
+            properties.append("\(name): \(length(block.value(for: dimension), block.valueType(for: dimension)))")
+        }
+        if let margin = widths(.margin) { properties.append("margin: \(margin)") }
+        if let border = widths(.border) {
+            properties.append("border-style: solid")
+            properties.append("border-width: \(border)")
+            // TextKit draws nothing at an edge without a colour.
+            let colors = edges.map { _NSDocumentText.Color(block.borderColor(for: $0)).map(css) ?? "transparent" }
+            properties.append("border-color: \(colors.joined(separator: " "))")
+        }
+        if let padding = widths(.padding) { properties.append("padding: \(padding)") }
+        if let color = _NSDocumentText.Color(block.backgroundColor) { properties.append("background-color: \(css(color))") }
+        return properties
+    }
+
+    private func length(_ value: CGFloat, _ type: NSTextBlock.ValueType) -> String {
+        type == .percentageValueType ? number(value) + "%" : px(value)
+    }
+
     // MARK: Paragraphs
+
+    private func write(_ paragraph: _NSDocumentText.Paragraph, isLast: Bool, indent: String, to lines: inout [String]) {
+        var line = runs(paragraph)
+        if uses("p") {
+            if line.isEmpty { line = "<br>" }
+            line = "<p\(attribute(style: paragraphStyle(paragraph)))>" + line + "</p>"
+        } else if !isLast || paragraph.mark != nil {
+            line += "<br>"
+        }
+        lines.append(indent + line)
+    }
 
     private func paragraphStyle(_ paragraph: _NSDocumentText.Paragraph) -> String {
         let style = paragraph.style ?? NSParagraphStyle()

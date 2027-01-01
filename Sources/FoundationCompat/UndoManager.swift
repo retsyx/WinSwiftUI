@@ -7,8 +7,10 @@
 // On macOS, with `groupsByEvent` set, the operations registered during one
 // pass of the run loop form one group. Here that group is opened by the first
 // registration and closed by a run-loop observer (WSUCoreFoundation) before the
-// loop waits, or as a pass begins that the app runs itself (RunLoopModes.swift),
-// or by `undo()` if the loop has not come round yet.
+// loop waits, or as a pass begins that the app runs itself (RunLoopModes.swift);
+// by the main queue when it comes round (the loop of a process that no platform
+// runs, such as a test's, does not say when it waits); or by `undo()` if none of
+// these has happened yet.
 
 extension NSNotification.Name {
     public static let NSUndoManagerCheckpoint = NSNotification.Name("NSUndoManagerCheckpointNotification")
@@ -117,7 +119,19 @@ open class UndoManager: NSObject {
         NotificationCenter.default.post(name: .NSUndoManagerDidCloseUndoGroup, object: self)
     }
 
+    /// Counts the groups opened for an event, so that what was to close one
+    /// does not close a later one.
+    private var eventGroups = 0
+
     private func scheduleEndOfEventGroup() {
+        eventGroups += 1
+        if Thread.isMainThread {
+            nonisolated(unsafe) weak let manager = self
+            let group = eventGroups
+            DispatchQueue.main.async {
+                if let manager, manager.eventGroups == group { manager.closeImplicitGroup() }
+            }
+        }
         guard eventObserver == nil else { return }
         // A pass that only polls does not wait.
         let activities: CFRunLoopActivity = [.beforeTimers, .beforeWaiting]

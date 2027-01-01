@@ -15,6 +15,10 @@ import WSUPlatform
 /// responder until its end is announced: when the user presses Return, or
 /// the field editor resigns. AppKit announces the end even when nothing was
 /// typed, and so does this; the beginning is announced at the first change.
+///
+/// Typing is undone through the window's undo manager while the session lasts.
+/// What it recorded is forgotten with the session, and when the program gives
+/// the field another text: it would be put back into a text it does not fit.
 final class _NSFieldEditor: NSTextView {
     weak var _control: NSTextField?
 
@@ -26,6 +30,8 @@ final class _NSFieldEditor: NSTextView {
         super.init(frame: .zero)
         isFieldEditor = true
         isRichText = false
+        // What is typed into a secure field is kept nowhere else.
+        allowsUndo = !_isSecure
         drawsBackground = false
         // It covers the field it edits, whatever size the field takes.
         autoresizingMask = [.width, .height]
@@ -33,6 +39,7 @@ final class _NSFieldEditor: NSTextView {
 
     required init?(coder: NSCoder) { unimplemented() }
 
+    override var canBecomeKeyView: Bool { false }
     override var _ownsPlatformElement: Bool { false }
     override var _editorField: (any PlatformField)? { _control?._field }
     override var _focusElement: (any PlatformElement)? { _control?._field ?? _control?._element }
@@ -58,8 +65,14 @@ final class _NSFieldEditor: NSTextView {
     /// holds the new text, and nobody is told.
     func _controlTextChanged(_ text: String) {
         guard _storage.string != text else { return }
+        _forgetUndo()
         _storage.replaceCharacters(in: NSRange(location: 0, length: _storage.length), with: text)
         setSelectedRange(selectedRange())
+    }
+
+    private func _forgetUndo() {
+        _breakTypingUndo()
+        (undoManager ?? _keyWindow?.undoManager)?.removeAllActions(withTarget: self)
     }
 
     /// The text changed by program: the field's value follows.
@@ -117,6 +130,7 @@ final class _NSFieldEditor: NSTextView {
         guard _sessionOpen else { return }
         _sessionOpen = false
         _editingBegan = false
+        _forgetUndo()
         let notification = Notification(name: NSText.didEndEditingNotification, object: self,
                                         userInfo: [_NSTextMovement.key: movement])
         NotificationCenter.default.post(notification)
@@ -169,15 +183,28 @@ final class _NSFieldEditor: NSTextView {
         }
     }
 
-    /// Tab moves to the next control: the platform's focus order does that.
-    override func insertTab(_ sender: Any?) {
-        _pendingMovement = _NSTextMovement.tab
-        _performNatively { unimplemented("moving to the next key view outside a key press") }
-    }
+    /// Tab moves to the next key view and Shift-Tab to the previous one.
+    override func insertTab(_ sender: Any?) { _moveKeyView(after: true) }
+    override func insertBacktab(_ sender: Any?) { _moveKeyView(after: false) }
 
-    override func insertBacktab(_ sender: Any?) {
-        _pendingMovement = _NSTextMovement.backtab
-        _performNatively { unimplemented("moving to the previous key view outside a key press") }
+    /// The user's own Tab moves in the platform's focus order, unless the app
+    /// linked the field to a view (Runtime/KeyViews.swift). With nowhere else
+    /// to go, the editing ends and begins again with all the text selected.
+    private func _moveKeyView(after: Bool) {
+        _pendingMovement = after ? _NSTextMovement.tab : _NSTextMovement.backtab
+        guard let control = _control, let window = _keyWindow,
+              !_isHandlingPlatformKey || control._hasLinkedKeyView(after: after) else {
+            _passKeyToPlatform = _isHandlingPlatformKey
+            return
+        }
+        defer { _pendingMovement = nil }
+        let next = after ? control.nextValidKeyView : control.previousValidKeyView
+        if let next, next !== control {
+            if after { window.selectKeyView(following: control) } else { window.selectKeyView(preceding: control) }
+        } else if let field = _editorField, !_editingBegan || _askShouldEndEditing() {
+            _endSession(movement: after ? _NSTextMovement.tab : _NSTextMovement.backtab)
+            if window.firstResponder === self { _beginSession(with: field, selectingAll: true) }
+        }
     }
 
     /// One line has no line above or below: Up goes to the start of the

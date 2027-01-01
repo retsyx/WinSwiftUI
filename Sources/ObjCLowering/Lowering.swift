@@ -121,7 +121,15 @@ public func lowerModule(_ inputs: [SourceInput], options: LoweringOptions = .ini
 
         """
     for call in calls { bootstrap += "    \(call)()\n" }
-    bootstrap += "}()\n"
+    bootstrap += """
+        }()
+
+        /// Lets the runtime find them by the module's name.
+        enum __ObjCLoweredModule: \(options.runtimeModule)._ObjCLoweredModule {
+            static func _register() { _ = \(options.runtimeModule)._objcEnsure(\(options.moduleGlobalName)) }
+        }
+
+        """
 
     var module = LoweredModule(sources: sources, bootstrapSource: bootstrap, diagnostics: diagnostics)
     if options.listsTests { listTests(parsed, in: &module) }
@@ -418,6 +426,7 @@ private final class LoweringPass: SyntaxVisitor {
         context.push(.init(typeName: node.name.text, isClass: true,
                            exposesAllMembers: Exposure.has("objcMembers", in: node.attributes),
                            isGeneric: node.genericParameterClause != nil, isPrivate: isPrivate(node.modifiers)))
+        giveTypeInformation(to: node)
         if let type = context.qualifiedTypeName, index.types[type]?.hasExposedMembers == true, !context.typeIsLocal {
             let position = node.memberBlock.leftBrace.endPositionBeforeTrailingTrivia
             let location = converter.location(for: position)
@@ -869,6 +878,29 @@ private final class LoweringPass: SyntaxVisitor {
         for (name, stand) in ObjCNaming.shimSuperclasses where namesFoundationClass(text, name) {
             replace(superclass, with: stand)
         }
+    }
+
+    /// `class Mine: NSObject` gains Core Foundation's type word as its first
+    /// stored property (`_objcTypeInformation`), so that its instances can be
+    /// the values of an attributed string's attributes whatever its own first
+    /// property holds. A subclass has the word from its superclass. The
+    /// insertion comes before the class's token, which is made last, and so
+    /// stays first in the body.
+    ///
+    /// A class that says it is `Codable`, in its declaration or in an
+    /// extension, gains it only if it writes out its `CodingKeys`. Without
+    /// them the compiler makes a key for every stored property, and the word
+    /// would be in what the class encodes. Such a class is left as it is: as
+    /// an attribute's value it can still stop the process.
+    private func giveTypeInformation(to node: ClassDeclSyntax) {
+        guard let inherited = node.inheritanceClause?.inheritedTypes.map(\.type.trimmedDescription),
+              let superclass = inherited.first, ObjCNaming.rootObjectNames.contains(superclass),
+              index.types["NSObject"]?.isClassDeclaredHere != true else { return }
+        let adopted = context.qualifiedTypeName.flatMap { index.types[$0]?.inheritedNames } ?? []
+        let writesCodingKeys = node.memberBlock.members.contains { $0.decl.as(EnumDeclSyntax.self)?.name.text == "CodingKeys" }
+        guard writesCodingKeys || adopted.union(inherited).isDisjoint(with: ["Codable", "Encodable", "Decodable"]) else { return }
+        insert(" private let __objcTypeInformation: UInt64 = \(runtime)._objcTypeInformation;",
+               at: node.memberBlock.leftBrace.endPositionBeforeTrailingTrivia.utf8Offset)
     }
 
     /// `UserDefaults()`, or `UserDefaults.init()`, is the standard store on

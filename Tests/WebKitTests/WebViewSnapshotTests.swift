@@ -84,7 +84,8 @@ final class WebViewSnapshotTests: XCTestCase {
             let picture = try await webView.picture()
             let taken = ContinuousClock.now - start
             XCTAssertEqual([picture.width, picture.height], [width, height])
-            XCTAssertLessThan(taken, .seconds(5), "\(width) x \(height) took \(taken)")
+            // Five to seven seconds were seen with every processor busy with other work.
+            XCTAssertLessThan(taken, .seconds(15), "\(width) x \(height) took \(taken)")
             var wrong = 0
             for row in 0..<(height / cell) {
                 for column in 0..<(width / cell) {

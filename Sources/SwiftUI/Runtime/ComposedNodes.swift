@@ -113,16 +113,16 @@ extension LabeledContent where Label: View, Content: View {
 
 // MARK: - DisclosureGroup
 
-/// The node of a `DisclosureGroup`: a disclosure indicator beside a column of
-/// the label and, when expanded, the content below it, so the content lines
-/// up with the label. The content is made only while the group is expanded.
+/// The node of a `DisclosureGroup`: a disclosure indicator beside the label
+/// and, when expanded, the content below the two. The content is made only
+/// while the group is expanded.
 ///
 /// The group is expanded when its binding says so, or, without a binding,
 /// when its own state does; that state starts collapsed, as in SwiftUI, and
 /// lasts as long as the node.
 ///
-/// The indicator is a borderless stock button around the chevron, exactly
-/// as large as it, so that a click, Space or Enter toggles the group, as the
+/// The indicator is a borderless stock button around the chevron, as large
+/// as the place the chevron has before the label, so that a click, Space or Enter toggles the group, as the
 /// Mac's disclosure button does. The label does not toggle it.
 @MainActor
 internal final class _DisclosureGroupNode<Label: View, Content: View>: _ForwardingNode {
@@ -164,16 +164,32 @@ internal final class _DisclosureGroupNode<Label: View, Content: View>: _Forwardi
         // Both the binding and the content's closure may read a model.
         let built = observing {
             let expanded = isExpanded
-            return HStack(alignment: .top) {
-                _SystemButton(prominence: .borderless, labelStyle: .standard, action: toggle,
-                              label: Image(systemName: expanded ? "chevron.down" : "chevron.right"))
-                VStack(alignment: .leading) {
-                    group._label
-                    if expanded { group._content() }
+            return VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 0) {
+                    _SystemButton(prominence: .borderless, labelStyle: .standard, action: toggle,
+                                  label: Self.indicator(expanded: expanded))
+                    HStack { group._label }
                 }
+                .padding(.trailing, Self.trailingInset)
+                if expanded { VStack(alignment: .leading) { group._content() } }
             }
         }
         child = reconcile(child, with: built, environment: environment)
+    }
+
+    // How macOS lays a group out: the indicator takes 11.5 points before the
+    // label, its chevron centred 3 points from the leading edge; the label's
+    // row ends 4 points short of the trailing edge; and the content starts
+    // below the indicator, at the group's leading edge, not below the label.
+    private static var indicatorWidth: CGFloat { 11.5 }
+    private static var chevronCenter: CGFloat { 3 }
+    private static var trailingInset: CGFloat { 4 }
+
+    private static func indicator(expanded: Bool) -> some View {
+        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .font(.system(size: 9, weight: .semibold))
+            .frame(width: 2 * chevronCenter)
+            .frame(width: indicatorWidth, height: 13, alignment: .leading)
     }
 
     override var debugName: String { "DisclosureGroup" }

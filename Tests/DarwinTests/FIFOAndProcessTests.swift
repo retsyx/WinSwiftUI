@@ -193,10 +193,9 @@ final class ProcessTests: DarwinTestCase {
 
     func testWhatIsNotProvidedFails() throws {
         let own = pid_t(ProcessInfo.processInfo.processIdentifier)
-        // Signals Windows has no means to deliver.
-        assertFails(kill(own, SIGHUP), EINVAL)
-        assertFails(kill(own, SIGINT), EINVAL)
-        assertFails(kill(own, SIGUSR1), EINVAL)
+        // Signals that do not end a process, and a number that is no signal.
+        assertFails(kill(own, SIGSTOP), EINVAL)
+        assertFails(kill(own, SIGCONT), EINVAL)
         assertFails(kill(own, 999), EINVAL)
         // Process groups.
         assertFails(kill(0, 0), ENOTSUP)

@@ -115,21 +115,23 @@ final class ComposedViewTests: XCTestCase {
             }
         }
         let host = layoutViewsHost(Sample(title: "More"))
-        // Collapsed: the indicator (20) and the label (40), 8 apart: 68 by 20, at (166, 140).
+        // Collapsed: the indicator (11.5), the label (40) and 4 after it:
+        // 55.5 by 20, at (172.25, 140). The chevron (20, as every image
+        // here) is centred 3 from the leading edge.
         XCTAssertEqual(host.layoutTexts, ["More"], "a collapsed group does not make its content")
-        XCTAssertEqual(host.layoutFrames(named: "Image(systemName: chevron.right)"), [layoutRect(166, 140, 20, 20)])
-        XCTAssertEqual(host.layoutFrame(ofText: "More"), layoutRect(194, 140, 40, 20))
+        XCTAssertEqual(host.layoutFrames(named: "Image(systemName: chevron.right)"), [layoutRect(165.25, 140, 20, 20)])
+        XCTAssertEqual(host.layoutFrame(ofText: "More"), layoutRect(183.75, 140, 40, 20))
 
         let group = host.layoutNodes(of: _DisclosureGroupNode<Text, Text>.self).first!
         XCTAssertFalse(group.isExpanded)
         group.setExpanded(true)
         host.update()
-        // Expanded: the content below the label, lined up with it. The column
-        // is 60 by 48 and the whole 88 by 48, at (156, 126).
+        // Expanded: the content right below the indicator and the label, at
+        // the group's leading edge: 60 by 40, at (170, 130).
         XCTAssertEqual(host.layoutTexts, ["More", "hidden"])
-        XCTAssertEqual(host.layoutFrames(named: "Image(systemName: chevron.down)"), [layoutRect(156, 126, 20, 20)])
-        XCTAssertEqual(host.layoutFrame(ofText: "More"), layoutRect(184, 126, 40, 20))
-        XCTAssertEqual(host.layoutFrame(ofText: "hidden"), layoutRect(184, 154, 60, 20))
+        XCTAssertEqual(host.layoutFrames(named: "Image(systemName: chevron.down)"), [layoutRect(163, 130, 20, 20)])
+        XCTAssertEqual(host.layoutFrame(ofText: "More"), layoutRect(181.5, 130, 40, 20))
+        XCTAssertEqual(host.layoutFrame(ofText: "hidden"), layoutRect(170, 150, 60, 20))
 
         // The parent rebuilding the view keeps the state.
         host.setRoot(Sample(title: "Less"))

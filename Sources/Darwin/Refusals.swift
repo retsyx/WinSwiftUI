@@ -118,6 +118,10 @@ internal func renameRefusalIsMomentary(_ status: NTSTATUS, source: HANDLE, to de
             if failure.status == Native.accessDenied { return false }
         }
     }
+    // What is in the way of a folder may be files of it that this process
+    // has open itself. They are moved off the folder's names, so that the
+    // next try finds none of them (HeldFiles.swift).
+    if sourceIsDirectory { HeldFiles.release(fromFolderOpenAs: source) }
     return true
 }
 

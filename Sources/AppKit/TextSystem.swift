@@ -487,9 +487,12 @@ open class NSTextContainer: NSObject {
     weak var _textView: NSTextView?
 
     /// The layout manager lays the text out again, and the text view shows
-    /// the change: a view whose text it lays out resizes with it.
+    /// the change: a view whose text it lays out resizes with it. Text with no
+    /// text view is laid out on any thread, without waiting for the main one:
+    /// it may itself be waiting for text laid out on several threads.
     private func _layoutDidChange() {
         _layoutManager?.textContainerChangedGeometry(self)
+        guard _textView != nil else { return }
         _onMain { [weak self] in
             guard let self, let textView = _textView, textView.textContainer === self else { return }
             textView._pushEditorState()
@@ -552,12 +555,16 @@ open class NSStringDrawingContext: NSObject {
 // Graphics's text engine instead (`_cgText`, Images/BitmapGraphicsContext.swift),
 // which answers as the platform's text elements do; a string's size is that
 // engine's while such a context is current, since that is where it will be
-// drawn.
+// drawn, and on any thread but the main one, which the platform's text
+// measurement would have to wait for.
 
 extension NSAttributedString {
+    /// Whether Core Graphics's text engine measures, not the platform.
+    private var _isMeasuredByCoreGraphics: Bool { NSGraphicsContext._drawingCG != nil || !Thread.isMainThread }
+
     /// The size the string takes when drawn without a width to wrap in.
     public func size() -> NSSize {
-        if NSGraphicsContext._drawingCG != nil {
+        if _isMeasuredByCoreGraphics {
             let text = _cgText
             return CGContext.measureText(text.runs, options: text.options, proposed: _NSTextLayout.unconstrained)
         }
@@ -634,7 +641,7 @@ extension NSAttributedString {
     /// origin is zero. Without it the origin is relative to the first
     /// line's baseline, so for one line `minY` is the descent, negated.
     public func boundingRect(with size: NSSize, options: NSStringDrawingOptions = [], context: NSStringDrawingContext? = nil) -> NSRect {
-        let bounds = NSGraphicsContext._drawingCG != nil
+        let bounds = _isMeasuredByCoreGraphics
             ? _cgBoundingRect(_cgText, with: size, options: options)
             : _boundingRect(_NSTextLayout(self), with: size, options: options)
         context?.totalBounds = bounds

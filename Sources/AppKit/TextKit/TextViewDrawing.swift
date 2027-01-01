@@ -35,8 +35,12 @@ import WSUPlatform
 extension NSTextView {
     /// AppKit's link attributes: the link colour, underlined, the pointing hand.
     static var _defaultLinkTextAttributes: [NSAttributedString.Key: Any] {
-        [.foregroundColor: NSColor.linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue,
-         .cursor: NSCursor.pointingHand]
+        _defaultDrawnLinkAttributes.merging([.cursor: NSCursor.pointingHand]) { $1 }
+    }
+
+    /// Those of them that say how a link is drawn.
+    nonisolated static var _defaultDrawnLinkAttributes: [NSAttributedString.Key: Any] {
+        [.foregroundColor: NSColor.linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue]
     }
 
     /// The selection the layout manager draws, in the colour it is drawn in:
