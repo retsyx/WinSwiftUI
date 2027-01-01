@@ -319,11 +319,13 @@ internal final class _ScrollViewNode<Content: View>: _ViewNode, _ScrollableNode,
                          height: axes.contains(.vertical) ? nil : proposal.height)
     }
 
+    /// Along its axes a scroll view takes what it is offered, however much:
+    /// a stack asks with an infinite offer how far each of its views can grow,
+    /// and a scroll view grows further than any view with a limit.
     override func measure(_ proposal: ProposedViewSize) -> CGSize {
         let content = self.content?.sizeThatFits(contentProposal(proposal)) ?? .zero
         func length(_ offered: CGFloat?, content: CGFloat, scrolls: Bool) -> CGFloat {
-            guard scrolls, let offered, offered.isFinite else { return content }
-            return offered
+            scrolls ? offered ?? content : content
         }
         return CGSize(width: length(proposal.width, content: content.width, scrolls: axes.contains(.horizontal)),
                       height: length(proposal.height, content: content.height, scrolls: axes.contains(.vertical)))

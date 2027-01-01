@@ -126,6 +126,11 @@ internal final class _SpacerNode: _ViewNode {
 
     // A spacer supplies the gap itself, so it asks for none around it.
     override var spacing: ViewSpacing { .zero }
+
+    /// A spacer has the room that the stack's other views leave: a long text
+    /// beside one wraps where the spacer's least length begins. Apple does
+    /// not say so; it is how a row of a text and a spacer looks on a Mac.
+    override var layoutPriority: Double { -.infinity }
 }
 
 extension Spacer {

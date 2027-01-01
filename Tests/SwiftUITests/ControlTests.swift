@@ -149,6 +149,25 @@ final class ControlTests: XCTestCase {
         XCTAssertEqual(capture.binding?.wrappedValue, true)
     }
 
+    /// The switch or check box of a label of several lines is beside the
+    /// first of them, as it is beside a label of one.
+    func testAToggleIsBesideTheFirstLineOfItsLabel() throws {
+        let long = String(repeating: "a", count: 50)
+        for kind in [ControlKind.checkBox, .toggle] {
+            func middles(_ label: String) throws -> (line: CGFloat, control: CGFloat, height: CGFloat) {
+                let toggle = Toggle(label, isOn: .constant(true))
+                let stage = controlStage(kind == .checkBox ? AnyView(toggle.toggleStyle(.checkbox)) : AnyView(toggle.toggleStyle(.switch)))
+                let text = stage.frameInWindow(try stage.text(label))
+                return (text.minY + 10, stage.frameInWindow(try stage.control(kind)).midY, text.height)
+            }
+            let one = try middles("a"), several = try middles(long)
+            XCTAssertEqual(one.height, 20)
+            XCTAssertEqual(one.control, one.line)
+            XCTAssertEqual(several.height, 40)
+            XCTAssertEqual(several.control, several.line)
+        }
+    }
+
     func testAButtonStyleToggleIsAToggleButton() throws {
         let capture = ControlCapture<Bool>()
         let stage = controlStage(ToggleHost(capture: capture, style: .button))

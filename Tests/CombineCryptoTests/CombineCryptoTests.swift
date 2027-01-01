@@ -18,7 +18,46 @@ private final class Derived: ObservableObject {
     @Published var flag = false
 }
 
+/// An object that says itself that it changes, and publishes nothing.
+private class Announcing: ObservableObject {
+    var count = 0
+
+    func add() {
+        objectWillChange.send()
+        count += 1
+    }
+}
+
+private final class AnnouncingMore: Announcing {}
+
 final class CombineTests: XCTestCase {
+    /// An object without `@Published` properties has one publisher of its
+    /// changes as well, its own.
+    func testAnObjectThatPublishesNothingAnnouncesItsChangesItself() {
+        func publisher<T: ObservableObject>(of object: T) -> T.ObjectWillChangePublisher { object.objectWillChange }
+        for object in [Announcing(), AnnouncingMore()] {
+            var seenBefore: [Int] = []
+            let subscription = publisher(of: object).sink { seenBefore.append(object.count) }
+            object.add()
+            object.add()
+            XCTAssertEqual(seenBefore, [0, 1])
+            XCTAssertTrue(publisher(of: object) === object.objectWillChange)
+            XCTAssertFalse(object.objectWillChange === Announcing().objectWillChange)
+            subscription.cancel()
+            object.add()
+            XCTAssertEqual(seenBefore.count, 2)
+        }
+        // Objects that come where others were start anew.
+        for _ in 0..<500 {
+            let object = Announcing()
+            var seen = 0
+            let subscription = object.objectWillChange.sink { seen += 1 }
+            object.add()
+            XCTAssertEqual(seen, 1)
+            subscription.cancel()
+        }
+    }
+
     /// SwiftUI depends on this: assigning a `@Published` property announces
     /// the change through the synthesized `objectWillChange`, before the
     /// value changes.

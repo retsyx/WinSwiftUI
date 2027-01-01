@@ -620,7 +620,8 @@ final class StandInTests: XCTestCase {
     /// labels and starts again with each title, is as wide as a new one
     /// with that title, in a window that is shown and in one that is not.
     func testAMenuIsAsWideAsItsPresentTitle() throws {
-        final class Title: ObservableObject { @Published var text = "Ask each time" }
+        // It says itself that it changes.
+        final class Title: ObservableObject { var text = "Ask each time" { willSet { objectWillChange.send() } } }
         struct Choice: View {
             @ObservedObject var title: Title
             let hasIdentity: Bool
