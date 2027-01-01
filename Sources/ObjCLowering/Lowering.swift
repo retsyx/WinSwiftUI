@@ -888,7 +888,8 @@ private final class LoweringPass: SyntaxVisitor {
     /// stays first in the body.
     ///
     /// A class that says it is `Codable`, in its declaration or in an
-    /// extension, gains it only if it writes out its `CodingKeys`. Without
+    /// extension, by that name or by a protocol or type alias of the module,
+    /// gains it only if it writes out its `CodingKeys`. Without
     /// them the compiler makes a key for every stored property, and the word
     /// would be in what the class encodes. Such a class is left as it is: as
     /// an attribute's value it can still stop the process.
@@ -896,9 +897,10 @@ private final class LoweringPass: SyntaxVisitor {
         guard let inherited = node.inheritanceClause?.inheritedTypes.map(\.type.trimmedDescription),
               let superclass = inherited.first, ObjCNaming.rootObjectNames.contains(superclass),
               index.types["NSObject"]?.isClassDeclaredHere != true else { return }
-        let adopted = context.qualifiedTypeName.flatMap { index.types[$0]?.inheritedNames } ?? []
+        let declared = node.inheritanceClause?.inheritedTypes.flatMap { inheritedTypeNames($0.type) } ?? []
+        let adopted = (context.qualifiedTypeName.flatMap { index.types[$0]?.inheritedNames } ?? []).union(declared)
         let writesCodingKeys = node.memberBlock.members.contains { $0.decl.as(EnumDeclSyntax.self)?.name.text == "CodingKeys" }
-        guard writesCodingKeys || adopted.union(inherited).isDisjoint(with: ["Codable", "Encodable", "Decodable"]) else { return }
+        guard writesCodingKeys || !index.names(adopted, leadTo: ["Codable", "Encodable", "Decodable"]) else { return }
         insert(" private let __objcTypeInformation: UInt64 = \(runtime)._objcTypeInformation;",
                at: node.memberBlock.leftBrace.endPositionBeforeTrailingTrivia.utf8Offset)
     }

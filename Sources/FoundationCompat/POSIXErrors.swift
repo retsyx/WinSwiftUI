@@ -6,7 +6,7 @@ import Foundation
 // an `NSError` with the domain `NSPOSIXErrorDomain`, because Foundation's
 // error types are bridged from it. Windows Foundation bridges `CocoaError`
 // and not `POSIXError`, so the cast gave nil and the clause was passed over:
-// LAD makes such errors from `errno`, and did not see that the file it was
+// an app that makes such errors from `errno` did not see that the file it was
 // about to add had arrived meanwhile. The language does these casts through
 // the conformance below, wherever they are written.
 

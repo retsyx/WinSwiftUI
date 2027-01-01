@@ -508,6 +508,32 @@ final class TextUndoTests: XCTestCase {
         }
     }
 
+    /// What the user changed is found by comparing, in whole characters:
+    /// most emoji share the first half of their two units.
+    func testTypingBesideALikeCharacterKeepsBoth() {
+        onMainActor {
+            installHeadlessPlatform()
+            let (_, text, editor, log) = makeText("\u{1F600}")
+            text.setSelectedRange(NSRange(location: 0, length: 0))
+            editor.userTypes("\u{1F601}")
+            XCTAssertEqual(text.string, "\u{1F601}\u{1F600}")
+            XCTAssertEqual(editor.text, text.string)
+            XCTAssertEqual(log.changes.count, 1)
+            text.undoManager!.undo()
+            XCTAssertEqual(text.string, "\u{1F600}")
+
+            for (old, new) in [
+                ("\u{1F600}", "\u{1F601}"), ("e\u{301}x", "ex"), ("ex", "e\u{301}x"), ("\u{05E9}\u{05B8}\u{05DC}", "\u{05E9}\u{05DC}"),
+                ("", "\u{1F600}"), ("\u{1F600}", ""), ("\u{1F468}\u{200D}\u{1F469}", "\u{1F468}"), ("a\u{1F600}a\u{1F600}", "a\u{1F600}"), ("abc", "abXc")
+            ] {
+                let change = _NSTextChange(from: old, to: new), whole = NSMutableString(string: old)
+                XCTAssertFalse(change.replacement.unicodeScalars.contains("\u{FFFD}"), "\(old) to \(new)")
+                whole.replaceCharacters(in: change.range, with: change.replacement)
+                XCTAssertEqual(Array((whole as String).utf16), Array(new.utf16), "\(old) to \(new)")
+            }
+        }
+    }
+
     func testTypingCoalescesUntilSomethingBreaksIt() {
         onMainActor {
             installHeadlessPlatform()

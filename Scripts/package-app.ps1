@@ -441,6 +441,8 @@ function Get-LicenceName([string]$path) {
     if ($text -match 'GNU AFFERO GENERAL PUBLIC LICENSE') { return 'GNU Affero General Public License 3.0' }
     if ($text -match 'Permission is hereby granted, free of charge') { return 'MIT License' }
     if ($text -match "provided 'as-is', without any express or implied") { return 'zlib License' }
+    if ($text -match 'Redistributions of source code must retain' -and $text -match 'Redistributions in binary form must reproduce' -and
+        $text -match '(Neither the name|names?) of') { return 'BSD 3-Clause License' }
     return 'see the text'
 }
 # Copies licence texts into Licenses\<component> and returns their paths in the folder.

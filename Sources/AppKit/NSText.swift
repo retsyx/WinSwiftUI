@@ -1735,19 +1735,27 @@ public enum NSSelectionGranularity: UInt, Sendable {
 }
 
 /// The smallest replacement that turns one text into another: what the user
-/// changed, found from the text before and after, in UTF-16 units.
+/// changed, found from the text before and after. Its range counts UTF-16
+/// units and holds whole characters of both texts: two emoji can share a
+/// first half, and a letter stays when only its accent is deleted.
 struct _NSTextChange {
     var range: NSRange
     var replacement: String
 
     init(from old: String, to new: String) {
         let a = Array(old.utf16), b = Array(new.utf16)
+        /// Whether a character begins, or the text ends, at `offset`.
+        func isBoundary(_ offset: Int, of text: String) -> Bool {
+            String.Index(String.Index(utf16Offset: offset, in: text), within: text) != nil
+        }
         var prefix = 0
         while prefix < a.count, prefix < b.count, a[prefix] == b[prefix] { prefix += 1 }
+        while !isBoundary(prefix, of: old) || !isBoundary(prefix, of: new) { prefix -= 1 }
         var suffix = 0
         while suffix < a.count - prefix, suffix < b.count - prefix, a[a.count - 1 - suffix] == b[b.count - 1 - suffix] {
             suffix += 1
         }
+        while !isBoundary(a.count - suffix, of: old) || !isBoundary(b.count - suffix, of: new) { suffix -= 1 }
         range = NSRange(location: prefix, length: a.count - prefix - suffix)
         replacement = String(decoding: b[prefix..<(b.count - suffix)], as: UTF16.self)
     }
