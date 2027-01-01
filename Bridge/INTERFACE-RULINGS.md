@@ -481,6 +481,25 @@ SwiftUI's `Text` of an attributed string with a `backgroundColor`, which LAD mar
 - **Headless.** A `HeadlessImage`'s contents are constants. A run's background is kept with the run, and drawn with the headless text by Core Graphics, by the same rules (`CGTextRun.backgroundColor`); `cg-text` in the platform's scenarios compares the two, pixel by pixel.
 - **Tests.** `canvas-text` in the bridge's tests: with backgrounds, the text element's ink, the canvas's and the synchronous render's agree, and a background by itself, the text in its colour, is where T1 to T3 say, in the element and on the canvas. The platform's scenarios: `text`, a background is behind its run and changes no measurement; `images`, a worker reads an image's size, pixels and encoding while the main thread waits for it.
 
+# Version 15: what a review of the web views found
+
+Revisions of versions 11 and 12, each with a test that failed before it. What was measured is note 180.
+
+| Item | Header | Swift | Rule in brief |
+| --- | --- | --- | --- |
+| R1 blank pages | `page_scripts_enabled` | `allowsPageScripts` | A blank page that nobody made has no policy against scripts: the one the engine starts a view with, and one loaded by an about: address. With page scripts off the view starts with a blank page of its own whose markup carries the policy, before `ready`, and shows it for an about: address it is given. Revises S1. |
+| R2 every frame | | | The filters that hold requests back name the kinds of source (`AddWebResourceRequestedFilterWithRequestSourceKinds`), which takes in frames the engine draws in another process. A runtime without the call fails to start. Revises W4. |
+| R3 the answer later | `navigation_starting`, `wsu_web_view_decide` | `webPage(_:decidePolicyFor:decide:)` | A navigation whose document is requested (http, https, the view's schemes) is not held by the view's thread any more: its request waits, and the page shown can be asked meanwhile. A refusal answers the request with nothing. Where nothing is requested (about:, data:, blob:) the thread still waits, and `wsu_web_view_call_devtools` and `wsu_web_view_capture` fail at once until the answer. Revises W2 and W4. |
+| R4 within the document | `WSUWebNavigation.same_document` | `WebNavigation.isSameDocument` | A load of the page shown at another of its parts: the engine tells of no navigation, so the view asks by itself, and no end is reported. WKWebView keeps its document's tasks and tells its delegate of no finish, as WebKit does. |
+| R5 stopped at once | `wsu_web_view_stop` | `stopLoading` | A load stopped before the engine began it, or while its answer is awaited, ends as cancelled. |
+| R6 printing | | | Refused with the rest of W8: the browser starts with printing off in its preferences, and a page's `print` is a function that does nothing. Checked by what a page finds at `print`; the engine's printing is never called in a test. |
+| R7 let go while starting | `wsu_release` | `PlatformWebPage.close` | The view's thread sees the start through, for thirty seconds at most, until the browser can be named, and ends it as W3 says. |
+| R8 a call after the process | | `callAsyncFunction`, `snapshot` | After the page's process has ended the engine answers nothing until a navigation ends: the Swift side fails such calls at once. |
+| R9 tasks | | `WKURLSchemeHandler.webView(_:stop:)` | Tasks still awaited are stopped when the web view is let go and when the page's process ends. |
+| R10 the ellipsis' place | | | T3's ellipsis is where the layout has the first character cut: at the left of text that runs from right to left. |
+
+- **Old data.** The first view's sweep of what ended programs left runs outside the view's lock, which the shim's calls take.
+
 ## Not in this revision
 
 - **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it. *Superseded by the second amendment above (3.19), which adds full screen through WinUI's full-screen presenter.*
