@@ -231,9 +231,16 @@ open class Process: NSObject, @unchecked Sendable {
         // Step 3, and paths in a Mac app's form (`/C:/...`), which the child,
         // a Windows program, is given without their first slash.
         let replaced = ProcessLaunch.replacingFIFOs(in: arguments)
-        let commandLine = ProcessLaunch.commandLine(
-            program: program, arguments: ProcessLaunch.windowsArguments(resolution.leadingArguments + replaced.arguments))
         let directory = currentDirectoryURL.map { _wsuWindowsPath(ProcessLaunch.cString($0.path)).backslashed }
+        var given = ProcessLaunch.windowsArguments(resolution.leadingArguments + replaced.arguments)
+        // A script that such a shell is given as a file is read the same way (MacShell.swift).
+        if resolution.isMacShell, policy == nil {
+            let base = URL(fileURLWithPath: directory ?? FileManager.default.currentDirectoryPath, isDirectory: true)
+            given = MacShell.arguments(given) { name in
+                (try? Data(contentsOf: URL(fileURLWithPath: name, relativeTo: base))).map { String(decoding: $0, as: UTF8.self) }
+            }
+        }
+        let commandLine = ProcessLaunch.commandLine(program: program, arguments: given)
         // A Mac takes about a megabyte of arguments; Windows takes a command
         // line of 32,767 UTF-16 units with its ending zero, and no more, and
         // refuses a longer one with "the file name is too long". Said here

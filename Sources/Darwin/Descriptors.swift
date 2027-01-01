@@ -84,7 +84,12 @@ public func pipe(_ fds: UnsafeMutablePointer<Int32>!) -> Int32 {
 /// Reports on the file a descriptor refers to.
 @discardableResult
 public func fstat(_ fd: Int32, _ buf: UnsafeMutablePointer<stat>!) -> Int32 {
-    guard let reference = DescriptorTable.shared.find(fd) else { return -1 }
+    guard let reference = DescriptorTable.shared.find(fd) else {
+        // A removed directory that the descriptor does not hold open.
+        guard errno == ENOENT, let directory = DescriptorTable.shared.entry(fd)?.file.unheld else { return -1 }
+        buf.pointee = directory.statusOnceRemoved
+        return 0
+    }
     return withExtendedLifetime(reference) {
         reference.file.kind == .socket ? reference.file.socketStatus(into: buf) : fileStatus(of: reference.file.handle, into: buf)
     }
@@ -185,7 +190,8 @@ private func control(_ fd: Int32, _ command: Int32, _ value: Int32) -> Int32 {
         break
     }
 
-    guard let reference = table.find(fd) else { return -1 }
+    // A duplicate is made of the entry as it is, and the flags are the entry's.
+    guard let reference = table.entry(fd) else { return -1 }
     let file = reference.file
     return withExtendedLifetime(reference) {
         switch command {
@@ -213,14 +219,15 @@ private func control(_ fd: Int32, _ command: Int32, _ value: Int32) -> Int32 {
             return table.insert(
                 OpenFile(
                     handle: duplicate, kind: file.kind, access: file.access, description: file.description,
-                    closeOnExec: command == F_DUPFD_CLOEXEC, fifo: file.fifo, socketOptions: file.socketOptions),
+                    closeOnExec: command == F_DUPFD_CLOEXEC, fifo: file.fifo, socketOptions: file.socketOptions, unheld: file.unheld),
                 atLeast: value)
         case F_SETNOSIGPIPE:
             // There is no SIGPIPE on Windows: a write to a pipe whose reader
             // has gone always fails with EPIPE, which is what this asks for.
             return 0
         case F_FULLFSYNC:
-            return file.flush()
+            guard let opened = table.find(fd) else { return -1 }
+            return withExtendedLifetime(opened) { opened.file.flush() }
         default:
             return fail(EINVAL)
         }

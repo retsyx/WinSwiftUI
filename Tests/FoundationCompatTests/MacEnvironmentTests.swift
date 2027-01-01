@@ -52,7 +52,7 @@ final class MacEnvironmentTests: XCTestCase {
     /// Sets a variable of this process's environment for the length of `body`.
     private func withEnvironment<T>(_ name: String, _ value: String?, _ body: () throws -> T) rethrows -> T {
         let key = Array(name.utf16) + [0]
-        let original = ProcessInfo.processInfo.environment[name]
+        let original = ProcessInfo.processInfo.environment.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
         _ = value.map { SetEnvironmentVariableW(key, Array($0.utf16) + [0]) } ?? SetEnvironmentVariableW(key, nil)
         defer { _ = original.map { SetEnvironmentVariableW(key, Array($0.utf16) + [0]) } ?? SetEnvironmentVariableW(key, nil) }
         return try body()
@@ -386,13 +386,15 @@ final class MacEnvironmentTests: XCTestCase {
     /// what it printed by the time it printed `until`, or by `seconds`.
     /// `then` runs at that moment, before its standard input is closed.
     private func runFixture(
-        _ text: String, input: String = "", close: Bool = true, until marker: String, seconds: Double = 30, then body: () throws -> Void = {}
+        _ text: String, input: String = "", close: Bool = true, until marker: String, seconds: Double = 30, shell: String? = nil,
+        then body: () throws -> Void = {}
     ) throws -> String {
         guard let python = installedPython() else { throw XCTSkip("no Python is installed on this machine") }
         let script = folder.appendingPathComponent("fixture-\(UUID().uuidString.prefix(4))")
         try Data(("#!/usr/bin/python3\n" + text).utf8).write(to: script)
         try FileManager.default._wsuSetAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        return try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/usr/bin/python3=\(python);/usr/bin/wsu-test-tool=\(python);/bin/sh=\(installedShell() ?? "")") {
+        let shell = shell ?? installedShell() ?? ""
+        return try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/usr/bin/python3=\(python);/usr/bin/wsu-test-tool=\(python);/bin/sh=\(shell)") { try withTools(of: shell) {
             let process = FoundationCompat.Process()
             process.executableURL = script
             let inputPipe = Pipe(), output = Pipe()
@@ -426,7 +428,7 @@ final class MacEnvironmentTests: XCTestCase {
                 XCTAssertFalse(timedOut, "the fixture did not print \(marker) within \(seconds) s: \(text)")
                 return text
             }
-        }
+        } }
     }
 
     func testAChildStartsWhileItsParentReadsItsOwnInput() throws {
@@ -478,9 +480,14 @@ final class MacEnvironmentTests: XCTestCase {
             for path, mode in ((one, 'r'), (two, 'x')):
                 try: open(path, mode)
                 except OSError as error: print(type(error).__name__, error.errno, error.filename == str(path))
+            try: os.rename(str(one), 'nowhere')
+            except OSError as error: print(error.filename == str(one), error.filename2)
+            os.chdir(FOLDER); opened = open('two')
+            pathlib.Path('three').write_text('3'); os.rename('three', 'two')
+            print(two.read_text(), opened.read().strip())
             print('do' + 'ne')
             """, until: "done")
-        XCTAssertEqual(text, "1 1 2\nFalse\nb'a\\n'\nFileNotFoundError 2 True\nFileExistsError 17 True\ndone\n")
+        XCTAssertEqual(text, "1 1 2\nFalse\nb'a\\n'\nFileNotFoundError 2 True\nFileExistsError 17 True\nTrue nowhere\n3 a\ndone\n")
     }
 
     func testAMacsPythonSharesItsFileLocksWithTheApp() throws {
@@ -565,7 +572,7 @@ final class MacEnvironmentTests: XCTestCase {
 
     func testAMacsPythonEndsAGroupAndKnowsTheSignal() throws {
         let text = try runFixture("""
-            import os, signal, subprocess, sys
+            import os, signal, subprocess, sys, time
             TOOL = '/usr/bin/wsu-test-tool'
             def there(number):
                 try: os.kill(number, 0)
@@ -580,7 +587,11 @@ final class MacEnvironmentTests: XCTestCase {
             alone = subprocess.Popen([TOOL, '-c', inner], stdin=subprocess.PIPE)
             os.killpg(leader.pid, 0)
             os.killpg(leader.pid, signal.SIGKILL)
-            print(leader.wait(20), member.wait(20), leader.stdout.read(), there(leader.pid), there(child))
+            print(leader.wait(20), member.wait(20), leader.stdout.read(), there(leader.pid), end=' ')
+            # Nobody here can wait for the leader's child, which ends a moment after the call.
+            until = time.monotonic() + 20
+            while there(child) and time.monotonic() < until: time.sleep(0.02)
+            print(there(child))
             try: os.killpg(leader.pid, signal.SIGKILL)
             except ProcessLookupError: print('no such group')
             try: os.getpgid(alone.pid)
@@ -610,12 +621,28 @@ final class MacEnvironmentTests: XCTestCase {
 
     // MARK: A Mac's shell
 
-    /// Git's `bin\sh.exe`, if Git is installed on this machine.
-    private func installedShell() -> String? {
+    /// Git's shell, `usr\bin\sh.exe`, if Git is installed on this machine;
+    /// or the program that stands before it, `bin\sh.exe`, which starts it
+    /// with its tools on its `PATH` and waits.
+    private func installedShell(wrapped: Bool = false) -> String? {
         let directories = ProcessLaunch.searchDirectories(childEnvironment: nil, parent: ProcessInfo.processInfo.environment)
         guard let git = ProcessLaunch.search("git", in: directories, isFile: ProcessLaunch.isFile) else { return nil }
         let parts = git.components(separatedBy: "\\")
-        return (1..<parts.count).reversed().lazy.map { (parts[..<$0] + ["bin", "sh.exe"]).joined(separator: "\\") }.first(where: ProcessLaunch.isFile)
+        return (1..<parts.count).reversed().lazy.map { (parts[..<$0] + (wrapped ? [] : ["usr"]) + ["bin", "sh.exe"]).joined(separator: "\\") }
+            .first(where: ProcessLaunch.isFile)
+    }
+
+    /// Runs `body` with `/bin/sh` mapped to `shell`, whose tools are found
+    /// last on `PATH`, as in a run of an app's tests (Scripts/run-app-tests.ps1).
+    private func withShell<T>(_ shell: String, _ body: () throws -> T) rethrows -> T {
+        try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/bin/sh=\(shell)") {
+            try withTools(of: shell, body)
+        }
+    }
+
+    private func withTools<T>(of shell: String, _ body: () throws -> T) rethrows -> T {
+        let path = ProcessInfo.processInfo.environment.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
+        return try withEnvironment("PATH", path + ";" + shell.components(separatedBy: "\\").dropLast().joined(separator: "\\"), body)
     }
 
     /// Before a test's shell sends any signal: it ends here if its `kill` is
@@ -641,7 +668,16 @@ final class MacEnvironmentTests: XCTestCase {
 
     func testTheMappedShellsKillReachesOnlyItsOwnProcesses() throws {
         guard let shell = installedShell() else { throw XCTSkip("Git's sh is not installed on this machine") }
-        try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/bin/sh=\(shell)") {
+        try checkTheKill(of: shell)
+    }
+
+    func testTheKillOfAShellBehindAnotherProgramReachesOnlyItsOwnProcesses() throws {
+        guard let shell = installedShell(wrapped: true) else { throw XCTSkip("Git's sh is not installed on this machine") }
+        try checkTheKill(of: shell)
+    }
+
+    private func checkTheKill(of shell: String) throws {
+        try withShell(shell) {
             func start(_ script: String, _ arguments: [String] = []) throws -> (process: FoundationCompat.Process, input: Pipe, output: Pipe) {
                 let process = FoundationCompat.Process(), input = Pipe(), output = Pipe()
                 process.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -677,7 +713,7 @@ final class MacEnvironmentTests: XCTestCase {
             XCTAssertEqual(try run("""
                 kill -0 $$ && echo self
                 sleep 20 & sleep 1; kill $!; wait $! 2>/dev/null; echo $?
-                read -r orphan < <(sleep 20 >/dev/null & echo $!); sleep 1; kill -KILL "$orphan" && echo orphan
+                orphan=$(sleep 20 >/dev/null 2>&1 & echo $!); sleep 1; kill -KILL "$orphan" && echo orphan
                 sleep 1; kill -0 "$orphan" 2>/dev/null || echo gone
                 trap 'echo caught; exit' TERM; kill -s TERM $$; echo not reached
                 """), "self\n143\norphan\ngone\ncaught\n")
@@ -685,7 +721,7 @@ final class MacEnvironmentTests: XCTestCase {
     }
 
     func testAMacsPythonEndsAWrappedShellAndGivesItTheKill() throws {
-        guard installedShell() != nil else { throw XCTSkip("Git's sh is not installed on this machine") }
+        guard let shell = installedShell(wrapped: true) else { throw XCTSkip("Git's sh is not installed on this machine") }
         let text = try runFixture(#"""
             import os, subprocess, time
             for environment in (None, dict(os.environ)):
@@ -696,8 +732,153 @@ final class MacEnvironmentTests: XCTestCase {
             shell.stdout.readline(); shell.kill()
             print(shell.wait(), repr(shell.stdout.read()))
             print('do' + 'ne')
-            """#, until: "done")
+            """#, until: "done", shell: shell)
         XCTAssertEqual(text, "kill is a function\nkill is a function\n-9 ''\ndone\n")
+    }
+
+    func testTheMappedShellReadsTheAppsPathsInAScript() throws {
+        let text = "cat '/C:/Users/me/x' http://h/C:/y\n"
+        func given(_ arguments: [String], _ contents: String? = text) -> [String] {
+            MacShell.arguments(arguments) { $0.hasSuffix("script") ? contents : nil }
+        }
+        XCTAssertEqual(given(["C:/a/script", "-x", "b"]), ["-c", MacShell.script, "C:/a/script", "-x", "b"])
+        XCTAssertEqual(given(["-eu", "+f", "script"]), ["-eu", "+f", "-c", MacShell.script, "script"])
+        XCTAssertEqual(given([#"C:\a\script"#, #"C:\b"#], "exit\n"), ["C:/a/script", #"C:\b"#])
+        for arguments in [["-c", "script"], ["-o", "pipefail", "script"], ["-s", "script"], ["--", "script"], ["-", "script"], ["other"], ["-e"], []] {
+            XCTAssertEqual(given(arguments), arguments)
+        }
+        XCTAssertEqual(given(["script"], "cat 'C:/x' http://h/C:/y a/C:/x\n"), ["script"], "nothing in it to change")
+
+        guard let shell = installedShell() else { throw XCTSkip("Git's sh is not installed on this machine") }
+        let macFolder = "/" + folder.path
+        XCTAssertTrue(_wsuIsMacDrivePath(macFolder))
+        let script = folder.appendingPathComponent("scenario.sh")
+        // As an app writes one: a path in quotes, in JSON with its slashes escaped, and in a word that is no path.
+        try Data("""
+            #!/bin/sh
+            n=$(cat '\(macFolder)/calls' 2>/dev/null || echo 0); echo $((n+1)) > '\(macFolder)/calls'
+            echo "$n $#:$1 ${0##*/}"
+            cat <<'EOF'
+            {"path":"\(macFolder.replacingOccurrences(of: "/", with: #"\/"#))","url":"http://h/C:/x \\1"}
+            EOF
+            exit 3
+            a syntax ( error that is never read
+
+            """.utf8).write(to: script)
+        try FileManager.default._wsuSetAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        func expected(_ count: Int) -> String {
+            "\(count) 2:one two scenario.sh\n" + #"{"path":""# + folder.path.replacingOccurrences(of: "/", with: #"\/"#) + #"","url":"http://h/C:/x \1"}"# + "\n"
+        }
+        try withShell(shell) {
+            for (count, name) in ["/bin/sh", script.path, "/bin/sh in its folder"].enumerated() {
+                let process = FoundationCompat.Process(), output = Pipe()
+                process.executableURL = URL(fileURLWithPath: count == 1 ? script.path : "/bin/sh")
+                process.arguments = [[macFolder + "/scenario.sh"], [], ["scenario.sh"]][count] + ["one two", "b"]
+                if count == 2 { process.currentDirectoryURL = folder }
+                process.standardInput = FileHandle.nullDevice
+                process.standardOutput = output
+                process.standardError = output
+                try process.run()
+                let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                process.waitUntilExit()
+                XCTAssertEqual(text, expected(count), name)
+                XCTAssertEqual(process.terminationStatus, 3, name)
+            }
+        }
+        // And one that a Mac's Python starts, which gives it a path in its environment too.
+        let started = try runFixture(#"""
+            import os, pathlib, subprocess
+            script = pathlib.Path('\#(macFolder)/scenario.sh')
+            print(subprocess.run(['/bin/sh', str(script), 'one two', 'b'], capture_output=True, text=True).stdout, end='')
+            print(subprocess.run(['/bin/sh', script, 'one two', 'b'], capture_output=True, text=True).stdout, end='')
+            test = subprocess.run(['/bin/sh', '-c', 'test -f "$script" && echo found'], env=dict(os.environ, script=str(script)),
+                                  capture_output=True, text=True)
+            print(test.stdout, end='')
+            print('do' + 'ne')
+            """#, until: "done")
+        XCTAssertEqual(started, expected(3) + expected(4) + "found\ndone\n")
+    }
+
+    /// A script with such a path in it runs as one without it does.
+    func testAScriptReadForTheShellRunsAsAPlainFileDoes() throws {
+        guard let shell = installedShell() else { throw XCTSkip("Git's sh is not installed on this machine") }
+        let scripts = [
+            """
+            #!/bin/sh
+            : 'PATH'
+            echo "$0 $# $LINENO"
+            wsu-no-such-command
+            set -e
+            trap 'echo ended $?' EXIT
+            inner() { echo "inner $LINENO"; }
+            inner
+
+            false
+            echo not reached
+
+            """,
+            "#!/bin/sh\n: 'PATH'\nset -eu\necho \"$unset\"\necho not reached\n",
+            "#!/bin/sh\n: 'PATH'\nexec sh -c 'echo \"$0\"; exit 4' replaced\necho not reached\n",
+        ]
+        try withShell(shell) {
+            for script in scripts {
+                let results = try ["C:/x", "/C:/x"].map { path in
+                    try Data(script.replacingOccurrences(of: "PATH", with: path).utf8).write(to: folder.appendingPathComponent("script"))
+                    let process = FoundationCompat.Process(), output = Pipe()
+                    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+                    process.arguments = ["script", "one", "two"]
+                    process.currentDirectoryURL = folder
+                    process.standardInput = FileHandle.nullDevice
+                    process.standardOutput = output
+                    process.standardError = output
+                    try process.run()
+                    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    process.waitUntilExit()
+                    return "\(text)exit \(process.terminationStatus)"
+                }
+                XCTAssertFalse(results[0].contains("not reached") || results[0].hasSuffix("exit 0"), results[0])
+                XCTAssertEqual(results[1], results[0])
+            }
+        }
+    }
+
+    func testAMacsPythonWritesItsPathsAsTheAppDoes() throws {
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("sub"), withIntermediateDirectories: false)
+        try Data("N = 3\n".utf8).write(to: folder.appendingPathComponent("sub/wsu_helper.py"))
+        let text = try runFixture(#"""
+            import os, pathlib, runpy, sys
+            FOLDER = '/\#(folder.path)'
+            os.chdir(FOLDER)
+            root = pathlib.Path.cwd()
+            def check(name, *values):
+                print(name, *(value if value is not True else 'yes' for value in values))
+            check('folder', os.getcwd() == FOLDER, str(root) == FOLDER, f'{root}' == FOLDER, root == pathlib.Path(os.fspath(root)))
+            helper = root / 'sub' / 'wsu_helper.py'
+            check('path', str(helper) == FOLDER + '/sub/wsu_helper.py', helper.as_posix() == str(helper), helper.as_uri() == 'file://' + str(helper),
+                  os.fspath(helper)[1:3] == ':\\', pathlib.Path(str(helper)) == helper, helper.match('sub/*.py'), helper.resolve() == helper)
+            check('relative', str(helper.relative_to(root)), str(pathlib.PurePath('a', 'b')))
+            check('found', [str(path.relative_to(root)) for path in (root / 'sub').rglob('*.py')])
+            check('os.path', os.path.join(FOLDER, 'sub', 'x'.upper()) == FOLDER + '/sub/X', os.path.normpath(FOLDER + '/a/../b') == FOLDER + '/b',
+                  os.path.abspath('q') == FOLDER + '/q', os.path.abspath(FOLDER + '/./q') == FOLDER + '/q', os.path.realpath('sub') == FOLDER + '/sub',
+                  os.path.relpath(FOLDER + '/sub/x', FOLDER), os.path.relpath('sub/x', 'sub'), os.path.commonpath([FOLDER + '/a', FOLDER + '/b']) == FOLDER)
+            # A path in Windows' form is answered in Windows' form.
+            check('windows', os.path.join('C:\\a', 'b'), os.path.abspath('C:\\a\\..\\b'), os.path.relpath('C:\\a\\b', 'C:\\a'))
+            sys.path.insert(0, str(helper.parent))
+            import wsu_helper
+            check('import', wsu_helper.N, runpy.run_path(str(helper))['N'])
+            print('do' + 'ne')
+            """#, until: "done")
+        XCTAssertEqual(text, """
+            folder yes yes yes yes
+            path yes yes yes yes yes yes yes
+            relative sub/wsu_helper.py a/b
+            found ['sub/wsu_helper.py']
+            os.path yes yes yes yes yes sub/x x yes
+            windows C:\\a\\b C:\\b b
+            import 3 3
+            done
+
+            """)
     }
 
     func testAMappedPythonIsAMacsPython() throws {
@@ -724,7 +905,7 @@ final class MacEnvironmentTests: XCTestCase {
             with open(FOLDER + '/text.txt') as f: back = f.read()
             print(json.dumps({'absolute': pathlib.Path(FOLDER).is_absolute(), 'exists': os.path.exists(FOLDER + '/path.txt'),
                               'listed': sorted(os.listdir(FOLDER)), 'stat': os.stat('/private/tmp/\(tmpName)').st_size,
-                              'read': back, 'cwd': os.getcwd().startswith('C:') or os.getcwd()[1] == ':'}))
+                              'read': back, 'separator': os.sep}))
             child = subprocess.run(['/usr/bin/wsu-test-tool', '-c', 'import sys; print("|".join(sys.argv[1:]))',
                                     '\(macFolder)/x', '--out=/tmp/z', 'a/tmp/b'], capture_output=True, text=True)
             print(child.stdout.strip())
@@ -758,7 +939,7 @@ final class MacEnvironmentTests: XCTestCase {
             XCTAssertEqual(report["listed"] as? [String], ["fixture", "path.txt", "text.txt", "user-site.txt"])
             XCTAssertEqual(report["stat"] as? Int, 4)
             XCTAssertEqual(report["read"] as? String, "a\nb\n")
-            XCTAssertEqual(report["cwd"] as? Bool, true, "nothing else changes: os.getcwd() is Windows'")
+            XCTAssertEqual(report["separator"] as? String, "\\", "nothing else changes: os.sep is Windows'")
             let tmpFolder = _wsuMacTemporaryFolder(forText: true)
             XCTAssertEqual(lines.count > 1 ? lines[1] : "", "\(work.path)/x|--out=\(tmpFolder)/z|a/tmp/b",
                            "a mapped program, given Windows' form")

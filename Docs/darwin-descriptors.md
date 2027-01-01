@@ -64,7 +64,7 @@ Errors are reported the POSIX way: return -1 and set `errno`, mapped from the Wi
 - `O_DIRECTORY` fails with `ENOTDIR` on anything else. A directory opens for reading only (`EISDIR` otherwise).
 - `O_NOFOLLOW` opens the reparse point itself and fails with `ELOOP` if the final component is a link. Every reparse point that stands for another name counts: symbolic links, junctions, mount points.
 - `O_APPEND`: every write through the descriptor goes to the end of the file.
-- `O_EVTONLY`: attribute access only.
+- `O_EVTONLY`: attribute access only, and a directory is not held open ("A directory opened for its events").
 - `O_SHLOCK` and `O_EXLOCK` take the lock as `flock` does (below) before `O_TRUNC` cuts the file, and with `O_NONBLOCK` fail with `EWOULDBLOCK`. A file the open created stays if the lock is refused. A FIFO cannot be locked (`ENOTSUP`).
 - The mode argument: see "Ownership and permissions".
 - A lookup relative to a descriptor cannot contain `..`: the system resolves below the handle and cannot climb. It fails with `ENOTSUP`.
@@ -122,6 +122,18 @@ On a regular file it delivers `.funlock` when a `flock` lock on the file is let 
 Any other source has nothing behind it and traps when started.
 
 **The native API.** `NtCreateFile` and a few of its relatives do what Win32 cannot: open below a handle, rename without replacing in one step, remove the POSIX way. The SDK declares them but names no import library, so they are looked up in `ntdll.dll` at run time.
+
+## A directory opened for its events
+
+On a Mac a folder can be renamed whatever is open inside it; Windows refuses while anything inside it is. A descriptor opened with `O_EVTONLY` is there to be watched and asked what it is, often for as long as the app runs, and an app does not expect it in the way of renaming a folder above it. So for a directory such an entry holds no handle on it: it keeps the directory's 128-bit number and a handle on the volume's root, and each call opens the directory by its number and closes it again (`UnheldDirectory.swift`).
+
+- The number stays the directory's when it, or a folder above it, is renamed. A number used again for another item carries another sequence number, so it is never taken for that item.
+- Once the directory is removed, `fstat` gives its last known status with no links, and every other call fails with `ENOENT`.
+- `dup` and `F_DUPFD` copy the entry. A `FileHandle` made over the descriptor, and whatever else needs the handle itself, makes the entry hold the directory from then on.
+- A dispatch source has a handle of its own on what it watches until it is cancelled, opened by path, since Windows gives no change notifications through a handle opened by a number (measured: `ERROR_INVALID_PARAMETER`), so a folder above a directory being watched can be renamed only after that.
+- With `O_SHLOCK` or `O_EXLOCK`, for the root of a volume, and on a volume that opens nothing by number (a file server's), the directory is held as any other.
+
+Every other directory descriptor holds its directory: `openat`, `flock` and a sandbox's launch depend on that.
 
 ## Ownership and permissions
 
@@ -260,7 +272,7 @@ This covers a FIFO written by the shimmed process and read by another. A FIFO re
 
 What a reader must know that the sections above do not already say:
 
-- **A directory cannot be renamed while a file inside it is open** through a name in it, by anyone, with any sharing (`EACCES`). The directory itself being open does not matter. Files this process holds open itself are moved out of the way ("A folder renamed around its open files"); another process's, a handle the table does not own, a mapped file and a directory open inside are not.
+- **A directory cannot be renamed while a file inside it is open** through a name in it, by anyone, with any sharing (`EACCES`). The directory itself being open does not matter. Files this process holds open itself are moved out of the way ("A folder renamed around its open files"), and a descriptor opened with `O_EVTONLY` on a directory inside holds nothing ("A directory opened for its events"); another process's file, a handle the table does not own, a mapped file and a directory otherwise open inside stay in the way.
 - **A file created with a shared mode reports what its folder gives** for reading and writing, not the mode asked for; its execute bit is the owner's as asked ("Ownership and permissions").
 - **A path component that is a file** gives `ENOENT`, not `ENOTDIR`.
 - **`O_APPEND` and Foundation.** A `FileHandle` made over an appending descriptor writes at the file position, because Foundation writes for itself.

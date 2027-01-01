@@ -671,6 +671,15 @@ private func openFile(_ directory: Int32, _ path: UnsafePointer<CChar>, _ oflag:
         return fail(code)
     }
 
+    // A directory opened for its events alone is not held open (UnheldDirectory.swift).
+    if eventsOnly, kind == .directory, locks == 0, let found = UnheldDirectory.find(handle) {
+        CloseHandle(handle)
+        return DescriptorTable.shared.insert(
+            OpenFile(
+                handle: found.volume, kind: kind, access: accessMode, description: Description(statusFlags: oflag),
+                closeOnExec: oflag & O_CLOEXEC != 0, unheld: found.directory))
+    }
+
     // From here the entry owns the handle, and closes it if it goes.
     let file = OpenFile(
         handle: handle, kind: kind, access: accessMode, description: Description(statusFlags: oflag),
