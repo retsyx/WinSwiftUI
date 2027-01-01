@@ -14,7 +14,9 @@ import WSUCoreGraphics
 /// strokes; images, stretched to the element and tinted when they are
 /// templates; text; a canvas's commands; a scroll element's content at its
 /// offset, cut at the viewport; a symbol named by its code point, as that
-/// glyph of Segoe Fluent Icons. Not drawn: stock controls, shadows,
+/// glyph of Segoe Fluent Icons; what a field or an editor holds and the
+/// titles of a segmented control, without the control around them. Not
+/// drawn: anything else of a stock control, shadows,
 /// materials, swap-chain content, symbols that font lacks or named
 /// otherwise, and other images without pixels (file icons, snapshots,
 /// encoded formats other than PNG and JPEG).
@@ -78,6 +80,8 @@ enum HeadlessRendering {
             context.saveGState()
             replay(canvas.commands, in: context, opacity: opacity)
             context.restoreGState()
+        case let control as HeadlessControl:
+            drawText(of: control, in: context)
         default:
             break
         }
@@ -179,6 +183,56 @@ enum HeadlessRendering {
     private static func drawText(_ runs: [TextRun], options: TextLayoutOptions, in rect: CGRect, context: CGContext) {
         let text = HeadlessPlatform.coreGraphicsText(runs, options)
         context.drawText(text.runs, options: text.options, in: rect, flipped: true)
+    }
+
+    /// The text of a field or an editor, or its placeholder, or a segmented
+    /// control's titles, each in the middle of its share of the width. A
+    /// colour the control was not given is the theme's.
+    private static func drawText(of control: HeadlessControl, in context: CGContext) {
+        let theme = control.headlessWindow?.effectiveTheme ?? control.platform.theme
+        let isDark = theme == .dark || theme == .system && control.platform.appearance.isDark
+        /// Black in the light theme and white in the dark one.
+        func shade(_ light: Float, _ dark: Float) -> PlatformColor {
+            let level: Float = isDark ? 1 : 0
+            return PlatformColor(red: level, green: level, blue: level, alpha: isDark ? dark : light)
+        }
+        let primary = shade(0.89, 1), secondary = shade(0.62, 0.77), disabled = shade(0.36, 0.36)
+        /// One line, half way down the box.
+        func drawLine(_ run: TextRun, _ alignment: TextAlignment, in box: CGRect) {
+            let options = TextLayoutOptions(alignment: alignment, lineLimit: 1, truncation: .clip)
+            let height = coreGraphicsSize([run], options, width: .infinity).height
+            drawText([run], options: options, in: CGRect(x: box.minX, y: box.midY - height / 2, width: box.width, height: height), context: context)
+        }
+        if let field = control as? HeadlessField {
+            let held = field.controlKind == .secureField ? String(repeating: "\u{2022}", count: field.text.count) : field.text
+            let color = !field.isEffectivelyEnabled ? disabled : held.isEmpty ? secondary : field.textColor ?? primary
+            let run = TextRun(held.isEmpty ? field.placeholder : held, font: field.effectiveFont, color: color)
+            let insets = field.contentInsets
+            let box = CGRect(x: insets.leading, y: insets.top, width: Double(field.bounds.width) - insets.leading - insets.trailing,
+                             height: Double(field.bounds.height) - insets.top - insets.bottom)
+            guard !run.text.isEmpty, box.width > 0, box.height > 0 else { return }
+            guard field.controlKind == .textEditor else { return drawLine(run, field.alignment, in: box) }
+            let options = TextLayoutOptions(alignment: field.alignment)
+            let size = coreGraphicsSize([run], options, width: field.wrapsLines ? box.width : .infinity)
+            context.saveGState()
+            context.clip(to: box)
+            drawText([run], options: options, in: CGRect(origin: box.origin, size: CGSize(width: max(box.width, size.width), height: size.height)),
+                     context: context)
+            context.restoreGState()
+        } else if control.controlKind == .segmented, !control.items.isEmpty {
+            let font = FontDescription(size: HeadlessControl.sizeMetrics(control.controlSize).fontSize)
+            let width = control.bounds.width / CGFloat(control.items.count)
+            for (index, title) in control.items.enumerated() where !title.isEmpty {
+                let isEnabled = control.isEffectivelyEnabled && !control.disabledItems.contains(index)
+                drawLine(TextRun(title, font: font, color: isEnabled ? primary : disabled), .center,
+                         in: CGRect(x: CGFloat(index) * width, y: 0, width: width, height: control.bounds.height))
+            }
+        }
+    }
+
+    private static func coreGraphicsSize(_ runs: [TextRun], _ options: TextLayoutOptions, width: CGFloat) -> CGSize {
+        let text = HeadlessPlatform.coreGraphicsText(runs, options)
+        return CGContext.measureText(text.runs, options: text.options, proposed: CGSize(width: width, height: .infinity))
     }
 
     // MARK: Images

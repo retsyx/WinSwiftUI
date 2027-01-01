@@ -156,6 +156,67 @@ final class HeadlessRenderingTests: XCTestCase {
         XCTAssertTrue(try inked("Search").isEmpty)
     }
 
+    /// A control's own text is drawn and nothing else of it: a field's text
+    /// in its colour or its placeholder, an editor's lines, and the titles of
+    /// a segmented control, paler when the control or the segment is disabled.
+    func testTheTextOfControls() throws {
+        let f = Fixture()
+        let top = f.container(rect(0, 0, 200, 100))
+        /// The columns with ink in a part of the picture, and the most opaque of it.
+        func ink(_ area: CGRect) throws -> (columns: ClosedRange<Int>?, strength: Int) {
+            let bitmap = try XCTUnwrap(top.renderImage(scale: 1)?.pixels)
+            var columns: [Int] = [], strength = 0
+            for y in Int(area.minY)..<Int(area.maxY) {
+                for x in Int(area.minX)..<Int(area.maxX) {
+                    let alpha = Int(bitmap.pixel(x: x, y: y).alpha)
+                    if alpha > 40 { columns.append(x) }
+                    strength = max(strength, alpha)
+                }
+            }
+            return (columns.min().map { $0...(columns.max() ?? $0) }, strength)
+        }
+
+        let field = f.platform.makeField(.textField) as! HeadlessField
+        field.frame = rect(0, 0, 200, 32)
+        field.textInsets = PlatformInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
+        top.insertChild(field, at: nil)
+        XCTAssertNil(try ink(field.frame).columns, "an empty field")
+        field.placeholder = "Search"
+        let placeholder = try ink(field.frame)
+        XCTAssertEqual(try XCTUnwrap(placeholder.columns).lowerBound, 11, accuracy: 2)
+        field.text = "Search"
+        field.setFont(FontDescription(size: 14), color: red)
+        let text = try ink(field.frame)
+        XCTAssertGreaterThan(text.strength, placeholder.strength)
+        field.alignment = .trailing
+        XCTAssertEqual(try XCTUnwrap(try ink(field.frame).columns).upperBound, 189, accuracy: 2)
+        field.isEnabled = false
+        XCTAssertLessThan(try ink(field.frame).strength, 110)
+        field.removeFromParent()
+
+        let editor = f.platform.makeField(.textEditor) as! HeadlessField
+        editor.frame = rect(0, 0, 100, 100)
+        editor.textInsets = PlatformInsets(top: 0, leading: 0, bottom: 60, trailing: 0)
+        editor.setFont(FontDescription(size: 14), color: red)
+        editor.text = "One line that wraps, and another\nand more\nand more"
+        top.insertChild(editor, at: nil)
+        XCTAssertNotNil(try ink(rect(0, 0, 100, 18)).columns)
+        XCTAssertNotNil(try ink(rect(0, 20, 100, 18)).columns)
+        XCTAssertNil(try ink(rect(0, 41, 100, 59)).columns, "what does not fit is cut")
+        editor.removeFromParent()
+
+        let segments = f.platform.makeControl(.segmented) as! HeadlessControl
+        segments.frame = rect(0, 0, 200, 32)
+        segments.items = ["Front", "Back"]
+        segments.disabledItems = [1]
+        top.insertChild(segments, at: nil)
+        let front = try ink(rect(0, 0, 100, 32)), back = try ink(rect(100, 0, 100, 32))
+        for (columns, middle) in [(try XCTUnwrap(front.columns), 50.0), (try XCTUnwrap(back.columns), 150.0)] {
+            XCTAssertEqual(Double(columns.lowerBound + columns.upperBound + 1) / 2, middle, accuracy: 2)
+        }
+        XCTAssertGreaterThan(front.strength, 2 * back.strength)
+    }
+
     /// Text in a text element and on a canvas is drawn at its place, in its
     /// runs' colours, as wide as the platform measures it with DirectWrite.
     func testText() throws {
