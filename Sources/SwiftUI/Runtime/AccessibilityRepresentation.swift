@@ -23,10 +23,8 @@ import WSUPlatform
 //   its nodes are therefore where it was when it was last laid out; its
 //   elements' are right, being relative to the container.
 //
-// Two things are not as on a Mac. A control in a representation is a real
-// one, which Tab reaches. And AppKit's own accessibility tree
-// (`accessibilityChildren()` of a hosting view) has SwiftUI's elements
-// neither here nor elsewhere: they are the platform's.
+// One thing is not as on a Mac: a control in a representation is a real one,
+// which Tab reaches.
 
 /// The represented views.
 internal struct _AccessibilityRepresentation<Content: View> {

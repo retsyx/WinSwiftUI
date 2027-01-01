@@ -151,21 +151,42 @@ public func sleep(_ seconds: UInt32) -> UInt32 {
 public func strerror(_ errnum: Int32) -> UnsafeMutablePointer<CChar>! {
     errorMessages.withLock { messages in
         if let known = messages[errnum] { return known }
-        var buffer = [CChar](repeating: 0, count: 256)
-        if let own = ownErrorMessages[errnum] {
-            buffer = Array(own.utf8CString)
-        } else if strerror_s(&buffer, buffer.count, errnum) != 0 {
-            buffer = Array("Unknown error: \(errnum)".utf8CString)
-        }
-        let message = _strdup(buffer)
+        let message = _strdup(darwinErrorMessages[errnum] ?? "Unknown error: \(errnum)")
         messages[errnum] = message
         return message
     }
 }
 
-/// Darwin's messages for the errors the C runtime does not know.
-private let ownErrorMessages: [Int32: String] = [
-    ENOATTR: "Attribute not found", EDQUOT: "Disc quota exceeded", ESTALE: "Stale NFS file handle", EHOSTDOWN: "Host is down",
+/// Darwin's messages, which an app shows its user. The C runtime has others
+/// for many of its errors ("Resource device" for `EBUSY`).
+private let darwinErrorMessages: [Int32: String] = [
+    0: "Undefined error: 0",
+    EPERM: "Operation not permitted", ENOENT: "No such file or directory", ESRCH: "No such process",
+    EINTR: "Interrupted system call", EIO: "Input/output error", ENXIO: "Device not configured",
+    E2BIG: "Argument list too long", ENOEXEC: "Exec format error", EBADF: "Bad file descriptor",
+    ECHILD: "No child processes", EDEADLK: "Resource deadlock avoided", ENOMEM: "Cannot allocate memory",
+    EACCES: "Permission denied", EFAULT: "Bad address", EBUSY: "Resource busy", EEXIST: "File exists",
+    EXDEV: "Cross-device link", ENODEV: "Operation not supported by device", ENOTDIR: "Not a directory",
+    EISDIR: "Is a directory", EINVAL: "Invalid argument", ENFILE: "Too many open files in system",
+    EMFILE: "Too many open files", ENOTTY: "Inappropriate ioctl for device", ETXTBSY: "Text file busy",
+    EFBIG: "File too large", ENOSPC: "No space left on device", ESPIPE: "Illegal seek", EROFS: "Read-only file system",
+    EMLINK: "Too many links", EPIPE: "Broken pipe", EDOM: "Numerical argument out of domain", ERANGE: "Result too large",
+    EAGAIN: "Resource temporarily unavailable", EINPROGRESS: "Operation now in progress",
+    EALREADY: "Operation already in progress", ENOTSOCK: "Socket operation on non-socket",
+    EDESTADDRREQ: "Destination address required", EMSGSIZE: "Message too long",
+    EPROTOTYPE: "Protocol wrong type for socket", ENOPROTOOPT: "Protocol not available",
+    EPROTONOSUPPORT: "Protocol not supported", ENOTSUP: "Operation not supported",
+    EOPNOTSUPP: "Operation not supported on socket", EAFNOSUPPORT: "Address family not supported by protocol family",
+    EADDRINUSE: "Address already in use", EADDRNOTAVAIL: "Can't assign requested address", ENETDOWN: "Network is down",
+    ENETUNREACH: "Network is unreachable", ENETRESET: "Network dropped connection on reset",
+    ECONNABORTED: "Software caused connection abort", ECONNRESET: "Connection reset by peer",
+    ENOBUFS: "No buffer space available", EISCONN: "Socket is already connected", ENOTCONN: "Socket is not connected",
+    ETIMEDOUT: "Operation timed out", ECONNREFUSED: "Connection refused", ELOOP: "Too many levels of symbolic links",
+    ENAMETOOLONG: "File name too long", EHOSTDOWN: "Host is down", EHOSTUNREACH: "No route to host",
+    ENOTEMPTY: "Directory not empty", EDQUOT: "Disc quota exceeded", ESTALE: "Stale NFS file handle",
+    ENOLCK: "No locks available", ENOSYS: "Function not implemented",
+    EOVERFLOW: "Value too large to be stored in data type", ECANCELED: "Operation canceled",
+    EILSEQ: "Illegal byte sequence", ENOATTR: "Attribute not found", EBADMSG: "Bad message", EPROTO: "Protocol error",
 ]
 
 /// A copy of a string, in memory from `malloc`, for the caller to free.

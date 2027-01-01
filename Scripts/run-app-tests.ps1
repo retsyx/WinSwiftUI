@@ -19,11 +19,13 @@
 # would hide every test after it.
 #
 # What keeps a run off the user's desktop:
-# - Each test runs with its own empty folder as working directory, as TEMP and
-#   TMP, as the profile folders (USERPROFILE, APPDATA, LOCALAPPDATA), so
-#   that what Foundation derives from those lands there, and as its home
-#   (HOME, and CFFIXED_USER_HOME, which the shim's home lookups answer with,
-#   as a Mac's do). The folder is deleted when the test ends.
+# - Each test runs in its own empty folder, its working directory. In it are
+#   its home, h (HOME and USERPROFILE, with APPDATA and LOCALAPPDATA inside, so
+#   that what Foundation derives from those lands there, and
+#   CFFIXED_USER_HOME, which the shim's home lookups answer with, as a Mac's
+#   do), and its temporary folder, t (TEMP and TMP), which is not in the home:
+#   a Mac's is not, and a path in the home is written with a tilde. The folder
+#   is deleted when the test ends.
 # - Its PATH holds the test libraries, the Swift runtime and the system's own
 #   folders, and none of the user's: no test finds the user's programs.
 # - Foundation writes `UserDefaults.standard` to %LOCALAPPDATA%\<executable
@@ -43,11 +45,12 @@
 #
 # What the app's tests need besides, its recipe's TestSetup script provides.
 # It runs once before the tests, given -Folder (a folder of the run's own,
-# deleted after it) and what Scripts\app.ps1 says recipe scripts are given, and
+# deleted after it, a junction made in it alone and not what it leads to) and
+# what Scripts\app.ps1 says recipe scripts are given, and
 # the entries of -Setup as further parameters. It returns a hashtable:
 #   Environment   variables set for every test
 #   Links         @{ <path in a test's profile folder> = <folder> }: a junction
-#                 made in every test's folder, removed (the junction alone)
+#                 made in every test's home, removed (the junction alone)
 #                 before the test's folder is
 param(
     [Parameter(Mandatory = $true, Position = 0)][string]$App,
@@ -243,12 +246,41 @@ for ($index = 0; $index -lt $Jobs; $index++) {
 function Remove-Tree([string]$path) {
     if (-not $path -or -not $path.StartsWith($runRoot, [StringComparison]::OrdinalIgnoreCase)) { return }
     if (-not (Test-Path -LiteralPath $path)) { return }
+    # A junction or link to a folder, which a recipe's TestSetup may have made
+    # in its folder to something every run shares, goes first and alone: what
+    # it leads to is not the run's. With one that cannot be removed, the
+    # folder stays.
+    if (-not (Remove-Links ('\\?\' + $path))) {
+        Write-Warning "could not remove a link inside $path; leaving the folder"
+        return
+    }
     try { [IO.Directory]::Delete('\\?\' + $path, $true); return } catch { }
     # A read-only file (an app's read-only copy of a document) or a folder that
     # nobody may list (a test's `chmod(folder, 0)`) stops the deletion: make the
     # folder's own files and folders deletable and try again.
     Unlock-Tree ('\\?\' + $path)
+    if (-not (Remove-Links ('\\?\' + $path))) {
+        Write-Warning "could not remove a link inside $path; leaving the folder"
+        return
+    }
     try { [IO.Directory]::Delete('\\?\' + $path, $true) } catch { }
+}
+
+# Removes every junction and link to a folder inside a folder, each alone
+# (removing a directory that is a link removes the link), following none.
+# False if one could not be removed. A folder that cannot be listed is left
+# for now: the deletion stops at it too, and it is looked at again once
+# Unlock-Tree has opened it.
+function Remove-Links([string]$folder) {
+    try { $entries = @((New-Object IO.DirectoryInfo $folder).EnumerateDirectories()) } catch { return $true }
+    foreach ($entry in $entries) {
+        if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            try { [IO.Directory]::Delete($entry.FullName, $false) } catch { return $false }
+        } elseif (-not (Remove-Links $entry.FullName)) {
+            return $false
+        }
+    }
+    return $true
 }
 
 # Clears the read-only attribute of everything in a folder, and gives a folder
@@ -277,11 +309,12 @@ function Unlock-Tree([string]$folder) {
 
 function Start-Test($worker, [string]$name, [int]$number) {
     $box = Join-Path $runRoot "$number"
-    foreach ($sub in '', 't', 'AppData\Local', 'AppData\Roaming', 'Documents', 'Desktop', 'Downloads') {
+    $profileFolder = Join-Path $box 'h'
+    foreach ($sub in 't', 'h\AppData\Local', 'h\AppData\Roaming', 'h\Documents', 'h\Desktop', 'h\Downloads') {
         New-Item -ItemType Directory -Force (Join-Path $box $sub) | Out-Null
     }
     foreach ($path in $testLinks.Keys) {
-        $link = Join-Path $box $path
+        $link = Join-Path $profileFolder $path
         New-Item -ItemType Directory -Force (Split-Path $link) | Out-Null
         New-Item -ItemType Junction -Path $link -Target $testLinks[$path] | Out-Null
     }
@@ -300,8 +333,8 @@ function Start-Test($worker, [string]$name, [int]$number) {
     $environment = @{
         Path = if ($runBin) { "$runBin;$childPath" } else { $childPath }
         TEMP = (Join-Path $box 't'); TMP = (Join-Path $box 't'); TMPDIR = (Join-Path $box 't')
-        USERPROFILE = $box; HOME = $box; CFFIXED_USER_HOME = $box
-        APPDATA = (Join-Path $box 'AppData\Roaming'); LOCALAPPDATA = (Join-Path $box 'AppData\Local')
+        USERPROFILE = $profileFolder; HOME = $profileFolder; CFFIXED_USER_HOME = $profileFolder
+        APPDATA = (Join-Path $profileFolder 'AppData\Roaming'); LOCALAPPDATA = (Join-Path $profileFolder 'AppData\Local')
         # The tests show windows and ask for screens; they get the platform
         # that shows nothing (see Platform.current in Sources/WSUPlatform).
         WSU_PLATFORM = 'headless'
@@ -312,7 +345,7 @@ function Start-Test($worker, [string]$name, [int]$number) {
     $process = [System.Diagnostics.Process]::Start($psi)
     [void][WSU.Native]::AssignProcessToJobObject($job, $process.Handle)
     $worker.Running = [pscustomobject]@{
-        Name = $name; Process = $process; Job = $job; Box = $box; Output = $outFile
+        Name = $name; Process = $process; Job = $job; Box = $box; Profile = $profileFolder; Output = $outFile
         Started = [DateTime]::UtcNow; HadPreferences = (Test-Path -LiteralPath $worker.Preferences)
     }
 }
@@ -351,7 +384,7 @@ function Complete-Test($worker, [bool]$timedOut) {
     foreach ($path in $testLinks.Keys) {
         # The link alone (removing a directory that is a junction removes the
         # junction): what it names is every test's.
-        $link = Join-Path $run.Box $path
+        $link = Join-Path $run.Profile $path
         $item = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
         if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             try { [IO.Directory]::Delete($link, $false) } catch { }

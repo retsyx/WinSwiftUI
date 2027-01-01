@@ -64,6 +64,7 @@ final class EditMenuUndoTests: XCTestCase {
         let runtime = _AppRuntime(EditorApp())
         runtime.start()
         platform.launch(delegate: NSApplication.shared._platformDelegate)
+        NSApplication.shared.finishLaunching()
         settle(runtime, platform)
         let scene = try XCTUnwrap(runtime.windows.first)
         let window = scene.window

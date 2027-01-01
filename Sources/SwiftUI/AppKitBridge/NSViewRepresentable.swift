@@ -143,6 +143,27 @@ open class NSHostingView<Content: View>: NSView {
         }
     }
 
+    // MARK: Accessibility
+
+    private var hasChildrenOfItsOwn = false
+
+    /// The elements of the content as it is shown, laid out first if it is
+    /// to be (Runtime/AccessibilityElements.swift), and the views an app
+    /// added over it; or what was set, if anything was.
+    open override func accessibilityChildren() -> [Any]? {
+        if hasChildrenOfItsOwn { return super.accessibilityChildren() }
+        layoutSubtreeIfNeeded()
+        let added = subviews.filter {
+            !$0._elementIsPlacedByHost && !($0 is any _StandInView) && !$0.isAccessibilityHidden()
+        }
+        return _accessibilityElements(of: [_core.host.root], parent: self) + added
+    }
+
+    open override func setAccessibilityChildren(_ accessibilityChildren: [Any]?) {
+        hasChildrenOfItsOwn = accessibilityChildren != nil
+        super.setAccessibilityChildren(accessibilityChildren)
+    }
+
     // MARK: Mouse events sent through AppKit
 
     /// Delivers the mouse events an app sends through AppKit into the

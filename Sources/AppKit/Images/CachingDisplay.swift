@@ -9,7 +9,9 @@ import WSUPlatform
 // rendered by the platform into an image (`PlatformElement.renderImage`).
 // Drawing it again through `draw(_:)` would leave out everything the platform
 // draws itself, which is most of a window. The rendering has the platform's
-// limits: no swap-chain content, stock controls perhaps simplified.
+// limits: no swap-chain content, stock controls perhaps simplified. Only the
+// views of an alert's window, which the platform's dialog shows in their
+// place, are drawn by themselves, over it (Panels/AlertViews.swift).
 
 extension NSView {
     /// What `bitmapImageRepForCachingDisplay(in:)` does: a cleared bitmap of
@@ -48,6 +50,7 @@ extension NSView {
         let scale = max(CGFloat(bitmap.pixelsWide) / area.width, CGFloat(bitmap.pixelsHigh) / area.height)
         let rendered = element.renderImage(scale: Double(scale))
         NSView._draw(rendered.flatMap(NSImage._cgImage(of:)), ofElementSized: element.frame.size, area: area, into: bitmap)
+        _drawViewsWithoutElements(in: rect, into: bitmap)
     }
 
     /// Clears the bitmap and draws into it the part `area` (from the top

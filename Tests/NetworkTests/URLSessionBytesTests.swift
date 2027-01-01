@@ -12,6 +12,9 @@ private final class StreamServer {
     private(set) var isClosedByClient = false
     /// The request, as it came.
     private(set) var heard = ""
+    /// The request has been heard and the head sent: what is sent from now
+    /// on is the response's body.
+    private(set) var hasAnswered = false
     var head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
 
     func start() async throws -> URL {
@@ -57,14 +60,22 @@ private final class StreamServer {
                 let answered = heard.range(of: Data("\r\n\r\n".utf8)) != nil
                 let all = heard + (data ?? Data())
                 self.heard = String(decoding: all, as: UTF8.self)
-                if !answered, all.range(of: Data("\r\n\r\n".utf8)) != nil { self.send(self.head) }
+                if !answered, all.range(of: Data("\r\n\r\n".utf8)) != nil {
+                    self.send(self.head)
+                    self.hasAnswered = true
+                }
                 self.hear(connection, all)
             }
         }
     }
 
     func send(_ text: String) { connection?.send(content: Data(text.utf8), completion: .contentProcessed { _ in }) }
-    func finish() { connection?.cancel() }
+    /// Sends the last of the response and then closes; a send still pending
+    /// when a connection is cancelled is dropped.
+    func finish(_ text: String) {
+        guard let connection else { return }
+        connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in connection.cancel() })
+    }
 
     func stop() {
         connection?.cancel()
@@ -146,8 +157,7 @@ final class URLSessionBytesTests: XCTestCase {
         XCTAssertEqual(split, "d\u{E9}")
         XCTAssertEqual(log.completions, 0)
 
-        server.send("last")
-        server.finish()
+        server.finish("last")
         let last = try await lines.next()
         XCTAssertEqual(last, "last")
         let end = try await lines.next()
@@ -184,13 +194,15 @@ final class URLSessionBytesTests: XCTestCase {
         defer { server.stop(); session.invalidateAndCancel() }
         let (started, start) = AsyncStream.makeStream(of: Void.self)
         let work = Task {
+            defer { start.finish() }
             let (bytes, _) = try await session.bytes(from: url)
             for try await _ in bytes.lines { start.yield() }
         }
-        try await wait("a connection") { server.connection != nil }
+        try await wait("an answer") { server.hasAnswered }
         server.send("one\n")
         var signals = started.makeAsyncIterator()
-        await signals.next()
+        let signal: Void? = await signals.next()
+        XCTAssertNotNil(signal, "the request ended before its first line")
         XCTAssertFalse(server.isClosedByClient)
         work.cancel()
         do {
