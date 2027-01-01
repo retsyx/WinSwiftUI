@@ -195,6 +195,53 @@ std::vector<HANDLE> assign_process_tree(HANDLE job, DWORD browser_id, uint64_t b
     return refused;
 }
 
+/// Gives every thread of these processes, which the caller holds open, an
+/// ordinary priority for the processor and for the disk, before they are
+/// ended.
+///
+/// A process that was ended is gone once its last thread has closed its
+/// handles and given back its memory, and that is whichever thread the
+/// scheduler takes last: one of the lowest priority. The browser keeps
+/// threads for background work, which Windows gives the lowest priority for
+/// the disk too, and on a disk that is busy with other programs each of that
+/// thread's steps then waits its turn: the browser process was measured to
+/// stay 37 and 75 seconds after it was ended, its last thread waiting without
+/// using a processor, and a fraction of a second with this (note 177).
+///
+/// Windows has no documented call for another thread's disk priority; the
+/// native one is looked up in `ntdll.dll`, which every process has loaded.
+void hasten_threads(const std::unordered_set<DWORD> &processes)
+{
+    using SetInformationThread = LONG(NTAPI *)(HANDLE, int, void *, ULONG);
+    static const auto set_information = reinterpret_cast<SetInformationThread>(
+        reinterpret_cast<void *>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetInformationThread")));
+    // THREADINFOCLASS's ThreadIoPriority, and IO_PRIORITY_HINT's IoPriorityNormal.
+    constexpr int thread_io_priority = 22;
+    ULONG normal = 2;
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 entry{};
+    entry.dwSize = sizeof entry;
+    if (Thread32First(snapshot, &entry))
+    {
+        do
+        {
+            if (!processes.count(entry.th32OwnerProcessID)) continue;
+            const HANDLE thread = OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ThreadID);
+            if (!thread) continue;
+            // A thread's identifier is used again once the thread has ended: this one is asked whose it is.
+            // The processes' identifiers are not, while the caller holds the processes open.
+            if (processes.count(GetProcessIdOfThread(thread)))
+            {
+                SetThreadPriority(thread, THREAD_PRIORITY_NORMAL);
+                if (set_information) set_information(thread, thread_io_priority, &normal, sizeof normal);
+            }
+            CloseHandle(thread);
+        } while (Thread32Next(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+}
+
 WSUWebError web_error(COREWEBVIEW2_WEB_ERROR_STATUS status)
 {
     switch (status)
@@ -265,9 +312,10 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     HANDLE browser = nullptr;
     /// The browser's processes that are not in the job.
     std::vector<HANDLE> others;
-    /// Once the processes were ended: those of the job that were open to the
-    /// bridge then, to be waited for.
+    /// Once the processes are about to be ended: those of the job that were
+    /// open to the bridge then, to be waited for.
     std::vector<HANDLE> ending;
+    bool processes_hastened = false;
     bool processes_ended = false;
     std::wstring data_folder;
 
@@ -346,51 +394,96 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         SetEvent(decided);
     }
 
-    /// Ends the browser's processes now. Any thread; once.
+    /// Opens the processes of the job that are not open yet, into `ending`.
+    /// Under `mutex`.
+    ///
+    /// The job lists its processes by their identifiers, and an identifier
+    /// is used again once its process has ended: each process that was
+    /// opened is asked whether it is in the job, and one that is not is
+    /// another program's, which is let be.
+    void open_members()
+    {
+        if (!job) return;
+        std::vector<BYTE> buffer(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + 255 * sizeof(ULONG_PTR));
+        auto list = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST *>(buffer.data());
+        if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, list, static_cast<DWORD>(buffer.size()), nullptr) &&
+            GetLastError() != ERROR_MORE_DATA)
+            return;
+        // A process that is open keeps its identifier.
+        std::unordered_set<DWORD> open;
+        for (const HANDLE process : ending) open.insert(GetProcessId(process));
+        for (DWORD index = 0; index < list->NumberOfProcessIdsInList; index++)
+        {
+            const auto identifier = static_cast<DWORD>(list->ProcessIdList[index]);
+            if (open.count(identifier)) continue;
+            HANDLE member = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
+                                        FALSE, identifier);
+            // One that gives fewer rights can still be ended and waited for.
+            if (!member) member = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, identifier);
+            if (!member) continue;
+            BOOL inside = FALSE;
+            if (IsProcessInJob(member, job, &inside) && inside) ending.push_back(member);
+            else CloseHandle(member);
+        }
+    }
+
+    /// Every process of the browser that the bridge holds open: those of
+    /// the job, each known to be in it, and the browser and its processes
+    /// outside the job, open since the view began. Under `mutex`.
+    std::vector<HANDLE> held_processes() const
+    {
+        std::vector<HANDLE> all = ending;
+        all.insert(all.end(), others.begin(), others.end());
+        if (browser) all.push_back(browser);
+        return all;
+    }
+
+    /// Readies the browser's processes to be ended. Any thread; once.
     ///
     /// Windows ends a process at once in that none of its code runs again,
     /// but the process is there, and holds its files, until a last thread of
     /// its own has closed its handles and given back its memory. The
     /// browser runs its processes at a low priority when nothing of theirs
-    /// is on screen, and on a busy machine that thread then waits for a
-    /// processor: a minute and more was measured (note 177). So each process
-    /// is first given a high priority, which it uses for nothing but to go.
+    /// is on screen, and some of its threads at the lowest there is, for the
+    /// processor and for the disk: on a busy machine that last thread then
+    /// waits, a minute and more was measured (note 177). So each process is
+    /// given a high priority and each of its threads an ordinary one, which
+    /// they use for nothing but to go.
     ///
     /// `locking` is false only as the program ends, when no other thread is
     /// left to lock against and one that is gone may have held the lock.
-    void end_processes(bool locking = true)
+    void hasten_processes(bool locking = true)
     {
         std::unique_lock lock(mutex, std::defer_lock);
         if (locking) lock.lock();
-        if (processes_ended) return;
-        processes_ended = true;
-        if (job)
-        {
-            // The processes the browser started since it is in the job, the page's own among them.
-            std::vector<BYTE> buffer(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + 255 * sizeof(ULONG_PTR));
-            auto list = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST *>(buffer.data());
-            if (QueryInformationJobObject(job, JobObjectBasicProcessIdList, list, static_cast<DWORD>(buffer.size()), nullptr) ||
-                GetLastError() == ERROR_MORE_DATA)
-            {
-                for (DWORD index = 0; index < list->NumberOfProcessIdsInList; index++)
-                    if (const HANDLE member = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE,
-                                                          static_cast<DWORD>(list->ProcessIdList[index])))
-                        ending.push_back(member);
-            }
-        }
-        std::vector<HANDLE> all = ending;
-        all.insert(all.end(), others.begin(), others.end());
-        if (browser) all.push_back(browser);
-        for (const HANDLE process : all)
+        if (processes_hastened) return;
+        processes_hastened = true;
+        open_members();
+        std::unordered_set<DWORD> identifiers;
+        for (const HANDLE process : held_processes())
         {
             SetPriorityClass(process, HIGH_PRIORITY_CLASS);
             PROCESS_POWER_THROTTLING_STATE throttling{};
             throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
             throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
             SetProcessInformation(process, ProcessPowerThrottling, &throttling, sizeof throttling);
+            if (const DWORD identifier = GetProcessId(process)) identifiers.insert(identifier);
         }
+        hasten_threads(identifiers);
+    }
+
+    /// Ends the browser's processes now. Any thread; once.
+    void end_processes(bool locking = true)
+    {
+        hasten_processes(locking);
+        std::unique_lock lock(mutex, std::defer_lock);
+        if (locking) lock.lock();
+        if (processes_ended) return;
+        processes_ended = true;
+        // Those the browser started since its processes were readied are waited for as well.
+        open_members();
         if (job) TerminateJobObject(job, 0);
-        for (const HANDLE process : all) TerminateProcess(process, 0);
+        for (const HANDLE process : held_processes()) TerminateProcess(process, 0);
         browser_process_id = 0;
     }
 
@@ -1118,6 +1211,8 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         waiting.clear();
         requests.clear();
         undecided.clear();
+        // Before the view is closed, which makes the browser begin to go by itself: the priorities are for that too.
+        hasten_processes();
         if (controller) controller->Close();
         view.Reset();
         controller.Reset();
@@ -1129,7 +1224,10 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             std::swap(window, hwnd);
         }
         if (window) DestroyWindow(window);
-        // The view's thread has nothing else to do: it waits as long as the processes take.
+        // As long as the processes take, five minutes at most. Nothing waits for this thread, which is the view's
+        // own: the shim has let the view go and hears only `closed`, on which it frees what the callbacks used, and
+        // a program that ends meanwhile does not wait for it either (`ViewsAtExit`). What the wait holds is this
+        // thread and the handles of processes that no longer run.
         wait_for_end(300000);
         remove_data(10);
         if (callbacks.closed) callbacks.closed(callbacks.context);
