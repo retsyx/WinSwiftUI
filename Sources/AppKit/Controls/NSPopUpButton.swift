@@ -53,7 +53,7 @@ import WSUPlatform
     /// in the menu.
     public convenience init(title: String, image: NSImage? = nil, pullDownMenu: NSMenu) {
         self.init(frame: .zero, pullsDown: true)
-        usesItemFromMenu = false
+        _showOwnTitle()
         self.title = title
         self.image = image
         menu = pullDownMenu
@@ -64,6 +64,9 @@ import WSUPlatform
         self.init(title: "", image: image, pullDownMenu: pullDownMenu)
         imagePosition = .imageOnly
     }
+
+    // A method, so that a subclass's override is called (see `NSButton`).
+    private func _showOwnTitle() { usesItemFromMenu = false }
 
     private func _setUp() {
         let made = NSMenu(title: "")

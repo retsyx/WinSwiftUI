@@ -155,8 +155,9 @@ extension ViewThatFits {
 ///   proportionally; SwiftUI's choice is not documented.)
 /// - Each pane is offered its slot and centred in it.
 ///
-/// The pane lengths, and so the divider positions, are kept on the node. The
-/// platform moves a divider with `moveDivider(_:to:)`.
+/// The pane lengths, and so the divider positions, are kept on the node. Its
+/// stand-in, an `NSSplitView` (StandIns.swift), moves a divider with
+/// `moveDivider(_:to:)` when the user or the app moves its own.
 @MainActor
 internal final class _SplitViewNode: _ViewNode {
     let axis: Axis

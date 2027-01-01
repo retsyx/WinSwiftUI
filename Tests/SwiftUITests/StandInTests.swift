@@ -826,6 +826,169 @@ final class StandInTests: XCTestCase {
         XCTAssertNil(bar._platformElement)
     }
 
+    // MARK: NSSplitView
+
+    /// LAD's workspace: three panes, the middle one taking what is left.
+    private struct ThreePanes: View {
+        var clicked: () -> Void = {}
+        var body: some View {
+            HSplitView {
+                Color.red.frame(minWidth: 50, idealWidth: 80, maxWidth: 120, maxHeight: .infinity)
+                Button("Middle", action: clicked).buttonStyle(.plain).frame(minWidth: 100, maxWidth: .infinity, maxHeight: .infinity)
+                Button("Last") {}.buttonStyle(.borderless).frame(minWidth: 60, idealWidth: 90, maxWidth: 200, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func split<Root>(in shown: Shown<Root>) throws -> NSSplitView {
+        try XCTUnwrap(descendants(of: shown.hosting).compactMap { $0 as? NSSplitView }.first)
+    }
+
+    /// An `HSplitView` is an `NSSplitView` with a view at each pane. What
+    /// the panes show is where it was, behind the split view.
+    func testASplitViewsStandInIsAnNSSplitView() throws {
+        let shown = show(ThreePanes())
+        let split = try split(in: shown)
+        XCTAssertTrue(split.isVertical)
+        XCTAssertEqual(split.dividerThickness, 1)
+        XCTAssertEqual(split.frame, NSRect(x: 0, y: 0, width: 400, height: 300))
+        XCTAssertNil(split._platformElement)
+        XCTAssertEqual(split.arrangedSubviews.count, 3)
+        XCTAssertEqual(split.subviews.count, 3)
+        let node = try XCTUnwrap(shown.host.layoutNodes(of: _SplitViewNode.self).first)
+        func check(_ message: String, line: UInt = #line) {
+            var start: CGFloat = 0
+            for (pane, length) in zip(split.arrangedSubviews, node.paneLengths) {
+                XCTAssertEqual(pane.frame, NSRect(x: start, y: 0, width: length, height: split.bounds.height), message, line: line)
+                start += length + 1
+            }
+            XCTAssertEqual(start - 1, split.bounds.width, message, line: line)
+        }
+        check("as first laid out")
+        XCTAssertTrue(shown.hosting.subviews.last === split)
+        XCTAssertTrue(try shown.standIn("Middle").superview === shown.hosting)
+        XCTAssertEqual(shown.centre(of: try shown.standIn("Middle")).x, split.arrangedSubviews[1].frame.midX, accuracy: 0.5)
+
+        shown.window.setContentSize(NSSize(width: 500, height: 200))
+        shown.layOut()
+        XCTAssertEqual(split.frame.size, NSSize(width: 500, height: 200))
+        check("after the window's size changed")
+    }
+
+    func testAVerticalSplitViewsStandInHasItsPanesFromTheTop() throws {
+        let shown = show(VSplitView { Color.red.frame(maxHeight: 99); Color.blue })
+        let split = try split(in: shown)
+        XCTAssertFalse(split.isVertical)
+        XCTAssertEqual(split.arrangedSubviews.map(\.frame),
+                       [NSRect(x: 0, y: 0, width: 400, height: 99), NSRect(x: 0, y: 100, width: 400, height: 200)])
+        split.setPosition(60, ofDividerAt: 0)
+        XCTAssertEqual(split.arrangedSubviews.map(\.frame.height), [60, 239])
+        shown.layOut()
+        XCTAssertEqual(split.arrangedSubviews.map(\.frame.height), [60, 239])
+    }
+
+    /// Moving a divider moves SwiftUI's, as far as the panes' limits let it,
+    /// and the panes' content with it.
+    func testMovingTheDividerOfASplitViewsStandInMovesItsPanes() throws {
+        let shown = show(ThreePanes())
+        let split = try split(in: shown), last = try shown.standIn("Last")
+        let resized = ControlBox(0)
+        let observer = NotificationCenter.default.addObserver(forName: NSSplitView.didResizeSubviewsNotification, object: split, queue: nil) { _ in
+            MainActor.assumeIsolated { resized.value += 1 }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let first = split.arrangedSubviews[0].frame
+
+        // LAD's tests: a width for the last pane.
+        split.setPosition(split.bounds.width - 151, ofDividerAt: 1)
+        XCTAssertEqual(split.arrangedSubviews[2].frame, NSRect(x: 250, y: 0, width: 150, height: 300), "at once")
+        XCTAssertEqual(resized.value, 1)
+        shown.layOut()
+        XCTAssertEqual(split.arrangedSubviews[2].frame.width, 150)
+        XCTAssertEqual(split.arrangedSubviews[0].frame, first)
+        XCTAssertEqual(shown.centre(of: last).x, 325, accuracy: 0.5)
+
+        // The last pane is 60 to 200 wide.
+        split.setPosition(390, ofDividerAt: 1)
+        XCTAssertEqual(split.arrangedSubviews[2].frame.width, 60)
+        split.setPosition(0, ofDividerAt: 1)
+        XCTAssertEqual(split.arrangedSubviews[2].frame.width, 200)
+        shown.layOut()
+        XCTAssertEqual(split.arrangedSubviews[2].frame.width, 200)
+        XCTAssertEqual(shown.centre(of: last).x, 300, accuracy: 0.5)
+        // Nor does AppKit's own adjustment move them.
+        split.adjustSubviews()
+        XCTAssertEqual(split.arrangedSubviews[2].frame.width, 200)
+    }
+
+    /// A split view's stand-in is hit at its dividers only, and the user's
+    /// drag of one, which no element of SwiftUI's takes, moves it. What a
+    /// pane shows is clicked as before.
+    func testTheUserDragsASplitViewsDivider() throws {
+        let clicks = ControlBox(0)
+        let shown = show(ThreePanes { clicks.value += 1 })
+        let split = try split(in: shown)
+        split.setPosition(249, ofDividerAt: 1)
+        shown.layOut()
+        XCTAssertTrue(shown.hitView(at: NSPoint(x: 249.5, y: 150)) === split)
+        XCTAssertTrue(shown.hitView(at: NSPoint(x: 300, y: 20)) === shown.hosting)
+        let middle = try shown.standIn("Middle")
+        XCTAssertTrue(shown.hitView(at: shown.centre(of: middle)) === middle)
+        shown.click(at: shown.centre(of: middle))
+        XCTAssertEqual(clicks.value, 1)
+
+        // The platform's own press, moves and release, in the window.
+        let root = shown.platformWindow.rootElement
+        func pointer(_ x: CGFloat, _ button: PointerButtons, _ buttons: PointerButtons) -> PointerEvent {
+            PointerEvent(location: CGPoint(x: x, y: 150), windowLocation: CGPoint(x: x, y: 150), button: button, buttons: buttons)
+        }
+        XCTAssertEqual(root.input.pointerDown?(pointer(249.5, .primary, .primary)), true)
+        _ = root.input.pointerMoved?(pointer(229.5, [], .primary))
+        shown.layOut()
+        XCTAssertEqual(split.arrangedSubviews[2].frame.width, 170)
+        _ = root.input.pointerMoved?(pointer(20, [], .primary))
+        _ = root.input.pointerUp?(pointer(20, .primary, []))
+        shown.layOut()
+        XCTAssertEqual(split.arrangedSubviews[2].frame.width, 200)
+        XCTAssertEqual(shown.host.layoutNodes(of: _SplitViewNode.self).first?.paneLengths.last, 200)
+
+        // The same by events an app sends.
+        shown.send(.leftMouseDown, at: NSPoint(x: 199.5, y: 150))
+        shown.send(.leftMouseDragged, at: NSPoint(x: 299.5, y: 150))
+        shown.send(.leftMouseUp, at: NSPoint(x: 299.5, y: 150))
+        shown.layOut()
+        XCTAssertEqual(split.arrangedSubviews[2].frame.width, 100)
+    }
+
+    /// The panes follow the content's, and the stand-in goes with it.
+    func testASplitViewsStandInFollowsItsPanes() throws {
+        let count = ControlCapture<Int>()
+        struct Panes: View {
+            @State var count = 2
+            let capture: ControlCapture<Int>
+            var body: some View {
+                capture.binding = $count
+                return Group {
+                    if count > 0 { HSplitView { ForEach(0..<count, id: \.self) { _ in Color.red } } }
+                }
+            }
+        }
+        let shown = show(Panes(capture: count))
+        let split = try split(in: shown)
+        XCTAssertEqual(split.arrangedSubviews.map(\.frame.width), [199.5, 199.5])
+        count.binding?.wrappedValue = 3
+        shown.layOut()
+        XCTAssertEqual(split.arrangedSubviews.count, 3)
+        XCTAssertEqual(split.arrangedSubviews.last?.frame.maxX, 400)
+        count.binding?.wrappedValue = 2
+        shown.layOut()
+        XCTAssertEqual(split.arrangedSubviews.count, 2)
+        count.binding?.wrappedValue = 0
+        shown.layOut()
+        XCTAssertNil(split.superview)
+        XCTAssertTrue(shown.standIns.isEmpty)
+    }
+
     /// What a stand-in is not: an element, a first responder, an
     /// accessibility element, or a poster of frame notifications.
     func testAStandInIsLight() throws {

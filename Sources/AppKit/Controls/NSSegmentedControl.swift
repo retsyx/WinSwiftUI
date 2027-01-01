@@ -54,10 +54,16 @@ import WSUPlatform
 
     public convenience init(labels: [String], trackingMode: SwitchTracking, target: Any?, action: Selector?) {
         self.init(frame: .zero)
-        _segments = labels.map { Segment(label: $0) }
-        self.trackingMode = trackingMode
+        _show(labels, trackingMode: trackingMode)
         self.target = target as AnyObject?
         self.action = action
+    }
+
+    // A method, so that a subclass's overrides are called (see `NSButton`).
+    private func _show(_ labels: [String], trackingMode: SwitchTracking) {
+        segmentCount = labels.count
+        for (segment, label) in labels.enumerated() { setLabel(label, forSegment: segment) }
+        self.trackingMode = trackingMode
     }
 
     public convenience init(images: [NSImage], trackingMode: SwitchTracking, target: Any?, action: Selector?) {
