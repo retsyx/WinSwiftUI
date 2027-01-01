@@ -618,13 +618,13 @@ final class StandInTests: XCTestCase {
 
     /// A menu whose title changes, in a container that chooses among two
     /// labels and starts again with each title, is as wide as a new one
-    /// with that title.
+    /// with that title, in a window that is shown and in one that is not.
     func testAMenuIsAsWideAsItsPresentTitle() throws {
         final class Title: ObservableObject { @Published var text = "Ask each time" }
-        struct Bar: View {
+        struct Choice: View {
             @ObservedObject var title: Title
             let hasIdentity: Bool
-            @ViewBuilder var menu: some View {
+            @ViewBuilder var body: some View {
                 let menus = ViewThatFits(in: .horizontal) {
                     menu { Text(title.text).lineLimit(1) }
                     menu { Image(systemName: "hand.raised") }
@@ -634,26 +634,47 @@ final class StandInTests: XCTestCase {
             func menu(@ViewBuilder label: () -> some View) -> some View {
                 Menu { Button("item") {} } label: { label().font(.system(size: 11)).padding(.vertical, 6) }
                     .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize(horizontal: true, vertical: true)
-            }
-            var body: some View {
-                HStack { Spacer(); menu; Text("end") }
+                    .accessibilityValue(title.text).help(title.text)
             }
         }
-        for hasIdentity in [true, false] {
+        struct Bar: View {
+            let title: Title
+            let hasIdentity: Bool
+            var body: some View {
+                HStack(spacing: 4) {
+                    Choice(title: title, hasIdentity: hasIdentity)
+                    Menu("Model") { Button("item") {} }.menuStyle(.borderlessButton).fixedSize().layoutPriority(1)
+                }.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        for (hasIdentity, isShown) in [(true, true), (false, true), (true, false), (false, false)] {
+            let what = "\(hasIdentity) \(isShown)"
+            func host(_ title: Title) -> NSHostingView<Bar> {
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled],
+                                      backing: .buffered, defer: true)
+                window.isReleasedWhenClosed = false
+                let hosting = NSHostingView(rootView: Bar(title: title, hasIdentity: hasIdentity))
+                window.contentView = hosting
+                if isShown { window.orderFrontRegardless() }
+                addTeardownBlock { @MainActor in window.close() }
+                return hosting
+            }
+            func menus(_ hosting: NSView) -> [NSRect] {
+                for _ in 0..<3 {
+                    hosting.layoutSubtreeIfNeeded()
+                    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+                }
+                hosting.layoutSubtreeIfNeeded()
+                return hosting.subviews.filter { $0 is NSPopUpButton }.map { $0.convert($0.bounds, to: hosting) }
+            }
             let title = Title(), fresh = Title()
             fresh.text = "Always deny"
-            let used = show(Bar(title: title, hasIdentity: hasIdentity)), new = show(Bar(title: fresh, hasIdentity: hasIdentity))
-            used.layOut()
-            new.layOut()
-            let before = used.frame(of: try XCTUnwrap(used.standIns.first as? NSPopUpButton)).width
+            let used = host(title), new = host(fresh)
+            let before = menus(used)
+            XCTAssertEqual(before.count, 2, what)
             title.text = "Always deny"
-            for _ in 0..<3 {
-                used.layOut()
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-            }
-            let after = used.frame(of: try XCTUnwrap(used.standIns.first as? NSPopUpButton))
-            XCTAssertEqual(after, new.frame(of: try XCTUnwrap(new.standIns.first as? NSPopUpButton)), "\(hasIdentity)")
-            XCTAssertLessThan(after.width, before, "\(hasIdentity)")
+            XCTAssertEqual(menus(used), menus(new), what)
+            XCTAssertLessThan(menus(used)[0].width, before[0].width, what)
         }
     }
 
