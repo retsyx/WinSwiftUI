@@ -19,9 +19,10 @@ import WSUPlatform
 // else.** The controls are a `Button` of every style, a `Toggle`, a `Slider`,
 // a `Picker`, a `Menu`, a `ProgressView`'s indicator and a
 // `DisclosureGroup`'s (and `Stepper`, `Link`, `ColorPicker` and `DatePicker`
-// when the runtime shows them). Text,
-// images, shapes, backgrounds and rows have none; text fields, secure fields
-// and editors have none either, because they are to be real `NSTextField`s.
+// when the runtime shows them), and an `HSplitView` or a `VSplitView`, whose
+// dividers the user drags. Text, images, shapes, backgrounds and rows have
+// none; text fields, secure fields and editors have none either, because they
+// are to be real `NSTextField`s.
 // Classes particular to one macOS release, focus-ring views and row-wide
 // views are left out. LAD's revision test counts exactly two leaves per row,
 // its two buttons, so any other view in a row changes what it sees.
@@ -55,6 +56,11 @@ import WSUPlatform
 //   point. It never becomes first responder, so a click does not take focus
 //   from the field editor.
 //
+// A split view's stand-in is an `NSSplitView` (`_SplitStandIn`), and differs
+// where its dividers need it to: it has a view at each pane, it is in front
+// of what the panes show, and it handles the presses on its dividers, which
+// nothing SwiftUI draws takes.
+//
 // Stand-ins come and go with their controls' nodes, and with the host's owner
 // view: a host in no view (a test's, or what one presents) has none.
 
@@ -77,8 +83,9 @@ extension _ControlStandInNode {
     var standInKind: _StandInKind { .view }
 }
 
-/// The class of a stand-in. The node of a control with one of the last three
-/// conforms to the protocol that says what the view shows.
+/// The class of a stand-in. The node of a control with a switch, a progress
+/// indicator or a pop-up button conforms to the protocol that says what the
+/// view shows.
 internal enum _StandInKind {
     /// A plain view.
     case view
@@ -90,6 +97,8 @@ internal enum _StandInKind {
     case progress
     /// `NSPopUpButton`, for a `_PopUpStandInNode`.
     case popUpButton
+    /// `NSSplitView`, for a `_SplitViewNode`.
+    case splitView
 }
 
 @MainActor
@@ -512,6 +521,89 @@ private final class _StandInMenuItem: NSMenuItem {
     }()
 }
 
+/// The stand-in of an `HSplitView` or a `VSplitView`: an `NSSplitView` with
+/// an empty view at each pane, in order. What a pane shows is not inside its
+/// view but in the split view's own container, as content anywhere else is.
+///
+/// The panes' lengths and limits are the SwiftUI split view's. A divider
+/// moved here, by `setPosition(_:ofDividerAt:)` or by the user, moves there
+/// as far as the panes' limits let it, and the content follows at the next
+/// pass.
+@MainActor
+internal final class _SplitStandIn: NSSplitView, NSSplitViewDelegate, _StandInView {
+    let kind = _StandInKind.splitView
+    private(set) weak var control: (any _ControlStandInNode)?
+    var takesHits = true
+    private var panes: [NSView] = []
+
+    init(control: _SplitViewNode) {
+        self.control = control
+        super.init(frame: .zero)
+        postsFrameChangedNotifications = false
+        isVertical = control.axis == .horizontal
+        dividerStyle = .thin
+        delegate = self
+    }
+
+    /// Made by SwiftUI only, never decoded from an archive.
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("WinSwiftUI: a SwiftUI split view's stand-in view cannot be decoded from an archive")
+    }
+
+    override var _ownsPlatformElement: Bool { false }
+    override var acceptsFirstResponder: Bool { false }
+    override func isAccessibilityElement() -> Bool { false }
+
+    /// The split view is hit at its dividers only: what a pane shows is not
+    /// inside the pane.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard takesHits, let hit = super.hitTest(point), hit === self else { return nil }
+        return self
+    }
+
+    func update(from control: any _ControlStandInNode) { placePanes() }
+
+    /// Puts the panes where SwiftUI last laid them out.
+    private func placePanes() {
+        guard let split = control as? _SplitViewNode else { return }
+        while panes.count > split.paneLengths.count { removeArrangedSubview(panes.removeLast()) }
+        while panes.count < split.paneLengths.count {
+            let pane = NSView()
+            insertArrangedSubview(pane, at: panes.count)
+            panes.append(pane)
+        }
+        var start: CGFloat = 0
+        for (pane, length) in zip(panes, split.paneLengths) {
+            let frame = isVertical ? NSRect(x: start, y: 0, width: length, height: bounds.height)
+                                   : NSRect(x: 0, y: start, width: bounds.width, height: length)
+            if pane.frame != frame { pane.frame = frame }
+            start += length + _SplitViewNode.dividerThickness
+        }
+    }
+
+    // MARK: Resizing
+
+    override func adjustSubviews() { placePanes() }
+
+    func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) { placePanes() }
+
+    /// A divider moved, here only so far.
+    func splitViewDidResizeSubviews(_ notification: Notification) {
+        guard let divider = notification.userInfo?["NSSplitViewDividerIndex"] as? Int, panes.indices.contains(divider),
+              let split = control as? _SplitViewNode else { return }
+        let before = panes[divider].frame
+        split.moveDivider(divider, to: isVertical ? before.maxX : before.maxY)
+        placePanes()
+    }
+}
+
+/// A split view's stand-in covers all of it, panes and dividers.
+extension _SplitViewNode: _ControlStandInNode {
+    var standInFrame: CGRect? { layoutBounds }
+    var standInKind: _StandInKind { .splitView }
+}
+
 // MARK: - Which control has which stand-in
 
 /// The stand-ins of the controls, by the node of each.
@@ -568,6 +660,11 @@ internal enum _StandIns {
                 preconditionFailure("WinSwiftUI: \(control.debugName) has no menu for its NSPopUpButton")
             }
             return _PopUpStandIn(control: control)
+        case .splitView:
+            guard let control = control as? _SplitViewNode else {
+                preconditionFailure("WinSwiftUI: \(control.debugName) has no panes for its NSSplitView")
+            }
+            return _SplitStandIn(control: control)
         }
     }
 

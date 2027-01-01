@@ -121,6 +121,12 @@ import WSUUniformTypeIdentifiers
     var _hiddenWindows: [NSWindow] = []
     weak var _keyWindow: NSWindow?
     weak var _mainWindow: NSWindow?
+    /// The requests for the user's attention that are neither cancelled nor
+    /// ended by the app's becoming active, by their numbers.
+    var _attentionRequests: [Int: RequestUserAttentionType] = [:]
+    var _lastAttentionRequest = 0
+    /// The window whose taskbar button shows them.
+    weak var _attentionWindow: NSWindow?
     /// Whether the platform was started for this application, by `run()` or
     /// by a test that launched it.
     var _didStartPlatform = false
@@ -453,9 +459,52 @@ import WSUUniformTypeIdentifiers
     open func orderFrontStandardAboutPanel(_ sender: Any?) { orderFrontStandardAboutPanel(options: [:]) }
     open func orderFrontColorPanel(_ sender: Any?) { NSColorPanel.shared.orderFront(sender) }
     open func showHelp(_ sender: Any?) { unimplemented() }
+    /// Starts a request for the user's attention, and returns its number,
+    /// to cancel it with. An app that is active has the user's attention:
+    /// nothing is asked, and the number is zero.
+    ///
+    /// A Mac bounces the app's Dock icon, once for an informational request
+    /// and until the app is active for a critical one. Here the taskbar
+    /// button of one of the app's windows flashes, the main window's if it
+    /// has one, a few times or until the window is in front, and stays lit
+    /// while a request stands. The app's becoming active ends every request.
     @discardableResult
-    open func requestUserAttention(_ requestType: RequestUserAttentionType) -> Int { unimplemented() }
-    open func cancelUserAttentionRequest(_ request: Int) { unimplemented() }
+    open func requestUserAttention(_ requestType: RequestUserAttentionType) -> Int {
+        guard !isActive else { return 0 }
+        let wasCritical = _attentionRequests.values.contains(.criticalRequest)
+        _lastAttentionRequest += 1
+        _attentionRequests[_lastAttentionRequest] = requestType
+        // A critical request already flashes for as long as this one would.
+        if !wasCritical { _showAttentionRequests() }
+        return _lastAttentionRequest
+    }
+
+    /// Cancels a request for the user's attention. A number that is no
+    /// standing request's is ignored.
+    open func cancelUserAttentionRequest(_ request: Int) {
+        guard let cancelled = _attentionRequests.removeValue(forKey: request) else { return }
+        // What is shown changes only when the most urgent request goes.
+        if cancelled == .criticalRequest || _attentionRequests.isEmpty { _showAttentionRequests() }
+    }
+
+    /// Shows the most urgent request that stands on a window's taskbar
+    /// button, or takes back what was shown when none does.
+    func _showAttentionRequests() {
+        let attention: PlatformAttention? = _attentionRequests.values.contains(.criticalRequest) ? .critical
+            : _attentionRequests.isEmpty ? nil : .informational
+        guard let attention else {
+            _attentionWindow?._platformWindow?.requestAttention(nil)
+            _attentionWindow = nil
+            return
+        }
+        let onTaskbar: (NSWindow) -> Bool = { $0._platformWindow != nil && ($0.isVisible || $0.isMiniaturized) }
+        var candidates = [_attentionWindow, _mainWindow, _keyWindow].compactMap { $0 }
+        candidates += _orderedInWindows.reversed()
+        guard let window = candidates.first(where: onTaskbar) else { return }
+        if window !== _attentionWindow { _attentionWindow?._platformWindow?.requestAttention(nil) }
+        _attentionWindow = window
+        window._platformWindow?.requestAttention(attention)
+    }
 
     // MARK: Modal sessions
 

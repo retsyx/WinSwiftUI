@@ -249,6 +249,11 @@ extension NSApplication {
         if active {
             _announce(NSApplication.willBecomeActiveNotification) { $0.applicationWillBecomeActive($1) }
             _isActive = true
+            // The user is here: nothing asks for attention any more.
+            if !_attentionRequests.isEmpty {
+                _attentionRequests = [:]
+                _showAttentionRequests()
+            }
             _announce(NSApplication.didBecomeActiveNotification) { $0.applicationDidBecomeActive($1) }
         } else {
             _announce(NSApplication.willResignActiveNotification) { $0.applicationWillResignActive($1) }
@@ -389,6 +394,9 @@ extension NSApplication {
         _isHidden = false
         _keyWindow = nil
         _mainWindow = nil
+        _attentionRequests = [:]
+        _lastAttentionRequest = 0
+        _attentionWindow = nil
         _isActive = false
         _isRunning = false
         _didStartPlatform = false

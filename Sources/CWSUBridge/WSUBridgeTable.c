@@ -60,6 +60,7 @@ static const char *const names[] = {
     "wsu_window_is_active",
     "wsu_window_is_minimized",
     "wsu_window_is_maximized",
+    "wsu_window_request_attention",
     "wsu_window_set_full_screen",
     "wsu_window_is_full_screen",
     "wsu_window_set_owner",
@@ -290,6 +291,7 @@ MISSING(wsu_window_is_visible)
 MISSING(wsu_window_is_active)
 MISSING(wsu_window_is_minimized)
 MISSING(wsu_window_is_maximized)
+MISSING(wsu_window_request_attention)
 MISSING(wsu_window_set_full_screen)
 MISSING(wsu_window_is_full_screen)
 MISSING(wsu_window_set_owner)
@@ -509,6 +511,7 @@ static void (*const stubs[])(void) = {
     missing_wsu_window_is_active,
     missing_wsu_window_is_minimized,
     missing_wsu_window_is_maximized,
+    missing_wsu_window_request_attention,
     missing_wsu_window_set_full_screen,
     missing_wsu_window_is_full_screen,
     missing_wsu_window_set_owner,

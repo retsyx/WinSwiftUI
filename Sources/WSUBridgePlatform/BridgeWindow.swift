@@ -242,6 +242,16 @@ public final class BridgeWindow: PlatformWindow {
         }
     }
 
+    public func requestAttention(_ attention: PlatformAttention?) {
+        let asked: WSUAttention
+        switch attention {
+        case nil: asked = WSUAttentionNone
+        case .informational?: asked = WSUAttentionInformational
+        case .critical?: asked = WSUAttentionCritical
+        }
+        bridge.wsu_window_request_attention(handle, asked)
+    }
+
     public var isAlwaysOnTop = false {
         didSet { if isAlwaysOnTop != oldValue { bridge.wsu_window_set_always_on_top(handle, isAlwaysOnTop) } }
     }
