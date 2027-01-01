@@ -487,9 +487,12 @@ open class NSTextContainer: NSObject {
     weak var _textView: NSTextView?
 
     /// The layout manager lays the text out again, and the text view shows
-    /// the change: a view whose text it lays out resizes with it.
+    /// the change: a view whose text it lays out resizes with it. Text with no
+    /// text view is laid out on any thread, without waiting for the main one:
+    /// it may itself be waiting for text laid out on several threads.
     private func _layoutDidChange() {
         _layoutManager?.textContainerChangedGeometry(self)
+        guard _textView != nil else { return }
         _onMain { [weak self] in
             guard let self, let textView = _textView, textView.textContainer === self else { return }
             textView._pushEditorState()
