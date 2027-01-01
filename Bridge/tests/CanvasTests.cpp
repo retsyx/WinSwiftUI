@@ -890,7 +890,8 @@ Task scenario_canvas_text()
         upper("a run that begins after an ellipsis at the head", sign, sign + word);
 
         // Text that runs from right to left, cut: its ellipsis is where that text ends for a reader, at its left,
-        // and the ellipsis' background with it. The same text in black shows how far text and ellipsis reach.
+        // and the ellipsis' background with it, not over the last letters shown. The later words are marked,
+        // those that are cut among them; the same text in black shows how far text and ellipsis reach.
         {
             // "shalom olam ze mishpat arokh meod shenekhtakh besofo", in Hebrew letters.
             static const char hebrew[] = "\xD7" "\xA9" "\xD7" "\x9C" "\xD7" "\x95" "\xD7" "\x9D" " " "\xD7" "\xA2" "\xD7" "\x95" "\xD7" "\x9C" "\xD7" "\x9D" " " "\xD7" "\x96" "\xD7" "\x94" " " "\xD7" "\x9E" "\xD7" "\xA9" "\xD7" "\xA4" "\xD7" "\x98" " " "\xD7" "\x90" "\xD7" "\xA8" "\xD7" "\x95" "\xD7" "\x9A" " " "\xD7" "\x9E" "\xD7" "\x90" "\xD7" "\x95" "\xD7" "\x93" " " "\xD7" "\xA9" "\xD7" "\xA0" "\xD7" "\x97" "\xD7" "\xAA" "\xD7" "\x9A" " " "\xD7" "\x91" "\xD7" "\xA1" "\xD7" "\x95" "\xD7" "\xA4" "\xD7" "\x95";
@@ -899,15 +900,20 @@ Task scenario_canvas_text()
             const std::vector<WSUTextRun> letters = {run_for(hebrew, font)};
             shown->pixels = co_await show(hebrew, letters, one_line, {150, INFINITY});
             const Ink written[] = {ink_in(shown->pixels, left), ink_in(shown->pixels, right)};
-            const std::vector<WSUTextRun> behind = {white(hebrew, font, true)};
+            // The first eleven letters and spaces, 20 bytes of the text, are not marked.
+            std::vector<WSUTextRun> behind = {white(hebrew, font, false), white(hebrew, font, true)};
+            behind[0].length = 20;
+            behind[1].length = std::strlen(hebrew) - 20;
             shown->pixels = co_await show(hebrew, behind, one_line, {150, INFINITY});
             for (int which = 0; which < 2; ++which)
             {
-                const Ink ink = ink_in(shown->pixels, sides[which].second);
+                // The line's top rows, above any letter and above the ellipsis' dots: a background is all there is.
+                const WSURect side = sides[which].second;
+                const Ink ink = ink_in(shown->pixels, {side.x, side.y, side.width, 1.5});
                 check(ink.count > 0 && written[which].count > 0 && ink.x0 <= written[which].x0 + pixel &&
-                          ink.x1 >= written[which].x1 - pixel && ink.x1 <= shown->measured.width + pixel,
-                      "%s: cut text from right to left has its background under all of it, the ellipsis too (%s, its text's ink %s, of %.2f)",
-                      sides[which].first, describe(ink).c_str(), describe(written[which]).c_str(), shown->measured.width);
+                          ink.x1 < written[which].x1 - 20,
+                      "%s: cut text from right to left has its background under its ellipsis, at the left (%s, the text's ink %s)",
+                      sides[which].first, describe(ink).c_str(), describe(written[which]).c_str());
             }
         }
 

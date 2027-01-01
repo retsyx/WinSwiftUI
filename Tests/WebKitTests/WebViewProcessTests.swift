@@ -307,7 +307,7 @@ final class WebViewProcessTests: XCTestCase {
         }
         let webView = site.makeWebView()
         // The view's thread has begun by now; what the main thread asks next meets it at its work.
-        Thread.sleep(forTimeInterval: 0.05)
+        Sleep(50)
         let start = ContinuousClock.now
         webView.setFrameSize(NSSize(width: 120, height: 90))
         let taken = ContinuousClock.now - start
