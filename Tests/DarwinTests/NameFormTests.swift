@@ -65,9 +65,13 @@ final class NameFormTests: DarwinTestCase {
         let taken = ["a", "B", ".", " ", joiner, "\u{A789}", "\u{2024}", "\u{2004}", "\u{02BA}", "\u{2409}", "é"]
         for _ in 0..<20_000 {
             let written = (0..<Int.random(in: 1...7, using: &generator)).map { _ in taken.randomElement(using: &generator)! }.joined()
-            guard isTaken(written), written != ".", written != ".." else { continue }
+            // Two names are the written form of none: they would be `.` and `..`.
+            guard isTaken(written), written != "\u{2024}", written != ".\u{2024}" else { continue }
             XCTAssertEqual(_wsuWindowsName(_wsuMacName(written)), written, written.debugDescription)
         }
+        XCTAssertEqual(_wsuMacName("\u{2024}"), "\u{2024}")
+        XCTAssertEqual(_wsuMacName(".\u{2024}"), ".\u{2024}")
+        XCTAssertEqual(_wsuMacPath("C:/x/\u{2024}/.\u{2024}"), "/C:/x/\u{2024}/.\u{2024}")
     }
 
     /// Whether Windows takes a name as it stands: nothing it forbids, and no dot or space at its end.

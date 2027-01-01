@@ -18,11 +18,20 @@ final class PathFormTests: DarwinTestCase {
         // The drive alone is its root: `C:` would be the drive's current directory.
         XCTAssertEqual(_wsuWin32Path("/C:"), "C:/")
         for unchanged in [
-            "C:/Users/me", #"C:\Users\me"#, "C:", "C:name", "/usr/bin/env", "/c/Users/me", "/c", "/", "", "relative/x",
-            "/C:name", "/CD:/x", "/1:/x", "/é:/x", #"\C:\x"#, "//server/share/x", #"\\server\share"#, #"\\?\C:\x"#,
-            "--output=/C:/x", "OUT=/C:/x", " /C:/x", "file:///C:/x",
+            "C:/Users/me", #"C:\Users\me"#, "C:", "/usr/bin/env", "/c/Users/me", "/c", "/", "", "relative/x",
+            #"\C:\x"#, "//server/share/x", #"\\server\share"#, #"\\?\C:\x"#, "--output=x", "OUT=x", " x/y",
         ] {
             XCTAssertEqual(_wsuWin32Path(unchanged), unchanged, unchanged)
+        }
+        // Anything else that holds a colon is a path with a name that holds
+        // one, which Windows takes written otherwise (NameFormTests): only
+        // `/X:/` is a drive. A text that merely holds a path is
+        // `_wsuWin32Text`'s, below.
+        for (path, written) in [
+            ("C:name", #".\C"# + "\u{A789}name"), ("/C:name", #"\C"# + "\u{A789}name"), ("/CD:/x", #"\CD"# + "\u{A789}" + #"\x"#),
+            ("/1:/x", #"\1"# + "\u{A789}" + #"\x"#), ("/é:/x", #"\é"# + "\u{A789}" + #"\x"#),
+        ] {
+            XCTAssertEqual(_wsuWin32Path(path), written, path)
         }
     }
 
@@ -322,7 +331,8 @@ final class PathFormTests: DarwinTestCase {
             close(descriptor)
         }
         XCTAssertEqual(mkdirat(AT_FDCWD, macFolder + "/made", 0o700), 0, "errno \(errno)")
-        XCTAssertEqual(rename(macFolder + "/file.txt", macFolder + #"\made\moved.txt"#), 0, "errno \(errno)")
+        // In a path in a Mac app's form only `/` separates: a `\` is part of a name (NameFormTests).
+        XCTAssertEqual(rename(macFolder + "/file.txt", macFolder + "/made/moved.txt"), 0, "errno \(errno)")
         var info = stat()
         XCTAssertEqual(lstat(macFolder + "/made/moved.txt", &info), 0, "errno \(errno)")
         XCTAssertEqual(unlinkat(AT_FDCWD, macFolder + "/made/moved.txt", 0), 0, "errno \(errno)")

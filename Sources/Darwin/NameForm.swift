@@ -247,8 +247,20 @@ private func appendWindowsName(
 }
 
 /// Appends a name Windows gave as the Mac app has it.
-private func appendMacName(_ name: ArraySlice<UInt32>, to output: inout [UInt32]) {
-    var name = name
+///
+/// Two names Windows takes are the written form of no name: a one dot leader
+/// alone, and one after a dot, would be `.` and `..`, which are not names.
+/// They are given as they are.
+private func appendMacName(_ written: ArraySlice<UInt32>, to output: inout [UInt32]) {
+    let start = output.count
+    defer {
+        let count = output.count - start
+        if count <= 2, count > 0, output[start...].allSatisfy({ $0 == 0x2E }) {
+            output.removeSubrange(start...)
+            output.append(contentsOf: written)
+        }
+    }
+    var name = written
     // A device's name, written with a joiner before it.
     var leading = 0
     while leading < name.count, name[name.startIndex + leading] == joiner { leading += 1 }
