@@ -98,6 +98,7 @@ public func _wsuWin32DrivePath(_ path: String) -> String {
 /// converts the messages it writes to another program, `/tmp` is left as
 /// written everywhere. Nothing else in the text is changed.
 public func _wsuWin32Text(_ text: String, includingTemporaryFolder: Bool = false) -> String {
+    if let whole = existingItemPath(text) { return whole }
     let units = Array(text.utf8)
     guard units.contains(colon) || (includingTemporaryFolder && units.contains(asciiT)) else { return text }
     var result: [UInt8] = []
@@ -148,6 +149,24 @@ public func _wsuWin32Text(_ text: String, includingTemporaryFolder: Bool = false
         index += width
     }
     return changed ? String(decoding: result, as: UTF8.self) : text
+}
+
+/// A text that is, as a whole, the path of an item that is there, in a Mac
+/// app's form with a drive and with names Windows takes written otherwise
+/// (NameForm.swift): that path as Windows takes it, names and all, `X:/...`.
+/// Nil for every other text.
+///
+/// Only the whole text, and only an item that is there: a path inside a
+/// longer text does not say where it ends, and a text that begins with a
+/// path and goes on, a command line, holds quotes and colons that are not a
+/// name's. So a path to an item another program is to make keeps its names,
+/// and that program is refused them, as before.
+private func existingItemPath(_ text: String) -> String? {
+    let head = Array(text.utf8.prefix(4))
+    guard head.count == 4, head[0] == slash, isASCIILetter(head[1]), head[2] == colon, head[3] == slash,
+          let named = windowsNames(in: text) else { return nil }
+    let attributes = _wsuExtendedPath(named.path).withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+    return attributes == INVALID_FILE_ATTRIBUTES ? nil : named.path
 }
 
 /// Whether a path in a Mac app's form may begin after this byte, inside a

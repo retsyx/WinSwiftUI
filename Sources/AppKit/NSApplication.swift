@@ -716,7 +716,7 @@ open class NSWorkspace: NSObject {
     /// selects one file per window, so each file is revealed on its own.
     open func activateFileViewerSelecting(_ fileURLs: [URL]) {
         _onMain {
-            for url in fileURLs where url.isFileURL { _ = Platform.current.revealInFileManager(url.path) }
+            for url in fileURLs where url.isFileURL { _ = Platform.current.revealInFileManager(_wsuFileSystemURL(url).path) }
         }
     }
 

@@ -131,7 +131,8 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
 
     private func place(_ item: Item, at url: URL?) {
         item.url = url
-        item.path = url.map { $0.isFileURL ? _wsuWindowsPath($0.path) : "" } ?? ""
+        // The path Windows knows the item by: what it reports is compared with this.
+        item.path = url.map { $0.isFileURL ? _wsuWindowsPath($0._wsuPath) : "" } ?? ""
         item.name = FolderEntry.entry(ofItemAtPath: item.path)?.name ?? NSString(string: item.path).lastPathComponent
         item.folder = nil
         guard !item.path.isEmpty else { item.identity = nil; return }
@@ -274,9 +275,10 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
         let name = NSString(string: moved).lastPathComponent
         let folder = NSString(string: moved).deletingLastPathComponent
         let isBeside = FileCoordination.key(URL(fileURLWithPath: folder, isDirectory: true)) == FileCoordination.key(place.deletingLastPathComponent())
+        // The presenter is told the names the app has, not Windows' (NamePaths.swift).
         let next = isBeside
-            ? place.deletingLastPathComponent().appendingPathComponent(name, isDirectory: place.hasDirectoryPath)
-            : URL(fileURLWithPath: moved, isDirectory: place.hasDirectoryPath)
+            ? place.deletingLastPathComponent()._wsuAppendingPathComponent(_wsuMacName(name), isDirectory: place.hasDirectoryPath)
+            : _wsuAppURL(fileSystemPath: moved, isDirectory: place.hasDirectoryPath)
         self.place(item, at: next)
         releaseFolders()
         presenter.presentedItemOperationQueue.addOperation { presenter.presentedItemDidMove(to: next) }
@@ -330,7 +332,7 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
             let isThere = attributes != INVALID_FILE_ATTRIBUTES
             let isDirectory = isThere && attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
             func url(_ path: String) -> URL {
-                place.appendingPathComponent(path.replacingOccurrences(of: "\\", with: "/"), isDirectory: isDirectory)
+                place._wsuAppendingPathComponent(_wsuMacNames(inRelativePath: path), isDirectory: isDirectory)
             }
             let here = url(path)
             if let former = entry.former.map(url), isThere {

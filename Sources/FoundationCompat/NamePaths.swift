@@ -200,6 +200,14 @@ public func _wsuAppURL(fileSystemPath path: String, isDirectory: Bool) -> URL {
     URL(_wsuFileURLWithPath: _wsuMacPath(path), isDirectory: isDirectory)
 }
 
+/// A file URL for a path Windows gave, as the app has it, a folder's when
+/// the path names one that is there, as `URL(fileURLWithPath:)` makes it.
+///
+/// Not Apple API.
+public func _wsuAppURL(fileSystemPath path: String) -> URL {
+    _wsuAppURL(URL(fileURLWithPath: path))
+}
+
 /// A directory enumerator of URLs the file system gave, giving them as the
 /// app has them.
 internal final class AppNamesEnumerator: FileManager.DirectoryEnumerator {

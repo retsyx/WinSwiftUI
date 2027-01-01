@@ -98,6 +98,9 @@ extension NSApplication {
     /// what its scenes handle; the delegate gets the rest. What the
     /// application was itself started to open waits for it to launch.
     func _platformOpen(_ urls: [URL]) {
+        // What Windows started the application with, or handed it since, has
+        // Windows' names: the application gets its own.
+        let urls = urls.map(_wsuAppURL)
         guard _launchStage != .notLaunched else {
             _launchURLs += urls
             return

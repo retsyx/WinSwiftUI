@@ -54,7 +54,7 @@ extension FileHandle {
     }
 
     public convenience init(_wsuForReadingFrom url: URL) throws {
-        guard url.isFileURL, let descriptor = Self.openSharingDeletion(url.path, WSUDarwin.O_RDONLY) else {
+        guard url.isFileURL, let descriptor = Self.openSharingDeletion(url._wsuPath, WSUDarwin.O_RDONLY) else {
             try self.init(forReadingFrom: _wsuFileSystemURL(url))
             return
         }
@@ -62,7 +62,7 @@ extension FileHandle {
     }
 
     public convenience init(_wsuForWritingTo url: URL) throws {
-        guard url.isFileURL, let descriptor = Self.openSharingDeletion(url.path, WSUDarwin.O_WRONLY) else {
+        guard url.isFileURL, let descriptor = Self.openSharingDeletion(url._wsuPath, WSUDarwin.O_WRONLY) else {
             try self.init(forWritingTo: _wsuFileSystemURL(url))
             return
         }
@@ -70,7 +70,7 @@ extension FileHandle {
     }
 
     public convenience init(_wsuForUpdating url: URL) throws {
-        guard url.isFileURL, let descriptor = Self.openSharingDeletion(url.path, WSUDarwin.O_RDWR) else {
+        guard url.isFileURL, let descriptor = Self.openSharingDeletion(url._wsuPath, WSUDarwin.O_RDWR) else {
             try self.init(forUpdating: _wsuFileSystemURL(url))
             return
         }

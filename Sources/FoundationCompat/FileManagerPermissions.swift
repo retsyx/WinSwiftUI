@@ -94,12 +94,14 @@ extension FileManager {
     public func _wsuCreateDirectory(
         at url: URL, withIntermediateDirectories createIntermediates: Bool, attributes: [FileAttributeKey: Any]?
     ) throws {
-        guard url.isFileURL, Self.mode(in: attributes) != nil || _wsuWindowsPath(url.path) != url.path else {
-            return try _wsuSayingTooLongANameIsOne(url.path) {
+        // The URL's path with its own names: a `\` in one is the name's (NamePaths.swift).
+        let path = url._wsuPath
+        guard url.isFileURL, Self.mode(in: attributes) != nil || _wsuWindowsPath(path) != url.path else {
+            return try _wsuSayingTooLongANameIsOne(path) {
                 try createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
             }
         }
-        try _wsuCreateDirectory(atPath: url.path, withIntermediateDirectories: createIntermediates, attributes: attributes)
+        try _wsuCreateDirectory(atPath: path, withIntermediateDirectories: createIntermediates, attributes: attributes)
     }
 
     /// `createFile(atPath:contents:attributes:)`.

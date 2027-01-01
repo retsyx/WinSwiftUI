@@ -1,3 +1,4 @@
+import FoundationCompat
 import ShimSupport
 import WSUPlatform
 
@@ -84,7 +85,10 @@ open class NSFilePromiseProvider: NSObject, NSPasteboardWriting {
         guard let delegate else { return nil }
         let name = delegate.filePromiseProvider(self, fileNameForType: fileType)
         let box = _UncheckedBox((provider: self, delegate: delegate))
-        return FilePromise(name: name) { url, completion in
+        // The name goes to another program as Windows takes it, and the
+        // place to write comes back with the names the app has.
+        return FilePromise(name: _wsuWindowsName(name)) { place, completion in
+            let url = _wsuAppURL(place)
             let (provider, delegate) = box.value
             delegate.operationQueue(for: provider).addOperation {
                 let (provider, delegate) = box.value

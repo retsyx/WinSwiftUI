@@ -1,3 +1,4 @@
+import FoundationCompat
 import ShimSupport
 
 // Reading and writing attributed strings as documents: plain text, RTF and
@@ -231,7 +232,7 @@ extension NSAttributedString {
     /// Reads the document at a URL, as `init(data:options:documentAttributes:)` reads data.
     public convenience init(url: URL, options: [DocumentReadingOptionKey: Any] = [:],
                             documentAttributes dict: UnsafeMutablePointer<NSDictionary?>?) throws {
-        try self.init(data: Data(contentsOf: url), options: options, documentAttributes: dict)
+        try self.init(data: Data(contentsOf: _wsuFileSystemURL(url)), options: options, documentAttributes: dict)
     }
 
     /// Reads RTF, as `init(data:options:documentAttributes:)` does; nil

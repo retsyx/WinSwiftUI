@@ -1,3 +1,4 @@
+import FoundationCompat
 import Foundation
 import ShimSupport
 import WSUPlatform
@@ -65,8 +66,9 @@ extension NSSavePanel {
                 // knows an application.
                 let choosesApplications = allowedContentTypes.contains { $0.conforms(to: .application) }
                 let urls = answer.paths.map { path -> URL in
-                    let url = URL(fileURLWithPath: path)
-                    guard choosesApplications, let program = Platform.current.application(atPath: url.path) else { return url }
+                    // The path is Windows': the URL has the names the app has (`3ʺ x` is `3" x`).
+                    let url = _wsuAppURL(fileSystemPath: path)
+                    guard choosesApplications, let program = Platform.current.application(atPath: path) else { return url }
                     return _ApplicationBundle.url(for: program) ?? url
                 }
                 guard _validate(urls) else { continue }
@@ -129,8 +131,11 @@ extension NSSavePanel {
         options.title = title.isEmpty ? nil : title
         options.prompt = prompt
         options.message = (message ?? "").isEmpty ? nil : message
-        options.directory = directoryURL?.path
-        if open == nil, !nameFieldStringValue.isEmpty { options.fileName = nameFieldStringValue }
+        // To Windows, a folder and a name are as Windows takes them: a name
+        // that holds what Windows refuses is suggested written with the
+        // characters that look like it, and comes back as the app's own.
+        options.directory = directoryURL.map { _wsuFileSystemURL($0).path }
+        if open == nil, !nameFieldStringValue.isEmpty { options.fileName = _wsuWindowsName(nameFieldStringValue) }
         let types = allowedContentTypes.map { (name: _typeName($0), extensions: _extensions(of: $0), isPackage: _isPackageType($0)) }
         let typed = types.filter { !$0.extensions.isEmpty }
         if open != nil {
@@ -250,14 +255,14 @@ extension NSSavePanel {
     /// allowed type's extension when it has none, and with the name the
     /// delegate makes of it. Nil when the delegate refuses the name.
     private func _confirmedSaveURL(_ path: String) -> URL? {
-        var url = URL(fileURLWithPath: path)
+        var url = _wsuAppURL(fileSystemPath: path)
         if url.pathExtension.isEmpty, let ext = allowedContentTypes.first?.preferredFilenameExtension {
             url = url.appendingPathExtension(ext)
         }
         guard let delegate else { return url }
         let name = url.lastPathComponent
         guard let chosen = delegate.panel(self, userEnteredFilename: name, confirmed: true) else { return nil }
-        return chosen == name ? url : url.deletingLastPathComponent().appendingPathComponent(chosen)
+        return chosen == name ? url : url.deletingLastPathComponent()._wsuAppendingPathComponent(chosen)
     }
 
     /// Whether the delegate accepts the locations. A refusal's error is

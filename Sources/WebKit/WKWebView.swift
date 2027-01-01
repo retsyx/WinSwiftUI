@@ -1,3 +1,4 @@
+import WSUAppKit
 import Dispatch
 import ShimSupport
 import WSUPlatform
@@ -106,7 +107,8 @@ import WSUPlatform
             }
             return navigation
         }
-        _navigations[page.load(url.absoluteString)] = navigation
+        // A file's URL goes to the engine with its names as Windows takes them.
+        _navigations[page.load(url.isFileURL ? _wsuFileSystemURL(url).absoluteString : url.absoluteString)] = navigation
         return navigation
     }
 

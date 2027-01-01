@@ -1,3 +1,4 @@
+import FoundationCompat
 import WSUPlatform
 
 // Where a pasteboard's contents are kept. A pasteboard is not a main-actor
@@ -85,7 +86,9 @@ enum _NSFlatPasteboard {
     static func flatten(_ items: [_NSPasteboardItemContents]) -> [DataItem] {
         var result: [DataItem] = []
         for item in items {
-            for case let (type, data?) in item.entries {
+            for case let (type, written?) in item.entries {
+                // A file's URL goes to other programs with its names as Windows takes them.
+                let data = type == fileURL ? fileSystemURL(written) : written
                 if let index = result.firstIndex(where: { $0.type == type }) {
                     guard type == fileURL || type == url else { continue }
                     result[index].data = result[index].data + Data("\n".utf8) + data
@@ -124,10 +127,25 @@ enum _NSFlatPasteboard {
         return fileURLLines(value).first
     }
 
-    /// A flat list of file URLs, one per line, as data per URL.
+    /// A flat list of file URLs, one per line, as data per URL, each with
+    /// the names the app has: they come from another program, or from this
+    /// one by way of the platform.
     private static func fileURLLines(_ data: Data?) -> [Data] {
         guard let data, let text = String(data: data, encoding: .utf8) else { return [] }
-        return text.split(whereSeparator: \.isNewline).filter { !$0.isEmpty }.map { Data($0.utf8) }
+        return text.split(whereSeparator: \.isNewline).filter { !$0.isEmpty }.map { line in
+            guard _wsuHoldsWrittenNames(line.removingPercentEncoding ?? String(line)), let url = URL(string: String(line)), url.isFileURL else {
+                return Data(line.utf8)
+            }
+            return Data(_wsuAppURL(url).absoluteString.utf8)
+        }
+    }
+
+    /// A file URL's text with its names as Windows takes them (`a:b` is
+    /// `a꞉b`), and any other text as it is.
+    private static func fileSystemURL(_ data: Data) -> Data {
+        guard let text = String(data: data, encoding: .utf8), let url = URL(string: text), url.isFileURL else { return data }
+        let named = _wsuFileSystemURL(url)
+        return named == url ? data : Data(named.absoluteString.utf8)
     }
 }
 

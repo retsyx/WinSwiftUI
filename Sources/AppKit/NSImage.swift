@@ -1,3 +1,4 @@
+import FoundationCompat
 import ShimSupport
 import WSUPlatform
 
@@ -128,7 +129,7 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
 
     /// Reads and decodes an image file. Only file URLs are read.
     public convenience init?(contentsOf url: URL) {
-        guard url.isFileURL, let data = try? Data(contentsOf: url) else { return nil }
+        guard url.isFileURL, let data = try? Data(contentsOf: _wsuFileSystemURL(url)) else { return nil }
         self.init(data: data)
     }
 
