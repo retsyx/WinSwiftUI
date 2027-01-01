@@ -225,6 +225,8 @@ open class Process: NSObject, @unchecked Sendable {
             let site = try MacPython.siteFolder(in: MacPython.baseFolder())
             environment = MacPython.environment(environment ?? parent, siteFolder: site, temporaryFolder: _wsuMacTemporaryFolder())
         }
+        // A shell it gave gets a `kill` that ends nothing of another program's (MacShell.swift).
+        if resolution.isMacShell, policy == nil { environment = MacShell.environment(environment ?? parent) }
 
         // Step 3, and paths in a Mac app's form (`/C:/...`), which the child,
         // a Windows program, is given without their first slash.

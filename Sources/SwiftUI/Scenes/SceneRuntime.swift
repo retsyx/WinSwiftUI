@@ -255,9 +255,14 @@ internal final class _AppRuntime {
     private var closedWindows: [_RestorableWindow] = []
     private var lastSavedWindows: [_RestorableWindow]?
     private var hasLaunched = false
-    /// What the app was started to open that a scene takes, until the windows
-    /// of the launch are there.
+    /// What the app was started to open that a scene takes, until the app has
+    /// launched.
     private var launchURLs: [URL] = []
+    /// Whether the app was started to open something that its delegate has,
+    /// and for which it may open windows itself.
+    private var delegateOpensFiles = false
+    /// Whether the first scene's window waits for the app to have launched.
+    private var initialWindowWaits = false
     /// The app's commands before it has a window (`_LaunchCommands`).
     private var launchCommands: _LaunchCommands?
     private var isTerminating = false
@@ -274,9 +279,9 @@ internal final class _AppRuntime {
         restorationURL = Platform.current is HeadlessPlatform ? nil : _SceneRestorationFile.standardURL
     }
 
-    /// Installs the app's delegate and arranges for the windows to open when
-    /// the application has launched, and to be kept as it terminates.
-    /// `run()` on the application follows.
+    /// Installs the app's delegate and arranges for the windows to open as
+    /// the application launches, and to be kept as it terminates. `run()` on
+    /// the application follows.
     func start() {
         let application = NSApplication.shared
         if let delegate = delegate as? any NSApplicationDelegate { application.delegate = delegate }
@@ -290,13 +295,14 @@ internal final class _AppRuntime {
         observers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didFinishLaunchingNotification, object: nil, queue: nil
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.openLaunchWindows() }
+            MainActor.assumeIsolated { self?.applicationDidLaunch() }
         })
         observers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: nil
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.applicationWillTerminate() }
         })
+        NSApplication._sceneOpenLaunchWindows = { [weak self] in self?.openLaunchWindows() }
         NSApplication._sceneOpenURLs = { [weak self] urls in self?.open(urls) ?? urls }
         NSApplication._sceneReopen = { [weak self] hasVisibleWindows in
             self?.reopen(hasVisibleWindows: hasVisibleWindows)
@@ -327,12 +333,14 @@ internal final class _AppRuntime {
     /// The window's `onOpenURL` actions are then called.
     ///
     /// What the app is started to open comes before its windows. A URL that
-    /// a scene takes waits for them; the app's delegate has the others before
-    /// the app has launched, as on a Mac.
+    /// a scene takes waits until the app has launched; the app's delegate has
+    /// the others at once, as on a Mac.
     func open(_ urls: [URL]) -> [URL] {
         guard hasLaunched else {
             launchURLs += urls.filter { sceneIndex(forExternalEvent: $0) != nil }
-            return urls.filter { sceneIndex(forExternalEvent: $0) == nil }
+            let others = urls.filter { sceneIndex(forExternalEvent: $0) == nil }
+            if !others.isEmpty { delegateOpensFiles = true }
+            return others
         }
         var remaining: [URL] = []
         for url in urls {
@@ -370,26 +378,42 @@ internal final class _AppRuntime {
     }
 
     /// Opens a window of the first scene that has windows, as SwiftUI does
-    /// at launch.
+    /// at launch, unless there is a window other than the settings.
     func openInitialWindow() {
-        guard windows.isEmpty,
+        guard !windows.contains(where: { scenes[$0.sceneIndex].kind != .settings }),
               let index = scenes.firstIndex(where: { $0.kind != .settings }) else { return }
         openWindow(ofSceneAt: index, value: nil)
     }
 
     // MARK: Restoration
 
-    /// At launch, the windows kept from the last run open again, in the
-    /// order they were kept, which leaves the one that was key in front.
+    /// As the app launches, the windows kept from the last run open again, in
+    /// the order they were kept, which leaves the one that was key in front.
     /// When none was kept, or only settings windows, which have no menu bar
     /// on Windows, a window of the first scene opens first, as at any launch.
+    ///
+    /// The app's delegate is told only afterwards that the app has launched,
+    /// as on a Mac, where it finds the windows there and what their content
+    /// starts as it appears has begun: an app given a file that a window of
+    /// the last run shows can find that window. One given files with no
+    /// window to come back may open its own for them; the first scene's then
+    /// waits for the app to have launched, and opens if there is none.
     func openLaunchWindows() {
         guard !hasLaunched else { return }
-        hasLaunched = true
+        let opened = windows
         let kept = restorationURL.map(_SceneRestorationFile.read) ?? []
         let restorable = kept.compactMap { window in sceneIndex(restoring: window).map { (window, $0) } }
-        if !restorable.contains(where: { scenes[$0.1].kind != .settings }) { openInitialWindow() }
-        for (window, index) in restorable { restore(window, ofSceneAt: index) }
+        if !restorable.contains(where: { scenes[$0.1].kind != .settings }) {
+            if delegateOpensFiles { initialWindowWaits = true } else { openInitialWindow() }
+        }
+        for (window, index) in restorable { restore(window, ofSceneAt: index, besides: opened) }
+    }
+
+    /// The app has launched: what is left of opening its windows is done.
+    private func applicationDidLaunch() {
+        guard !hasLaunched else { return }
+        hasLaunched = true
+        if initialWindowWaits { openInitialWindow() }
         windowsDidChange()
         let urls = launchURLs
         launchURLs = []
@@ -412,11 +436,13 @@ internal final class _AppRuntime {
     }
 
     /// Opens a kept window with its value, its scene storage and its frame.
-    /// A value that no longer decodes leaves the window without one.
-    private func restore(_ kept: _RestorableWindow, ofSceneAt index: Int) {
+    /// A value that no longer decodes leaves the window without one. One
+    /// that the app has already opened a window for, in `opened`, has it.
+    private func restore(_ kept: _RestorableWindow, ofSceneAt index: Int, besides opened: [_SceneWindow]) {
         let scene = scenes[index]
         if scene.kind != .windowGroup, windows.contains(where: { $0.sceneIndex == index }) { return }
         let value = kept.value.flatMap { scene.valueCoding?._decodeValue($0) }
+        if value != nil, opened.contains(where: { $0.sceneIndex == index && $0.presents(value) }) { return }
         let window = openWindow(ofSceneAt: index, value: value, restoring: kept)
         // The platform maximizes a window that is on screen.
         if kept.isZoomed, !window.window.isZoomed { window.window.zoom(nil) }

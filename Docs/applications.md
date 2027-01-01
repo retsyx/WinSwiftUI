@@ -44,7 +44,9 @@ An `NSOpenPanel` whose allowed types include an application's shows programs (`*
 
 ## What an application is started with
 
-Files and URLs on the command line, which is also how Explorer hands them over, reach `application(_:open:)` as on a Mac: between `applicationWillFinishLaunching` and `applicationDidFinishLaunching`, in one call. SwiftUI keeps back those a scene takes (`handlesExternalEvents(matching:)`) until the windows are open; the rest go to the delegate. An app that opens documents itself needs `openWindow` before it has a window, and learns it from its `Commands`, which a Mac evaluates for the menu bar as the app launches: so the first scene's commands are evaluated once before `applicationDidFinishLaunching`, with no window and no menu bar.
+Files and URLs on the command line, which is also how Explorer hands them over, reach `application(_:open:)` as on a Mac: between `applicationWillFinishLaunching` and `applicationDidFinishLaunching`, in one call. SwiftUI keeps back those a scene takes (`handlesExternalEvents(matching:)`) until the app has launched; the rest go to the delegate. An app that opens documents itself needs `openWindow` before it has a window, and learns it from its `Commands`, which a Mac evaluates for the menu bar as the app launches: so the first scene's commands are evaluated once before `applicationDidFinishLaunching`, with no window and no menu bar.
+
+The windows of the launch, restored or the first scene's, open after that and before `applicationDidFinishLaunching`, which comes from the event loop, once the tasks their content starts as it appears have begun. An app can so find the restored window that shows a file it was given, rather than open another for it. When the delegate was given files and no window is restored, the first scene's window waits until the app has launched, and opens only if the app has opened none.
 
 ## Running applications
 

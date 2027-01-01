@@ -14,6 +14,8 @@
 //   directory, by the mode `lstat` reports (Docs/darwin-descriptors.md).
 // - `isPackageKey`, `isApplicationKey`: a directory whose extension names a
 //   package type, or an application's.
+// - `nameKey`: the item's name as the disk keeps it. Foundation gives the
+//   spelling in the URL, which on a volume that ignores case can be another.
 // - `quarantinePropertiesKey`: Quarantine.swift.
 // - the volume's name, identity and place, and whether it is local:
 //   VolumeFacts.swift.
@@ -57,7 +59,7 @@ struct _WSUFileFacts {
     /// The keys answered here and not by Foundation.
     static let keys = _WSUVolumeFacts.keys.union([
         .contentTypeKey, .isExecutableKey, .isApplicationKey, .isPackageKey, .quarantinePropertiesKey, .isUbiquitousItemKey,
-        .ubiquitousItemDownloadingStatusKey,
+        .ubiquitousItemDownloadingStatusKey, .nameKey,
     ])
 }
 
@@ -157,6 +159,9 @@ extension URL {
         if own.contains(.isPackageKey) {
             values.isPackage = directoryType?.conforms(to: .package) == true
         }
+        if own.contains(.nameKey) {
+            values.name = FolderEntry.entry(ofItemAtPath: path)?.name ?? name
+        }
         var facts = _WSUFileFacts()
         if own.contains(.contentTypeKey) {
             facts.contentType = _wsuContentType(named: name, mode: info.st_mode, isVolume: url.pathComponents.count <= 2)
@@ -180,8 +185,8 @@ extension URL {
         if own.contains(.isUbiquitousItemKey) {
             facts.isUbiquitous = false
         }
-        // Whether an item is a package Foundation's own member holds.
-        if own != [.isPackageKey] { values._wsuFacts = facts }
+        // Foundation's own members hold an item's name and whether it is a package.
+        if !own.subtracting([.isPackageKey, .nameKey]).isEmpty { values._wsuFacts = facts }
         return values
     }
 
@@ -218,7 +223,7 @@ extension URL {
 
 /// The declared type a directory's name gives it: a package's or a bundle's,
 /// by its extension. Nil for a plain folder, whatever its name ends in.
-private func _wsuDirectoryType(named name: String) -> UTType? {
+internal func _wsuDirectoryType(named name: String) -> UTType? {
     let ext = (name as NSString).pathExtension
     guard !ext.isEmpty else { return nil }
     return UTType.types(tag: ext, tagClass: .filenameExtension, conformingTo: .directory).first { !$0.isDynamic }

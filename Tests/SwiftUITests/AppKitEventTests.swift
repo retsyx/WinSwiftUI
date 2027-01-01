@@ -284,6 +284,33 @@ final class AppKitEventTests: XCTestCase {
         XCTAssertEqual(log.entries, [])
     }
 
+    /// `menu(for:)` of the hosting view is the menu a secondary press there
+    /// shows, with the content's actions.
+    func testTheHostingViewsMenuForAnEventIsTheContentsContextMenu() throws {
+        let log = EventsLog()
+        let shown = host(VStack(spacing: 20) {
+            Text("menu").contextMenu {
+                Button("Rename") { log.add("rename") }
+                Button("Delete") { log.add("delete") }.disabled(true)
+                Menu("More") { Button("Copy") { log.add("copy") } }
+            }
+            Text("none")
+        })
+        func menu(at string: String) throws -> NSMenu? {
+            let location = shown.hosting.convert(center(of: try text(string, in: shown.platformWindow)), to: nil)
+            return shown.hosting.menu(for: NSEvent.mouseEvent(
+                with: .rightMouseDown, location: location, modifierFlags: [], timestamp: 0,
+                windowNumber: shown.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+        }
+        let found = try XCTUnwrap(try menu(at: "menu"))
+        XCTAssertEqual(found.items.map(\.title), ["Rename", "Delete", "More"])
+        XCTAssertEqual(found.items.map(\.isEnabled), [true, false, true])
+        found.performActionForItem(at: 0)
+        found.item(withTitle: "More")?.submenu?.performActionForItem(at: 0)
+        XCTAssertEqual(log.entries, ["rename", "copy"])
+        XCTAssertNil(try menu(at: "none"))
+    }
+
     // MARK: What must not happen
 
     func testASyntheticDragPastItsThresholdIsRefusedAndDoesNotBegin() throws {

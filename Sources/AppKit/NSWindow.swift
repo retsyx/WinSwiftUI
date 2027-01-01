@@ -524,7 +524,16 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
         }
     }
     open weak var windowController: NSWindowController?
+
+    /// The view that gets the keyboard as the window comes on screen, while
+    /// no other view has it.
     open weak var initialFirstResponder: NSView?
+
+    var _keyViewSelectionDirection = SelectionDirection.directSelection
+
+    /// Which way the window is moving the keyboard from view to view, for a
+    /// view that becomes first responder to ask.
+    open var keyViewSelectionDirection: SelectionDirection { _keyViewSelectionDirection }
 
     /// The cell of the button that Return clicks: the first shown button of
     /// the window whose key equivalent is Return alone. The key equivalents
@@ -949,11 +958,13 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     /// The window comes back key, as on a Mac. The platform's restore does
     /// not activate a window, so it is asked for.
-    open func deminiaturize(_ sender: Any?) {
+    open func deminiaturize(_ sender: Any?) { _deminiaturize(activating: true) }
+
+    func _deminiaturize(activating: Bool) {
         guard let platformWindow = _platformWindow, platformWindow.isMinimized else { return }
         platformWindow.restore()
         _platformDidChangeMinimized(platformWindow.isMinimized)
-        guard canBecomeKey, platformWindow.isVisible, !platformWindow.isMinimized else { return }
+        guard activating, canBecomeKey, platformWindow.isVisible, !platformWindow.isMinimized else { return }
         _show(activating: true)
     }
 
@@ -1192,11 +1203,13 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     /// A key nobody in the responder chain took ends here. AppKit's window
     /// moves the key view on Tab and cancels on Escape before giving up.
-    /// Here the platform owns the focus order and dismisses its own popovers,
-    /// so those two keys are left to it, without the alert sound.
+    /// Here the platform owns the focus order (but for the app's own links,
+    /// Runtime/KeyViews.swift) and dismisses its own popovers, so those two
+    /// keys are left to it, without the alert sound.
     open override func keyDown(with event: NSEvent) {
         let shortcut: NSEvent.ModifierFlags = [.command, .control, .option]
         if event.modifierFlags.isDisjoint(with: shortcut), event.keyCode == _NSKey.tab || event.keyCode == _NSKey.escape {
+            if event.keyCode == _NSKey.tab, _moveKeyView(for: event) { return }
             NSApplication.shared._eventWentUnhandled = true
             return
         }

@@ -165,6 +165,7 @@ public protocol _ObjCResolvesClassMethods: AnyObject {
 /// resolves class methods (`_ObjCResolvesClassMethods`) may register it.
 public func _objcLookupClassMethod(_ cls: AnyClass, _ selector: Selector) -> _ObjCClassIMP? {
     if let found = _objcRegisteredClassMethod(cls, selector) { return found }
+    if _objcRegisterModules(of: cls), let found = _objcRegisteredClassMethod(cls, selector) { return found }
     var current: AnyClass? = cls
     while let candidate = current {
         if let resolver = candidate as? any _ObjCResolvesClassMethods.Type {
@@ -226,9 +227,10 @@ public func _objcHasMethod(_ object: AnyObject, _ selector: Selector) -> Bool {
     _objcLookup(type(of: object), selector) != nil
 }
 
-/// Whether instances of `cls` have an implementation for `selector`.
+/// Whether instances of `cls` have an implementation for `selector`, also
+/// before any instance was made.
 public func _objcInstancesRespond(_ cls: AnyClass, to selector: Selector) -> Bool {
-    _objcLookup(cls, selector) != nil
+    _objcLookup(cls, selector) != nil || _objcRegisterModules(of: cls) && _objcLookup(cls, selector) != nil
 }
 
 // MARK: Sending

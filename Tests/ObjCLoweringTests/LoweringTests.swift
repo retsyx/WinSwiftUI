@@ -194,6 +194,8 @@ final class LoweringTests: XCTestCase {
         XCTAssertNotNil(module.sources[0].registrationFunction)
         XCTAssertTrue(module.bootstrapSource.contains(module.sources[0].registrationFunction! + "()"))
         XCTAssertTrue(module.bootstrapSource.contains("let __objcLoweredModule: Void"))
+        XCTAssertTrue(module.bootstrapSource.contains("enum __ObjCLoweredModule: WSUObjectiveC._ObjCLoweredModule {"))
+        XCTAssertTrue(module.bootstrapSource.hasSuffix("}\n"))
     }
 
     func testAttributesAreBlankedInPlace() {
