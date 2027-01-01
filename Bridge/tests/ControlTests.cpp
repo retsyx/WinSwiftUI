@@ -264,6 +264,10 @@ Task scenario_controls()
     wsu_progress_set_style(progress, false, true);
     WSUSize ring = wsu_control_measure(progress, {INFINITY, INFINITY});
     check(ring.width > 0 && ring.width == ring.height, "a circular progress measures square (%.1f x %.1f)", ring.width, ring.height);
+    wsu_control_set_size(progress, WSUControlSizeSmall);
+    WSUSize small_ring = wsu_control_measure(progress, {INFINITY, INFINITY});
+    check(small_ring.width == 16 && small_ring.height == 16, "a small one is 16 points (%.1f x %.1f)", small_ring.width, small_ring.height);
+    wsu_control_set_size(progress, WSUControlSizeRegular);
     check(wsu_control_value(progress) == 40, "restyling keeps the value");
     wsu_progress_set_style(progress, true, false);
 
@@ -286,6 +290,23 @@ Task scenario_controls()
     WSUSize toggle_size = wsu_control_measure(toggle, {INFINITY, INFINITY});
     check(toggle_size.width > 40 && toggle_size.height > 20, "a toggle measures (%.1f x %.1f)", toggle_size.width,
           toggle_size.height);
+    wsu_control_set_title(toggle, "");
+    WSUSize bare = wsu_control_measure(toggle, {INFINITY, INFINITY});
+    check(bare.width == 40 && bare.height == toggle_size.height, "without a title it is as wide as its switch (%.1f x %.1f)", bare.width,
+          bare.height);
+    WSUElement untitled = make(root, WSUElementToggle, {10, 460, 40, 40});
+    WSUSize never = wsu_control_measure(untitled, {INFINITY, INFINITY});
+    check(never.width == 40, "and one that never had a title has no words of WinUI's (%.1f)", never.width);
+    wsu_element_remove_from_parent(untitled);
+    for (WSUElementKind kind : {WSUElementCheckBox, WSUElementRadioButton})
+    {
+        WSUElement box = make(root, kind, {10, 460, 40, 40});
+        WSUSize box_size = wsu_control_measure(box, {INFINITY, INFINITY});
+        check(box_size.width == 20, "nor does %s keep room for a title it has not (%.1f)",
+              kind == WSUElementCheckBox ? "a check box" : "a radio button", box_size.width);
+        wsu_element_remove_from_parent(box);
+    }
+    wsu_control_set_title(toggle, "Wi-Fi");
 
     // An image beside the title widens a button; prominence changes its look.
     std::vector<uint8_t> square(16 * 16 * 4, 255);

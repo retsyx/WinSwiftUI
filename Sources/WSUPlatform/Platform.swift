@@ -368,6 +368,15 @@ public protocol PlatformWindow: AnyObject {
     /// frame. It does not activate the window.
     func restore()
     func toggleMaximize()
+    /// Asks for the user's attention while another program's window is in
+    /// front, as `NSApp.requestUserAttention(_:)` bounces the Dock icon: the
+    /// window's taskbar button and title bar flash, a few times for
+    /// `.informational`, after which the button stays lit, and until the
+    /// window is in front for `.critical`. Nil takes the request back. The
+    /// window's coming to the front ends it too, and a window that is in
+    /// front shows nothing. It activates no window
+    /// (`wsu_window_request_attention`).
+    func requestAttention(_ attention: PlatformAttention?)
     var isVisible: Bool { get }
     var isActive: Bool { get }
     var isMinimized: Bool { get }

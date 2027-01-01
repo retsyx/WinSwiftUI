@@ -550,6 +550,15 @@ public enum ImageInterpolation: Int32, Sendable { case `default`, none, high }
 
 public enum PlatformTheme: Int32, Sendable { case system, light, dark }
 
+/// How a window asks for the attention of a user who works in another
+/// program (`PlatformWindow.requestAttention(_:)`).
+public enum PlatformAttention: Int32, Sendable {
+    /// Its taskbar button flashes a few times, and then stays lit.
+    case informational = 1
+    /// Its taskbar button flashes until the window is in front.
+    case critical = 2
+}
+
 public struct SystemAppearance: Equatable, Sendable {
     public var isDark: Bool
     public var isHighContrast: Bool

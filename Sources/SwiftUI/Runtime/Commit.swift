@@ -127,7 +127,13 @@ extension _ViewHost {
     private func commit(_ node: _ViewNode, into cursor: inout _CommitCursor) {
         if node.isLeftOut { return }
         // A control has its AppKit stand-in at its place in the drawing
-        // order, before what it draws (Runtime/StandIns.swift).
+        // order, before what it draws (Runtime/StandIns.swift). A split
+        // view's is in front of its panes, for its dividers.
+        if let split = node as? _SplitViewNode {
+            for child in split.drawingChildren { commit(child, into: &cursor) }
+            commitStandIn(of: split, in: cursor)
+            return
+        }
         if let control = node as? any _ControlStandInNode {
             commitStandIn(of: control, in: cursor)
         }

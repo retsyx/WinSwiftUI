@@ -709,6 +709,9 @@ mux::FrameworkElement control_make_view(std::shared_ptr<ControlState> const &sta
         // a control with no title (its label drawn beside it by the shim) is
         // as wide as its switch or box.
         toggle.MinWidth(0);
+        // Without a title it says nothing: WinUI's own words are "On" and "Off".
+        toggle.OnContent(box_value(hstring()));
+        toggle.OffContent(box_value(hstring()));
         toggle.Toggled(user_handler(state, [](ControlState &s, auto &&...) {
             report_value(s, s.view.as<muxc::ToggleSwitch>().IsOn() ? 1 : 0);
         }));
