@@ -44,7 +44,7 @@ final class WindowTests: XCTestCase {
         XCTAssertNil(asking.attention)
         asking.requestAttention(.informational)
         XCTAssertNil(asking.attention, "the active window has the user's attention")
-        XCTAssertEqual(asking.attentionRequests.count, 6)
+        XCTAssertEqual(asking.attentionRequests, [.informational, .critical, nil, .critical, .informational])
         XCTAssertNil(other.attention)
         XCTAssertTrue(other.attentionRequests.isEmpty)
     }
