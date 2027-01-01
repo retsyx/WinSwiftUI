@@ -282,6 +282,7 @@ final class _NSAlertPanel: NSPanel {
     private static func _makeLabel(_ font: NSFont) -> _NSAlertLabel {
         let label = _NSAlertLabel(labelWithString: "")
         label.font = font
+        label.textColor = .labelColor
         return label
     }
 

@@ -24,18 +24,13 @@ final class _NSAlertLabel: NSTextField, _NSDrawnWithoutElement {
     override var acceptsFirstResponder: Bool { false }
     override func isAccessibilityElement() -> Bool { false }
 
-    private var _text: NSAttributedString {
-        NSAttributedString(string: stringValue, attributes: [
-            .font: font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize), .foregroundColor: NSColor.labelColor,
-        ])
-    }
-
     /// The height of the text, wrapped to `width`.
     func _height(forWidth width: CGFloat) -> CGFloat {
-        _text.boundingRect(with: NSSize(width: width, height: 0), options: .usesLineFragmentOrigin).height.rounded(.up)
+        attributedStringValue.boundingRect(with: NSSize(width: width, height: 0), options: .usesLineFragmentOrigin).height.rounded(.up)
     }
 
-    func _drawWithoutElement() { _text.draw(in: bounds) }
+    /// As any label: an attributed value with its own attributes.
+    func _drawWithoutElement() { attributedStringValue.draw(in: bounds) }
 }
 
 extension _NSAlertButton: _NSDrawnWithoutElement {
