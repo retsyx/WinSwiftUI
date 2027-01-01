@@ -85,6 +85,22 @@ final class UnreadableItemTests: XCTestCase {
         XCTAssertEqual(code { _ = try self.manager._wsuAttributesOfItem(atPath: self.folder.path + "/none") }, .fileReadNoSuchFile)
     }
 
+    /// An owner sets the dates of an item that may not be read.
+    func testTheDatesOfAnItemThatMayNotBeReadCanBeSet() throws {
+        let locked = try makeFolder("Locked"), file = try makeFile("locked.txt")
+        let then = Date(timeIntervalSince1970: 1_700_000_000), before = Date(timeIntervalSince1970: 1_600_000_000)
+        for url in [locked, file] {
+            lock(url)
+            try manager._wsuSetAttributes([.modificationDate: then], ofItemAtPath: url.path)
+            var attributes = try manager._wsuAttributesOfItem(atPath: url.path)
+            XCTAssertEqual(attributes[.modificationDate] as? Date, then, url.lastPathComponent)
+            try manager._wsuSetAttributes([.creationDate: before], ofItemAtPath: url.path)
+            attributes = try manager._wsuAttributesOfItem(atPath: url.path)
+            XCTAssertEqual(attributes[.creationDate] as? Date, before, url.lastPathComponent)
+            XCTAssertEqual(attributes[.modificationDate] as? Date, then, url.lastPathComponent)
+        }
+    }
+
     /// A folder whose mode withholds writing reads back as it was set, though
     /// the record of that is something written to it.
     func testAFoldersModeWithoutWritingReadsBack() throws {

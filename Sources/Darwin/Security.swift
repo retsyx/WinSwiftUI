@@ -374,6 +374,13 @@ internal final class CreationSecurity {
     /// `chmod` does; only then is what is created inside marked as having
     /// inherited its entries, which give a file no execute bit.)
     ///
+    /// What is inside has modes of its own, which a directory's does not
+    /// change: files in a `0o500` directory can still be written. So a
+    /// directory that may be searched passes on everything to its owner, and
+    /// what its mode withholds is an entry that denies it and passes on to
+    /// nothing. One that may not be searched passes on what its mode says,
+    /// because nothing inside it can be reached on a Mac.
+    ///
     /// A directory's list also carries the private mark (`Identity.madePrivate`),
     /// which passes on to nothing: it is what makes the directory a private
     /// folder (`PrivateFolder`).
@@ -381,9 +388,10 @@ internal final class CreationSecurity {
         guard let user = Identity.currentUser, let system = Identity.system, let administrators = Identity.administrators
         else { return nil }
         let mark = isDirectory ? Identity.madePrivate : nil
+        let withheld = isDirectory && mode & 0o100 != 0 ? Self.rights(withheldByOwnerBits: mode >> 6) : 0
 
         let size = MemoryLayout<ACL>.size
-            + ([user, system, administrators] + (mark.map { [$0] } ?? [])).reduce(0) {
+            + ([user, system, administrators] + (withheld != 0 ? [user] : []) + (mark.map { [$0] } ?? [])).reduce(0) {
                 $0 + MemoryLayout<ACCESS_ALLOWED_ACE>.size + Int(GetLengthSid($1))
             }
         list = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
@@ -394,7 +402,8 @@ internal final class CreationSecurity {
         let all = Rights.all
         let control = SECURITY_DESCRIPTOR_CONTROL(SE_DACL_PROTECTED)
         guard InitializeAcl(entries, DWORD(size), DWORD(ACL_REVISION)),
-              AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), inheritance, Self.rights(forOwnerBits: mode >> 6), user),
+              withheld == 0 || AddAccessDeniedAceEx(entries, DWORD(ACL_REVISION), 0, withheld, user),
+              AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), inheritance, withheld != 0 ? all : Self.rights(forOwnerBits: mode >> 6), user),
               AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), inheritance, all, system),
               AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), inheritance, all, administrators),
               mark.map({ AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), 0, Rights.synchronize, $0) }) ?? true,
@@ -427,8 +436,7 @@ internal final class CreationSecurity {
         return rights
     }
 
-    /// What a shared mode withholds of a directory from its owner: listing
-    /// it, adding to it and removing through it what is inside, searching it.
+    /// What a mode withholds of a directory from its owner: listing it, adding to it and removing through it what is inside, searching it.
     private static func rights(withheldByOwnerBits bits: mode_t) -> DWORD {
         var rights: DWORD = 0
         if bits & 0o4 == 0 { rights |= DWORD(FILE_LIST_DIRECTORY) }

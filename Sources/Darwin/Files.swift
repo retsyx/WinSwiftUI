@@ -230,7 +230,12 @@ internal func changeMode(of handle: HANDLE, to mode: mode_t, writesAttributes: B
     // A private folder given a shared mode opens up what takes its list. What
     // was made private there first gets the list it has as its own.
     if isDirectory, mode & 0o077 != 0, let folder = PrivateFolder.finalPath(handle), PrivateFolder.keepsPrivate(folder) {
-        guard PrivateFolder.lock(inside: folder) == 0 else { return -1 }
+        if PrivateFolder.lock(inside: folder) != 0 {
+            // One that its owner may not list, which the mode may be meant to
+            // change: it is listed as the private folder it is, open to its owner.
+            guard errno == EACCES, CreationSecurity.apply(mode: 0o700, to: handle, isDirectory: true) == 0,
+                  PrivateFolder.lock(inside: folder) == 0 else { return -1 }
+        }
     }
     guard CreationSecurity.apply(mode: mode, to: handle, isDirectory: isDirectory) == 0 else { return -1 }
 

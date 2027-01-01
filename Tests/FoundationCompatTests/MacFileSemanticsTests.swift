@@ -363,6 +363,31 @@ final class ItemReplacementTests: XCTestCase {
         XCTAssertEqual(_wsuChangeMode(ofItemAtPath: elsewhere.path + "/\(left.first ?? "")/Locked", to: 0o755), 0)
     }
 
+    /// An original whose folder takes no new items stays where it is: what is
+    /// moved out of such a folder cannot be put back.
+    func testNothingIsReplacedInAFolderThatMayNotBeWritten() throws {
+        let closed = try directory("Closed", holding: ["file": "old"]), package = closed.appendingPathComponent("Package", isDirectory: true)
+        try manager.createDirectory(at: package, withIntermediateDirectories: false)
+        try Data("old".utf8).write(to: package.appendingPathComponent("a"))
+        defer { _ = _wsuChangeMode(ofItemAtPath: closed.path, to: 0o755) }
+        for mode: mode_t in [0o555, 0o500] {
+            XCTAssertEqual(_wsuChangeMode(ofItemAtPath: closed.path, to: mode), 0)
+            for original in [package, closed.appendingPathComponent("file")] {
+                for options: FileManager.ItemReplacementOptions in [[], .usingNewMetadataOnly] {
+                    let new = try directory("New", holding: ["a": "new"])
+                    XCTAssertThrowsError(try manager._wsuReplaceItemAt(original, withItemAt: new, options: options)) { error in
+                        XCTAssertEqual((error as? CocoaError)?.code, .fileWriteNoPermission)
+                        XCTAssertNil((error as NSError).userInfo[NSFileOriginalItemLocationKey])
+                    }
+                    try manager.removeItem(at: new)
+                }
+            }
+            XCTAssertEqual(try manager.contentsOfDirectory(atPath: closed.path).sorted(), ["Package", "file"])
+            XCTAssertEqual(try text(package.appendingPathComponent("a")), "old")
+            XCTAssertEqual(try text(closed.appendingPathComponent("file")), "old")
+        }
+    }
+
     func testWhatIsNotAFileURLOrAFileNameIsRefused() throws {
         let original = try write("Original", "old"), new = try write("New", "new")
         XCTAssertThrowsError(try manager._wsuReplaceItemAt(URL(string: "https://example.com/x")!, withItemAt: new)) { error in

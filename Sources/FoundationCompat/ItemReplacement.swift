@@ -50,7 +50,12 @@ import WinSDK
 // - An original that is no backup is set aside in the folder the new item
 //   comes from, where a Mac's exchange of the two leaves it: the original's
 //   own folder is somebody's, who would see it there, if only for a moment.
-//   It is beside the original only where that folder will not take it.
+//   It is beside the original only where that folder will not take it, and
+//   when it can neither be replaced nor have its name back: the new item's
+//   folder is often one that its maker removes.
+// - Nothing is moved out of a folder that takes no new items, because nothing
+//   could be put in its place, the original included. Windows would let the
+//   original go, by the right to remove the item itself.
 // - A new item on another volume is first copied beside the original, and
 //   removed from where it was after the replacement.
 
@@ -89,6 +94,7 @@ extension FileManager {
             backup = (folder as NSString).appendingPathComponent(backupItemName)
         }
         let keepsBackup = backup != nil && options.contains(.withoutDeletingBackupItem)
+        guard Self.takesNewItems(folder) else { throw Self.replacementError(WSUDarwin.EACCES, originalItemURL) }
 
         // A new item on another volume cannot be renamed into place: it is
         // copied beside the original first.
@@ -181,9 +187,7 @@ extension FileManager {
         // The original is under the backup name and its own name is free: it
         // goes back. Every other failure leaves both names as they were.
         if code == DWORD(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2), !fileExists(atPath: original), fileExists(atPath: aside) {
-            if renamex_np(aside, original, UInt32(RENAME_EXCL)) != 0 {
-                throw Self.replacementError(WSUDarwin.EIO, url, originalLocation: URL(fileURLWithPath: aside))
-            }
+            if let location = Self.putBack(aside, to: original) { throw Self.replacementError(WSUDarwin.EIO, url, originalLocation: location) }
         }
         throw Self.replacementError(Self.errorNumber(forWindowsError: code), url)
     }
@@ -199,16 +203,34 @@ extension FileManager {
         }
         guard renamex_np(new, original, UInt32(RENAME_EXCL)) == 0 else {
             let reason = WSUDarwin.errno
-            if renamex_np(aside, original, UInt32(RENAME_EXCL)) != 0 {
-                throw Self.replacementError(reason, url, originalLocation: URL(fileURLWithPath: aside))
-            }
-            throw Self.replacementError(reason, url)
+            throw Self.replacementError(reason, url, originalLocation: Self.putBack(aside, to: original))
         }
         // What was set aside under a temporary name goes; a backup is dealt with by the caller.
         if backup == nil { try? removeItemTryingAgain(atPath: aside) }
     }
 
     // MARK: Helpers
+
+    /// Whether an item can be added to a folder, a directory too.
+    private static func takesNewItems(_ folder: String) -> Bool {
+        let handle = _wsuExtendedPath(folder.isEmpty ? "." : folder).withCString(encodedAs: UTF16.self) {
+            CreateFileW(
+                $0, DWORD(FILE_ADD_FILE) | DWORD(FILE_ADD_SUBDIRECTORY), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
+                DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS), nil)
+        }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { return GetLastError() != DWORD(ERROR_ACCESS_DENIED) }
+        CloseHandle(handle)
+        return true
+    }
+
+    /// Gives an original that was set aside its name back. If something has
+    /// the name, it stays beside it under its temporary one. Returns where it
+    /// is when that is not its own place.
+    private static func putBack(_ aside: String, to original: String) -> URL? {
+        if renamex_np(aside, original, UInt32(RENAME_EXCL)) == 0 { return nil }
+        let beside = ((original as NSString).deletingLastPathComponent as NSString).appendingPathComponent((aside as NSString).lastPathComponent)
+        return URL(fileURLWithPath: beside == aside || renamex_np(aside, beside, UInt32(RENAME_EXCL)) != 0 ? aside : beside)
+    }
 
     /// A name for the original while it is set aside, in the folder of
     /// `item`: its own, less what a name has no room for, and a unique ending.
@@ -239,17 +261,8 @@ extension FileManager {
         guard lstat(original, &status) == 0 else { return }
 
         // The creation date.
-        let handle = _wsuExtendedPath(new).withCString(encodedAs: UTF16.self) {
-            CreateFileW(
-                $0, DWORD(FILE_WRITE_ATTRIBUTES), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
-                DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
-        }
-        if let handle, handle != INVALID_HANDLE_VALUE {
-            let ticks = (Int64(status.st_birthtimespec.tv_sec) + 11_644_473_600) * 10_000_000 + Int64(status.st_birthtimespec.tv_nsec / 100)
-            var created = FILETIME(dwLowDateTime: DWORD(truncatingIfNeeded: ticks), dwHighDateTime: DWORD(truncatingIfNeeded: ticks >> 32))
-            _ = SetFileTime(handle, &created, nil, nil)
-            CloseHandle(handle)
-        }
+        let ticks = (Int64(status.st_birthtimespec.tv_sec) + 11_644_473_600) * 10_000_000 + Int64(status.st_birthtimespec.tv_nsec / 100)
+        _ = setTimes(ofItemAtPath: new, created: ticks, modified: nil)
 
         // The permissions, as `chmod` gives them.
         _ = _wsuChangeMode(ofItemAtPath: new, to: status.st_mode & 0o7777)
@@ -270,6 +283,29 @@ extension FileManager {
             guard read >= 0 else { continue }
             _ = value.withUnsafeBytes { setxattr(new, attribute, $0.baseAddress, read, 0, XATTR_NOFOLLOW | XATTR_CREATE) }
         }
+    }
+
+    /// A date in the units Windows keeps file times in: 100 nanoseconds from 1601.
+    internal static func ticks(_ date: Date) -> Int64 {
+        Int64(((date.timeIntervalSince1970 + 11_644_473_600) * 10_000_000).rounded())
+    }
+
+    /// Sets an item's dates, with the right to do that and no other, which
+    /// its owner always has. A date that is nil stays; a symbolic link is not followed.
+    internal static func setTimes(ofItemAtPath path: String, created: Int64?, modified: Int64?) -> Bool {
+        let handle = _wsuExtendedPath(path).withCString(encodedAs: UTF16.self) {
+            CreateFileW(
+                $0, DWORD(FILE_WRITE_ATTRIBUTES), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
+                DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
+        }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { return false }
+        defer { CloseHandle(handle) }
+        // A time of 0 leaves the one the item has.
+        func time(_ ticks: Int64?) -> FILETIME {
+            FILETIME(dwLowDateTime: DWORD(truncatingIfNeeded: ticks ?? 0), dwHighDateTime: DWORD(truncatingIfNeeded: (ticks ?? 0) >> 32))
+        }
+        var creation = time(created), writing = time(modified)
+        return SetFileTime(handle, &creation, nil, &writing)
     }
 
     /// The POSIX error for a Win32 error of `ReplaceFileW`.

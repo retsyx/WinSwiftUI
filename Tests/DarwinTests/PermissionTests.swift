@@ -422,6 +422,44 @@ final class PermissionTests: DarwinTestCase {
         XCTAssertEqual(close(parent), 0)
     }
 
+    /// A private mode that withholds writing from a folder's owner keeps new
+    /// items out of it, and changes nothing of what is inside.
+    func testAPrivateFolderItsOwnerMayNotWriteLeavesItsContentsAlone() throws {
+        XCTAssertEqual(mkdirat(AT_FDCWD, path("private"), 0o700), 0)
+        XCTAssertEqual(mkdirat(AT_FDCWD, path("private/package"), 0o755), 0)
+        try make("private/package/manifest", containing: "x")
+        XCTAssertEqual(chmod(path("private"), 0o500), 0, "errno \(errno)")
+        assertPrivateList("private", isFolder: true)
+        XCTAssertEqual(permissions("private"), 0o500)
+        XCTAssertEqual(WSUDarwin.access(path("private"), R_OK | X_OK), 0)
+        assertFails(WSUDarwin.access(path("private"), W_OK), EACCES)
+        assertFails(open(path("private/new"), O_WRONLY | O_CREAT, 0o644), EACCES)
+        assertFails(mkdirat(AT_FDCWD, path("private/new"), 0o755), EACCES)
+        assertFails(rename(path("private/package"), path("private/renamed")), EACCES)
+
+        XCTAssertEqual(permissions("private/package") & 0o700, 0o700)
+        try make("private/package/new", containing: "y")
+        try Data("z".utf8).write(to: URL(fileURLWithPath: path("private/package/manifest")), options: .atomic)
+        XCTAssertEqual(chmod(path("private/package/new"), 0o600), 0, "errno \(errno)")
+        XCTAssertEqual(unlink(path("private/package/new")), 0, "errno \(errno)")
+
+        XCTAssertEqual(chmod(path("private"), 0o700), 0, "errno \(errno)")
+        assertPrivateList("private", isFolder: true)
+        XCTAssertEqual(rename(path("private/package"), path("private/renamed")), 0, "errno \(errno)")
+
+        // Nothing in a folder that may not be searched can be reached.
+        try make("private/file", containing: "x")
+        XCTAssertEqual(chmod(path("private"), 0), 0, "errno \(errno)")
+        assertFails(open(path("private/file"), O_RDONLY), EACCES)
+        for mode: mode_t in [0o700, 0o755] {
+            XCTAssertEqual(chmod(path("private"), mode), 0, "errno \(errno)")
+            XCTAssertEqual(permissions("private") & 0o700, 0o700)
+            XCTAssertEqual(try String(contentsOfFile: path("private/file"), encoding: .utf8), "x")
+            XCTAssertEqual(chmod(path("private"), 0), 0, "errno \(errno)")
+        }
+        XCTAssertEqual(chmod(path("private"), 0o700), 0, "errno \(errno)")
+    }
+
     /// Listing and searching are withheld the same way, and a folder that is
     /// given nothing by the one above it holds to its mode too.
     func testASharedModeWithholdsListingAndSearching() throws {

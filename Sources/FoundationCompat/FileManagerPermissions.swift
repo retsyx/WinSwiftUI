@@ -153,15 +153,29 @@ extension FileManager {
     public func _wsuSetAttributes(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
         // A path in POSIX drive form, `/c/Users/...`, is accepted: see ProcessPaths.swift.
         let path = _wsuWindowsPath(path)
-        guard let mode = Self.mode(in: attributes) else { return try setAttributes(attributes, ofItemAtPath: path) }
+        guard let mode = Self.mode(in: attributes) else { return try setAttributesWithoutMode(attributes, ofItemAtPath: path) }
         // The rest first: a mode that takes the owner's right to write away
         // would take away the right to set a date as well.
         let rest = Self.withoutMode(attributes)
-        if !rest.isEmpty { try setAttributes(rest, ofItemAtPath: path) }
+        if !rest.isEmpty { try setAttributesWithoutMode(rest, ofItemAtPath: path) }
         guard _wsuChangeMode(ofItemAtPath: path, to: mode) == 0 else {
             throw Self.failure(WSUDarwin.errno, path: path, reading: WSUDarwin.errno == WSUDarwin.ENOENT)
         }
         rememberMode(mode, ofItemAtPath: path)
+    }
+
+    /// Foundation's `setAttributes(_:ofItemAtPath:)`, and the dates of an item
+    /// it may not open: it asks for the right to read the item, which a Mac
+    /// does not ask of an owner who sets a date.
+    private func setAttributesWithoutMode(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
+        do { try setAttributes(attributes, ofItemAtPath: path) } catch {
+            let modified = attributes[.modificationDate] as? Date, created = attributes[.creationDate] as? Date
+            guard let code = (error as? CocoaError)?.code, code == .fileReadNoPermission || code == .fileWriteNoPermission,
+                  modified != nil || created != nil, Self.setTimes(ofItemAtPath: path, created: created.map(Self.ticks), modified: modified.map(Self.ticks))
+            else { throw error }
+            let rest = attributes.filter { $0.key != .modificationDate && $0.key != .creationDate }
+            if !rest.isEmpty { try setAttributes(rest, ofItemAtPath: path) }
+        }
     }
 
     /// `attributesOfItem(atPath:)`.
@@ -219,7 +233,7 @@ extension FileManager {
         return [
             .type: type, .size: NSNumber(value: UInt64(max(0, info.st_size))),
             .modificationDate: date(info.st_mtimespec), .creationDate: date(info.st_birthtimespec),
-            .systemNumber: NSNumber(value: info.st_dev),
+            .systemNumber: NSNumber(value: UInt32(bitPattern: info.st_dev)),
         ]
     }
 
