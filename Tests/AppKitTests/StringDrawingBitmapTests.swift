@@ -4,7 +4,7 @@ import XCTest
 // AppKit's string drawing into a bitmap: drawn by Core Graphics's text engine
 // where a Mac puts it, in flipped and unflipped contexts, and measured by the
 // same engine while such a context is current. None of these needs a
-// platform.
+// platform but the sizes measured with no such context.
 
 final class StringDrawingBitmapTests: XCTestCase {
     private let unbounded = CGSize(width: CGFloat.infinity, height: CGFloat.infinity)

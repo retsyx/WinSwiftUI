@@ -864,7 +864,16 @@ Task scenario_canvas_text()
         // text it stands for, not of the text beside it.
         const double word = width_of("The quick"), sign = width_of("\xE2\x80\xA6");
         const WSUSize room{word + sign + 2, INFINITY};
-        // All of the text in white, the ellipsis with it.
+        // All of the text in white. A text element draws its ellipsis in the text block's own colour, black, so what
+        // is behind it is looked for above its dots, in the upper half of the line.
+        auto upper = [&](const char *name, double x0, double x1) {
+            for (auto const &side : sides)
+            {
+                const Ink ink = ink_in(shown->pixels, {side.second.x, side.second.y, side.second.width, shown->measured.height / 2});
+                check(ink.count > 0 && std::abs(ink.x0 - x0) <= 1.5 * pixel && std::abs(ink.x1 - x1) <= 1.5 * pixel,
+                      "%s: %s's background is from %.2f to %.2f: %s", name, side.first, x0, x1, describe(ink).c_str());
+            }
+        };
         auto behind = [&](const char *text, bool mark) {
             WSUTextRun run = white(text, font, false);
             if (mark) run.background = marker;
@@ -872,13 +881,13 @@ Task scenario_canvas_text()
         };
         const std::vector<WSUTextRun> before_cut = {behind("The quick", true), behind(" brown fox jumps", false)};
         shown->pixels = co_await show("The quick brown fox jumps", before_cut, one_line, room);
-        both("a run that ends at the cut", 0, word, 0, shown->measured.height, 1.5 * pixel);
+        upper("a run that ends at the cut", 0, word);
         const std::vector<WSUTextRun> after_cut = {behind("The quick", false), behind(" brown fox jumps", true)};
         shown->pixels = co_await show("The quick brown fox jumps", after_cut, one_line, room);
-        both("a run that begins at the cut", word, word + sign, 0, shown->measured.height, 1.5 * pixel);
+        upper("a run that begins at the cut", word, word + sign);
         const std::vector<WSUTextRun> after_head = {behind("jumps over the ", false), behind("The quick", true)};
         shown->pixels = co_await show("jumps over the The quick", after_head, head, room);
-        both("a run that begins after an ellipsis at the head", sign, sign + word, 0, shown->measured.height, 1.5 * pixel);
+        upper("a run that begins after an ellipsis at the head", sign, sign + word);
 
         // Two runs in one colour that touch show no seam between them: every row of the line is ink all the way.
         const std::vector<WSUTextRun> touching = {white("aaa ", font, true), white("bbb", large, true)};
