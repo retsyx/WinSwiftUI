@@ -65,6 +65,55 @@ internal final class SecurityIdentifier: @unchecked Sendable {
         subAuthorities: [3, 1024, 1_065_365_936, 1_281_604_716, 3_511_738_428, 1_654_721_687, 432_734_479, 3_232_135_806, 4_053_264_122, 3_456_934_681])
 }
 
+extension SecurityIdentifier {
+    /// The user this process runs as.
+    static let currentUser: SecurityIdentifier? = {
+        var token: HANDLE?
+        guard OpenProcessToken(GetCurrentProcess(), DWORD(TOKEN_QUERY), &token), let token else { return nil }
+        defer { CloseHandle(token) }
+        var size: DWORD = 0
+        GetTokenInformation(token, TokenUser, nil, 0, &size)
+        guard size > 0 else { return nil }
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 16)
+        defer { storage.deallocate() }
+        guard GetTokenInformation(token, TokenUser, storage, size, &size),
+              let identifier = storage.load(as: TOKEN_USER.self).User.Sid
+        else { return nil }
+        return SecurityIdentifier(copying: identifier)
+    }()
+}
+
+/// What every session of this user shares by name, and nobody else: the lock
+/// on access lists, its sign of life, and the marker of a running launch.
+///
+/// The lists a launch changes, the notes of its grants and its AppContainer
+/// belong to the user, whichever session a launch runs in, so the names are
+/// in the namespace all sessions share (`Global\`). That namespace is also
+/// every other user's. The lock's name therefore ends in the user's
+/// identifier, and each object is made with a list that lets the user and
+/// the system in and nobody else: no other user can hold this user's lock,
+/// or make an object of its name first.
+internal enum UserNamed {
+    static func name(_ stem: String) -> String {
+        "Global\\" + stem + (SecurityIdentifier.currentUser.map { "." + $0.text } ?? "")
+    }
+
+    /// Calls `body` with the security an object is to be made with, or with
+    /// nil, the system's own, if that cannot be built.
+    static func withSecurity<Result>(_ body: (UnsafeMutablePointer<SECURITY_ATTRIBUTES>?) -> Result) -> Result {
+        var descriptor: PSECURITY_DESCRIPTOR?
+        guard let user = SecurityIdentifier.currentUser,
+              "D:P(A;;GA;;;\(user.text))(A;;GA;;;SY)".withCString(encodedAs: UTF16.self, {
+                  ConvertStringSecurityDescriptorToSecurityDescriptorW($0, 1, &descriptor, nil)
+              }), let descriptor
+        else { return body(nil) }
+        defer { LocalFree(descriptor) }
+        var attributes = SECURITY_ATTRIBUTES(
+            nLength: DWORD(MemoryLayout<SECURITY_ATTRIBUTES>.size), lpSecurityDescriptor: descriptor, bInheritHandle: false)
+        return body(&attributes)
+    }
+}
+
 /// Access control lists, as far as the sandbox needs to read and change them.
 internal enum AccessList {
     static let read: DWORD = 0x0012_00A9  // FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
@@ -107,8 +156,11 @@ internal enum AccessList {
     // so, and a child was then refused its own interpreter's script ("can't
     // open file …\Engine\worker.py: [Errno 13]"). So every change a launch
     // makes to lists, the grants, their removal and the sweep of abandoned
-    // ones, is made under one named mutex of the session's, and none is made
-    // without it.
+    // ones, is made under one named mutex of the user's, and none is made
+    // without it. The mutex is the user's in every session (`UserNamed`): the
+    // lists, the notes of grants and the AppContainers are the user's, not a
+    // session's, and a second session of the same user (a remote one) changes
+    // the same lists.
     //
     // The wait for it has an end, since any program of the user's can hold a
     // named mutex, or be stopped while holding it. But the lock is held
@@ -121,10 +173,10 @@ internal enum AccessList {
     // read its own standard library). So a wait ends only when the holder
     // shows no sign of life, or at a cap that no honest queue reaches:
     //
-    // - Whoever holds the lock raises a number all launches share (`beat`)
-    //   when it takes the lock, once a second while it holds it, and when it
-    //   lets go. A process that is stopped raises nothing.
-    // - A launch that waits gives up when the number has stood still for
+    // - Whoever holds the lock changes the state of an event all launches
+    //   share (`beat`) when it takes the lock and twice a second while it
+    //   holds it. A process that is stopped changes nothing.
+    // - A launch that waits gives up when the event has kept its state for
     //   `lockWait`, or when it has waited `lockCap` in all.
     // - A launch that gave up has not got the lock, and changes no list. A
     //   launch that was to grant fails, with a message that says so; one that
@@ -142,7 +194,7 @@ internal enum AccessList {
     }
 
     /// How long a launch waits for a holder that shows no sign of life, in
-    /// milliseconds. Many of the beats an honest holder gives, one a second,
+    /// milliseconds. Many of the beats an honest holder gives, two a second,
     /// and short enough that an app whose lock a stopped process holds is
     /// told so before its user gives up on it. Tests set a shorter one.
     nonisolated(unsafe) static var lockWait: DWORD = 30_000
@@ -150,28 +202,32 @@ internal enum AccessList {
     /// How long a launch waits for the lock in all, in milliseconds, while
     /// its holders do show life: far more than a dozen first grants on a
     /// runtime one after another take on a machine that is busy, and an end
-    /// to waiting on a program that raises the number for ever. Tests set a
+    /// to waiting on a program that changes the event for ever. Tests set a
     /// shorter one.
     nonisolated(unsafe) static var lockCap: DWORD = 600_000
 
-    static let lockName = "Local\\WSU.sandbox.access-lists"
+    static let lockName = UserNamed.name("WSU.sandbox.access-lists")
 
-    /// The number the holders of the lock raise: eight bytes of memory that
-    /// every launch of this user's session shares by name. Nil if it cannot
-    /// be had, and a wait is then bounded by `lockWait` alone.
-    nonisolated(unsafe) private static let beat: UnsafeMutablePointer<UInt64>? = {
-        // PAGE_READWRITE; FILE_MAP_WRITE | FILE_MAP_READ. The mapping stays for the life of the process.
-        guard let mapping = (lockName + ".beat").withCString(encodedAs: UTF16.self, {
-            CreateFileMappingW(INVALID_HANDLE_VALUE, nil, 0x04, 0, 8, $0)
-        }), let view = MapViewOfFile(mapping, 0x0002 | 0x0004, 0, 0, 8) else { return nil }
-        return view.assumingMemoryBound(to: UInt64.self)
-    }()
+    /// The holders' sign of life: an event that every launch of this user
+    /// shares by name, and whose state a holder changes. Nil if it cannot be
+    /// had, and a wait is then bounded by `lockWait` alone.
+    ///
+    /// An event, and not memory shared by name: an ordinary user may not
+    /// make shared memory in the namespace all sessions share, and may make
+    /// an event there.
+    nonisolated(unsafe) private static let beat: HANDLE? = UserNamed.withSecurity { security in
+        (lockName + ".beat").withCString(encodedAs: UTF16.self) { CreateEventW(security, true, false, $0) }
+    }
 
-    /// Raised by a holder only, so two raises never meet but a holder's own
-    /// two threads', and a raise lost between those loses nothing: the
-    /// number still moved.
+    /// Whether the event is set, which is all its state is.
+    private static var beatState: Bool { beat.map { WaitForSingleObject($0, 0) == 0 } ?? false }
+
+    /// Changes the event's state. A holder's doing only, so two changes
+    /// never meet but a holder's own two threads', and one lost between
+    /// those is made up by the next.
     static func raiseBeat() {
-        if let beat { beat.pointee &+= 1 }
+        guard let beat else { return }
+        if beatState { ResetEvent(beat) } else { SetEvent(beat) }
     }
 
     /// Runs `body` with the lock on access lists, or, if the wait for it
@@ -180,12 +236,15 @@ internal enum AccessList {
     static func withLock<Result>(
         quiet: DWORD = AccessList.lockWait, cap: DWORD = AccessList.lockCap, _ body: (Turn) throws -> Result
     ) rethrows -> Result {
-        guard let mutex = lockName.withCString(encodedAs: UTF16.self, { CreateMutexW(nil, false, $0) }) else {
+        let made = UserNamed.withSecurity { security in
+            lockName.withCString(encodedAs: UTF16.self) { CreateMutexW(security, false, $0) }
+        }
+        guard let mutex = made else {
             return try body(.gaveUp("the lock on access control lists could not be made (Windows error \(GetLastError()))"))
         }
         defer { CloseHandle(mutex) }
         let started = GetTickCount64()
-        var seen = beat?.pointee ?? 0
+        var seen = beatState
         var moved = started
         var turn: Turn?
         while turn == nil {
@@ -197,8 +256,9 @@ internal enum AccessList {
             } else if waited != 0x102 {  // WAIT_TIMEOUT
                 turn = .gaveUp("the lock on access control lists could not be waited for (Windows error \(GetLastError()))")
             } else {
-                if let beat, beat.pointee != seen {
-                    seen = beat.pointee
+                let state = beatState
+                if state != seen {
+                    seen = state
                     moved = now
                 }
                 if now - moved >= UInt64(quiet) {
@@ -217,7 +277,7 @@ internal enum AccessList {
         let finished = DispatchSemaphore(value: 0)
         if stop != nil {
             let ticker = Thread {
-                while WaitForSingleObject(HANDLE(bitPattern: stopNumber), 1000) == 0x102 { raiseBeat() }
+                while WaitForSingleObject(HANDLE(bitPattern: stopNumber), 500) == 0x102 { raiseBeat() }
                 finished.signal()
             }
             ticker.name = "WSU access-list lock"
@@ -229,10 +289,19 @@ internal enum AccessList {
                 finished.wait()
                 CloseHandle(stop)
             }
-            raiseBeat()
             ReleaseMutex(mutex)
         }
         return try body(.held)
+    }
+
+    /// Whether the item open as `handle` has been removed since it was
+    /// opened: it is being deleted, or has no name left. What is done to the
+    /// list of such an item fails, or changes what nobody will open again.
+    static func hasGone(_ handle: HANDLE) -> Bool {
+        var information = FILE_STANDARD_INFO()
+        guard GetFileInformationByHandleEx(handle, FileStandardInfo, &information, DWORD(MemoryLayout<FILE_STANDARD_INFO>.size))
+        else { return false }
+        return information.DeletePending != 0 || information.NumberOfLinks == 0
     }
 
     /// Opens a file or directory to read and change its list. A symbolic
@@ -1179,8 +1248,12 @@ internal enum Sandbox {
     /// Marks an identifier as one made for a single launch by this code.
     private static let launchTag: [UInt32] = _wsuLaunchCapabilityTag
 
-    private static func livenessName(_ random: ArraySlice<UInt32>) -> String {
-        "Local\\WSU.sandbox." + random.map { String($0, radix: 16) }.joined(separator: "-")
+    /// The name of the marker a launch holds for as long as it runs. In the
+    /// namespace every session shares, as the lock is: a launch in another
+    /// session of the user must find a running one's marker, or it takes the
+    /// launch for dead and removes its grants.
+    static func livenessName(_ random: ArraySlice<UInt32>) -> String {
+        "Global\\WSU.sandbox." + random.map { String($0, radix: 16) }.joined(separator: "-")
     }
 
     /// Whether an entry is left over from a launch that is no longer running:
@@ -1381,7 +1454,9 @@ internal enum Sandbox {
             // The marker comes before the AppContainer: one that is
             // registered and has no marker is a dead launch's, and the next
             // sweep, here or in another app, removes it.
-            let marker = Sandbox.livenessName(random[...]).withCString(encodedAs: UTF16.self) { CreateEventW(nil, true, false, $0) }
+            let marker = UserNamed.withSecurity { security in
+                Sandbox.livenessName(random[...]).withCString(encodedAs: UTF16.self) { CreateEventW(security, true, false, $0) }
+            }
             guard let marker else {
                 throw LaunchFailure(code: WSUDarwin.EPERM, message: "The sandbox cannot be made: the launch's marker could not be created (Windows error \(GetLastError()))")
             }
@@ -1425,7 +1500,6 @@ internal enum Sandbox {
                 try makeJob()
                 try grantLocations()
                 try admitToPipes(fifos)
-                keepWhatTheAppMakes()
                 try offerBroker()
             } catch {
                 end()
@@ -1480,9 +1554,13 @@ internal enum Sandbox {
         }
 
         /// Tells the Darwin shim of the launch, so that what the app makes
-        /// below the folders the child may write, while the child runs, is
-        /// kept from it as what was there at the start is: a file of a kept
-        /// name made private, and every FIFO (SandboxedLaunches.swift).
+        /// below the folders the child may write is kept from it as what was
+        /// there already is: a file of a kept name made private, and every
+        /// FIFO (SandboxedLaunches.swift). Before any of the folders is
+        /// granted and walked (`grantLocationsNow`): an item another thread
+        /// of the app makes meanwhile is then kept by whichever comes to it,
+        /// the shim as it is made or the walk, and there is no moment in
+        /// which one is made that neither sees.
         private func keepWhatTheAppMakes() {
             guard !writableFolders.isEmpty else { return }
             let launch = self.launch, keepsFIFOs = policy.deniesRemovingFIFOs
@@ -1531,7 +1609,16 @@ internal enum Sandbox {
         /// rename meanwhile sends it elsewhere. The name is one ordinary
         /// file name, so that what the user's cleanup must remove can be
         /// named by it. Nothing that exists is replaced.
+        ///
+        /// A request that is served after the launch has ended would leave a
+        /// marker with an entry for a launch that is over, which nothing
+        /// takes away: the end of the launch has taken its entries away
+        /// already. So one is refused from then on, and the launch's end
+        /// waits for one that is being served: both hold the session's lock.
         fileprivate func makeFIFO(at written: String, mode: mode_t) -> Int32 {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !ended else { return WSUDarwin.EPERM }
             let path = written.backslashed
             let scalars = Array(path.unicodeScalars)
             let isLetter = { (scalar: Unicode.Scalar) in ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) }
@@ -1652,12 +1739,27 @@ internal enum Sandbox {
                         message: "The sandbox cannot be made: the note of this launch's grants could not be written to \(note.path) (\(error.localizedDescription)). Nothing was started.")
                 }
             }
+            // Every place is opened, and every folder found where it really
+            // is, before one of them is granted: the Darwin shim is told of
+            // the launch first (`keepWhatTheAppMakes`).
+            var places: [(location: SandboxPolicy.Location, handle: HANDLE)] = []
+            defer { for place in places { CloseHandle(place.handle) } }
             for location in writable {
                 guard let handle = AccessList.open(location.path) else {
                     let code = GetLastError()
                     if code == DWORD(ERROR_FILE_NOT_FOUND) || code == DWORD(ERROR_PATH_NOT_FOUND) { continue }
                     throw failure(location, "its access control list cannot be changed", code)
                 }
+                places.append((location, handle))
+                guard location.coversSubtree else { continue }
+                // Without its path nothing made in the folder could be kept from the child.
+                guard let place = Sandbox.finalPath(handle) else {
+                    throw failure(location, "the system does not say where it really is", GetLastError())
+                }
+                writableFolders.append(place)
+            }
+            keepWhatTheAppMakes()
+            for (location, handle) in places {
                 granted.append(location)
                 // A place whose mode the child may not change (`fixedModes`)
                 // grants it everything else on itself, and all of it on what
@@ -1674,17 +1776,22 @@ internal enum Sandbox {
                     code = AccessList.edit(
                         handle, removing: { _ in false }, adding: (launch, AccessList.modify, AccessList.subtree | AccessList.below))
                 }
-                if location.coversSubtree, let place = Sandbox.finalPath(handle) { writableFolders.append(place) }
-                CloseHandle(handle)
                 guard code == 0 else { throw failure(location, "its access control list cannot be changed", code) }
                 guard location.coversSubtree else { continue }
                 // What is below inherits the entry, except items with a list
                 // of their own that inherits nothing: private files and
                 // folders the app made there that keep one (the Darwin shim's
                 // PrivateFolder.swift). They get the entry themselves.
+                //
+                // The app goes on using the folder meanwhile. An item that
+                // went between being listed and being looked at (the
+                // temporary file of an atomic write, a folder being removed)
+                // is nothing to grant. Any other failure refuses the launch.
                 for item in AccessList.descendants(of: location.path) {
                     guard let handle = AccessList.open(item.path) else {
-                        throw failure(location, "the list of \(item.path.withoutExtendedPrefix) inside it cannot be changed", GetLastError())
+                        let code = GetLastError()
+                        if code == DWORD(ERROR_FILE_NOT_FOUND) || code == DWORD(ERROR_PATH_NOT_FOUND) { continue }
+                        throw failure(location, "the list of \(item.path.withoutExtendedPrefix) inside it cannot be changed", code)
                     }
                     defer { CloseHandle(handle) }
                     // What the profile keeps from the child ("Kept from the
@@ -1694,13 +1801,13 @@ internal enum Sandbox {
                         let isFIFO = _wsuIsFIFO(handle)
                         if isFIFO {
                             let admitted: DWORD? = _wsuWithPipe(forFIFO: item.path) { self.admit(toPipe: $0) }
-                            guard admitted == nil || admitted == 0 else {
+                            guard admitted == nil || admitted == 0 || AccessList.hasGone(handle) else {
                                 throw failure(location, "the FIFO \(item.path.withoutExtendedPrefix) inside it could not be opened to the sandboxed process", admitted ?? 0)
                             }
                         }
                         if isKeptName(item.path) || (isFIFO && policy.deniesRemovingFIFOs) {
                             let code = keep(handle)
-                            guard code == 0 else {
+                            guard code == 0 || AccessList.hasGone(handle) else {
                                 throw failure(location, "\(item.path.withoutExtendedPrefix) inside it, which the profile keeps from the sandboxed process, could not be given a list of its own", code)
                             }
                             continue
@@ -1710,7 +1817,9 @@ internal enum Sandbox {
                     let code = AccessList.edit(
                         handle, removing: Sandbox.isStale,
                         adding: (launch, AccessList.modify, item.isDirectory ? AccessList.subtree : 0))
-                    guard code == 0 else { throw failure(location, "the list of \(item.path.withoutExtendedPrefix) inside it cannot be changed", code) }
+                    guard code == 0 || AccessList.hasGone(handle) else {
+                        throw failure(location, "the list of \(item.path.withoutExtendedPrefix) inside it cannot be changed", code)
+                    }
                 }
             }
         }
