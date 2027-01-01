@@ -42,8 +42,7 @@ extension JSONSerialization {
             let bytes = [UInt8](data)
             // Only text in UTF-8 is looked into: its bytes are its characters' places.
             guard !bytes.prefix(4).contains(0), bytes.prefix(2) != [0xFE, 0xFF], bytes.prefix(2) != [0xFF, 0xFE] else { throw error }
-            if description.hasPrefix("Number "), description.hasSuffix(" is not representable in Swift."),
-               !options.contains(.json5Allowed) {
+            if description.hasPrefix("Number "), description.hasSuffix(" is not representable in Swift.") {
                 return try JSONNumbersOutOfRange(bytes: bytes, refusal: error).read(options)
             }
             throw JSONMistake.withLineAndColumn(error, in: bytes)
@@ -190,13 +189,16 @@ private struct JSONNumbersOutOfRange {
         case let text as String:
             return text.hasPrefix(marker) ? NSNumber(value: -Double.infinity) : value
         case let dictionary as NSMutableDictionary:
-            for key in dictionary.allKeys {
+            for case let key as AnyHashable in dictionary.allKeys {
                 if (key as? String)?.hasPrefix(marker) == true { isWhole = false }
-                if let item = dictionary[key] { dictionary[key] = restoringNumbers(in: item, marker: marker, isWhole: &isWhole) }
+                guard let item = dictionary.object(forKey: key) else { continue }
+                dictionary.setObject(restoringNumbers(in: item, marker: marker, isWhole: &isWhole), forKey: key)
             }
             return dictionary
         case let array as NSMutableArray:
-            for index in 0..<array.count { array[index] = restoringNumbers(in: array[index], marker: marker, isWhole: &isWhole) }
+            for index in 0..<array.count {
+                array.replaceObject(at: index, with: restoringNumbers(in: array.object(at: index), marker: marker, isWhole: &isWhole))
+            }
             return array
         case let dictionary as [String: Any]:
             if dictionary.keys.contains(where: { $0.hasPrefix(marker) }) { isWhole = false }

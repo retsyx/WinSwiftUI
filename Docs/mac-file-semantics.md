@@ -248,6 +248,16 @@ Apple's `JSONSerialization` writes a floating-point number as `snprintf(buffer, 
 
 Tests: `FoundationCompatTests.JSONNumberTests` (each value above, in a `Double` and an `NSNumber`; `Float` and `CGFloat`; integers, booleans and decimals unchanged and equal to Foundation's text; nested containers, `.sortedKeys`, `.prettyPrinted`, Foundation's own containers, a string that resembles the marker; non-finite values refused), `StandardOverlayTests.JSONNumberPinsTests`.
 
+**Reading.** Windows Foundation reads JSON as Apple's `JSONSerialization` does but for two things, neither documented by Apple; both are what LAD's tests, which pass on a Mac, expect.
+
+| Document | Windows Foundation | A Mac |
+| --- | --- | --- |
+| `{"a":-1e999}`, `-1e309`, `-1.8e308`: a number below a double's range | refused: "Number -1e999 is not representable in Swift." | read, the number negative infinity, which `isValidJSONObject` then refuses and the writer raises an exception for |
+| `{"a":[1,1e999]}`: one above it | refused the same way | refused: "Number wound up as NaN around line 1, column 8.", the place the number's first character |
+| a mistake, such as `{"a":1,` newline `"b" 2}` | "Invalid value around character 12.", bytes from the start | "… around line 2, column 4." |
+
+In app modules `JSONSerialization.jsonObject(with:options:)` is pinned to `_wsuJSONObject(with:options:)` (`JSONReading.swift`), which is Foundation's reader with those two made a Mac's. A document Foundation refuses for a number it cannot hold is read again with each number whose value as a double is infinite replaced by a string no document holds (found by a scan that skips strings); the strings of numbers below the range are then negative infinities, and a number above the range is Apple's refusal, unless a mistake comes before it in the document. A place is given as a line, from one, and a column, from nought and in bytes, as the one message known exactly has them; the words before it are Windows Foundation's. Text that is not UTF-8 is left to Foundation. An adapter that pins reading pins `_wsuJSONObject`, as for writing. Tests: `FoundationCompatTests.JSONReadingTests`, `StandardOverlayTests.FoundationReadingPinsTests`.
+
 ## Listing a folder that is changing
 
 A Mac lists a folder's names as they are at the moment (`readdir`), and `contentsOfDirectory(at:includingPropertiesForKeys:options:)` fails only when the folder cannot be read. Windows Foundation's fails when an entry is renamed or removed while it lists: measured (`swiftc` alone, a thread creating, renaming and removing a file in the folder), 998 of 13,439 listings threw with `.skipsHiddenFiles` and 1,011 without options (NSCocoaErrorDomain 260 over Win32 error 2, or 257 over 5), and `contentsOfDirectory(atPath:)` none of 22,414. LAD's agent bridge (`CADAgentBridge.scan`) lists its requests folder while the agent server writes a request and renames it into place; on the error the bridge stopped, and every later tool call of the task failed ("The LAD task has stopped"). That was `CADAgentBridgeTests/testNativeBuildInspectMeasureRenderAndExportRoundTripThroughMCP`'s second fault, behind its comparison of path forms.
