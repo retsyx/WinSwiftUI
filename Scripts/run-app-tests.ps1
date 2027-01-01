@@ -43,7 +43,8 @@
 #
 # What the app's tests need besides, its recipe's TestSetup script provides.
 # It runs once before the tests, given -Folder (a folder of the run's own,
-# deleted after it) and what Scripts\app.ps1 says recipe scripts are given, and
+# deleted after it, a junction made in it alone and not what it leads to) and
+# what Scripts\app.ps1 says recipe scripts are given, and
 # the entries of -Setup as further parameters. It returns a hashtable:
 #   Environment   variables set for every test
 #   Links         @{ <path in a test's profile folder> = <folder> }: a junction
@@ -243,11 +244,33 @@ for ($index = 0; $index -lt $Jobs; $index++) {
 function Remove-Tree([string]$path) {
     if (-not $path -or -not $path.StartsWith($runRoot, [StringComparison]::OrdinalIgnoreCase)) { return }
     if (-not (Test-Path -LiteralPath $path)) { return }
+    # A junction or link to a folder, which a recipe's TestSetup may have made
+    # in its folder to something every run shares, goes first and alone: what
+    # it leads to is not the run's. With one that cannot be removed, the
+    # folder stays.
+    if (-not (Remove-Links ('\\?\' + $path))) {
+        Write-Warning "could not remove a link inside $path; leaving the folder"
+        return
+    }
     try { [IO.Directory]::Delete('\\?\' + $path, $true); return } catch { }
     # A read-only file (an app's read-only copy of a document) stops the
     # deletion: make the folder's own files writable and try again.
     Clear-ReadOnly ('\\?\' + $path)
     try { [IO.Directory]::Delete('\\?\' + $path, $true) } catch { }
+}
+
+# Removes every junction and link to a folder inside a folder, each alone
+# (removing a directory that is a link removes the link), following none.
+# False if one could not be removed.
+function Remove-Links([string]$folder) {
+    foreach ($entry in (New-Object IO.DirectoryInfo $folder).EnumerateDirectories()) {
+        if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            try { [IO.Directory]::Delete($entry.FullName, $false) } catch { return $false }
+        } elseif (-not (Remove-Links $entry.FullName)) {
+            return $false
+        }
+    }
+    return $true
 }
 
 # Clears the read-only attribute of everything in a folder, following no
