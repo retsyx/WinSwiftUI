@@ -156,6 +156,29 @@ public enum NWError: Error, CustomDebugStringConvertible, Equatable, Sendable {
     }
 }
 
+extension NWError: LocalizedError {
+    /// What an app shows for the error, in the form a Mac gives it:
+    /// "The operation couldn’t be completed. (Network.NWError error 5 -
+    /// Input/output error)". The words after the number are the C library's
+    /// for a POSIX code. A socket error that the C runtime's codes cannot
+    /// name reads as the code that stands for it (POSIXErrorCodes.swift).
+    public var errorDescription: String? {
+        let number: Int32, words: String?
+        switch self {
+        case .posix(let code):
+            number = code.rawValue
+            words = strerror(code.rawValue).map { String(cString: $0) }
+        case .dns(let code):
+            number = code
+            words = nil
+        case .tls(let status):
+            number = status
+            words = nil
+        }
+        return "The operation couldn’t be completed. (Network.NWError error \(number)" + (words.map { " - " + $0 } ?? "") + ")"
+    }
+}
+
 /// The protocols, interfaces and options a connection or listener uses.
 public final class NWParameters: CustomDebugStringConvertible {
     /// The transport protocol at the bottom of the stack.
