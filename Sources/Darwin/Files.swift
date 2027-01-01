@@ -721,7 +721,7 @@ private func renameFile(
 /// works it out again from the new folder's the next time that folder's list
 /// changes. Within one folder, or between private folders, nothing changes.
 /// Returns 0, or -1 with `errno` set.
-private func lockLeavingPrivateFolder(_ source: Location, for destination: Location) -> Int32 {
+internal func lockLeavingPrivateFolder(_ source: Location, for destination: Location) -> Int32 {
     guard let from = PrivateFolder.finalPath(source.directory), let to = PrivateFolder.finalPath(destination.directory),
           from.lowercased() != to.lowercased(),
           PrivateFolder.keepsPrivate(from), !PrivateFolder.keepsPrivate(to)
