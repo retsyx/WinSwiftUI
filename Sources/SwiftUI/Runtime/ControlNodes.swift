@@ -217,6 +217,9 @@ internal struct _ControlLeaf: View, _PrimitiveView {
     var items: [String] = []
     /// The indexes of the items the user cannot choose.
     var disabledItems = IndexSet()
+    /// For a drop-down: whether it is as wide as the item it shows needs,
+    /// and not as its widest item does.
+    var fitsShownItem = false
     var progress: _ProgressLook?
     var prominence: ControlProminence = .standard
     var valueChanged: (@MainActor (Double) -> Void)?
@@ -260,12 +263,19 @@ internal final class _ControlLeafNode: _ViewNode, _ElementNode, _FocusableContro
     /// Reads the value again: a model changed, or the user changed the
     /// control, and the binding may not have taken the change.
     override func refresh() {
-        if let leaf { value = observing(leaf.value) }
+        guard let leaf else { return }
+        let previous = look
+        value = observing(leaf.value)
+        if look != previous { invalidateLayout() }
     }
 
+    /// What the control is measured with.
     private var look: _ControlLook {
-        _ControlLook(size: size, prominence: leaf?.prominence ?? .standard, items: leaf?.items ?? [],
-                     progress: leaf?.progress)
+        var items = leaf?.items ?? []
+        if leaf?.fitsShownItem == true, let shown = Int(exactly: value), items.indices.contains(shown) {
+            items = [items[shown]]
+        }
+        return _ControlLook(size: size, prominence: leaf?.prominence ?? .standard, items: items, progress: leaf?.progress)
     }
 
     override func measure(_ proposal: ProposedViewSize) -> CGSize {
@@ -1234,7 +1244,9 @@ internal final class _PickerNode<Label: View, SelectionValue: Hashable, Content:
             return
         }
         let showsLabel = !environment._labelsHidden
-        // In a grouped form's row: the label at the leading edge, the control at the trailing edge.
+        // In a grouped form's row: the label at the leading edge, the control
+        // at the trailing edge, and a drop-down as wide as the chosen option,
+        // as macOS has it there.
         let isRow = environment._isGroupedFormRow
         let options = options
         let index: @MainActor () -> Double = { [weak self] in Double(self?.selectedIndex(among: options) ?? -1) }
@@ -1252,7 +1264,7 @@ internal final class _PickerNode<Label: View, SelectionValue: Hashable, Content:
                 if showsLabel { picker._label._controlLabelPart() }
                 if isRow { Spacer(minLength: 0) }
                 _ControlLeaf(kind: kind == .menu ? .picker : .segmented, value: index, items: options.map(\.title),
-                             disabledItems: disabled, valueChanged: choose)
+                             disabledItems: disabled, fitsShownItem: isRow, valueChanged: choose)
             }
             ._controlLabelScope()
         case .inline:

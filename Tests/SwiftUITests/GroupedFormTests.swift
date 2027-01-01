@@ -164,6 +164,37 @@ final class GroupedFormTests: XCTestCase {
         XCTAssertEqual(box.height, 34 + (second + 14) + (third + 14), "the box holds its rows and their insets")
     }
 
+    /// In a grouped form a drop-down is as wide as the option it shows
+    /// needs, and changes with it; elsewhere it is as wide as its widest.
+    func testADropDownIsAsWideAsTheOptionItShows() throws {
+        final class Chosen { var binding: Binding<Int>? }
+        struct Choice: View {
+            @State private var choice = 1
+            let chosen: Chosen
+            var body: some View {
+                chosen.binding = $choice
+                return Picker("Pick", selection: $choice) {
+                    Text("One").tag(1)
+                    Text("Seventeen").tag(2)
+                }
+            }
+        }
+        let chosen = Chosen()
+        let shown = show(Form { Section { Choice(chosen: chosen) } }.formStyle(.grouped))
+        // The headless drop-down has 44 points beside its text, at 14 a character.
+        let one = try XCTUnwrap(shown.frames(of: _ControlLeafNode.self).first)
+        XCTAssertEqual(one.width, 44 + 3 * 14)
+        chosen.binding?.wrappedValue = 2
+        shown.host.update()
+        let seventeen = try XCTUnwrap(shown.frames(of: _ControlLeafNode.self).first)
+        XCTAssertEqual(seventeen.width, 44 + 9 * 14)
+        XCTAssertEqual(seventeen.maxX, one.maxX, "it ends where it ended")
+        XCTAssertEqual(shown.controls.first?.items, ["One", "Seventeen"])
+
+        let plain = show(Choice(chosen: chosen))
+        XCTAssertEqual(try XCTUnwrap(plain.frames(of: _ControlLeafNode.self).first).width, 44 + 9 * 14)
+    }
+
     /// A toggle of the automatic style is a switch anywhere in a grouped
     /// form. One given a style has that style.
     func testAnAutomaticToggleIsASwitch() {
