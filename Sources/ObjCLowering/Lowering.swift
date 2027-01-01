@@ -423,10 +423,10 @@ private final class LoweringPass: SyntaxVisitor {
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
         lower(superclassOf: node)
-        giveTypeInformation(to: node)
         context.push(.init(typeName: node.name.text, isClass: true,
                            exposesAllMembers: Exposure.has("objcMembers", in: node.attributes),
                            isGeneric: node.genericParameterClause != nil, isPrivate: isPrivate(node.modifiers)))
+        giveTypeInformation(to: node)
         if let type = context.qualifiedTypeName, index.types[type]?.hasExposedMembers == true, !context.typeIsLocal {
             let position = node.memberBlock.leftBrace.endPositionBeforeTrailingTrivia
             let location = converter.location(for: position)
@@ -887,14 +887,18 @@ private final class LoweringPass: SyntaxVisitor {
     /// insertion comes before the class's token, which is made last, and so
     /// stays first in the body.
     ///
-    /// A class that says it is `Codable` is left as it is: the compiler may
-    /// write its coding from its stored properties, and the word would be
-    /// one of them.
+    /// A class that says it is `Codable`, in its declaration or in an
+    /// extension, gains it only if it writes out its `CodingKeys`. Without
+    /// them the compiler makes a key for every stored property, and the word
+    /// would be in what the class encodes. Such a class is left as it is: as
+    /// an attribute's value it can still stop the process.
     private func giveTypeInformation(to node: ClassDeclSyntax) {
         guard let inherited = node.inheritanceClause?.inheritedTypes.map(\.type.trimmedDescription),
               let superclass = inherited.first, ObjCNaming.rootObjectNames.contains(superclass),
-              index.types["NSObject"]?.isClassDeclaredHere != true,
-              !inherited.contains(where: { ["Codable", "Encodable", "Decodable"].contains($0) }) else { return }
+              index.types["NSObject"]?.isClassDeclaredHere != true else { return }
+        let adopted = context.qualifiedTypeName.flatMap { index.types[$0]?.inheritedNames } ?? []
+        let writesCodingKeys = node.memberBlock.members.contains { $0.decl.as(EnumDeclSyntax.self)?.name.text == "CodingKeys" }
+        guard writesCodingKeys || adopted.union(inherited).isDisjoint(with: ["Codable", "Encodable", "Decodable"]) else { return }
         insert(" private let __objcTypeInformation: UInt64 = \(runtime)._objcTypeInformation;",
                at: node.memberBlock.leftBrace.endPositionBeforeTrailingTrivia.utf8Offset)
     }

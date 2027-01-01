@@ -223,8 +223,9 @@ open class NSAppearance: NSObject, @unchecked Sendable {
 ///
 /// Colours resolve on any thread, also while the main one waits for that
 /// thread, so another thread is given what the main one saw last. The
-/// application looks as it launches and whenever the system's settings
-/// change; before anyone has looked, another thread waits for the main one.
+/// application looks as its object is made, as it launches and whenever the
+/// system's settings change; before that, another thread waits for the main
+/// one.
 enum _SystemLook {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var last: SystemAppearance?

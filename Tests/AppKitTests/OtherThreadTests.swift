@@ -91,6 +91,16 @@ final class OtherThreadTests: XCTestCase {
         XCTAssertTrue(zip(light, dark).prefix(4).allSatisfy { $0 != $1 }, "\(light) \(dark)")
     }
 
+    /// A thread may ask for a colour first, while the main one waits: the
+    /// application's object is all that has to be there.
+    func testAColourIsThereForAThreadThatAsksFirst() throws {
+        onMainActor {
+            Platform.install(HeadlessPlatform())
+            _ = NSApplication.shared
+        }
+        XCTAssertNotNil(try elsewhere { NSColor.controlAccentColor.cgColor.components })
+    }
+
     private func onMainActorPlatform() -> HeadlessPlatform {
         var platform: HeadlessPlatform?
         onMainActor { platform = installHeadlessPlatform() }

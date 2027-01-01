@@ -98,6 +98,8 @@ import WSUUniformTypeIdentifiers
         _shared = application
         NSApp = application
         application._installAppleEventHandler()
+        // So that no other thread has to wait for the main one to look.
+        if Platform.isAvailable { _SystemLook.refresh() }
         return application
     }
 

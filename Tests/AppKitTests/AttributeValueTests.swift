@@ -52,6 +52,10 @@ final class AttributeValueTests: XCTestCase {
         override var hash: Int { first }
     }
 
+    /// The same class as it is written: what its first property holds is
+    /// what Core Foundation reads, here no type.
+    private final class Plain: NSObject { let first = 0 }
+
     func testAnAppsOwnObjectsAreCompared() {
         let key = NSAttributedString.Key("origin")
         XCTAssertEqual(run(at: 6, in: appendingThree(key, Origin(0), Origin(1 << 20))), NSRange(location: 6, length: 3))
@@ -71,6 +75,8 @@ final class AttributeValueTests: XCTestCase {
         func type(of object: AnyObject) -> UInt64 {
             Unmanaged.passUnretained(object).toOpaque().load(fromByteOffset: 16, as: UInt64.self) >> 8 & 0x3FF
         }
+        XCTAssertEqual(type(of: Plain()), 0)
+        XCTAssertEqual(type(of: Origin(0)), 1)
         XCTAssertEqual(type(of: NSFont.systemFont(ofSize: 12)), 1)
         XCTAssertEqual(type(of: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)), 1)
         onMainActor {

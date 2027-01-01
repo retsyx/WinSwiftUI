@@ -345,7 +345,10 @@ final class LoweringTests: XCTestCase {
             final class Derived: Base {}
             final class Plain {}
             final class Saved: NSObject, Codable {}
-            protocol Kept: NSObject {}
+            final class Kept: NSObject {}
+            extension Kept: Encodable {}
+            final class Keyed: NSObject, Codable { enum CodingKeys: CodingKey { case x } }
+            protocol Asked: NSObject {}
             extension Origin: CustomReflectable {}
             func make() {
                 final class Local: NSObject { var x = 0 }
@@ -361,7 +364,10 @@ final class LoweringTests: XCTestCase {
             final class Derived: Base {}
             final class Plain {}
             final class Saved: NSObject, Codable {}
-            protocol Kept: NSObject {}
+            final class Kept: NSObject {}
+            extension Kept: Encodable {}
+            final class Keyed: NSObject, Codable { \(word) enum CodingKeys: CodingKey { case x } }
+            protocol Asked: NSObject {}
             extension Origin: CustomReflectable {}
             func make() {
                 final class Local: NSObject { \(word) var x = 0 }
