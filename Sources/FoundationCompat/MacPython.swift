@@ -4,10 +4,11 @@
 // `WSU_VIRTUAL_EXECUTABLES` lets a test environment map a Mac program to a
 // Windows one, `/usr/bin/python3=C:\...\python.exe` among them. Mac programs
 // that run such a Python, LAD's tests' fake agents among them, rely on its
-// being a Unix Python: it opens `/...` paths, and it writes `\n`. Windows'
-// Python cannot open a path in a Mac app's form (`/C:/...`: EINVAL) or in a
-// Mac's `/tmp` (`\tmp` at the root of the drive), and writes `\r\n` in text
-// mode. So when the launcher starts a Python interpreter for a Mac path that
+// being a Unix Python: it opens `/...` paths, writes `\n`, and has `fcntl`,
+// `SIGKILL` and process groups. Windows' Python has none of these, cannot open
+// a path in a Mac app's form (`/C:/...`: EINVAL) or in a Mac's `/tmp` (`\tmp`
+// at the root of the drive), and writes `\r\n` in text mode. So when the
+// launcher starts a Python interpreter for a Mac path that
 // `WSU_VIRTUAL_EXECUTABLES` names, and only then, the child gets a small site
 // folder of the shim's own at the front of `PYTHONPATH`, whose
 // `sitecustomize` makes it a Mac's in those respects and changes nothing else
@@ -267,7 +268,9 @@ which it differs from Windows' Python. This makes them as on a Mac:
    of its own (start_new_session, process_group) is started in a job object,
    which what it starts is in too, and os.killpg ends all of it; os.getpgid
    knows those groups. Groups that this process did not make cannot be named,
-   and a new session is no more than its group.
+   and a new session is no more than its group. A program that only stands for
+   another (Git's bin/sh.exe for its usr/bin/bash.exe) is ended with it. A
+   shell is given the kill the launcher gives one (MacShell.swift).
 
 What cannot be done here stays absent, os.fork and os.setsid with it. Nothing
 else changes. Then the next sitecustomize on sys.path runs, if there
