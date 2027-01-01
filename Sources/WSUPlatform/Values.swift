@@ -199,15 +199,21 @@ public struct TextRun: Equatable, Sendable {
     public var isStruckThrough: Bool
     /// Extra space between characters, in points.
     public var tracking: Double
+    /// A colour behind the run, for an attributed string's `backgroundColor`;
+    /// nil for none. It fills the run's width on each line the run is on, as
+    /// high as the line without the line spacing, under the text of every
+    /// run, and changes no measurement.
+    public var backgroundColor: PlatformColor?
 
     public init(_ text: String, font: FontDescription, color: PlatformColor, isUnderlined: Bool = false,
-                isStruckThrough: Bool = false, tracking: Double = 0) {
+                isStruckThrough: Bool = false, tracking: Double = 0, backgroundColor: PlatformColor? = nil) {
         self.text = text
         self.font = font
         self.color = color
         self.isUnderlined = isUnderlined
         self.isStruckThrough = isStruckThrough
         self.tracking = tracking
+        self.backgroundColor = backgroundColor
     }
 }
 

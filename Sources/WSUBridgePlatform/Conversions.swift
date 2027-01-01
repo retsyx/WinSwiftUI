@@ -502,7 +502,9 @@ struct BridgeText {
         text = arena.string(runs.map(\.text).joined())
         self.runs = arena.array(zip(runs, Self.lengths(runs)).map { run, length in
             WSUTextRun(length: length, font: FontCache.font(run.font), color: WSUColor(run.color),
-                       underline: run.isUnderlined, strikethrough: run.isStruckThrough, tracking: run.tracking)
+                       underline: run.isUnderlined, strikethrough: run.isStruckThrough, tracking: run.tracking,
+                       // An alpha of 0 is the bridge's "none".
+                       background: run.backgroundColor.map { WSUColor($0) } ?? WSUColor(red: 0, green: 0, blue: 0, alpha: 0))
         })
         count = Int32(runs.count)
     }

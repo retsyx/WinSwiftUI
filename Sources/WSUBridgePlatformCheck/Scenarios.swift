@@ -339,6 +339,28 @@ func textScenario(_ h: Harness, _ runner: Runner) async {
     } else {
         h.check(false, "render gave pixels")
     }
+
+    // A run's background: behind the run, and no part of what the text measures.
+    let marked = [TextRun("one ", font: FontDescription(size: 15), color: .black),
+                  TextRun("two", font: FontDescription(size: 15), color: .black, backgroundColor: red)]
+    let plain = marked.map { TextRun($0.text, font: $0.font, color: $0.color) }
+    let unlimited = CGSize(width: CGFloat.infinity, height: CGFloat.infinity)
+    let size = h.platform.measureText(marked, options: TextLayoutOptions(), proposed: unlimited)
+    h.check(size == h.platform.measureText(plain, options: TextLayoutOptions(), proposed: unlimited) && plain[1].backgroundColor == nil,
+            "a run's background changes no measurement: \(size)")
+    text.frame = CGRect(origin: CGPoint(x: 10, y: 10), size: size)
+    text.setText(marked, options: TextLayoutOptions())
+    await h.turns(3)
+    if let bitmap = await h.render(text) {
+        // Above the letters of each run: nothing is behind the first, its background behind the second.
+        let before = bitmap.color(at: CGPoint(x: 2, y: 1)), behind = bitmap.color(at: CGPoint(x: size.width - 3, y: 1))
+        h.check(behind.isClose(to: 255, 0, 0) && !before.isClose(to: 255, 0, 0),
+                "the background is behind its run and not the one before it: \(behind), \(before)")
+    } else if h.isHeadless {
+        h.skip("a background's pixels: the headless platform renders nothing")
+    } else {
+        h.check(false, "render gave pixels")
+    }
     text.isSelectable = true
     h.check(text.isSelectable, "selectable reads back")
     window.close()
@@ -645,6 +667,28 @@ func imagesScenario(_ h: Harness, _ runner: Runner) async {
         h.check(decoded?.pixels?.pixel(x: 1, y: 0).red == 255, "and its pixels survive the round trip")
     }
     h.check(h.platform.makeImage(encoded: Data([1, 2, 3, 4]), scale: 1) == nil, "data that is no image makes no image")
+
+    // An image's contents are read on a worker while the main thread waits for that worker: reading them must
+    // not wait for the main thread in turn.
+    final class Read: @unchecked Sendable {
+        var size = CGSize.zero
+        var pixels: PlatformBitmap?
+        var png: Data?
+    }
+    let read = Read()
+    let done = DispatchSemaphore(value: 0)
+    Thread.detachNewThread {
+        read.size = image.size
+        read.pixels = image.pixels
+        read.png = image.encoded(as: "public.png", quality: 1)
+        done.signal()
+    }
+    let finished = done.wait(timeout: .now() + 20) == .success
+    h.check(finished, "a worker reads an image's size, pixels and encoding while the main thread waits for it")
+    if finished {
+        h.check(read.size == image.size && read.pixels == image.pixels && read.png == png,
+                "and it reads what the main thread reads (\(read.size), \(read.pixels?.width ?? 0) pixels wide, \(read.png?.count ?? 0) bytes)")
+    }
     let symbol = h.platform.makeSymbolImage(named: "U+E721", pointSize: 16, weight: 400)
     h.check(symbol?.isTemplate == true && symbol?.size.width ?? 0 > 0,
             "a symbol is a template of about its point size: \(symbol?.size ?? .zero)")

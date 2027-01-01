@@ -128,14 +128,20 @@ extension PlatformApplicationDelegate {
 
 // MARK: Images, clipboard, menus
 
+/// An image. What it shows never changes once it is made, so its size, its
+/// pixels and its encoded forms are read on any thread, and the reading never
+/// waits for the main thread: an app reads them on its workers, and its main
+/// thread may be waiting for those very workers. Whether it is a template
+/// can change, and is the main actor's.
 @MainActor
-public protocol PlatformImage: AnyObject {
-    /// In points.
-    var size: CGSize { get }
-    var pixels: PlatformBitmap? { get }
+public protocol PlatformImage: AnyObject, Sendable {
+    /// In points. Any thread.
+    nonisolated var size: CGSize { get }
+    /// Any thread.
+    nonisolated var pixels: PlatformBitmap? { get }
     /// Encodes as "public.png", "public.jpeg" or "public.tiff". `quality` is
-    /// 0 to 1 for lossy types.
-    func encoded(as type: String, quality: Double) -> Data?
+    /// 0 to 1 for lossy types. Any thread.
+    nonisolated func encoded(as type: String, quality: Double) -> Data?
     /// A template image: only its coverage matters, and where it is shown it
     /// is filled with the tint. Symbols are templates from the start.
     var isTemplate: Bool { get set }
