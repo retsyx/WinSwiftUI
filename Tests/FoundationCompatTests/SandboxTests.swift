@@ -919,7 +919,11 @@ final class SandboxTests: XCTestCase {
         // granted to the launch's AppContainer, which has gone.
         let shared = try Sandbox.sharedCapability(forApp: identity).text
         let runtimeList = try XCTUnwrap(Probe.accessList(Probe.windows(runtime)))
-        XCTAssertTrue(runtimeList.contains("(A;OICI;0x1200a9;;;\(shared))"), runtimeList)
+        // In two entries: one for what is below, and the folder's own, which
+        // is written when all below has the first and says the tree is granted.
+        XCTAssertTrue(runtimeList.contains("(A;OICIIO;0x1200a9;;;\(shared))") && runtimeList.contains("(A;;0x1200a9;;;\(shared))"), runtimeList)
+        let probeList = try XCTUnwrap(Probe.accessList(path(runtime, "probe.exe")))
+        XCTAssertTrue(probeList.contains("(A;ID;0x1200a9;;;\(shared))"), probeList)
         XCTAssertFalse(runtimeList.contains("S-1-15-2-"), "an AppContainer is named in the runtime's list: \(runtimeList)")
         XCTAssertFalse(runtimeList.contains(launch), runtimeList)
         XCTAssertFalse(isRegistered(try XCTUnwrap(process.session?.containerName)), "the launch's AppContainer outlived it")
@@ -1004,6 +1008,78 @@ final class SandboxTests: XCTestCase {
         XCTAssertEqual(items.map(Probe.accessList), before)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path), [])
         XCTAssertFalse(isRegistered(session.containerName), "the dead launch's AppContainer is still registered")
+    }
+
+    // MARK: Without the lock on access lists
+
+    /// A launch changes no access list without the lock every launch takes
+    /// for it (`AccessList.withLock`). When the lock is not to be had, the
+    /// launch starts nothing and says why.
+    func testALaunchThatCannotHaveTheLockOnAccessListsStartsNothingAndSaysSo() throws {
+        let items = [Probe.windows(runtime), Probe.windows(writable)]
+        let before = items.map(Probe.accessList)
+        let marker = path(writable, "ran.txt")
+        let usual = AccessList.lockWait
+        AccessList.lockWait = 500
+        defer { AccessList.lockWait = usual }
+        // Held by something that shows no life: a program that was stopped, say.
+        let holder = try HeldAccessListLock()
+        let started = Date()
+        let message = refusal(sandboxArguments(["--write=\(marker)"]))
+        let waited = Date().timeIntervalSince(started)
+        holder.release()
+        XCTAssertTrue(message.contains("no sign of life"), message)
+        XCTAssertTrue(message.contains("no access control list is changed without that lock") && message.contains("Nothing was started"), message)
+        XCTAssertGreaterThanOrEqual(waited, 0.45, "it did not wait for the lock")
+        XCTAssertLessThan(waited, 20, "it waited far past its bound")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "something ran")
+        XCTAssertEqual(items.map(Probe.accessList), before, "a list was changed without the lock")
+
+        // And with the lock to be had again, the same launch runs.
+        let (report, _) = try sandboxed(["--write=\(marker)"])
+        XCTAssertEqual(report.outcome("write", "out\\ran.txt"), "ok", report.text)
+    }
+
+    /// A launch that ends while the lock is not to be had leaves its entries
+    /// where they are, with its note, as a launch whose app was killed does:
+    /// they name a capability no process holds any more. The next launch
+    /// takes them away.
+    func testALaunchThatEndsWithoutTheLockLeavesItsEntriesToTheNext() throws {
+        let items = [Probe.windows(writable), path(writable, "private.txt")]
+        let before = items.map(Probe.accessList)
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = sandboxArguments(["--sleep=120000"])
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let launch = try XCTUnwrap(process.session).launch.text
+        XCTAssertTrue(Probe.accessList(items[0])?.contains(launch) == true)
+
+        let usual = AccessList.lockWait
+        AccessList.lockWait = 500
+        defer { AccessList.lockWait = usual }
+        let holder = try HeldAccessListLock()
+        let ended = Date()
+        process.terminate()
+        process.waitUntilExit()
+        let waited = Date().timeIntervalSince(ended)
+        let left = items.map(Probe.accessList)
+        let notes = try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path).count
+        holder.release()
+        XCTAssertLessThan(waited, 20, "the end of the launch waited far past its bound")
+        for (item, list) in zip(items, left) {
+            XCTAssertTrue(list?.contains(launch) == true, "\(item) lost the entry though the launch did not have the lock")
+        }
+        XCTAssertEqual(notes, 1, "the launch's note went, and nothing would find its entries")
+
+        // The app's next sandboxed launch, of anything, takes them away.
+        let (report, _) = try sandboxed([])
+        XCTAssertFalse(report.capabilities.contains(launch))
+        XCTAssertEqual(items.map(Probe.accessList), before)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path), [])
     }
 
     func testTheNextLaunchTakesAwayWhatAKilledLaunchLeftAnywhere() throws {
@@ -1245,21 +1321,97 @@ final class SandboxTests: XCTestCase {
         }
     }
 
-    func testAProfileThatCannotBeHonouredStartsNothing() {
+    /// A launch through `sandbox-exec` with a profile that is refused: what
+    /// it wrote on its standard error, having ended with the status of a
+    /// `sandbox-exec` that could not apply its sandbox.
+    private func unapplied(_ arguments: [String], file: StaticString = #filePath, line: UInt = #line) throws -> String {
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = arguments
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        let errors = Pipe()
+        process.standardError = errors
+        try process.run()
+        let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationReason, .exit, file: file, line: line)
+        XCTAssertEqual(process.terminationStatus, 71, text, file: file, line: line)
+        XCTAssertTrue(text.hasSuffix("sandbox-exec: sandbox_apply: Operation not permitted\n"), text, file: file, line: line)
+        return text
+    }
+
+    func testAProfileThatCannotBeHonouredStartsNothing() throws {
         let marker = path(writable, "ran.txt")
         let operations = ["--write=\(marker)"]
-        var message = refusal(sandboxArguments(operations, profile: "(version 1)\n(allow default)"))
-        XCTAssertTrue(message.contains("(allow default)") && message.contains("Nothing was started"), message)
-        message = refusal(sandboxArguments(operations, profile: profile + "\n(allow process-fork)"))
+        var message = try unapplied(sandboxArguments(operations, profile: "(version 1)\n(allow default)"))
+        XCTAssertTrue(message.contains("(allow default)"), message)
+        message = try unapplied(sandboxArguments(operations, profile: profile + "\n(allow process-fork)"))
         XCTAssertTrue(message.contains("process-fork"), message)
-        message = refusal(sandboxArguments(operations, profile: profile + "\n(allow file-read* (subpath"))
+        message = try unapplied(sandboxArguments(operations, profile: profile + "\n(allow file-read* (subpath"))
         XCTAssertTrue(message.contains("not closed"), message)
         message = refusal(["-f", path(outside, "missing.sb"), probe.path] + operations)
-        XCTAssertTrue(message.contains("missing.sb"), message)
+        XCTAssertTrue(message.contains("missing.sb") && message.contains("Nothing was started"), message)
         // A program the profile does not name.
         message = refusal(sandboxArguments(operations, command: "/usr/bin/tar"))
         XCTAssertTrue(message.contains("process-exec"), message)
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "something ran")
+    }
+
+    /// What a Mac app does to learn whether it can start a sandbox: it runs
+    /// `sandbox-exec` with a profile of its own and a command that does
+    /// nothing, and reads the status. A Mac's `sandbox-exec` that cannot apply
+    /// its sandbox writes one line and ends with 71.
+    func testARefusedProfileEndsAsASandboxExecThatCouldNotApplyIt() throws {
+        let marker = path(writable, "ran.txt")
+        let allowing = "(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"\(writable.path)\"))"
+        func launch(_ configure: (FoundationCompat.Process) -> Void) throws -> FoundationCompat.Process {
+            let process = FoundationCompat.Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+            process.arguments = ["-p", allowing, probe.path, "--write=\(marker)"]
+            process.currentDirectoryURL = writable
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            configure(process)
+            try process.run()
+            return process
+        }
+        let expected = "sandbox-exec: sandbox profile: (allow default) is refused; the profile must deny by default\n"
+            + "sandbox-exec: sandbox_apply: Operation not permitted\n"
+
+        // With nowhere to write, as an app that only wants the status asks.
+        let ended = DispatchSemaphore(value: 0)
+        let quiet = try launch {
+            $0.standardError = FileHandle.nullDevice
+            $0.terminationHandler = { _ in ended.signal() }
+        }
+        XCTAssertNotEqual(quiet.processIdentifier, 0, "a process of its own stands for sandbox-exec")
+        quiet.waitUntilExit()
+        XCTAssertEqual(ended.wait(timeout: .now() + 30), .success, "the termination handler ran")
+        XCTAssertFalse(quiet.isRunning)
+        XCTAssertEqual(quiet.terminationReason, .exit)
+        XCTAssertEqual(quiet.terminationStatus, 71)
+
+        // A pipe gets the refused rule and the line a Mac's writes, and then ends.
+        let errors = Pipe()
+        let piped = try launch { $0.standardError = errors }
+        XCTAssertEqual(String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), expected)
+        piped.waitUntilExit()
+        XCTAssertEqual(piped.terminationStatus, 71)
+
+        // A file gets it where the handle stands, after what was there.
+        let log = writable.appendingPathComponent("errors.log")
+        try Data("before\n".utf8).write(to: log)
+        let handle = try FileHandle(forWritingTo: log)
+        try handle.seekToEnd()
+        let filed = try launch { $0.standardError = handle }
+        filed.waitUntilExit()
+        try handle.close()
+        XCTAssertEqual(filed.terminationStatus, 71)
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "before\n" + expected)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "the command ran")
     }
 
     func testADirectoryWhoseListCannotBeChangedFailsTheLaunch() throws {

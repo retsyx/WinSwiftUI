@@ -13,6 +13,8 @@ public enum NSAccessibility {
         public static let group = Role(rawValue: "AXGroup")
         public static let button = Role(rawValue: "AXButton")
         public static let radioButton = Role(rawValue: "AXRadioButton")
+        public static let radioGroup = Role(rawValue: "AXRadioGroup")
+        public static let incrementor = Role(rawValue: "AXIncrementor")
         public static let checkBox = Role(rawValue: "AXCheckBox")
         public static let popUpButton = Role(rawValue: "AXPopUpButton")
         public static let menuButton = Role(rawValue: "AXMenuButton")
@@ -105,7 +107,8 @@ extension NSAccessibility.Role {
         }
         let names: [NSAccessibility.Role: String] = [
             .application: "application", .window: "window", .sheet: "sheet", .group: "group", .button: "button",
-            .radioButton: "radio button", .checkBox: "checkbox", .popUpButton: "pop up button", .menuButton: "menu button",
+            .radioButton: "radio button", .radioGroup: "radio group", .incrementor: "stepper",
+            .checkBox: "checkbox", .popUpButton: "pop up button", .menuButton: "menu button",
             .slider: "slider", .textField: "text field", .textArea: "text entry area", .staticText: "text",
             .image: "image", .scrollArea: "scroll area", .scrollBar: "scroll bar", .splitGroup: "split group",
             .splitter: "splitter", .list: "list", .table: "table", .outline: "outline", .row: "row", .column: "column",
@@ -196,6 +199,7 @@ struct _NSAccessibilityStore {
     public override init() {
         _accessibility.isElement = true
         super.init()
+        _NSRegisterStandardActions()
     }
 
     /// Creates an element with a role, a frame in screen coordinates, a label

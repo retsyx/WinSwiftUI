@@ -143,6 +143,27 @@ open class NSHostingView<Content: View>: NSView {
         }
     }
 
+    // MARK: Accessibility
+
+    private var hasChildrenOfItsOwn = false
+
+    /// The elements of the content as it is shown, laid out first if it is
+    /// to be (Runtime/AccessibilityElements.swift), and the views an app
+    /// added over it; or what was set, if anything was.
+    open override func accessibilityChildren() -> [Any]? {
+        if hasChildrenOfItsOwn { return super.accessibilityChildren() }
+        layoutSubtreeIfNeeded()
+        let added = subviews.filter {
+            !$0._elementIsPlacedByHost && !($0 is any _StandInView) && !$0.isAccessibilityHidden()
+        }
+        return _accessibilityElements(of: [_core.host.root], parent: self) + added
+    }
+
+    open override func setAccessibilityChildren(_ accessibilityChildren: [Any]?) {
+        hasChildrenOfItsOwn = accessibilityChildren != nil
+        super.setAccessibilityChildren(accessibilityChildren)
+    }
+
     // MARK: Mouse events sent through AppKit
 
     /// Delivers the mouse events an app sends through AppKit into the
@@ -169,7 +190,22 @@ open class NSHostingView<Content: View>: NSView {
     }
 
     open override func rightMouseDown(with event: NSEvent) {
-        if !_mouseEvents.mouseDown(event) { super.rightMouseDown(with: event) }
+        if _mouseEvents.mouseDown(event) { return }
+        _platformShowsContextMenu = event._isFromPlatform
+        defer { _platformShowsContextMenu = false }
+        super.rightMouseDown(with: event)
+    }
+
+    /// The user's own secondary press is being handled: the platform opens
+    /// the content's context menu, which is its element's.
+    private var _platformShowsContextMenu = false
+
+    /// The menu a secondary press at the event's place shows: the view's
+    /// own, or the nearest `contextMenu` of the content there, as a menu
+    /// whose items do what choosing them does.
+    open override func menu(for event: NSEvent) -> NSMenu? {
+        if let menu = super.menu(for: event) { return menu }
+        return _platformShowsContextMenu ? nil : _mouseEvents.contextMenu(for: event)
     }
 
     open override func rightMouseDragged(with event: NSEvent) {

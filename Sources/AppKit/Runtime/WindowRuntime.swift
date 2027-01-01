@@ -257,7 +257,10 @@ extension NSWindow {
         platformWindow.show(activating: activating)
         _syncVisibility()
         _platformDidChangeMinimized(platformWindow.isMinimized)
-        if !wasVisible, _isVisible { _runDisplayPass() }
+        if !wasVisible, _isVisible {
+            _runDisplayPass()
+            _takeInitialFirstResponder()
+        }
     }
 
     /// Brings `isVisible`, the occlusion state and the application's hold on

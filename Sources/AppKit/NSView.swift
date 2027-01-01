@@ -563,6 +563,34 @@ import WSUPlatform
     open func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
     open var mouseDownCanMoveWindow: Bool { !isOpaque }
     open var canBecomeKeyView: Bool { acceptsFirstResponder && !isHiddenOrHasHiddenAncestor }
+
+    /// What made the view and shows it, when that is no view: SwiftUI's node
+    /// of a representable.
+    public weak var _maker: AnyObject?
+
+    weak var _nextKeyView: NSView?
+    weak var _previousKeyView: NSView?
+
+    /// The view that gets the keyboard after this one, where the app linked
+    /// one (Runtime/KeyViews.swift).
+    open var nextKeyView: NSView? {
+        get { _nextKeyView }
+        set {
+            if _nextKeyView?._previousKeyView === self { _nextKeyView?._previousKeyView = nil }
+            _nextKeyView = newValue
+            newValue?._previousKeyView = self
+        }
+    }
+
+    /// The view whose `nextKeyView` this is.
+    open var previousKeyView: NSView? { _previousKeyView?._nextKeyView === self ? _previousKeyView : nil }
+
+    /// The closest view after this one that takes the keyboard now, or nil.
+    open var nextValidKeyView: NSView? { _validKeyView(after: true) }
+
+    /// The closest view before this one that takes the keyboard now, or nil.
+    open var previousValidKeyView: NSView? { _validKeyView(after: false) }
+
     open var needsPanelToBecomeKey: Bool { false }
     open var focusRingType: NSFocusRingType = .default
 

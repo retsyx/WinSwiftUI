@@ -81,14 +81,19 @@ public func proc_pid_rusage(_ pid: Int32, _ flavor: Int32, _ buffer: UnsafeMutab
 /// A process ID is the Windows process ID, which is what Foundation's
 /// `Process` reports. Windows has no signals, so what can be done is:
 /// - Signal 0 tests whether the process exists.
-/// - `SIGKILL` and `SIGTERM` end it. It gets no chance to clean up, whichever
-///   of the two is sent. Its exit code is the one Foundation's `Process`
-///   reads back as "ended by this signal".
-/// - Any other signal fails with `EINVAL`.
+/// - A signal that ends a process unless the process handles it ends it
+///   here: `SIGKILL` and `SIGTERM`, the signals of a fault (`SIGSEGV`,
+///   `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGTRAP`, `SIGABRT`), and `SIGHUP`,
+///   `SIGINT`, `SIGQUIT`, `SIGPIPE`, `SIGALRM`, `SIGUSR1` and `SIGUSR2`. The
+///   process gets no chance to handle it or to clean up. Its exit code is
+///   the one Foundation's `Process` reads back as "ended by this signal"
+///   (`endingStatus`).
+/// - Any other signal fails with `EINVAL`: one that stops or continues a
+///   process, and one a process ignores unless it asks for it.
 /// - A process group (an ID of zero or less) fails with `ENOTSUP`.
 @discardableResult
 public func kill(_ pid: pid_t, _ sig: Int32) -> Int32 {
-    guard sig == 0 || sig == SIGKILL || sig == SIGTERM else { return fail(EINVAL) }
+    guard sig == 0 || endingStatus(forSignal: sig) != nil else { return fail(EINVAL) }
     guard pid > 0 else { return fail(ENOTSUP) }
 
     var access = DWORD(PROCESS_QUERY_LIMITED_INFORMATION) | DWORD(SYNCHRONIZE)
@@ -101,11 +106,32 @@ public func kill(_ pid: pid_t, _ sig: Int32) -> Int32 {
     // A process that has exited can still be opened for as long as somebody
     // holds a handle to it. Its handle is signalled; a live one's is not.
     guard WaitForSingleObject(process, 0) == DWORD(WAIT_TIMEOUT) else { return fail(ESRCH) }
-    guard sig != 0 else { return 0 }
-    guard TerminateProcess(process, 0xC000_0000 | UINT(sig)) else {
+    guard sig != 0, let status = endingStatus(forSignal: sig) else { return 0 }
+    guard TerminateProcess(process, status) else {
         return fail(GetLastError() == DWORD(ERROR_ACCESS_DENIED) ? EPERM : ESRCH)
     }
     return 0
+}
+
+/// The exit code a process is ended with for a signal that ends it, or nil
+/// for a signal that does not end a process by itself.
+///
+/// It is the code Foundation's `Process` reads back as that signal
+/// (`Process.terminationStatus`). For the signal of a fault it is the status
+/// Windows ends a process with for that fault: `0xC0000000` and the signal's
+/// number would, for some, be another fault's status (5, `SIGTRAP`, gives an
+/// access violation's). For the others it is `0xC0000000` and the number.
+private func endingStatus(forSignal signal: Int32) -> UINT? {
+    switch signal {
+    case SIGSEGV: return 0xC000_0005  // STATUS_ACCESS_VIOLATION
+    case SIGBUS: return 0xC000_0006  // STATUS_IN_PAGE_ERROR
+    case SIGILL: return 0xC000_001D  // STATUS_ILLEGAL_INSTRUCTION
+    case SIGFPE: return 0xC000_008E  // STATUS_FLOAT_DIVIDE_BY_ZERO
+    case SIGTRAP: return 0x8000_0003  // STATUS_BREAKPOINT
+    case SIGABRT: return 0xC000_0409  // STATUS_STACK_BUFFER_OVERRUN, a fast failure
+    case SIGKILL, SIGTERM, SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGALRM, SIGUSR1, SIGUSR2: return 0xC000_0000 | UINT(signal)
+    default: return nil
+    }
 }
 
 /// Sets how the process handles a signal and returns the previous handler.
@@ -151,21 +177,42 @@ public func sleep(_ seconds: UInt32) -> UInt32 {
 public func strerror(_ errnum: Int32) -> UnsafeMutablePointer<CChar>! {
     errorMessages.withLock { messages in
         if let known = messages[errnum] { return known }
-        var buffer = [CChar](repeating: 0, count: 256)
-        if let own = ownErrorMessages[errnum] {
-            buffer = Array(own.utf8CString)
-        } else if strerror_s(&buffer, buffer.count, errnum) != 0 {
-            buffer = Array("Unknown error: \(errnum)".utf8CString)
-        }
-        let message = _strdup(buffer)
+        let message = _strdup(darwinErrorMessages[errnum] ?? "Unknown error: \(errnum)")
         messages[errnum] = message
         return message
     }
 }
 
-/// Darwin's messages for the errors the C runtime does not know.
-private let ownErrorMessages: [Int32: String] = [
-    ENOATTR: "Attribute not found", EDQUOT: "Disc quota exceeded", ESTALE: "Stale NFS file handle", EHOSTDOWN: "Host is down",
+/// Darwin's messages, which an app shows its user. The C runtime has others
+/// for many of its errors ("Resource device" for `EBUSY`).
+private let darwinErrorMessages: [Int32: String] = [
+    0: "Undefined error: 0",
+    EPERM: "Operation not permitted", ENOENT: "No such file or directory", ESRCH: "No such process",
+    EINTR: "Interrupted system call", EIO: "Input/output error", ENXIO: "Device not configured",
+    E2BIG: "Argument list too long", ENOEXEC: "Exec format error", EBADF: "Bad file descriptor",
+    ECHILD: "No child processes", EDEADLK: "Resource deadlock avoided", ENOMEM: "Cannot allocate memory",
+    EACCES: "Permission denied", EFAULT: "Bad address", EBUSY: "Resource busy", EEXIST: "File exists",
+    EXDEV: "Cross-device link", ENODEV: "Operation not supported by device", ENOTDIR: "Not a directory",
+    EISDIR: "Is a directory", EINVAL: "Invalid argument", ENFILE: "Too many open files in system",
+    EMFILE: "Too many open files", ENOTTY: "Inappropriate ioctl for device", ETXTBSY: "Text file busy",
+    EFBIG: "File too large", ENOSPC: "No space left on device", ESPIPE: "Illegal seek", EROFS: "Read-only file system",
+    EMLINK: "Too many links", EPIPE: "Broken pipe", EDOM: "Numerical argument out of domain", ERANGE: "Result too large",
+    EAGAIN: "Resource temporarily unavailable", EINPROGRESS: "Operation now in progress",
+    EALREADY: "Operation already in progress", ENOTSOCK: "Socket operation on non-socket",
+    EDESTADDRREQ: "Destination address required", EMSGSIZE: "Message too long",
+    EPROTOTYPE: "Protocol wrong type for socket", ENOPROTOOPT: "Protocol not available",
+    EPROTONOSUPPORT: "Protocol not supported", ENOTSUP: "Operation not supported",
+    EOPNOTSUPP: "Operation not supported on socket", EAFNOSUPPORT: "Address family not supported by protocol family",
+    EADDRINUSE: "Address already in use", EADDRNOTAVAIL: "Can't assign requested address", ENETDOWN: "Network is down",
+    ENETUNREACH: "Network is unreachable", ENETRESET: "Network dropped connection on reset",
+    ECONNABORTED: "Software caused connection abort", ECONNRESET: "Connection reset by peer",
+    ENOBUFS: "No buffer space available", EISCONN: "Socket is already connected", ENOTCONN: "Socket is not connected",
+    ETIMEDOUT: "Operation timed out", ECONNREFUSED: "Connection refused", ELOOP: "Too many levels of symbolic links",
+    ENAMETOOLONG: "File name too long", EHOSTDOWN: "Host is down", EHOSTUNREACH: "No route to host",
+    ENOTEMPTY: "Directory not empty", EDQUOT: "Disc quota exceeded", ESTALE: "Stale NFS file handle",
+    ENOLCK: "No locks available", ENOSYS: "Function not implemented",
+    EOVERFLOW: "Value too large to be stored in data type", ECANCELED: "Operation canceled",
+    EILSEQ: "Illegal byte sequence", ENOATTR: "Attribute not found", EBADMSG: "Bad message", EPROTO: "Protocol error",
 ]
 
 /// A copy of a string, in memory from `malloc`, for the caller to free.

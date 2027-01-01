@@ -12,6 +12,8 @@
 // The selector name of `name(_:)` is `name:`, the rule in
 // Sources/ObjCLowering/Naming.swift.
 
+import ShimSupport
+
 /// Registers every standard action with the selector runtime. Safe to call
 /// repeatedly; the work happens once. `NSResponder.init` calls it, so the
 /// actions are registered before any responder exists.
@@ -34,6 +36,8 @@ private let standardActionsRegistered: Void = {
     registerWindowActions()
     registerApplicationActions()
     registerControlActions()
+    registerAccessibility(of: NSView.self)
+    registerAccessibility(of: NSAccessibilityElement.self)
 }()
 
 /// Registers `selector`, which takes the sender as its one argument.
@@ -193,6 +197,31 @@ private func registerApplicationActions() {
     action(a, "orderFrontStandardAboutPanel:") { $0.orderFrontStandardAboutPanel($1) }
     action(a, "orderFrontColorPanel:") { $0.orderFrontColorPanel($1) }
     action(a, "showHelp:") { $0.showHelp($1) }
+    // How a screen reader on a Mac tells an app that it is there, upon which
+    // the app describes what it shows. Here the description is made whenever
+    // something asks for it, so there is nothing to turn on.
+    _objcRegisterMethod(a, "accessibilitySetValue:forAttribute:") { (_: NSApplication, arguments: _ObjCArguments) in
+        let attribute: String = arguments[1]
+        guard attribute == "AXEnhancedUserInterface" else {
+            unimplemented("NSApplication.accessibilitySetValue(_:forAttribute:) of another attribute")
+        }
+    }
+}
+
+/// The accessibility methods that return an object, by which Mac code reads
+/// an element it knows only as an object. Objective-C sees the roles as
+/// their strings.
+private func registerAccessibility<Element: NSObject & NSAccessibilityProtocol>(of e: Element.Type) {
+    _objcRegisterMethod(e, "accessibilityRole") { element, _ in element.accessibilityRole()?.rawValue }
+    _objcRegisterMethod(e, "accessibilitySubrole") { element, _ in element.accessibilitySubrole()?.rawValue }
+    _objcRegisterMethod(e, "accessibilityRoleDescription") { element, _ in element.accessibilityRoleDescription() }
+    _objcRegisterMethod(e, "accessibilityLabel") { element, _ in element.accessibilityLabel() }
+    _objcRegisterMethod(e, "accessibilityTitle") { element, _ in element.accessibilityTitle() }
+    _objcRegisterMethod(e, "accessibilityValue") { element, _ in element.accessibilityValue() }
+    _objcRegisterMethod(e, "accessibilityHelp") { element, _ in element.accessibilityHelp() }
+    _objcRegisterMethod(e, "accessibilityIdentifier") { element, _ in element.accessibilityIdentifier() }
+    _objcRegisterMethod(e, "accessibilityParent") { element, _ in element.accessibilityParent() }
+    _objcRegisterMethod(e, "accessibilityChildren") { element, _ in element.accessibilityChildren() }
 }
 
 private func registerControlActions() {
