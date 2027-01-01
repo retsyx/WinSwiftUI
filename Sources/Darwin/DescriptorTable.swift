@@ -50,10 +50,14 @@ internal final class Description: @unchecked Sendable {
 
     /// Calls `body` while the descriptors stay with the handles they have.
     func keepingHandles<Result>(_ body: () -> Result) -> Result {
-        AcquireSRWLockShared(gate)
-        defer { ReleaseSRWLockShared(gate) }
+        holdHandles()
+        defer { letGoOfHandles() }
         return body()
     }
+
+    /// The two halves of `keepingHandles`, both for one thread.
+    func holdHandles() { AcquireSRWLockShared(gate) }
+    func letGoOfHandles() { ReleaseSRWLockShared(gate) }
 
     /// Calls `body` while no call uses the position or the lock; nil, at
     /// once, when one does.
@@ -584,6 +588,40 @@ internal final class DescriptorTable: @unchecked Sendable {
 public func _wsuHandle(forDescriptor descriptor: Int32) -> (handle: UnsafeMutableRawPointer, isOwned: Bool)? {
     guard let reference = DescriptorTable.shared.findHeld(descriptor) else { return nil }
     return (reference.file.handle, DescriptorTable.shared.owns(reference.file))
+}
+
+/// The Win32 handle behind a descriptor, for a caller that gives it to
+/// somebody else. Until `end`, which the thread that asked calls, it stays the
+/// descriptor's: a folder renamed around the file by another thread, which
+/// has the descriptor go over to another handle and closes this one
+/// (HeldFiles.swift), waits.
+public final class _WSUHeldHandle {
+    public let handle: UnsafeMutableRawPointer
+    /// As `_wsuHandle(forDescriptor:)` says it.
+    public let isOwned: Bool
+    private let reference: Reference
+
+    fileprivate init(_ reference: Reference) {
+        self.reference = reference
+        handle = reference.file.handle
+        isOwned = DescriptorTable.shared.owns(reference.file)
+    }
+
+    public func end() {
+        if reference.file.kind == .regularFile { reference.file.description.letGoOfHandles() }
+    }
+}
+
+/// Nil, with `errno` set to `EBADF`, when there is no such descriptor.
+public func _wsuHoldHandle(forDescriptor descriptor: Int32) -> _WSUHeldHandle? {
+    while let reference = DescriptorTable.shared.findHeld(descriptor) {
+        let file = reference.file
+        guard file.kind == .regularFile else { return _WSUHeldHandle(reference) }
+        file.description.holdHandles()
+        if !file.isFormer { return _WSUHeldHandle(reference) }
+        file.description.letGoOfHandles()
+    }
+    return nil
 }
 
 /// Whether a descriptor names a socket, whose handle only Winsock's calls take.

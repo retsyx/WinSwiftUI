@@ -63,6 +63,12 @@ private func lending(_ handle: HANDLE) -> @Sendable (AnyObject) -> Bool {
     }
 }
 
+/// Where the layer's tests come in between.
+internal enum FileHandleSeam {
+    /// Called once the descriptor's handle is known, before it is used.
+    @TaskLocal static var handleFound: (@Sendable () -> Void)?
+}
+
 extension FileHandle {
     /// A file handle over the file a WSUDarwin descriptor names. Not Apple
     /// API: the standard overlay forwards the app's
@@ -91,10 +97,14 @@ extension FileHandle {
     /// it closes the handle when the file handle goes all the same, and
     /// leaves the C runtime descriptor behind.
     public convenience init(_wsuFileDescriptor descriptor: Int32, closeOnDealloc: Bool) {
-        guard let entry = _wsuHandle(forDescriptor: descriptor) else {
+        // The handle is the descriptor's until the descriptor is pointed at
+        // the next one.
+        guard let entry = _wsuHoldHandle(forDescriptor: descriptor) else {
             self.init(fileDescriptor: FileHandle.noDescriptor, closeOnDealloc: false)
             return
         }
+        defer { entry.end() }
+        FileHandleSeam.handleFound?()
         if _wsuIsSocket(descriptor: descriptor) { unimplemented("FileHandle(fileDescriptor:) over a socket") }
         // Only a handle the descriptor owns can be handed over. One that is
         // borrowed, from another file handle or from the process's standard
