@@ -1,7 +1,7 @@
 // WSUBridge.h: the interface between the Swift shim modules and the native
 // Windows bridge (a C++/WinRT DLL hosting WinUI 3 and Direct3D 11).
 //
-// Status: version 13. Version 0 was written from the findings of spike 3.1
+// Status: version 14. Version 0 was written from the findings of spike 3.1
 // (Docs/winui-bridge-spike.md) and implemented in part by work package 3.3.
 // Version 1 rules on the questions that implementation raised
 // (Bridge/INTERFACE-NOTES.md; the rulings are in Bridge/INTERFACE-RULINGS.md)
@@ -100,6 +100,9 @@
 // `wsu_window_request_attention`, which flashes the window's taskbar button
 // as `NSApp.requestUserAttention(_:)` bounces the Dock icon.
 //
+// Version 14 adds a text run's background (Bridge/INTERFACE-RULINGS.md,
+// "Version 14"): `WSUTextRun.background`.
+//
 // Versions. The bridge is not a public interface: the DLL and the shim that
 // loads it are built from this one header and shipped together. So there is
 // no compatibility between versions, in either direction. Every change to
@@ -162,7 +165,7 @@ extern "C" {
 // MARK: Basic types
 
 /// The version of this header. See "Versions" above for when it changes.
-#define WSU_BRIDGE_VERSION 13
+#define WSU_BRIDGE_VERSION 14
 
 typedef int32_t WSUStatus;
 
@@ -1221,6 +1224,11 @@ typedef struct WSUTextRun {
     bool strikethrough;
     /// Extra space between characters, in points.
     double tracking;
+    /// Since version 14. A colour behind the run, for the attributed
+    /// strings' `backgroundColor`; an alpha of 0 for none. It fills the run's
+    /// width on each line the run is on, as high as the line without the
+    /// line spacing, under the text of every run, and changes no measurement.
+    WSUColor background;
 } WSUTextRun;
 // Text given no runs at all is drawn in the system font at 13 points, in the
 // theme's text colour: black, or white in the dark theme.

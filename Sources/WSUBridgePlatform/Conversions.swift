@@ -502,9 +502,15 @@ struct BridgeText {
         text = arena.string(runs.map(\.text).joined())
         self.runs = arena.array(zip(runs, Self.lengths(runs)).map { run, length in
             WSUTextRun(length: length, font: FontCache.font(run.font), color: WSUColor(run.color),
-                       underline: run.isUnderlined, strikethrough: run.isStruckThrough, tracking: run.tracking)
+                       underline: run.isUnderlined, strikethrough: run.isStruckThrough, tracking: run.tracking,
+                       background: Self.background(run))
         })
         count = Int32(runs.count)
+    }
+
+    /// A run's background as the bridge takes it: an alpha of 0 for none.
+    nonisolated static func background(_ run: TextRun) -> WSUColor {
+        run.backgroundColor.map { WSUColor($0) } ?? WSUColor(red: 0, green: 0, blue: 0, alpha: 0)
     }
 
     /// Each run's length in UTF-8 bytes; together they are the joined text's.

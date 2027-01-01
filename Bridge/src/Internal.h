@@ -563,6 +563,8 @@ struct TextRunSpec
     bool underline = false;
     bool strikethrough = false;
     double tracking = 0;
+    /// Behind the run; an alpha of 0 for none.
+    WSUColor background{};
 };
 
 struct TextSpec
@@ -727,6 +729,9 @@ struct Element : Object
     /// background, so that a colour does not make the element take pointer
     /// input (the host's background is what XAML hit-tests).
     muxc::Canvas background_layer{nullptr};
+    /// A text element's runs' backgrounds: rectangles just below the
+    /// content. Null while no run has one.
+    muxc::Canvas text_backgrounds{nullptr};
     /// A drop shadow: a sibling just below the host in the parent's
     /// children, following the element's frame, transform, opacity and
     /// visibility.
