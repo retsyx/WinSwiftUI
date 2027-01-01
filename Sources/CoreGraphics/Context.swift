@@ -423,6 +423,7 @@ public final class CGContext {
     public func clear(_ rect: CGRect) {
         let user = PathBuilder.rect(rect)
         let bounds = rect.standardized.applying(state.ctm)
+        if clearWholePixels(bounds) { return }
         clearCoverage(bounds: bounds) { target in
             target.setTransform(self.surfaceTransform(self.state.ctm))
             let geometry = try self.geometry(user, rule: .winding)
@@ -826,6 +827,23 @@ public final class CGContext {
         } catch {
             fatalError("WinSwiftUI: CGContext could not draw with Direct2D: \(error)")
         }
+    }
+
+    /// Zeroes the memory of a cleared rectangle whose edges, inside the clip
+    /// and the bitmap, are pixels' edges, which is how a bitmap is cleared
+    /// before something is drawn into it. False, and nothing done, for any
+    /// other: part of a pixel, a turned rectangle, or a clip that is a shape.
+    private func clearWholePixels(_ bounds: CGRect) -> Bool {
+        let t = state.ctm
+        guard (t.b == 0 && t.c == 0) || (t.a == 0 && t.d == 0), layout.skipOffset == nil,
+              state.clips.allSatisfy({ $0.pixelRect != nil }) else { return false }
+        let part = bounds.intersection(state.clipBounds).intersection(bitmapBounds)
+        guard !part.isNull, part.width > 0, part.height > 0 else { return true }
+        guard [part.minX, part.minY, part.maxX, part.maxY].allSatisfy({ $0 == $0.rounded() }) else { return false }
+        for row in (pixelsHigh - Int(part.maxY))..<(pixelsHigh - Int(part.minY)) {
+            memset(memoryAddress(x: Int(part.minX), y: row), 0, Int(part.width) * layout.bytesPerPixel)
+        }
+        return true
     }
 
     /// Scales each pixel of the memory in `region` by one minus the coverage
