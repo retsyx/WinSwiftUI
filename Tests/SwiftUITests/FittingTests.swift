@@ -41,6 +41,39 @@ final class ViewThatFitsTests: XCTestCase {
         // The last candidate takes what it is offered: five characters wrap to two lines of three.
         XCTAssertEqual(host.layoutFrame(ofText: "abcde"), layoutRect(0, 30, 30, 40))
     }
+
+    /// A panel whose text scrolls where it has no room, in a column with a
+    /// list above it: the list takes all the panel leaves.
+    func testAListTakesWhatAPanelWithAScrollingTextLeaves() {
+        struct Panel: View {
+            let text: String
+            var body: some View {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack { Text("Title"); Spacer(); Color.red.frame(width: 20, height: 20) }
+                    ViewThatFits(in: .vertical) {
+                        words.fixedSize(horizontal: false, vertical: true)
+                        ScrollView { words }
+                    }.frame(maxHeight: 96)
+                }.padding(13)
+            }
+            private var words: some View { Text(text).frame(maxWidth: .infinity, alignment: .leading) }
+        }
+        func column(_ list: some View) -> _ViewHost {
+            layoutViewsHost(VStack(spacing: 0) {
+                Text("top")
+                list
+                Panel(text: "some words")
+                Color.blue.frame(height: 100)
+            }, width: 300, height: 600)
+        }
+        // 20 above, 100 below, and the panel's 26 + 20 + 8 + 96.
+        let scrolling = column(ScrollView { Text("list").frame(maxWidth: .infinity) })
+        XCTAssertEqual(scrolling.layoutFrames(named: "ScrollView").first, layoutRect(0, 20, 300, 330))
+        XCTAssertEqual(scrolling.layoutFrames(named: "Color").last, layoutRect(0, 500, 300, 100))
+        // A split view takes what it is offered as well.
+        let split = column(HSplitView { Text("list"); Text("more") })
+        XCTAssertEqual(split.layoutNodes(of: _SplitViewNode.self).first?.frame, layoutRect(0, 20, 300, 330))
+    }
 }
 
 @MainActor

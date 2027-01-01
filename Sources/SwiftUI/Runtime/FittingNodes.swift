@@ -231,10 +231,8 @@ internal final class _SplitViewNode: _ViewNode {
         let offeredCross = axis == .horizontal ? proposal.height : proposal.width
         let ideals = panes.map { $0.sizeThatFits(self.proposal(main: nil, cross: offeredCross)) }
         let dividers = Self.dividerThickness * CGFloat(max(0, panes.count - 1))
-        var mainLength = ideals.reduce(0) { $0 + main($1) } + dividers
-        if let offeredMain, offeredMain.isFinite { mainLength = offeredMain }
-        var crossLength = ideals.reduce(0) { max($0, cross($1)) }
-        if let offeredCross, offeredCross.isFinite { crossLength = offeredCross }
+        let mainLength = offeredMain ?? ideals.reduce(0) { $0 + main($1) } + dividers
+        let crossLength = offeredCross ?? ideals.reduce(0) { max($0, cross($1)) }
         return axis == .horizontal ? CGSize(width: mainLength, height: crossLength) : CGSize(width: crossLength, height: mainLength)
     }
 
