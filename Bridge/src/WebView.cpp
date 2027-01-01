@@ -29,6 +29,10 @@ namespace wsu {
 namespace {
 
 constexpr UINT run_message = WM_APP + 1;
+/// A blank page that runs no script of its own: what a view whose pages'
+/// scripts are off starts with, and shows for an about: address.
+const wchar_t *const blank_page =
+    L"<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\"></head><body></body></html>";
 const wchar_t *const window_class_name = L"WSUBridgeWebView";
 /// What every view's data folder is called, in the temporary folder:
 /// WSUWebView-<process>-<when the process began>-<number>.
@@ -139,7 +143,7 @@ void write_preferences(std::wstring const &data_folder)
     const HANDLE file = CreateFileW((profile + L"\\Preferences").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                                     FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return;
-    static const char preferences[] = "{\"net\":{\"network_prediction_options\":2}}";
+    static const char preferences[] = "{\"net\":{\"network_prediction_options\":2},\"printing\":{\"enabled\":false}}";
     DWORD written = 0;
     WriteFile(file, preferences, sizeof preferences - 1, &written, nullptr);
     CloseHandle(file);
@@ -307,7 +311,14 @@ struct WebCore : std::enable_shared_from_this<WebCore>
 
     // Any thread, under `mutex`.
     std::mutex mutex;
-    std::vector<std::function<void()>> posted;
+    /// What the view's thread is to run. One that asks the page something
+    /// (`fail` set) is failed instead while the thread waits for a decision.
+    struct Posted
+    {
+        std::function<void()> run;
+        std::function<void()> fail;
+    };
+    std::vector<Posted> posted;
     HWND hwnd = nullptr;
     bool released = false;
     /// The decision the view's thread waits for; 0 for none. `answered` once
@@ -339,11 +350,44 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> view;
+    /// The view, for filters that hold for every frame's requests.
+    ComPtr<ICoreWebView2_22> filters;
     /// Calls made before the engine had started.
     std::vector<std::function<void()>> waiting;
     uint64_t next_identifier = 1;
-    /// The tokens of `wsu_web_view_navigate` calls whose navigation has not started.
-    std::deque<uint64_t> tokens;
+    /// The navigations the view began whose start the engine has not told
+    /// of yet, in order: the tokens of `wsu_web_view_navigate` calls, and the
+    /// view's own blank pages (see "Page scripts").
+    struct Begun
+    {
+        uint64_t token = 0;
+        /// A blank page of the view's own, which stops scripts.
+        bool blank = false;
+        /// The address the shim asked for, where the blank page stands for it.
+        std::wstring url;
+    };
+    std::deque<Begun> tokens;
+    /// Tokens that were stopped before their navigation started.
+    std::unordered_set<uint64_t> stopped_tokens;
+    /// The navigations that are blank pages of the view's own, and the one
+    /// the view starts with, which the shim does not hear of.
+    std::unordered_set<uint64_t> blanks;
+    uint64_t first_blank = 0;
+    bool starts_blank = false;
+    /// Decisions the shim was asked for that no thread waits for: a
+    /// navigation whose request waits instead, or a load within the
+    /// document. By the decision's number.
+    struct Pending
+    {
+        uint64_t navigation = 0;
+        bool main_frame = true;
+        std::wstring document;
+        /// A load within the document: where to, and its token.
+        bool same_document = false;
+        std::wstring url;
+        uint64_t token = 0;
+    };
+    std::unordered_map<uint64_t, Pending> pending;
     std::unordered_map<uint64_t, uint64_t> navigation_tokens;
     std::unordered_set<uint64_t> refused;
     std::unordered_set<uint64_t> committed;
@@ -380,8 +424,27 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     void post(std::function<void()> function)
     {
         std::lock_guard lock(mutex);
-        posted.push_back(std::move(function));
+        posted.push_back(Posted{std::move(function), nullptr});
         if (hwnd) PostMessageW(hwnd, run_message, 0, 0);
+    }
+
+    /// Posts something that asks the page and is answered through a
+    /// callback. While the view's thread waits for the shim's decision on
+    /// a navigation nothing can ask the page, and whoever decides may be
+    /// waiting for this very answer: then `fail` is called at once, here, in
+    /// place of `function`.
+    void post_question(std::function<void()> function, std::function<void()> fail)
+    {
+        {
+            std::lock_guard lock(mutex);
+            if (awaited == 0)
+            {
+                posted.push_back(Posted{std::move(function), std::move(fail)});
+                if (hwnd) PostMessageW(hwnd, run_message, 0, 0);
+                return;
+            }
+        }
+        fail();
     }
 
     /// The last reference is gone: the thread ends the view.
@@ -393,13 +456,17 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         if (hwnd) PostMessageW(hwnd, run_message, 0, 0);
     }
 
-    void decide(uint64_t decision, bool allow)
+    /// Answers the decision the view's thread waits for; false when it
+    /// waits for another or for none.
+    bool decide(uint64_t decision, bool allow)
     {
         std::lock_guard lock(mutex);
-        if (decision != awaited || answered) return;
+        if (decision != awaited) return false;
+        if (answered) return true;
         answered = true;
         allowed = allow;
         SetEvent(decided);
+        return true;
     }
 
     /// Opens the processes of the job that are not open yet, into `ending`.
@@ -557,7 +624,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     {
         for (;;)
         {
-            std::vector<std::function<void()>> functions;
+            std::vector<Posted> functions;
             {
                 std::lock_guard lock(mutex);
                 if (released)
@@ -569,7 +636,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
                 functions.swap(posted);
             }
             if (functions.empty()) return;
-            for (auto &function : functions) function();
+            for (auto &function : functions) function.run();
         }
     }
 
@@ -585,9 +652,12 @@ struct WebCore : std::enable_shared_from_this<WebCore>
 
     void start()
     {
+        // Making the first folder removes what programs that are gone left, which takes as long as there is of it:
+        // not under the lock, which the shim's calls wait for.
+        std::wstring folder = new_data_folder();
         {
             std::lock_guard lock(mutex);
-            data_folder = new_data_folder();
+            data_folder = std::move(folder);
         }
         write_preferences(data_folder);
         auto options = Make<CoreWebView2EnvironmentOptions>();
@@ -634,7 +704,8 @@ struct WebCore : std::enable_shared_from_this<WebCore>
 
     void environment_created(HRESULT status, ICoreWebView2Environment *created)
     {
-        if (finished || state != State::Starting) return;
+        // Also for a view that was let go meanwhile: its browser has begun, and is ended once it can be named.
+        if (state != State::Starting) return;
         if (FAILED(status) || !created) return fail_to_start(FAILED(status) ? status : E_FAIL);
         environment = created;
         ComPtr<ICoreWebView2Environment10> environment10;
@@ -655,7 +726,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
 
     void controller_created(HRESULT status, ICoreWebView2Controller *created)
     {
-        if (finished || state != State::Starting)
+        if (state != State::Starting)
         {
             if (created) created->Close();
             return;
@@ -664,10 +735,32 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         controller = created;
         if (FAILED(controller->get_CoreWebView2(&view)) || !view) return fail_to_start(E_FAIL);
         keep_processes();
+        if (finished)
+        {
+            // Let go while it started: `end` closes it and ends the processes that are known now.
+            state = State::Failed;
+            return;
+        }
+        if (FAILED(view.As(&filters)) || !filters)
+            return fail(E_NOINTERFACE, "the installed Microsoft Edge WebView2 Runtime is too old to hold back what every frame requests");
         apply_size();
         controller->put_IsVisible(TRUE);
         apply_settings();
         observe();
+        if (!page_scripts_enabled)
+        {
+            // The document a view starts with has no policy against scripts: a blank page of the view's own
+            // takes its place before the shim hears that the view is ready (see "Page scripts").
+            starts_blank = true;
+            tokens.push_back(Begun{0, true, L""});
+            if (FAILED(view->NavigateToString(blank_page))) return fail_to_start(E_FAIL);
+            return;
+        }
+        become_ready();
+    }
+
+    void become_ready()
+    {
         state = State::Ready;
         if (callbacks.ready) callbacks.ready(callbacks.context, 0, "");
         std::vector<std::function<void()>> functions;
@@ -676,6 +769,24 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         {
             if (finished) break;
             function();
+        }
+    }
+
+    /// The view was let go while its engine started: the start is seen
+    /// through, for a bounded time, so that the browser it has begun is
+    /// known and can be ended with the rest.
+    void finish_starting()
+    {
+        const ULONGLONG deadline = GetTickCount64() + 30000;
+        MSG message{};
+        while (state == State::Starting && !controller && GetTickCount64() < deadline)
+        {
+            if (MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_ALLINPUT) != WAIT_OBJECT_0) continue;
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+            {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
         }
     }
 
@@ -743,6 +854,15 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         // What the page loads is not told to a reputation service: off screen its warning could not be shown.
         ComPtr<ICoreWebView2Settings8> settings8;
         if (SUCCEEDED(settings.As(&settings8))) settings8->put_IsReputationCheckingRequired(FALSE);
+        // Printing would put a window on the desktop. The browser is started with printing off
+        // (write_preferences), and in every document the page's `print` is a function that does nothing, which
+        // a script can neither replace nor remove.
+        view->AddScriptToExecuteOnDocumentCreated(
+            L"(() => { const print = function print() {};"
+            L" try { Object.defineProperty(window, 'print', { value: print, writable: false, configurable: false, enumerable: true }); }"
+            L" catch (error) { window.print = print; }"
+            L" if ('print' in Window.prototype) Object.defineProperty(Window.prototype, 'print', { value: print }); })();",
+            nullptr);
     }
 
     void observe()
@@ -778,10 +898,14 @@ struct WebCore : std::enable_shared_from_this<WebCore>
                     if (auto core = weak.lock()) core->navigation_completed(arguments);
                     return S_OK;
                 }).Get(), &token);
+        // With the kinds of source named the filters hold for the frames the engine draws in other processes
+        // too, those of another origin than the page; the older call left them out.
         for (auto const &scheme : schemes)
-            view->AddWebResourceRequestedFilter((scheme + L":*").c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+            filters->AddWebResourceRequestedFilterWithRequestSourceKinds(
+                (scheme + L":*").c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
         // Every document's request, whatever its scheme (see "Documents").
-        view->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
+        filters->AddWebResourceRequestedFilterWithRequestSourceKinds(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                                                                     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
         view->add_FrameNavigationCompleted(
             Callback<ICoreWebView2NavigationCompletedEventHandler>(
                 [weak](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *arguments) -> HRESULT {
@@ -860,14 +984,28 @@ struct WebCore : std::enable_shared_from_this<WebCore>
                     }).Get(), &token);
     }
 
-    /// Asks whether the navigation may go on, and waits for the answer.
+    /// Whether a navigation to `document` requests it in a way the view can
+    /// hold back (see "Documents"): the request waits for the decision, and
+    /// nothing else has to.
+    bool waits_by_request(std::wstring const &document) const
+    {
+        auto begins = [&document](const wchar_t *prefix) { return _wcsnicmp(document.c_str(), prefix, wcslen(prefix)) == 0; };
+        return is_own(document) || begins(L"http:") || begins(L"https:");
+    }
+
+    /// Asks whether the navigation may go on. Where its document is
+    /// requested the request waits for the answer, and the view's thread
+    /// goes on: whoever decides may ask the page shown something first.
+    /// Where nothing is requested (about:, data:, blob:) only the thread
+    /// can hold the navigation back, and waits; what asks the page
+    /// meanwhile is failed at once (`post_question`).
     void navigation_starting(ICoreWebView2NavigationStartingEventArgs *arguments, bool main_frame)
     {
         if (finished) return;
         LPWSTR address = nullptr;
         arguments->get_Uri(&address);
         const std::wstring document = document_of(address ? address : L"");
-        const std::string url = taken(address);
+        std::string url = taken(address);
         BOOL redirected = FALSE;
         arguments->get_IsRedirected(&redirected);
         UINT64 identifier = 0;
@@ -878,21 +1016,59 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             if (auto known = navigation_tokens.find(identifier); known != navigation_tokens.end()) token = known->second;
             else if (!redirected && !tokens.empty())
             {
-                token = tokens.front();
+                const Begun begun = std::move(tokens.front());
                 tokens.pop_front();
-                navigation_tokens[identifier] = token;
+                token = begun.token;
+                if (token) navigation_tokens[identifier] = token;
+                if (begun.blank)
+                {
+                    blanks.insert(identifier);
+                    if (starts_blank && first_blank == 0 && token == 0)
+                    {
+                        // The page the view starts with: the shim is not asked.
+                        first_blank = identifier;
+                        return navigation_decided(arguments, identifier, true, document, true);
+                    }
+                    url = narrow(begun.url);
+                }
+                if (token && stopped_tokens.erase(token) > 0)
+                {
+                    // Stopped before the engine had begun it: it ends as cancelled, and asks nothing.
+                    arguments->put_Cancel(TRUE);
+                    stopped.insert(identifier);
+                    return decide_document(document, Decision{identifier, true, false});
+                }
             }
         }
         bool allow = true;
         if (callbacks.navigation_starting)
         {
             const uint64_t decision = next_identifier++;
+            const WSUWebNavigation navigation{identifier, token, url.c_str(), main_frame, redirected != FALSE, false};
+            if (waits_by_request(document))
+            {
+                pending[decision] = Pending{identifier, main_frame, document};
+                callbacks.navigation_starting(callbacks.context, decision, &navigation);
+                return;
+            }
+            std::vector<std::function<void()>> failed;
             {
                 std::lock_guard lock(mutex);
                 awaited = decision;
                 answered = false;
+                // What asks the page and was posted already would wait for this thread too.
+                for (auto entry = posted.begin(); entry != posted.end();)
+                {
+                    if (!entry->fail)
+                    {
+                        ++entry;
+                        continue;
+                    }
+                    failed.push_back(std::move(entry->fail));
+                    entry = posted.erase(entry);
+                }
             }
-            const WSUWebNavigation navigation{identifier, token, url.c_str(), main_frame, redirected != FALSE};
+            for (auto &fail : failed) fail();
             callbacks.navigation_starting(callbacks.context, decision, &navigation);
             for (;;)
             {
@@ -907,14 +1083,24 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             awaited = 0;
         }
         if (finished) return;
-        if (allow && !page_scripts_enabled && !stops_scripts(document, main_frame))
+        navigation_decided(arguments, identifier, main_frame, document, allow);
+    }
+
+    /// What follows the decision on a navigation. `arguments` is the
+    /// engine's while its thread waited in the event, and null where the
+    /// answer came later: then the navigation's request, which waited, is
+    /// what goes on or is refused.
+    void navigation_decided(ICoreWebView2NavigationStartingEventArgs *arguments, uint64_t identifier, bool main_frame,
+                            std::wstring const &document, bool allow)
+    {
+        if (allow && !page_scripts_enabled && !blanks.count(identifier) && !stops_scripts(document, main_frame))
         {
             allow = false;
             if (main_frame) unstoppable.insert(identifier);
         }
         if (!allow)
         {
-            arguments->put_Cancel(TRUE);
+            if (arguments) arguments->put_Cancel(TRUE);
             if (main_frame && !unstoppable.count(identifier)) refused.insert(identifier);
         }
         else if (main_frame && !active.count(identifier))
@@ -925,6 +1111,18 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             forget_decisions([identifier](Decision const &decision) { return decision.main_frame && decision.navigation != identifier; });
         }
         decide_document(document, Decision{identifier, main_frame, allow});
+    }
+
+    /// The shim's answer to a decision that no thread waited for.
+    void decide_pending(uint64_t decision, bool allow)
+    {
+        auto found = pending.find(decision);
+        if (found == pending.end() || finished) return;
+        const Pending asked = std::move(found->second);
+        pending.erase(found);
+        if (!asked.same_document) return navigation_decided(nullptr, asked.navigation, asked.main_frame, asked.document, allow);
+        // A load within the document: the engine moves there and tells of no navigation.
+        if (allow) view->Navigate(asked.url.c_str());
     }
 
     // MARK: Page scripts
@@ -938,8 +1136,11 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     // not on functions called through the DevTools protocol. The view can
     // add the policy only to the documents it answers for itself, those of
     // its own schemes; a document made by one of those (about:blank, and in
-    // a frame data: and blob:) has its maker's policy. Any other document
-    // is not loaded while page scripts are off.
+    // a frame data: and blob:) has its maker's policy. A blank page that
+    // nobody made has none: the one the engine starts a view with, and one
+    // the shim loads by an about: address. The view shows a blank page of
+    // its own in their place, whose markup carries the policy. Any other
+    // document is not loaded while page scripts are off.
 
     /// Whether a document at `url` gets the view's policy against scripts.
     bool stops_scripts(std::wstring const &url, bool main_frame) const
@@ -1048,6 +1249,12 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     void stop()
     {
         stopped.insert(active.begin(), active.end());
+        // Also what has not begun for the engine yet, and what waits for the shim's answer: the engine reports
+        // them as connections that were lost, and they were cancelled.
+        for (auto const &begun : tokens)
+            if (begun.token) stopped_tokens.insert(begun.token);
+        for (auto const &asked : pending)
+            if (asked.second.main_frame && !asked.second.same_document) stopped.insert(asked.second.navigation);
         view->Stop();
     }
 
@@ -1066,7 +1273,20 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         end.committed = committed.erase(identifier) > 0;
         active.erase(identifier);
         forget_decisions([identifier](Decision const &decision) { return decision.navigation == identifier; });
+        // An answer that comes after the navigation has ended decides nothing.
+        for (auto asked = pending.begin(); asked != pending.end();)
+            asked = !asked->second.same_document && asked->second.main_frame && asked->second.navigation == identifier ? pending.erase(asked)
+                                                                                                                       : std::next(asked);
         const bool was_stopped = stopped.erase(identifier) > 0;
+        blanks.erase(identifier);
+        if (identifier == first_blank && starts_blank)
+        {
+            // The blank page the view starts with is there: now the view is ready.
+            starts_blank = false;
+            refused.erase(identifier);
+            if (state == State::Starting) become_ready();
+            return;
+        }
         if (refused.erase(identifier) > 0) return;
         BOOL succeeded = FALSE;
         arguments->get_IsSuccess(&succeeded);
@@ -1163,10 +1383,40 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         requests.erase(found);
     }
 
+    /// Whether a load of `url` stays in the document shown: it names a
+    /// part of it. The engine then moves there and tells of no navigation.
+    bool stays_in_document(std::wstring const &url) const
+    {
+        if (url.find(L'#') == std::wstring::npos) return false;
+        LPWSTR source = nullptr;
+        if (FAILED(view->get_Source(&source)) || !source) return false;
+        const std::wstring shown = source;
+        CoTaskMemFree(source);
+        return !shown.empty() && _wcsicmp(document_of(shown).c_str(), L"about:blank") != 0 && document_of(shown) == document_of(url);
+    }
+
     void navigate(std::wstring const &url, uint64_t token)
     {
-        tokens.push_back(token);
-        const HRESULT status = view->Navigate(url.c_str());
+        if (stays_in_document(url))
+        {
+            // No navigation will be told of: the shim is asked here, and no thread waits for its answer.
+            const uint64_t decision = next_identifier++;
+            Pending asked;
+            asked.document = document_of(url);
+            asked.same_document = true;
+            asked.url = url;
+            asked.token = token;
+            pending[decision] = std::move(asked);
+            if (!callbacks.navigation_starting) return decide_pending(decision, true);
+            const std::string address = narrow(url);
+            const WSUWebNavigation navigation{0, token, address.c_str(), true, false, true};
+            callbacks.navigation_starting(callbacks.context, decision, &navigation);
+            return;
+        }
+        // A blank page the shim asks for would have no policy against scripts: the view's own takes its place.
+        const bool blank = !page_scripts_enabled && _wcsnicmp(url.c_str(), L"about:", 6) == 0;
+        tokens.push_back(Begun{token, blank, url});
+        const HRESULT status = blank ? view->NavigateToString(blank_page) : view->Navigate(url.c_str());
         if (SUCCEEDED(status)) return;
         tokens.pop_back();
         WSUWebNavigationEnd end{};
@@ -1355,7 +1605,11 @@ DWORD WINAPI view_thread(void *parameter)
         }
     }
     core->finished = true;
-    try { core->end(); }
+    try
+    {
+        core->finish_starting();
+        core->end();
+    }
     catch (...) { report_exception("a web view's end"); }
     if (SUCCEEDED(initialized)) CoUninitialize();
     return 0;
@@ -1468,7 +1722,11 @@ extern "C" WSU_API void wsu_web_view_stop(WSUWebView handle)
 extern "C" WSU_API void wsu_web_view_decide(WSUWebView handle, uint64_t decision, bool allow)
 {
     guarded_void("wsu_web_view_decide", [&] {
-        if (auto view = from_handle<WebView>(handle, "wsu_web_view_decide")) view->core->decide(decision, allow);
+        auto view = from_handle<WebView>(handle, "wsu_web_view_decide");
+        if (!view) return;
+        auto core = view->core;
+        // The one the view's thread waits for, or else one that is answered on that thread in its turn.
+        if (!core->decide(decision, allow)) core->post([core, decision, allow] { core->decide_pending(decision, allow); });
     });
 }
 
@@ -1494,9 +1752,13 @@ extern "C" WSU_API void wsu_web_view_call_devtools(WSUWebView handle, uint64_t c
         auto view = from_handle<WebView>(handle, "wsu_web_view_call_devtools");
         if (!view) return;
         auto core = view->core;
-        core->post([core, call, method = widen(method), parameters = widen(parameters && *parameters ? parameters : "{}")] {
-            core->when_ready([core, call, method, parameters] { core->call_devtools(call, method, parameters); });
-        });
+        core->post_question(
+            [core, call, method = widen(method), parameters = widen(parameters && *parameters ? parameters : "{}")] {
+                core->when_ready([core, call, method, parameters] { core->call_devtools(call, method, parameters); });
+            },
+            [core, call] {
+                if (core->callbacks.devtools_finished) core->callbacks.devtools_finished(core->callbacks.context, call, E_PENDING, "");
+            });
     });
 }
 
@@ -1506,9 +1768,10 @@ extern "C" WSU_API void wsu_web_view_capture(WSUWebView handle, uint64_t capture
         auto view = from_handle<WebView>(handle, "wsu_web_view_capture");
         if (!view) return;
         auto core = view->core;
-        core->post([core, capture] {
-            core->when_ready([core, capture] { core->capture(capture); });
-        });
+        core->post_question([core, capture] { core->when_ready([core, capture] { core->capture(capture); }); },
+                            [core, capture] {
+                                if (core->callbacks.captured) core->callbacks.captured(core->callbacks.context, capture, nullptr, 0);
+                            });
     });
 }
 

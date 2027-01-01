@@ -51,6 +51,9 @@ final class BridgeWebPage: PlatformWebPage {
     private var loads: Set<UInt64> = []
     private var calls: [UInt64: @MainActor (DevToolsResult) -> Void] = [:]
     private var captures: [UInt64: @MainActor (Data?) -> Void] = [:]
+    /// The process that draws the page has ended and no navigation has
+    /// ended since: nothing is there to ask.
+    private var contentEnded = false
     /// The main frame, and the execution context of each world in its
     /// document; forgotten when the document may have changed.
     private var frame: String?
@@ -155,7 +158,7 @@ final class BridgeWebPage: PlatformWebPage {
     }
 
     func snapshot(completion: @escaping @MainActor (Data?) -> Void) {
-        guard unavailable == nil, let (handle, functions) = view.get() else {
+        guard unavailable == nil, !contentEnded, let (handle, functions) = view.get() else {
             DispatchQueue.main.async { MainActor.assumeIsolated { completion(nil) } }
             return
         }
@@ -268,6 +271,11 @@ final class BridgeWebPage: PlatformWebPage {
     }
 
     private func devtools(_ method: String, _ parameters: [String: Any], completion: @escaping @MainActor (DevToolsResult) -> Void) {
+        // With the page's process gone the engine gives such a call no answer at all.
+        if unavailable == nil, contentEnded {
+            DispatchQueue.main.async { MainActor.assumeIsolated { completion(.processEnded) } }
+            return
+        }
         guard unavailable == nil, let (handle, functions) = view.get(),
               let json = try? JSONSerialization.data(withJSONObject: parameters) else {
             let message = unavailable ?? "The page is closed."
@@ -302,7 +310,9 @@ final class BridgeWebPage: PlatformWebPage {
     }
 
     fileprivate func navigationStarting(decision: UInt64, _ navigation: WebNavigation) {
-        let decide: @MainActor (Bool) -> Void = { [view] allow in
+        let decide: @MainActor (Bool) -> Void = { [view, weak self] allow in
+            // A load within the document has no end that would be reported: it is over with its answer.
+            if navigation.isSameDocument { self?.loads.remove(navigation.token) }
             guard let (handle, functions) = view.get() else { return }
             functions.wsu_web_view_decide(handle, decision, allow)
         }
@@ -312,6 +322,7 @@ final class BridgeWebPage: PlatformWebPage {
 
     fileprivate func navigationFinished(token: UInt64, failure: WebNavigationFailure?) {
         loads.remove(token)
+        contentEnded = false
         forgetDocument()
         delegate?.webPage(self, didFinish: token, failure: failure)
     }
@@ -361,7 +372,7 @@ final class BridgeWebPage: PlatformWebPage {
     }
 
     fileprivate func processEnded(browser: Bool) {
-        if browser { unavailable = "The page's browser process has ended." }
+        if browser { unavailable = "The page's browser process has ended." } else { contentEnded = true }
         forgetDocument()
         failPending(.processEnded)
         delegate?.webPageProcessDidEnd(self)
@@ -429,7 +440,8 @@ private final class WebViewRelay: @unchecked Sendable {
         navigation_starting: { context, decision, navigation in
             guard let navigation = navigation?.pointee else { return }
             let value = WebNavigation(token: navigation.token, url: navigation.url.map { String(cString: $0) } ?? "",
-                                      isMainFrame: navigation.main_frame, isRedirect: navigation.redirected)
+                                      isMainFrame: navigation.main_frame, isRedirect: navigation.redirected,
+                                      isSameDocument: navigation.same_document)
             relay(context)?.deliver { $0.navigationStarting(decision: decision, value) }
         },
         navigation_finished: { context, end in
