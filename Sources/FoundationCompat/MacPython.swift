@@ -221,7 +221,7 @@ WinSwiftUI's launcher puts this folder at the front of PYTHONPATH when it
 starts a Python interpreter for a Mac path that WSU_VIRTUAL_EXECUTABLES names
 (a test environment's /usr/bin/python3), and nowhere else; see WinSwiftUI's
 Docs/process-and-sandbox.md, "A Mac's Python". On a Mac that program is a Unix
-Python, and Mac programs, test fixtures among them, rely on three ways in
+Python, and Mac programs, test fixtures among them, rely on the ways below in
 which it differs from Windows' Python. This makes them as on a Mac:
 
 1. Paths. Python's file functions take a path in a Mac app's form,
@@ -252,8 +252,25 @@ which it differs from Windows' Python. This makes them as on a Mac:
    null device instead. Its own input is the parent's, read by the parent,
    which on a Mac it would have had to race the parent for. A process that
    has not read its standard input lets its children share it, as before.
+5. Open files. A file that open or os.open has open can be renamed, replaced
+   and removed by anybody, and os.rename replaces a file that is there.
+   os.open's descriptors change no line ends.
+6. fcntl, with flock, and lockf for a whole file. The locks are those of the
+   app's flock: each excludes the other. A lock ends with its descriptor or
+   with the process that took it; a child given the descriptor does not hold
+   it, where a Mac's does. What else a Mac's fcntl has is absent.
+7. Signals and groups. signal.SIGKILL is there. A process is ended by os.kill,
+   Popen.terminate and Popen.kill as the app's kill ends one, so the app and
+   Popen.returncode know the signal (-15, -9). Another process can neither
+   catch nor ignore it, and SIGINT, SIGKILL and SIGTERM are all there are;
+   os.kill(pid, 0) asks whether a process is there. A child that gets a group
+   of its own (start_new_session, process_group) is started in a job object,
+   which what it starts is in too, and os.killpg ends all of it; os.getpgid
+   knows those groups. Groups that this process did not make cannot be named,
+   and a new session is no more than its group.
 
-Nothing else changes. Then the next sitecustomize on sys.path runs, if there
+What cannot be done here stays absent, os.fork and os.setsid with it. Nothing
+else changes. Then the next sitecustomize on sys.path runs, if there
 is one, as it would have without this one.
 """
 import builtins
@@ -358,6 +375,106 @@ def _install_paths():
         pathlib.PureWindowsPath.__init__ = __init__
 
 
+_ACCESS = {os.O_RDONLY: 0x80000000, os.O_WRONLY: 0x40000000, os.O_RDWR: 0xC0000000}   # GENERIC_READ, GENERIC_WRITE
+# What a Mac's program can ask of os.open here; the C runtime's own flags are left to it.
+_MAC_FLAGS = (os.O_RDONLY | os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_TRUNC
+              | os.O_BINARY | os.O_NOINHERIT)
+
+
+def _open_shared(path, flags, mode=0o777):
+    """os.open of a file that can be renamed and removed while it is open (5.)."""
+    import _winapi
+    import msvcrt
+    create, exclusive, truncate = flags & os.O_CREAT, flags & os.O_EXCL, flags & os.O_TRUNC
+    # CREATE_NEW, CREATE_ALWAYS, OPEN_ALWAYS, TRUNCATE_EXISTING, OPEN_EXISTING
+    disposition = 1 if create and exclusive else 2 if create and truncate else 4 if create else 5 if truncate else 3
+    try:
+        handle = _winapi.CreateFile(
+            os.fsdecode(path), _ACCESS[flags & 3], 0x7,   # FILE_SHARE_READ, WRITE and DELETE
+            _winapi.NULL, disposition, 0x80 if mode & 0o200 or not create else 0x1,   # FILE_ATTRIBUTE_NORMAL, READONLY
+            _winapi.NULL)
+    except OSError as error:
+        raise OSError(error.errno, os.strerror(error.errno), path) from None
+    try:
+        return msvcrt.open_osfhandle(handle, flags & os.O_APPEND | os.O_NOINHERIT)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
+
+
+@functools.cache
+def _kernel32():
+    """kernel32, with the types of what is called in it. Made on first use: most programs need none of it."""
+    import ctypes
+    from ctypes import wintypes
+    library = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle, number, pointer = wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID
+    for name, result, arguments in (
+            ("AssignProcessToJobObject", wintypes.BOOL, (handle, handle)),
+            ("CloseHandle", wintypes.BOOL, (handle,)),
+            ("CreateJobObjectW", handle, (pointer, wintypes.LPCWSTR)),
+            ("GetFileInformationByHandle", wintypes.BOOL, (handle, pointer)),
+            ("GetFileInformationByHandleEx", wintypes.BOOL, (handle, ctypes.c_int, pointer, number)),
+            ("IsProcessInJob", wintypes.BOOL, (handle, handle, pointer)),
+            ("LockFileEx", wintypes.BOOL, (handle, number, number, number, number, pointer)),
+            ("OpenEventW", handle, (number, wintypes.BOOL, wintypes.LPCWSTR)),
+            ("OpenProcess", handle, (number, wintypes.BOOL, number)),
+            ("QueryInformationJobObject", wintypes.BOOL, (handle, ctypes.c_int, pointer, number, pointer)),
+            ("ResumeThread", number, (handle,)),
+            ("SetFileInformationByHandle", wintypes.BOOL, (handle, ctypes.c_int, pointer, number)),
+            ("TerminateJobObject", wintypes.BOOL, (handle, wintypes.UINT)),
+            ("TerminateProcess", wintypes.BOOL, (handle, wintypes.UINT)),
+            ("UnlockFileEx", wintypes.BOOL, (handle, number, number, number, pointer)),
+            ("WaitForSingleObject", number, (handle, number))):
+        function = getattr(library, name)
+        function.restype, function.argtypes = result, arguments
+    return library
+
+
+def _replace_open(src, dst):
+    """Renames a file to the name of one that is open, as rename(2) does; False if that cannot be done."""
+    import ctypes
+    import _winapi
+    name = os.path.abspath(os.fsdecode(dst)).encode("utf-16-le")
+    information = ctypes.create_string_buffer(20 + len(name) + 2)   # FILE_RENAME_INFO
+    # FILE_RENAME_FLAG_REPLACE_IF_EXISTS and FILE_RENAME_FLAG_POSIX_SEMANTICS
+    information[:4], information[16:20], information[20:20 + len(name)] = (
+        (3).to_bytes(4, "little"), len(name).to_bytes(4, "little"), name)
+    try:
+        # DELETE; FILE_FLAG_BACKUP_SEMANTICS and FILE_FLAG_OPEN_REPARSE_POINT: a link itself is renamed.
+        handle = _winapi.CreateFile(os.fsdecode(src), 0x00010000, 0x7, _winapi.NULL, 3, 0x02200000, _winapi.NULL)
+    except OSError:
+        return False
+    try:
+        return bool(_kernel32().SetFileInformationByHandle(handle, 22, information, len(information)))   # FileRenameInfoEx
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+def _install_files():
+    opened = os.open
+
+    @functools.wraps(opened)
+    def open(path, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is not None or flags & ~_MAC_FLAGS or flags & 3 not in _ACCESS or not isinstance(path, (str, bytes, os.PathLike)):
+            return opened(path, flags, mode, dir_fd=dir_fd)
+        return _open_shared(path, flags, mode)
+
+    os.open = open
+    replaced = os.replace
+
+    @functools.wraps(replaced)
+    def replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        try:
+            return replaced(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        except PermissionError:
+            # Windows' own call refuses to replace a file that is open, however it was opened.
+            if not _replace_open(src, dst):
+                raise
+
+    os.rename = os.replace = replace
+
+
 def _install_text():
     opened = io.open
 
@@ -365,6 +482,8 @@ def _install_text():
     def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None, closefd=True, opener=None):
         if newline is None and isinstance(mode, str) and "b" not in mode and any(flag in mode for flag in "wax+"):
             newline = ""
+        if opener is None and closefd and isinstance(file, (str, bytes, os.PathLike)):
+            opener = _open_shared
         return opened(_path(file), mode, buffering, encoding, errors, newline, closefd, opener)
 
     builtins.open = io.open = open
@@ -476,6 +595,276 @@ def _install_programs():
     subprocess.Popen.__init__ = __init__
 
 
+def _define_fcntl(module):
+    """What fcntl has here (6.)."""
+    import ctypes
+    import errno
+    import msvcrt
+    import stat
+    import time
+    kernel32 = _kernel32()
+    LOCK_SH, LOCK_EX, LOCK_NB, LOCK_UN = 1, 2, 4, 8
+
+    def place():
+        """An OVERLAPPED that names the byte a lock is: WinSwiftUI's Sources/Darwin/Locks.swift, OpenFile.lockOffset."""
+        return ctypes.byref((ctypes.c_uint64 * 4)(0, 0, 0x7FFFFFFF00000000, 0))
+
+    def markers(handle):
+        """The names of the kernel objects by which a lock left with a child is known, exclusive and shared."""
+        wide, narrow = (ctypes.c_uint64 * 3)(), (ctypes.c_uint32 * 13)()   # FILE_ID_INFO, BY_HANDLE_FILE_INFORMATION
+        if kernel32.GetFileInformationByHandleEx(handle, 18, wide, ctypes.sizeof(wide)):   # FileIdInfo
+            volume, number = wide[0], f"{wide[2]:016x}{wide[1]:016x}"
+        elif kernel32.GetFileInformationByHandle(handle, narrow):
+            volume, number = narrow[7], f"{narrow[11]:08x}{narrow[12]:08x}"
+        else:
+            raise ctypes.WinError(ctypes.get_last_error())
+        # A file system that numbers no files leaves them no names.
+        return [f"Global\\WSU.flock.{volume:x}.{number}.{kind}" for kind in ("exclusive", "shared") if number.strip("0")]
+
+    def marked(name):
+        marker = kernel32.OpenEventW(0x00100000, False, name)   # SYNCHRONIZE
+        if marker:
+            kernel32.CloseHandle(marker)
+        return bool(marker) or ctypes.get_last_error() != 2   # ERROR_FILE_NOT_FOUND
+
+    def take(handle, kind, wait):
+        flags = (2 if kind == LOCK_EX else 0) | (0 if wait else 1)   # LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY
+        if not kernel32.LockFileEx(handle, flags, 0, 1, 0, place()):
+            code = ctypes.get_last_error()
+            if code in (33, 997):   # ERROR_LOCK_VIOLATION, ERROR_IO_PENDING
+                return False
+            raise ctypes.WinError(code)
+        # The byte is ours, so a marker that is there is a lock its taker left with a child.
+        if any(marked(name) for name in markers(handle)[:2 if kind == LOCK_EX else 1]):
+            kernel32.UnlockFileEx(handle, 0, 1, 0, place())
+            return False
+        return True
+
+    def flock(fd, operation):
+        """flock(2), which shares its locks with the app's."""
+        descriptor = fd if isinstance(fd, int) else fd.fileno()
+        kind, wait = operation & ~LOCK_NB, not operation & LOCK_NB
+        if kind not in (LOCK_SH, LOCK_EX, LOCK_UN):
+            raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+        handle = msvcrt.get_osfhandle(descriptor)
+        # A lock held through the descriptor is let go of before another is taken, as with BSD's flock.
+        kernel32.UnlockFileEx(handle, 0, 1, 0, place())
+        pause = 0.001
+        while kind != LOCK_UN and not take(handle, kind, wait):
+            if not wait:
+                raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+            # The end of a marker cannot be waited for, so it is looked for again.
+            time.sleep(pause)
+            pause = min(pause * 1.1, 0.01)
+
+    def lockf(fd, cmd, len=0, start=0, whence=0):
+        """A lock on the whole file, which is flock's: on a Mac the two exclude each other. No lock on a part of one."""
+        if len or start or whence:
+            raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+        flock(fd, cmd)
+
+    module.__doc__ = "What a Mac's fcntl has that is true on Windows."
+    module.LOCK_SH, module.LOCK_EX, module.LOCK_NB, module.LOCK_UN = LOCK_SH, LOCK_EX, LOCK_NB, LOCK_UN
+    module.flock, module.lockf = flock, lockf
+
+
+class _FcntlFinder:
+    """Makes fcntl when it is first imported."""
+
+    @classmethod
+    def find_spec(cls, name, path=None, target=None):
+        return type(os.__spec__)(name, cls) if name == "fcntl" else None
+
+    @staticmethod
+    def create_module(spec):
+        return None
+
+    exec_module = staticmethod(_define_fcntl)
+
+
+# How the launcher and the app's kill end a process with a signal, and how the app knows that it was ended so.
+_ENDED = 0xC0000000
+
+
+def _install_signals():
+    import errno
+    import inspect
+    import signal
+    import subprocess
+    import threading
+    import _winapi
+
+    if not hasattr(signal, "SIGKILL"):
+        kill_signal = int.__new__(signal.Signals, 9)
+        kill_signal._name_, kill_signal._value_ = "SIGKILL", 9
+        signal.Signals._member_map_["SIGKILL"] = signal.Signals._value2member_map_[9] = kill_signal
+        signal.Signals._member_names_.append("SIGKILL")
+        signal.SIGKILL = kill_signal
+    ending = (signal.SIGINT, signal.SIGKILL, signal.SIGTERM)
+    groups = {}   # the number of a group this process made -> its job
+    starting = threading.local()
+
+    def failure(code, number=None):
+        import ctypes
+        return ctypes.WinError(number) if code is None else OSError(code, os.strerror(code))
+
+    def checked(number):
+        number = int(number)
+        if number and number not in ending:
+            raise failure(errno.EINVAL)
+        return number
+
+    def members(job):
+        """The number of processes in a job that have not ended."""
+        import ctypes
+        counts = (ctypes.c_uint32 * 12)()   # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION; ActiveProcesses is the eleventh
+        if not _kernel32().QueryInformationJobObject(job, 1, counts, ctypes.sizeof(counts), None):
+            raise failure(None, ctypes.get_last_error())
+        return counts[10]
+
+    def group_job(pgid):
+        """The job of a group this process made; ProcessLookupError if nothing of it is left."""
+        job = groups.get(pgid)
+        if job is not None and not members(job):
+            _kernel32().CloseHandle(groups.pop(pgid))
+            job = None
+        if job is None:
+            raise failure(errno.ESRCH)
+        return job
+
+    def killpg(pgid, signalnum, /):
+        """killpg(2), for a group that this process made with start_new_session or process_group."""
+        number = checked(signalnum)
+        job = group_job(pgid)
+        if number and not _kernel32().TerminateJobObject(job, _ENDED | number):
+            import ctypes
+            raise failure(None, ctypes.get_last_error())
+
+    def process(pid):
+        """A handle on a process that is there, to end it or wait for it."""
+        import ctypes
+        handle = _kernel32().OpenProcess(0x00101001, False, pid)   # SYNCHRONIZE, QUERY_LIMITED_INFORMATION, TERMINATE
+        if not handle:
+            # ERROR_INVALID_PARAMETER: no process has the number.
+            raise failure(errno.ESRCH if ctypes.get_last_error() == 87 else errno.EPERM)
+        if not _kernel32().WaitForSingleObject(handle, 0):
+            _kernel32().CloseHandle(handle)
+            raise failure(errno.ESRCH)
+        return handle
+
+    def kill(pid, signal_, /):
+        """kill(2). Another process is ended and can neither catch the signal nor ignore it."""
+        number = checked(signal_)
+        if pid < -1:
+            return killpg(-pid, number)
+        if pid <= 0:
+            raise failure(errno.ENOTSUP)
+        if pid == os.getpid() and number and number != 9 and signal.getsignal(number) != signal.SIG_DFL:
+            return signal.raise_signal(number)
+        handle = process(pid)
+        try:
+            if number:
+                _winapi.TerminateProcess(handle, _ENDED | number)
+        finally:
+            _kernel32().CloseHandle(handle)
+
+    def getpgid(pid, /):
+        """getpgid(2), for a process of a group that this process made. Windows knows no other groups."""
+        handle = process(pid or os.getpid())
+        try:
+            import ctypes
+            for pgid, job in groups.items():
+                inside = ctypes.c_int()
+                if _kernel32().IsProcessInJob(handle, job, ctypes.byref(inside)) and inside.value:
+                    return pgid
+        finally:
+            _kernel32().CloseHandle(handle)
+        raise failure(errno.ENOTSUP)
+
+    os.kill, os.killpg, os.getpgid = kill, killpg, getpgid
+
+    class Starting:
+        """subprocess's _winapi, which starts a child that is to be in a group of its own in that group's job."""
+
+        def __getattr__(self, name):
+            return getattr(_winapi, name)
+
+        @staticmethod
+        def CreateProcess(executable, arguments, process, thread, inherit, flags, *rest):
+            group = getattr(starting, "group", None)
+            if group is None:
+                return _winapi.CreateProcess(executable, arguments, process, thread, inherit, flags, *rest)
+            import ctypes
+            kernel32 = _kernel32()
+            for pgid in [pgid for pgid, job in groups.items() if not members(job)]:
+                kernel32.CloseHandle(groups.pop(pgid))
+            job = kernel32.CreateJobObjectW(None, None) if group == 0 else groups.get(group)
+            if not job:
+                raise failure(None, ctypes.get_last_error()) if group == 0 else failure(errno.EPERM)
+            try:
+                # CREATE_SUSPENDED: it starts nothing before it is in the job.
+                child, first, pid, tid = _winapi.CreateProcess(
+                    executable, arguments, process, thread, inherit, flags | 0x4, *rest)
+            except BaseException:
+                if group == 0:
+                    kernel32.CloseHandle(job)
+                raise
+            if not kernel32.AssignProcessToJobObject(job, child) or kernel32.ResumeThread(first) == 0xFFFFFFFF:
+                code = ctypes.get_last_error()
+                _winapi.TerminateProcess(child, _ENDED | 9)
+                for handle in (child, first) if group else (child, first, job):
+                    kernel32.CloseHandle(handle)
+                raise failure(None, code)
+            groups[group or pid] = job
+            return child, first, pid, tid
+
+    subprocess._winapi = Starting()
+    Popen = subprocess.Popen
+    execute = Popen._execute_child
+    signature = inspect.signature(execute)
+
+    @functools.wraps(execute)
+    def _execute_child(*args, **kwargs):
+        values = signature.bind(*args, **kwargs).arguments
+        number = values.get("unused_process_group", -1)
+        starting.group = 0 if values.get("unused_start_new_session") else number if number >= 0 else None
+        try:
+            return execute(*args, **kwargs)
+        finally:
+            starting.group = None
+
+    def send_signal(self, sig):
+        """Send a signal to the process."""
+        number = checked(sig)
+        if self.poll() is None and number:
+            try:
+                _winapi.TerminateProcess(self._handle, _ENDED | number)
+            except PermissionError:
+                # It is ending already.
+                if _winapi.WaitForSingleObject(self._handle, 1000) != _winapi.WAIT_OBJECT_0:
+                    raise
+
+    def returned(function):
+        @functools.wraps(function)
+        def call(self, *args, **kwargs):
+            function(self, *args, **kwargs)
+            # Ended by a signal: -15, as on a Mac.
+            code = self.returncode
+            if code is not None and code & 0xFFFFFF00 == _ENDED and code & 0xFF in (2, 9, 15):
+                self.returncode = -(code & 0xFF)
+            return self.returncode
+        return call
+
+    Popen._execute_child = _execute_child
+    Popen.send_signal = send_signal
+    Popen.terminate = lambda self: self.send_signal(signal.SIGTERM)
+    Popen.kill = lambda self: self.send_signal(signal.SIGKILL)
+    Popen._internal_poll = returned(Popen._internal_poll)
+    Popen._wait = returned(Popen._wait)
+
+
 def _chain():
     """The next sitecustomize on sys.path, as Python would have run it without this one."""
     import importlib.machinery
@@ -490,10 +879,13 @@ def _chain():
     spec.loader.exec_module(module)
 
 
+_install_files()
 _install_paths()
 _install_text()
 _install_input()
 _install_programs()
+_install_signals()
+sys.meta_path.append(_FcntlFinder)
 _chain()
 """#
 }
