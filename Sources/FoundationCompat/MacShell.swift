@@ -41,7 +41,8 @@ enum MacShell {
     /// a script that holds a path in a Mac app's form, the shell reads it
     /// with the first slash of each taken off (`_wsuWin32Text`'s rule, as for
     /// the text of a `-c`). `$0` and the script's own arguments are as they
-    /// would be. `contents` gives the text of a file.
+    /// would be, but that `$0` has a Mac's slashes, by which scripts take it
+    /// apart. `contents` gives the text of a file.
     static func arguments(_ arguments: [String], contents: (String) -> String?) -> [String] {
         // The options that take no value and leave the script a file.
         let plain = Set("abefhkmnptuvxBCEHPT".unicodeScalars)
@@ -49,8 +50,11 @@ enum MacShell {
             let letters = argument.unicodeScalars.dropFirst()
             return !(argument.begins(with: "-") || argument.begins(with: "+")) || letters.isEmpty || !letters.allSatisfy(plain.contains)
         }), !arguments[index].begins(with: "-"), !arguments[index].begins(with: "+"),
-            let text = contents(arguments[index]), !_wsuWin32Text(text).isSame(as: text)
+            let text = contents(arguments[index])
         else { return arguments }
+        var arguments = arguments
+        arguments[index] = arguments[index].replacingOccurrences(of: "\\", with: "/")
+        if _wsuWin32Text(text).isSame(as: text) { return arguments }
         return arguments[..<index] + ["-c", script] + arguments[index...]
     }
 

@@ -712,6 +712,7 @@ final class MacEnvironmentTests: XCTestCase {
         }
         XCTAssertEqual(given(["C:/a/script", "-x", "b"]), ["-c", MacShell.script, "C:/a/script", "-x", "b"])
         XCTAssertEqual(given(["-eu", "+f", "script"]), ["-eu", "+f", "-c", MacShell.script, "script"])
+        XCTAssertEqual(given([#"C:\a\script"#, #"C:\b"#], "exit\n"), ["C:/a/script", #"C:\b"#])
         for arguments in [["-c", "script"], ["-o", "pipefail", "script"], ["-s", "script"], ["--", "script"], ["-", "script"], ["other"], ["-e"], []] {
             XCTAssertEqual(given(arguments), arguments)
         }
@@ -758,12 +759,13 @@ final class MacEnvironmentTests: XCTestCase {
             import os, pathlib, subprocess
             script = pathlib.Path('\#(macFolder)/scenario.sh')
             print(subprocess.run(['/bin/sh', str(script), 'one two', 'b'], capture_output=True, text=True).stdout, end='')
+            print(subprocess.run(['/bin/sh', script, 'one two', 'b'], capture_output=True, text=True).stdout, end='')
             test = subprocess.run(['/bin/sh', '-c', 'test -f "$script" && echo found'], env=dict(os.environ, script=str(script)),
                                   capture_output=True, text=True)
             print(test.stdout, end='')
             print('do' + 'ne')
             """#, until: "done")
-        XCTAssertEqual(started, expected(3) + "found\ndone\n")
+        XCTAssertEqual(started, expected(3) + expected(4) + "found\ndone\n")
     }
 
     func testAMacsPythonWritesItsPathsAsTheAppDoes() throws {
@@ -781,7 +783,7 @@ final class MacEnvironmentTests: XCTestCase {
             check('path', str(helper) == FOLDER + '/sub/wsu_helper.py', helper.as_posix() == str(helper), helper.as_uri() == 'file://' + str(helper),
                   os.fspath(helper)[1:3] == ':\\', pathlib.Path(str(helper)) == helper, helper.match('sub/*.py'), helper.resolve() == helper)
             check('relative', str(helper.relative_to(root)), str(pathlib.PurePath('a', 'b')))
-            check('found', [str(path.relative_to(root)) for path in root.rglob('*.py')])
+            check('found', [str(path.relative_to(root)) for path in (root / 'sub').rglob('*.py')])
             check('os.path', os.path.join(FOLDER, 'sub', 'x'.upper()) == FOLDER + '/sub/X', os.path.normpath(FOLDER + '/a/../b') == FOLDER + '/b',
                   os.path.abspath('q') == FOLDER + '/q', os.path.abspath(FOLDER + '/./q') == FOLDER + '/q', os.path.realpath('sub') == FOLDER + '/sub',
                   os.path.relpath(FOLDER + '/sub/x', FOLDER), os.path.relpath('sub/x', 'sub'), os.path.commonpath([FOLDER + '/a', FOLDER + '/b']) == FOLDER)

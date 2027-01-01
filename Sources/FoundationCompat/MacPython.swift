@@ -460,7 +460,7 @@ def _install_given_paths():
     def as_uri(self):
         from urllib.parse import quote
         text = as_posix(self)
-        return "file://" + quote(text) if is_mac(text) else addressed(self)
+        return "file://" + quote(text, safe="/:") if is_mac(text) else addressed(self)
 
     pathlib.PureWindowsPath.__str__ = __str__
     pathlib.PureWindowsPath.as_posix = as_posix
@@ -705,6 +705,8 @@ def _install_programs():
     def shell_command(command, folder):
         """A shell's command line, its script read as the launcher has a shell read one (MacShell.swift)."""
         for index, argument in enumerate(command[1:], 1):
+            if isinstance(argument, os.PathLike):
+                argument = os.fspath(argument)
             if not isinstance(argument, str) or argument[:1] in "-+" and not re.fullmatch(r"[-+][abefhkmnptuvxBCEHPT]+", argument):
                 break
             if argument[:1] not in "-+":
@@ -713,6 +715,7 @@ def _install_programs():
                         holds = _EMBEDDED_DRIVE.search(script.read())
                 except OSError:
                     break
+                command[index] = argument.replace("\\", "/")
                 return command[:index] + ["-c", _SHELL_SCRIPT] + command[index:] if holds else command
         return command
 
