@@ -56,6 +56,16 @@ final class ProcessFamily {
         Set(handles.filter { WaitForSingleObject($0.value, 0) == WAIT_TIMEOUT }.keys)
     }
 
+    /// Those of the family that nobody has ended yet, asked without
+    /// touching them: a process has its exit code from the moment it is
+    /// ended, before it is gone.
+    var unended: Set<UInt32> {
+        Set(handles.filter { _, handle in
+            var code: DWORD = 0
+            return GetExitCodeProcess(handle, &code) && code == DWORD(STILL_ACTIVE)
+        }.keys)
+    }
+
     /// Those of the family that nobody has ended yet. Windows refuses to
     /// end a process that is being ended already or is gone, so the answer
     /// is had by ending each: one that lets itself be ended was running
