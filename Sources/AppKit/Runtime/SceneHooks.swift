@@ -6,6 +6,11 @@ import Foundation
 // passing on to the app's delegate adaptor what it does not handle itself.
 
 extension NSApplication {
+    /// Called as the application launches, after the delegate has been given
+    /// what the application was started to open and before it is told that
+    /// the application has launched: opens the windows of the launch.
+    public static var _sceneOpenLaunchWindows: (@MainActor () -> Void)?
+
     /// Offered the URLs the application is asked to open, before the
     /// delegate. It takes the ones its scenes handle and returns the rest,
     /// which go to the delegate's `application(_:open:)`.

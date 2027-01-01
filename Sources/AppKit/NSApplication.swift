@@ -124,7 +124,9 @@ import WSUUniformTypeIdentifiers
     /// Whether the platform was started for this application, by `run()` or
     /// by a test that launched it.
     var _didStartPlatform = false
-    var _didFinishLaunching = false
+    /// How far the application has come in launching.
+    enum _LaunchStage { case notLaunched, beginning, begun, finished }
+    var _launchStage = _LaunchStage.notLaunched
     /// What the application was started to open, until it finishes launching.
     var _launchURLs: [URL] = []
     var _isAwaitingTerminationReply = false
@@ -242,16 +244,26 @@ import WSUUniformTypeIdentifiers
 
     /// Tells the delegate and observers that launching is about to finish and
     /// then that it has. In between, the delegate is given what the
-    /// application was started to open, all at once. `run()` does this when
-    /// the platform is up; a second call does nothing.
+    /// application was started to open, all at once, and then the windows of
+    /// a scene layer open. `run()` does this when the platform is up, and a
+    /// second call does nothing.
     open func finishLaunching() {
-        guard !_didFinishLaunching else { return }
-        _didFinishLaunching = true
+        _beginLaunching()
+        guard _launchStage == .begun else { return }
+        _launchStage = .finished
+        _announce(NSApplication.didFinishLaunchingNotification) { $0.applicationDidFinishLaunching($1) }
+    }
+
+    /// Launches as far as the windows, unless that has been done.
+    func _beginLaunching() {
+        guard _launchStage == .notLaunched else { return }
+        _launchStage = .beginning
         _announce(NSApplication.willFinishLaunchingNotification) { $0.applicationWillFinishLaunching($1) }
         let urls = _launchURLs
         _launchURLs = []
         if !urls.isEmpty { _platformOpen(urls) }
-        _announce(NSApplication.didFinishLaunchingNotification) { $0.applicationDidFinishLaunching($1) }
+        NSApplication._sceneOpenLaunchWindows?()
+        _launchStage = .begun
     }
 
     open func stop(_ sender: Any?) { unimplemented() }
