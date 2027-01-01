@@ -232,6 +232,49 @@ internal final class AppNamesEnumerator: FileManager.DirectoryEnumerator {
     override func skipDescendants() { inner.skipDescendants() }
 }
 
+/// A file URL with its names as Windows takes them and nothing else about
+/// it changed: for a member of Windows Foundation that is given the URL as
+/// the app wrote it, a Mac's `/tmp` and all. Nearly every URL is returned as
+/// it is.
+///
+/// Not Apple API.
+public func _wsuWindowsNamedURL(_ url: URL) -> URL {
+    guard url.isFileURL, let named = _wsuWindowsNames(inURLPath: url.path) else { return url }
+    return URL(fileURLWithPath: named, isDirectory: url.hasDirectoryPath)
+}
+
+extension FileManager {
+    // Members of Windows Foundation that take the names as they are written
+    // and give back the disk's. Each is Foundation's own with the names as
+    // Windows takes them going in and as the app has them coming out, and
+    // nothing else changed. Not Apple API: the standard overlay pins each
+    // member to the one here with `_wsu` in front.
+
+    public func _wsuSubpathsOfDirectory(atPath path: String) throws -> [String] {
+        try subpathsOfDirectory(atPath: _wsuWindowsNames(inPath: path)).map(_wsuMacNames(inRelativePath:))
+    }
+
+    public func _wsuSubpaths(atPath path: String) -> [String]? {
+        subpaths(atPath: _wsuWindowsNames(inPath: path))?.map(_wsuMacNames(inRelativePath:))
+    }
+
+    public func _wsuCreateSymbolicLink(atPath path: String, withDestinationPath destination: String) throws {
+        try createSymbolicLink(atPath: _wsuWindowsNames(inPath: path), withDestinationPath: _wsuWindowsNames(inPath: destination))
+    }
+
+    public func _wsuCreateSymbolicLink(at url: URL, withDestinationURL destination: URL) throws {
+        try createSymbolicLink(at: _wsuWindowsNamedURL(url), withDestinationURL: _wsuWindowsNamedURL(destination))
+    }
+
+    public func _wsuLinkItem(atPath source: String, toPath destination: String) throws {
+        try linkItem(atPath: _wsuWindowsNames(inPath: source), toPath: _wsuWindowsNames(inPath: destination))
+    }
+
+    public func _wsuLinkItem(at source: URL, to destination: URL) throws {
+        try linkItem(at: _wsuWindowsNamedURL(source), to: _wsuWindowsNamedURL(destination))
+    }
+}
+
 extension URLResourceValues {
     // The names the file system answers with, as the app has them. Not Apple
     // API: the standard overlay pins each member to the one here with `_wsu`

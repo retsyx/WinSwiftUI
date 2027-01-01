@@ -161,8 +161,7 @@ extension URL {
     /// Not Apple API. The standard overlay pins `resolvingSymlinksInPath()` to this.
     public func _wsuResolvingSymlinksInPath() -> URL {
         if _isDrive { return absoluteURL }
-        guard isFileURL, let named = _wsuWindowsNames(inURLPath: path) else { return _wsuAppURL(resolvingSymlinksInPath()) }
-        return _wsuAppURL(URL(fileURLWithPath: named, isDirectory: hasDirectoryPath).resolvingSymlinksInPath())
+        return _wsuAppURL(_wsuWindowsNamedURL(self).resolvingSymlinksInPath())
     }
 }
 

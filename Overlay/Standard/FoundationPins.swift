@@ -419,6 +419,20 @@ extension FileManager {
 
     /// Moves an item.
     func moveItem(at srcURL: URL, to dstURL: URL) throws { try _wsuMoveItem(at: srcURL, to: dstURL) }
+
+    // These take the names as the app writes them and give back the app's
+    // (FoundationCompat/NamePaths.swift); a Mac's `/tmp` they leave as before.
+
+    func subpathsOfDirectory(atPath path: String) throws -> [String] { try _wsuSubpathsOfDirectory(atPath: path) }
+    func subpaths(atPath path: String) -> [String]? { _wsuSubpaths(atPath: path) }
+    func createSymbolicLink(atPath path: String, withDestinationPath destPath: String) throws {
+        try _wsuCreateSymbolicLink(atPath: path, withDestinationPath: destPath)
+    }
+    func createSymbolicLink(at url: URL, withDestinationURL destURL: URL) throws {
+        try _wsuCreateSymbolicLink(at: url, withDestinationURL: destURL)
+    }
+    func linkItem(atPath srcPath: String, toPath dstPath: String) throws { try _wsuLinkItem(atPath: srcPath, toPath: dstPath) }
+    func linkItem(at srcURL: URL, to dstURL: URL) throws { try _wsuLinkItem(at: srcURL, to: dstURL) }
 }
 
 // The six initialisers also open the file so that it can be removed and
