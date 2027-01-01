@@ -269,8 +269,8 @@ which it differs from Windows' Python. This makes them as on a Mac:
    which what it starts is in too, and os.killpg ends all of it; os.getpgid
    knows those groups. Groups that this process did not make cannot be named,
    and a new session is no more than its group. A program that only stands for
-   another (Git's bin/sh.exe for its usr/bin/bash.exe) is ended with it. A
-   shell is given the kill the launcher gives one (MacShell.swift).
+   another (Git's bin/sh.exe for its usr/bin/bash.exe) is ended with it by
+   Popen. A shell is given the kill the launcher gives one (MacShell.swift).
 
 What cannot be done here stays absent, os.fork and os.setsid with it. Nothing
 else changes. Then the next sitecustomize on sys.path runs, if there
@@ -419,6 +419,7 @@ def _kernel32():
             ("CreateJobObjectW", handle, (pointer, wintypes.LPCWSTR)),
             ("GetFileInformationByHandle", wintypes.BOOL, (handle, pointer)),
             ("GetFileInformationByHandleEx", wintypes.BOOL, (handle, ctypes.c_int, pointer, number)),
+            ("GetProcessTimes", wintypes.BOOL, (handle, pointer, pointer, pointer, pointer)),
             ("IsProcessInJob", wintypes.BOOL, (handle, handle, pointer)),
             ("LockFileEx", wintypes.BOOL, (handle, number, number, number, number, pointer)),
             ("OpenEventW", handle, (number, wintypes.BOOL, wintypes.LPCWSTR)),
@@ -857,8 +858,15 @@ def _install_signals():
         finally:
             starting.group = None
 
-    def stood_for(pid, program):
-        """Handles on the program that `program`, running as `pid`, only stands for.
+    def created(handle):
+        """When a process was created, in the system's units; 0 if the system does not say."""
+        import ctypes
+        times = (ctypes.c_uint64 * 4)()
+        _kernel32().GetProcessTimes(handle, *(ctypes.byref(times, 8 * index) for index in range(4)))
+        return times[0]
+
+    def stood_for(child, pid, program):
+        """Handles on the program that `program`, running as `child`, only stands for.
 
         Git's bin\\sh.exe starts usr\\bin\\bash.exe and waits for it. To whoever started it the two are one process.
         """
@@ -881,7 +889,9 @@ def _install_signals():
                 handle = kernel32.OpenProcess(0x00101001, False, entry.pid)
                 image, size = ctypes.create_unicode_buffer(32768), ctypes.c_uint32(32768)
                 if (handle and kernel32.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(size))
-                        and os.path.dirname(os.path.normpath(os.path.normcase(image.value))) == real):
+                        and os.path.dirname(os.path.normpath(os.path.normcase(image.value))) == real
+                        # An older process is the child of whoever had the number before.
+                        and created(handle) >= created(child) > 0):
                     found.append(handle)
                 elif handle:
                     kernel32.CloseHandle(handle)
@@ -895,8 +905,7 @@ def _install_signals():
         if self.poll() is None and number:
             try:
                 _winapi.TerminateProcess(self._handle, _ENDED | number)
-                # Its number is nobody else's for as long as this process has its handle.
-                for handle in stood_for(self.pid, self._wsu_program) if self._wsu_program else ():
+                for handle in stood_for(int(self._handle), self.pid, self._wsu_program) if self._wsu_program else ():
                     _kernel32().TerminateProcess(handle, _ENDED | number)
                     _kernel32().CloseHandle(handle)
             except PermissionError:

@@ -672,12 +672,15 @@ final class MacEnvironmentTests: XCTestCase {
             XCTAssertEqual(String(decoding: other.output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), "ended by itself\n")
             other.process.waitUntilExit()
             // Its own: itself, its child, and a child whose parent has gone.
+            // A signal to a child that is still being started is lost, the
+            // shell's own `kill`'s too (measured), so each gets a second.
             XCTAssertEqual(try run("""
                 kill -0 $$ && echo self
-                sleep 20 & kill $!; wait $! 2>/dev/null; echo $?
-                read -r orphan < <(sleep 20 >/dev/null & echo $!); kill -KILL "$orphan" && echo orphan
+                sleep 20 & sleep 1; kill $!; wait $! 2>/dev/null; echo $?
+                read -r orphan < <(sleep 20 >/dev/null & echo $!); sleep 1; kill -KILL "$orphan" && echo orphan
+                sleep 1; kill -0 "$orphan" 2>/dev/null || echo gone
                 trap 'echo caught; exit' TERM; kill -s TERM $$; echo not reached
-                """), "self\n143\norphan\ncaught\n")
+                """), "self\n143\norphan\ngone\ncaught\n")
         }
     }
 
