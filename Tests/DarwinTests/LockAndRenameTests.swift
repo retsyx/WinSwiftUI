@@ -319,8 +319,8 @@ final class RenameTests: DarwinTestCase {
     /// what was to be replaced is where it was, or, without a transaction,
     /// beside its place, and never in the other entry's folder.
     func testAnEndInTheMiddleOfASwapLosesNothing() throws {
-        XCTAssertEqual(mkdir(path("temporary"), 0o755), 0)
-        XCTAssertEqual(mkdir(path("exports"), 0o755), 0)
+        try FileManager.default.createDirectory(atPath: path("temporary"), withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(atPath: path("exports"), withIntermediateDirectories: false)
         for hasNoTransactions in [false, true] {
             for steps in 1...2 {
                 try makeDirectory("temporary/new", with: "new-part")
