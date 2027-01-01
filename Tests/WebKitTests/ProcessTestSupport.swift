@@ -79,6 +79,25 @@ final class ProcessFamily {
         if let handle = handles[process] { TerminateProcess(handle, 1) }
     }
 
+    /// The browser processes that use a data folder of this program's web
+    /// views, whichever view they were started for: each names the folder
+    /// in the command line it was started with.
+    static func browsersOfThisProgram() throws -> [UInt32] {
+        let shell = Foundation.Process()
+        let system = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
+        shell.executableURL = URL(fileURLWithPath: system + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+        let folders = "WSUWebView-" + String(GetCurrentProcessId(), radix: 16) + "-"
+        shell.arguments = ["-NoProfile", "-NonInteractive", "-Command",
+                           "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object { $_.CommandLine -like '*\(folders)*' } | ForEach-Object { $_.ProcessId }"]
+        let output = Pipe()
+        shell.standardOutput = output
+        shell.standardError = FileHandle.nullDevice
+        try shell.run()
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        shell.waitUntilExit()
+        return text.split(whereSeparator: \.isNewline).compactMap { UInt32($0.trimmingCharacters(in: .whitespaces)) }
+    }
+
     /// The processes of the family that draw pages and run their scripts,
     /// told by the command line each was started with.
     func contentProcesses() throws -> Set<UInt32> {

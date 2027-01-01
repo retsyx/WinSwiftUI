@@ -49,6 +49,25 @@ final class WebViewIsolationTests: XCTestCase {
         return (file, folder)
     }
 
+    /// A frame the delegate refused requests nothing, also where the frame
+    /// that holds it came from another origin than the page, which the
+    /// engine draws in a process of its own.
+    func testARefusedFrameInsideAnAllowedFrameOfAnotherOriginRequestsNothing() async throws {
+        let outer = try LoopbackListener(serving: "<!DOCTYPE html><body><iframe src=\"\(listener.address)inner\"></iframe></body>")
+        site.page("holder", "<!DOCTYPE html><body><iframe src=\"\(outer.address)frame\"></iframe></body>")
+        let refused = listener.address
+        site.policy = { $0.request.url?.absoluteString.hasPrefix(refused) == true ? .cancel : .allow }
+        let webView = site.makeWebView()
+        try await site.load(webView, "holder")
+        let asked = await WebKitTesting.wait(20) { self.site.events.contains("policy \(refused)inner") }
+        XCTAssertTrue(asked, "The delegate is asked about the frame inside the frame: \(site.events)")
+        let outside = try await outer.reachedSoFar()
+        XCTAssertFalse(outside.isEmpty, "The frame the delegate allowed is loaded.")
+        let reached = try await listener.reachedSoFar()
+        XCTAssertEqual(reached, [], "The frame the delegate refused must request nothing.")
+        _ = webView
+    }
+
     /// The control for the tests below: a page that nothing holds back does
     /// reach the listener, so a test that finds nothing there has looked.
     func testAPageThatMayReachesTheNetwork() async throws {
