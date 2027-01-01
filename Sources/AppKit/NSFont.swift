@@ -237,6 +237,12 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
 
     open func copy(with zone: NSZone? = nil) -> Any { self }
 
+    /// The font's name and size, as AppKit describes a font: equal fonts are
+    /// described alike, whichever object each is.
+    open override var description: String {
+        "\"\(fontName) \(String(format: "%.2f", Double(pointSize))) pt.\""
+    }
+
     open override func isEqual(_ object: Any?) -> Bool {
         guard let other = object as? NSFont else { return false }
         return other._face == _face && other._weight == _weight && other.pointSize == pointSize

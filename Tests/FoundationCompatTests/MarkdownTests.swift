@@ -144,14 +144,43 @@ final class MarkdownTests: XCTestCase {
             "\", \" [paragraph (id 1)] 1:43-1:44",
             "\"notes\" [paragraph (id 1)] 1:46-1:50 link https://base.example/dir/notes/a.md",
             "\" and \" [paragraph (id 1)] 1:64-1:68",
-            "\"a \" [paragraph (id 1)] 1:71-1:72 image https://base.example/dir/plan.png",
-            "\"plan\" [paragraph (id 1)] emphasized 1:74-1:77 image https://base.example/dir/plan.png",
+            "\"a plan\" [paragraph (id 1)] 1:71-1:77 image https://base.example/dir/plan.png",
             "\".\" [paragraph (id 1)] 1:97-1:97",
         ])
         let relative = try parse("[notes](notes/a.md)")
         let link = try XCTUnwrap(relative.runs.first?.link)
         XCTAssertNil(link.scheme, "Without a base URL a relative link stays relative.")
         XCTAssertEqual(link.relativeString, "notes/a.md")
+    }
+
+    /// What a link or an image holds is one run of its text, without styles
+    /// of its own; the styles around it stay.
+    func testALinksTextIsOneRunWithoutItsStyles() throws {
+        XCTAssertEqual(describe(try parse("**See [a *b* `c` ~~d~~](http://u.co/a_b \"T\") now**")), [
+            "\"See \" [paragraph (id 1)] stronglyEmphasized 1:3-1:6",
+            "\"a b c d\" [paragraph (id 1)] stronglyEmphasized 1:8-1:20 link http://u.co/a_b",
+            "\" now\" [paragraph (id 1)] stronglyEmphasized 1:45-1:48",
+        ])
+        // Its lines are joined.
+        XCTAssertEqual(describe(try parse("[one\ntwo  \nthree](http://u.co)")), [
+            "\"onetwothree\" [paragraph (id 1)] 1:2-3:5 link http://u.co",
+        ])
+        // An image among other text is its description; by itself, the image.
+        XCTAssertEqual(describe(try parse("[a ![b *c*](i.png)](http://u.co)")), [
+            "\"a b c\" [paragraph (id 1)] 1:2-1:9 link http://u.co",
+        ])
+        XCTAssertEqual(describe(try parse("[![b *c*](i.png)](http://u.co)")), [
+            "\"b c\" [paragraph (id 1)] 1:4-1:7 link http://u.co image i.png",
+        ])
+    }
+
+    func testAnImageWithoutADescriptionIsAnAttachment() throws {
+        XCTAssertEqual(describe(try parse("a ![](i.png) b")), [
+            "\"a \" [paragraph (id 1)] 1:1-1:2",
+            "\"\u{FFFC}\" [paragraph (id 1)] image i.png",
+            "\" b\" [paragraph (id 1)] 1:13-1:14",
+        ])
+        XCTAssertEqual(describe(try parse("[](http://u.co)")), [], "a link without text shows nothing")
     }
 
     func testAddressesInTextAreLinks() throws {

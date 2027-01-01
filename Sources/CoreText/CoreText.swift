@@ -29,21 +29,15 @@ public let kCTForegroundColorAttributeName: CFString = "CTForegroundColor"
 /// A line of text: an attributed string laid out as one line, never wrapped.
 public final class CTLine {
     let runs: [CGTextRun]
-    let options: CGTextOptions
-    /// The width a truncated line is fitted to; nil for one that is not.
-    let truncatedWidth: CGFloat?
+    static let options = CGTextOptions(lineLimit: 1)
 
-    init(runs: [CGTextRun], options: CGTextOptions = CGTextOptions(lineLimit: 1), truncatedWidth: CGFloat? = nil) {
-        self.runs = runs
-        self.options = options
-        self.truncatedWidth = truncatedWidth
-    }
+    init(runs: [CGTextRun]) { self.runs = runs }
 
     /// The line's width, and from its baseline how far it reaches up and down.
     lazy var metrics: (width: CGFloat, ascent: CGFloat, descent: CGFloat) = {
-        let proposed = CGSize(width: truncatedWidth ?? .infinity, height: .infinity)
-        let size = CGContext.measureText(runs, options: options, proposed: proposed)
-        let baseline = CGContext.textFirstBaseline(runs, options: options, proposed: proposed)
+        let proposed = CGSize(width: CGFloat.infinity, height: .infinity)
+        let size = CGContext.measureText(runs, options: CTLine.options, proposed: proposed)
+        let baseline = CGContext.textFirstBaseline(runs, options: CTLine.options, proposed: proposed)
         return (size.width, baseline, size.height - baseline)
     }()
 }
@@ -70,32 +64,45 @@ public enum CTLineTruncationType: UInt32, Sendable {
 }
 
 /// Makes a line that fits `width`: the line itself when it fits, otherwise
-/// the line with text taken away where `truncationType` says and the token
-/// put in its place. Nil when the token is wider than `width`.
-///
-/// The token stands in as the text engine's ellipsis, in the font and colour
-/// of the line's text beside it, which is what an ellipsis token made with
-/// the line's own attributes draws on a Mac; a token of any other text is
-/// unimplemented. With no token the text is cut off at `width`. A truncated
-/// line measures what is left of it, no wider than `width`.
+/// the line with as little of its text as need be taken away where
+/// `truncationType` says, whole characters of it, and the token put in its
+/// place. With no token the text is only taken away. Nil when the token is
+/// wider than `width`.
 public func CTLineCreateTruncatedLine(
     _ line: CTLine, _ width: Double, _ truncationType: CTLineTruncationType, _ truncationToken: CTLine?
 ) -> CTLine? {
     let limit = CGFloat(width)
     if line.metrics.width <= limit { return line }
-    var truncation: CGTextOptions.Truncation = .clip
-    if let truncationToken {
-        guard truncationToken.runs.map(\.text).joined() == "\u{2026}" else {
-            unimplemented("CTLineCreateTruncatedLine with a truncation token other than an ellipsis")
+    if let truncationToken, truncationToken.metrics.width > limit { return nil }
+    let characters = line.runs.enumerated().flatMap { index, run in run.text.map { (character: $0, run: index) } }
+    func runs(_ characters: some Sequence<(character: Character, run: Int)>) -> [CGTextRun] {
+        var runs: [CGTextRun] = [], last: Int?
+        for (character, index) in characters {
+            if last != index {
+                runs.append(line.runs[index])
+                runs[runs.count - 1].text = ""
+                last = index
+            }
+            runs[runs.count - 1].text.append(character)
         }
-        guard truncationToken.metrics.width <= limit else { return nil }
-        switch truncationType {
-        case .start: truncation = .head
-        case .end: truncation = .tail
-        case .middle: truncation = .middle
-        }
+        return runs
     }
-    return CTLine(runs: line.runs, options: CGTextOptions(lineLimit: 1, truncation: truncation), truncatedWidth: limit)
+    /// The line with so many of its characters left.
+    func truncated(keeping count: Int) -> CTLine {
+        let head: Int
+        switch truncationType {
+        case .start: head = 0
+        case .end: head = count
+        case .middle: head = (count + 1) / 2
+        }
+        return CTLine(runs: runs(characters.prefix(head)) + (truncationToken?.runs ?? []) + runs(characters.suffix(count - head)))
+    }
+    var low = 0, high = max(0, characters.count - 1)
+    while low < high {
+        let middle = (low + high + 1) / 2
+        if truncated(keeping: middle).metrics.width <= limit { low = middle } else { high = middle - 1 }
+    }
+    return truncated(keeping: low)
 }
 
 /// What `CTLineGetBoundsWithOptions` measures.
@@ -143,5 +150,5 @@ public func CTLineDraw(_ line: CTLine, _ context: CGContext) {
     context.saveGState()
     defer { context.restoreGState() }
     context.concatenate(context.textMatrix)
-    context.drawText(line.runs, options: line.options, in: bounds, flipped: false)
+    context.drawText(line.runs, options: CTLine.options, in: bounds, flipped: false)
 }
