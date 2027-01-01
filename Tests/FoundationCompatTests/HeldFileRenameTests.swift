@@ -1,0 +1,104 @@
+@testable import FoundationCompat
+import WinSDK
+import WSUDarwin
+import XCTest
+
+/// A folder renamed while this process has a file of it open, and locked:
+/// Sources/Darwin/HeldFiles.swift. An app locks a file in a folder and renames
+/// the folder with the lock held, so that nobody takes the folder in between.
+final class HeldFileRenameTests: XCTestCase {
+    private var root: URL!
+    private var folder: URL { root.appendingPathComponent("runtime") }
+    private var moved: URL { root.appendingPathComponent("moved") }
+
+    override func setUpWithError() throws {
+        root = try Probe.makeFolder("HeldFile")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func names() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
+    }
+
+    /// Whether another opening of the file can have the lock.
+    private func canLock(_ file: URL, _ mode: Int32) -> Bool {
+        let other = WSUDarwin.open(file.path, O_RDWR)
+        XCTAssertGreaterThanOrEqual(other, 0)
+        defer { WSUDarwin.close(other) }
+        return flock(other, mode | LOCK_NB) == 0
+    }
+
+    func testAFolderIsRenamedAroundAFileThisProcessHoldsOpenAndLocked() throws {
+        for (mode, move) in [(LOCK_EX, "rename"), (LOCK_SH, "rename"), (LOCK_EX, "moveItem")] {
+            let held = WSUDarwin.open(folder.appendingPathComponent(".in-use").path, O_RDWR | O_CREAT, 0o600)
+            XCTAssertGreaterThanOrEqual(held, 0, "errno \(WSUDarwin.errno)")
+            XCTAssertEqual(WSUDarwin.write(held, "abc", 3), 3)
+            XCTAssertEqual(flock(held, mode | LOCK_NB), 0)
+            // A duplicate shares the position and the lock.
+            let twin = dup(held)
+            XCTAssertGreaterThanOrEqual(twin, 0)
+            try Data("beside".utf8).write(to: folder.appendingPathComponent("other.txt"))
+
+            if move == "rename" {
+                XCTAssertEqual(WSUDarwin.rename(folder.path, moved.path), 0, "\(mode) errno \(WSUDarwin.errno)")
+            } else {
+                try FileManager.default._wsuMoveItem(at: folder, to: moved)
+            }
+            XCTAssertEqual(try names(), ["moved"], "a name was left beside the folder, or the folder did not move")
+
+            // The descriptors are the file still, where they stood.
+            XCTAssertEqual(WSUDarwin.write(twin, "de", 2), 2)
+            XCTAssertEqual(WSUDarwin.write(held, "f", 1), 1)
+            let file = moved.appendingPathComponent(".in-use")
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "abcdef")
+            XCTAssertEqual(try String(contentsOf: moved.appendingPathComponent("other.txt"), encoding: .utf8), "beside")
+            // And the lock is held still, through both.
+            XCTAssertFalse(canLock(file, LOCK_EX), "the lock went with the rename")
+            XCTAssertEqual(canLock(file, LOCK_SH), mode == LOCK_SH)
+            XCTAssertEqual(WSUDarwin.close(held), 0)
+            XCTAssertFalse(canLock(file, LOCK_EX), "the duplicate holds it")
+            XCTAssertEqual(WSUDarwin.close(twin), 0)
+            XCTAssertTrue(canLock(file, LOCK_EX), "nobody holds it now")
+
+            // Back, for the next round: with nothing open it renames as ever.
+            XCTAssertEqual(WSUDarwin.rename(moved.path, folder.path), 0)
+            try FileManager.default.removeItem(at: folder.appendingPathComponent(".in-use"))
+            try FileManager.default.removeItem(at: folder.appendingPathComponent("other.txt"))
+        }
+    }
+
+    /// A handle that is not a descriptor of this layer's, as another
+    /// process's is not, stays in the way, and the rename is refused as
+    /// before, with nothing changed and nothing left behind.
+    func testAFolderHeldBySomebodyElsesHandleIsStillRefused() throws {
+        let file = folder.appendingPathComponent(".in-use")
+        try Data("abc".utf8).write(to: file)
+        let theirs = Probe.windows(file).withCString(encodedAs: UTF16.self) {
+            CreateFileW($0, DWORD(GENERIC_READ), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil, DWORD(OPEN_EXISTING), 0, nil)
+        }
+        XCTAssertNotEqual(theirs, INVALID_HANDLE_VALUE)
+        // One of this layer's beside it, which alone would not have been in the way.
+        let own = WSUDarwin.open(file.path, O_RDONLY)
+        XCTAssertGreaterThanOrEqual(own, 0)
+        XCTAssertEqual(flock(own, LOCK_SH | LOCK_NB), 0)
+
+        XCTAssertEqual(WSUDarwin.rename(folder.path, moved.path), -1)
+        XCTAssertEqual(WSUDarwin.errno, EACCES)
+        XCTAssertEqual(try names(), ["runtime"])
+        var byte: UInt8 = 0
+        XCTAssertEqual(WSUDarwin.read(own, &byte, 1), 1)
+        XCTAssertEqual(byte, UInt8(ascii: "a"))
+        XCTAssertFalse(canLock(file, LOCK_EX), "the lock was lost on the way")
+
+        CloseHandle(theirs)
+        XCTAssertEqual(WSUDarwin.rename(folder.path, moved.path), 0, "errno \(WSUDarwin.errno)")
+        XCTAssertEqual(WSUDarwin.read(own, &byte, 1), 1)
+        XCTAssertEqual(byte, UInt8(ascii: "b"))
+        XCTAssertEqual(WSUDarwin.close(own), 0)
+        XCTAssertEqual(try names(), ["moved"])
+    }
+}

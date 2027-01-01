@@ -407,6 +407,36 @@ internal final class DescriptorTable: @unchecked Sendable {
         return previous != nil
     }
 
+    /// The regular files the table itself owns, each with its descriptor.
+    func ownedRegularFiles() -> [(descriptor: Int32, file: OpenFile)] {
+        lock.withLock {
+            entries.enumerated().compactMap { index, entry in
+                guard let entry, entry.kind == .regularFile, case .table = entry.owner else { return nil }
+                return (Int32(index), entry)
+            }
+        }
+    }
+
+    /// Has `descriptor`, which names `file`, go on over another handle on
+    /// the same file: the access, the description, and so the status flags
+    /// and the lock, stay. Returns the entry taken out, whose handle closes
+    /// with its last reference, for the caller to let go of; nil, with
+    /// nothing changed, when the descriptor no longer names `file`.
+    func replace(_ descriptor: Int32, naming file: OpenFile, withHandle replacement: HANDLE) -> OpenFile? {
+        lock.withLock {
+            guard descriptor >= 0, descriptor < entries.count, let current = entries[Int(descriptor)], current === file,
+                  case .table = file.owner
+            else { return nil }
+            let renewed = OpenFile(
+                handle: replacement, kind: file.kind, access: file.access, description: file.description,
+                closeOnExec: file.closeOnExec)
+            _ = vacate(Int(descriptor))
+            entries[Int(descriptor)] = renewed
+            descriptors[Self.key(replacement)] = descriptor
+            return file
+        }
+    }
+
     /// Takes every dead entry out of the table: those borrowed from an object
     /// that has gone or has closed its handle. A dead entry is found anyway
     /// when its descriptor is next used or its number is wanted. This is for
