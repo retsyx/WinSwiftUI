@@ -495,16 +495,17 @@ final class SandboxRulesTests: XCTestCase {
     /// Another thread of the app makes leases, each in a folder of its own
     /// as LAD makes one for each request, all the while a launch is let into
     /// the folder they are in. Whenever one was made, the launch's child may
-    /// read it and no more.
+    /// read it and no more: by its list, and for every fourth by what the
+    /// child could do to it.
     func testAKeptFileMadeWhileALaunchIsPreparedIsKeptFromItsChild() throws {
         try fillWritable()
         let out = writable.path
-        for round in 0..<5 {
+        for round in 0..<3 {
             let stop = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
             let made = Mutex<[Int]>([])
             Thread {
                 var index = 0
-                while index < 100, stop.wait(timeout: .now() + .milliseconds(1)) == .timedOut {
+                while index < 400, stop.wait(timeout: .now()) == .timedOut {
                     let folder = "\(out)/r\(round)-\(index)"
                     guard WSUDarwin.mkdirat(WSUDarwin.AT_FDCWD, folder, 0o700) == 0, SandboxRulesTests.makeLease(folder + "/.kept-lease") else { break }
                     made.withLock { $0.append(index) }
@@ -513,10 +514,11 @@ final class SandboxRulesTests: XCTestCase {
                 done.signal()
             }.start()
             let go = writable.appendingPathComponent("go-\(round)")
-            let names = (0..<100).map { path(writable, "r\(round)-\($0)\\.kept-lease") }
+            let names = (0..<400).map { path(writable, "r\(round)-\($0)\\.kept-lease") }
+            let tried = stride(from: 0, to: names.count, by: 4)
             let running: Running
             do {
-                running = try start(["--wait-file=\(Probe.windows(go))"] + names.map { "--append=\($0)" }, profile: ruledProfile)
+                running = try start(["--wait-file=\(Probe.windows(go))"] + tried.map { "--append=\(names[$0])" }, profile: ruledProfile)
             } catch {
                 stop.signal()
                 done.wait()
@@ -527,19 +529,21 @@ final class SandboxRulesTests: XCTestCase {
             let launch = try XCTUnwrap(running.process.session?.launch.text)
             let leases = made.withLock { $0 }
             XCTAssertFalse(leases.isEmpty, "round \(round): no lease was made")
-            for index in leases {
-                let list = try XCTUnwrap(Probe.accessList(names[index]))
-                XCTAssertTrue(
-                    list.hasPrefix("D:P") && list.contains("(A;;0x1200a9;;;\(launch))") && list.components(separatedBy: launch).count == 2,
-                    "round \(round), lease \(index) of \(leases.count): \(list)")
+            // Each has a list of its own that names the launch once, for reading.
+            let open = leases.filter { index in
+                guard let list = Probe.accessList(names[index]) else { return true }
+                return !(list.hasPrefix("D:P") && list.contains("(A;;0x1200a9;;;\(launch))") && list.components(separatedBy: launch).count == 2)
             }
+            XCTAssertEqual(
+                open, [], "round \(round): of \(leases.count) leases these are not kept from the launch; the first has \(open.first.flatMap { Probe.accessList(names[$0]) } ?? "no list")")
             try Data().write(to: go)
             let report = running.report()
             XCTAssertTrue(report.finished, report.text)
-            for index in leases {
-                XCTAssertEqual(report.outcome("append", names[index]), "error 5", "round \(round), lease \(index) of \(leases.count)")
-                XCTAssertEqual(try String(contentsOfFile: names[index], encoding: .utf8), "lease", "round \(round), lease \(index)")
+            let written = leases.filter { index in
+                tried.contains(index)
+                    && (report.outcome("append", names[index]) != "error 5" || (try? String(contentsOfFile: names[index], encoding: .utf8)) != "lease")
             }
+            XCTAssertEqual(written, [], "round \(round): of \(leases.count) leases the child could write these\n\(report.text)")
         }
     }
 
