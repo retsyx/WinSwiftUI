@@ -1,4 +1,5 @@
 @testable import FoundationCompat
+import Synchronization
 import WinSDK
 import WSUDarwin
 import XCTest
@@ -445,6 +446,158 @@ final class SandboxRulesTests: XCTestCase {
         let report = running.report()
         XCTAssertEqual(report.outcome("fifo-read", "start"), "ok", report.text)
         XCTAssertEqual(report.data("fifo-read", "start"), "{\"threads\": 2}", report.text)
+    }
+
+    func testNoFIFOIsMadeForALaunchThatHasEnded() throws {
+        let go = writable.appendingPathComponent("go")
+        let during = writable.appendingPathComponent("during"), after = writable.appendingPathComponent("after")
+        let running = try start(["--wait-file=\(Probe.windows(go))"], profile: ruledProfile)
+        let session = try XCTUnwrap(running.process.session)
+        let broker = try XCTUnwrap(session.broker)
+        let launch = session.launch.text
+        // While the launch runs a request is served, and the FIFO names the launch.
+        XCTAssertEqual(broker.serve("mkfifo 600 \(Probe.windows(during))"), 0)
+        XCTAssertTrue(try XCTUnwrap(Probe.accessList(Probe.windows(during))).contains(launch))
+        try Data().write(to: go)
+        XCTAssertTrue(running.report().finished)
+        // The launch is over, and its entries are gone. A request the
+        // serving thread had still to answer is refused and makes nothing:
+        // a FIFO made now would name a launch whose entries nothing takes
+        // away any more.
+        XCTAssertEqual(broker.serve("mkfifo 600 \(Probe.windows(after))"), WSUDarwin.EPERM)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: after.path))
+        XCTAssertFalse(try XCTUnwrap(Probe.accessList(Probe.windows(during))).contains(launch))
+        XCTAssertEqual(WSUDarwin.unlink(during.path), 0, "errno \(WSUDarwin.errno)")
+    }
+
+    // MARK: While a launch is prepared
+
+    /// Fills the folder the child may write, so that letting a launch into
+    /// it takes a while.
+    private func fillWritable() throws {
+        for folder in 0..<8 {
+            let sub = writable.appendingPathComponent("filled-\(folder)")
+            try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+            for file in 0..<60 { try Data("x".utf8).write(to: sub.appendingPathComponent("f\(file).txt")) }
+        }
+    }
+
+    /// A private file as `makePrivateFile` makes it, for a thread of the
+    /// test's own: whether it was made.
+    private static func makeLease(_ path: String) -> Bool {
+        let descriptor = WSUDarwin.open(path, WSUDarwin.O_RDWR | WSUDarwin.O_CREAT | WSUDarwin.O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { return false }
+        let bytes = Array("lease".utf8)
+        let wrote = WSUDarwin.write(descriptor, bytes, bytes.count) == bytes.count
+        return WSUDarwin.close(descriptor) == 0 && wrote
+    }
+
+    /// Another thread of the app makes leases, each in a folder of its own
+    /// as LAD makes one for each request, all the while a launch is let into
+    /// the folder they are in. Whenever one was made, the launch's child may
+    /// read it and no more.
+    func testAKeptFileMadeWhileALaunchIsPreparedIsKeptFromItsChild() throws {
+        try fillWritable()
+        let out = writable.path
+        for round in 0..<5 {
+            let stop = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+            let made = Mutex<[Int]>([])
+            Thread {
+                var index = 0
+                while index < 100, stop.wait(timeout: .now() + .milliseconds(1)) == .timedOut {
+                    let folder = "\(out)/r\(round)-\(index)"
+                    guard WSUDarwin.mkdir(folder, 0o700) == 0, SandboxRulesTests.makeLease(folder + "/.kept-lease") else { break }
+                    made.withLock { $0.append(index) }
+                    index += 1
+                }
+                done.signal()
+            }.start()
+            let go = writable.appendingPathComponent("go-\(round)")
+            let names = (0..<100).map { path(writable, "r\(round)-\($0)\\.kept-lease") }
+            let running: Running
+            do {
+                running = try start(["--wait-file=\(Probe.windows(go))"] + names.map { "--append=\($0)" }, profile: ruledProfile)
+            } catch {
+                stop.signal()
+                done.wait()
+                throw error
+            }
+            stop.signal()
+            done.wait()
+            let launch = try XCTUnwrap(running.process.session?.launch.text)
+            let leases = made.withLock { $0 }
+            XCTAssertFalse(leases.isEmpty, "round \(round): no lease was made")
+            for index in leases {
+                let list = try XCTUnwrap(Probe.accessList(names[index]))
+                XCTAssertTrue(
+                    list.hasPrefix("D:P") && list.contains("(A;;0x1200a9;;;\(launch))") && list.components(separatedBy: launch).count == 2,
+                    "round \(round), lease \(index) of \(leases.count): \(list)")
+            }
+            try Data().write(to: go)
+            let report = running.report()
+            XCTAssertTrue(report.finished, report.text)
+            for index in leases {
+                XCTAssertEqual(report.outcome("append", names[index]), "error 5", "round \(round), lease \(index) of \(leases.count)")
+                XCTAssertEqual(try String(contentsOfFile: names[index], encoding: .utf8), "lease", "round \(round), lease \(index)")
+            }
+        }
+    }
+
+    /// Other threads of the app go on using the folder a launch is let
+    /// into: an atomic write's temporary file comes and goes, a request's
+    /// folder is made, filled and removed. What has gone between being
+    /// listed and being looked at is nothing to grant, and no reason to
+    /// refuse the launch.
+    func testWhatGoesWhileALaunchIsPreparedIsNothingToGrant() throws {
+        try fillWritable()
+        let out = writable!
+        let stop = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+        Thread {
+            var round = 0
+            while stop.wait(timeout: .now()) == .timedOut {
+                round += 1
+                let folder = out.appendingPathComponent("request-\(round)")
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                for part in 0..<4 { try? Data("x".utf8).write(to: folder.appendingPathComponent("part-\(part)"), options: .atomic) }
+                try? Data("x".utf8).write(to: out.appendingPathComponent("state.json"), options: .atomic)
+                try? FileManager.default.removeItem(at: folder)
+            }
+            done.signal()
+        }.start()
+        defer {
+            stop.signal()
+            done.wait()
+        }
+        for round in 0..<20 {
+            let report: ProbeReport
+            do {
+                report = try sandboxed(["--write=\(path(writable, "ran-\(round).txt"))"], profile: ruledProfile)
+            } catch {
+                XCTFail("launch \(round) was refused: \(error.localizedDescription)")
+                break
+            }
+            XCTAssertTrue(report.finished, report.text)
+            XCTAssertEqual(report.outcome("write", "ran-\(round).txt"), "ok", report.text)
+        }
+    }
+
+    /// A running launch's marker is found from every session of the user,
+    /// and by nobody else. (That a second session finds it takes a second
+    /// session to show.)
+    func testALaunchsMarkerIsTheUsersInEverySessionAndNobodyElses() throws {
+        let user = try XCTUnwrap(SecurityIdentifier.currentUser).text
+        let go = writable.appendingPathComponent("go")
+        let running = try start(["--wait-file=\(Probe.windows(go))"], profile: plainProfile)
+        let random = try XCTUnwrap(running.process.session?.launch.subAuthorities.dropFirst(4))
+        let name = Sandbox.livenessName(random)
+        XCTAssertTrue(name.hasPrefix("Global\\"), name)
+        let marker = name.withCString(encodedAs: UTF16.self) { OpenEventW(DWORD(READ_CONTROL), false, $0) }
+        XCTAssertEqual(marker.flatMap(Probe.kernelObjectList), ["allow 1f0003 \(user)", "allow 1f0003 S-1-5-18"])
+        if let marker { CloseHandle(marker) }
+        XCTAssertFalse(Sandbox.launchIsOver(random))
+        try Data().write(to: go)
+        XCTAssertTrue(running.report().finished)
+        XCTAssertTrue(Sandbox.launchIsOver(random))
     }
 
     // MARK: What Windows refuses every sandboxed child

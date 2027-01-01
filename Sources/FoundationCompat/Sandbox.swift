@@ -1560,24 +1560,25 @@ internal enum Sandbox {
         /// below the folders the child may write is kept from it as what was
         /// there already is: a file of a kept name made private, and every
         /// FIFO (SandboxedLaunches.swift). Before any of the folders is
-        /// granted and walked (`grantLocationsNow`): an item another thread
-        /// of the app makes meanwhile is then kept by whichever comes to it,
-        /// the shim as it is made or the walk, and there is no moment in
-        /// which one is made that neither sees.
+        /// granted and walked (`grantLocationsNow`): what another thread of
+        /// the app makes there from now on the shim is told to keep, and
+        /// what it made before is there for the walk to find. An item made
+        /// in between may come to both, so each gives the launch its one
+        /// entry in place of any it has.
         private func keepWhatTheAppMakes() {
             guard !writableFolders.isEmpty else { return }
             let launch = self.launch, keepsFIFOs = policy.deniesRemovingFIFOs
+            let mine: @Sendable (UnsafeMutableRawPointer) -> Bool = { EqualSid($0, launch.pointer) }
             registration = _wsuSandboxedLaunchBegan(_WSUSandboxedLaunch(
                 writableFolders: writableFolders, keptNames: policy.unwritableNames
             ) { handle, item in
-                // A new item's list is nobody else's to change at this moment.
                 switch item {
                 case .keptFile:
-                    _ = AccessList.edit(handle, removing: { _ in false }, adding: (launch, AccessList.read, 0))
+                    _ = AccessList.edit(handle, removing: mine, adding: (launch, AccessList.read, 0))
                 case .fifo:
-                    _ = AccessList.edit(handle, removing: { _ in false }, adding: (launch, keepsFIFOs ? AccessList.read : AccessList.modify, 0))
+                    _ = AccessList.edit(handle, removing: mine, adding: (launch, keepsFIFOs ? AccessList.read : AccessList.modify, 0))
                 case .fifoPipe:
-                    _ = AccessList.edit(handle, type: SE_KERNEL_OBJECT, removing: { _ in false }, adding: (launch, 0x0012_0089, 0))
+                    _ = AccessList.edit(handle, type: SE_KERNEL_OBJECT, removing: mine, adding: (launch, 0x0012_0089, 0))
                 }
             })
         }

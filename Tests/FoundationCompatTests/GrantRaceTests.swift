@@ -209,6 +209,26 @@ final class GrantRaceTests: XCTestCase {
         XCTAssertEqual(order.withLock { $0 }, ["first", "second"])
     }
 
+    /// The lists, the notes of grants and the AppContainers are the user's
+    /// in every session, so the lock and its sign of life are too: named in
+    /// the namespace all sessions share, after the user, and open to the
+    /// user and the system only. (That a second session finds them takes a
+    /// second session to show.)
+    func testTheLockIsTheUsersInEverySessionAndNobodyElses() throws {
+        let user = try XCTUnwrap(SecurityIdentifier.currentUser).text
+        XCTAssertTrue(AccessList.lockName.hasPrefix("Global\\"), AccessList.lockName)
+        XCTAssertTrue(AccessList.lockName.hasSuffix("." + user), AccessList.lockName)
+        AccessList.withLock { turn in
+            XCTAssertTrue(turn.isHeld)
+            let mutex = AccessList.lockName.withCString(encodedAs: UTF16.self) { OpenMutexW(DWORD(READ_CONTROL), false, $0) }
+            let beat = (AccessList.lockName + ".beat").withCString(encodedAs: UTF16.self) { OpenEventW(DWORD(READ_CONTROL), false, $0) }
+            // 0x1F0001 and 0x1F0003: all a mutex and all an event has to give.
+            XCTAssertEqual(mutex.flatMap(Probe.kernelObjectList), ["allow 1f0001 \(user)", "allow 1f0001 S-1-5-18"])
+            XCTAssertEqual(beat.flatMap(Probe.kernelObjectList), ["allow 1f0003 \(user)", "allow 1f0003 S-1-5-18"])
+            for handle in [mutex, beat] { if let handle { CloseHandle(handle) } }
+        }
+    }
+
     /// How a wait for the lock ended, and after how long.
     private func waitForTheLock(quiet: DWORD, cap: DWORD) -> (turn: AccessList.Turn, seconds: TimeInterval) {
         let started = Date()
