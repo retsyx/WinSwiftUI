@@ -1,5 +1,6 @@
 import FoundationCompat
 import WinSDK
+import WSUDarwin
 import XCTest
 
 /// `contentsOfDirectory(at:includingPropertiesForKeys:options:)` and
@@ -110,6 +111,54 @@ final class DirectoryListingTests: XCTestCase {
     /// handler and without one, and tells the handler of no error: what
     /// stays in the folder is always reached. (Foundation's own ends early
     /// without a handler, and reports the entry to one.)
+    /// An app that counts what a folder holds, to limit what a program writes
+    /// there, must hear of what it could not count: a folder nobody may list,
+    /// and a file whose name Windows reads as another. A Mac's enumerator
+    /// tells the handler of a folder it may not read.
+    func testAnEnumerationTellsOfWhatIsThereAndCannotBeRead() throws {
+        let folder = self.folder!
+        try Data().write(to: folder.appendingPathComponent("plain.txt"))
+        for mode in [mode_t(0), 0o300] {
+            let hidden = folder.appendingPathComponent("hidden-\(mode)", isDirectory: true)
+            try manager.createDirectory(at: hidden, withIntermediateDirectories: false)
+            try Data(count: 10).write(to: hidden.appendingPathComponent("inside"))
+            XCTAssertEqual(WSUDarwin.chmod(hidden.path, mode), 0)
+        }
+        defer { for mode in [mode_t(0), 0o300] { _ = WSUDarwin.chmod(folder.appendingPathComponent("hidden-\(mode)").path, 0o700) } }
+        // A name with a dot at its end, which only the extended-length form of a path names.
+        let dotted = #"\\?\"# + folder.path.replacingOccurrences(of: "/", with: "\\") + "\\dotted."
+        let made = dotted.withCString(encodedAs: UTF16.self) {
+            CreateFileW($0, DWORD(GENERIC_WRITE), 0, nil, DWORD(CREATE_NEW), 0, nil)
+        }
+        XCTAssertNotEqual(made, INVALID_HANDLE_VALUE)
+        CloseHandle(made)
+        defer { _ = dotted.withCString(encodedAs: UTF16.self) { DeleteFileW($0) } }
+
+        var told: [String: Int] = [:]
+        var listed: [String] = []
+        let entries = try XCTUnwrap(manager._wsuEnumerator(at: folder, includingPropertiesForKeys: nil) { item, error in
+            told[item.lastPathComponent] = (error as? CocoaError)?.code.rawValue ?? -1
+            return true
+        })
+        while let entry = entries.nextObject() as? URL { listed.append(entry.lastPathComponent) }
+        XCTAssertTrue(listed.contains("plain.txt"), "\(listed)")
+        XCTAssertFalse(listed.contains("inside"), "what a folder nobody may list holds was listed: \(listed)")
+        let refused = CocoaError.fileReadNoPermission.rawValue
+        XCTAssertEqual(told["hidden-0"], refused, "\(told), listed \(listed)")
+        XCTAssertEqual(told["hidden-192"], refused, "\(told), listed \(listed)")
+        XCTAssertTrue(listed.contains { $0.hasPrefix("dotted") } || told.keys.contains { $0.hasPrefix("dotted") },
+                      "a file was neither listed nor told of: \(told), listed \(listed)")
+
+        // A handler that stops at the first of them ends the enumeration there.
+        var stops = 0
+        let stopped = try XCTUnwrap(manager._wsuEnumerator(at: folder, includingPropertiesForKeys: nil) { _, _ in
+            stops += 1
+            return false
+        })
+        while stopped.nextObject() != nil {}
+        XCTAssertEqual(stops, 1)
+    }
+
     func testAnEnumerationGoesOnPastAnEntryThatGoesMeanwhile() throws {
         final class Writer: @unchecked Sendable {
             private let lock = NSLock()

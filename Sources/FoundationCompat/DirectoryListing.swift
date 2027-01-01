@@ -57,13 +57,22 @@ extension FileManager {
     /// telling the handler: on a Mac there is no error to tell. Without a
     /// handler it goes on past every error, as Apple documents for nil.
     ///
-    /// Foundation reports an item other than the folder only when it looks
-    /// for an item it listed and finds none, `fileExists(atPath:)` saying no:
-    /// the item went, or was going (a file being deleted cannot be looked
-    /// at). It is not looked for again, which could only find a file of its
-    /// name come back: Foundation's atomic writes make every temporary file
-    /// of a thread under one name, so in a folder written to that way a name
-    /// goes and comes back all the time.
+    /// Foundation reports an item other than the folder when it looks for an
+    /// item it listed and finds none, `fileExists(atPath:)` saying no. That is
+    /// an item that went, or was going (a file being deleted cannot be looked
+    /// at), and is passed over. It is also an item that is there and that
+    /// Foundation cannot look at: a folder nobody may list, and a name that
+    /// Windows reads as another when it is not spelled out (`x.`, `x `,
+    /// `NUL`). Such an item is told to the handler, as a Mac tells of a folder
+    /// it may not read (`.fileReadNoPermission`): an app that counts what a
+    /// folder holds, to limit what a program writes there, must hear that
+    /// there is something it could not count, or a program hides what it
+    /// writes behind one. Which of the two it is, is asked of the item's
+    /// folder by the item's exact name (`isStillThere`), once: a name that
+    /// went and came back meanwhile is a file that can be looked at, and
+    /// Foundation's atomic writes make every temporary file of a thread under
+    /// one name, so in a folder written to that way a name goes and comes
+    /// back all the time.
     internal func _wsuSteadyEnumerator(
         at folder: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: DirectoryEnumerationOptions,
         errorHandler handler: ((URL, any Error) -> Bool)?
@@ -76,8 +85,22 @@ extension FileManager {
         let root = spelled(folder)
         return enumerator(at: folder, includingPropertiesForKeys: keys, options: mask) { item, error in
             // The folder asked for is not an item that went: its failure is the caller's to hear.
-            if spelled(item) != root { return true }
-            return handler?(item, error) ?? true
+            if spelled(item) == root { return handler?(item, error) ?? true }
+            guard FileManager.isStillThere(item) else { return true }
+            let refusal = CocoaError(.fileReadNoPermission, userInfo: [NSURLErrorKey: item, NSFilePathErrorKey: item.path])
+            return handler?(item, refusal) ?? true
         }
+    }
+
+    /// Whether an item Foundation could not look at is in its folder under
+    /// exactly its name: asked by the extended-length form of the path,
+    /// which Windows does not rewrite, and of the attributes alone, which the
+    /// item's folder gives whatever the item's own list refuses. An item that
+    /// is being deleted is refused this too, and is not there.
+    private static func isStillThere(_ item: URL) -> Bool {
+        var path = item.path
+        while path.count > 3, path.hasSuffix("/") { path.removeLast() }
+        let exact = #"\\?\"# + _wsuWindowsPath(path).backslashed
+        return exact.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) } != INVALID_FILE_ATTRIBUTES
     }
 }
