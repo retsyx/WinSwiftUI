@@ -167,7 +167,9 @@ extension NWError: LocalizedError {
         switch self {
         case .posix(let code):
             number = code.rawValue
-            words = strerror(code.rawValue).map { String(cString: $0) }
+            var buffer = [CChar](repeating: 0, count: 256)
+            words = strerror_s(&buffer, buffer.count, code.rawValue) == 0
+                ? String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : nil
         case .dns(let code):
             number = code
             words = nil
