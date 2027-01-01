@@ -919,7 +919,11 @@ final class SandboxTests: XCTestCase {
         // granted to the launch's AppContainer, which has gone.
         let shared = try Sandbox.sharedCapability(forApp: identity).text
         let runtimeList = try XCTUnwrap(Probe.accessList(Probe.windows(runtime)))
-        XCTAssertTrue(runtimeList.contains("(A;OICI;0x1200a9;;;\(shared))"), runtimeList)
+        // In two entries: one for what is below, and the folder's own, which
+        // is written when all below has the first and says the tree is granted.
+        XCTAssertTrue(runtimeList.contains("(A;OICIIO;0x1200a9;;;\(shared))") && runtimeList.contains("(A;;0x1200a9;;;\(shared))"), runtimeList)
+        let probeList = try XCTUnwrap(Probe.accessList(path(runtime, "probe.exe")))
+        XCTAssertTrue(probeList.contains("(A;ID;0x1200a9;;;\(shared))"), probeList)
         XCTAssertFalse(runtimeList.contains("S-1-15-2-"), "an AppContainer is named in the runtime's list: \(runtimeList)")
         XCTAssertFalse(runtimeList.contains(launch), runtimeList)
         XCTAssertFalse(isRegistered(try XCTUnwrap(process.session?.containerName)), "the launch's AppContainer outlived it")
@@ -1004,6 +1008,78 @@ final class SandboxTests: XCTestCase {
         XCTAssertEqual(items.map(Probe.accessList), before)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path), [])
         XCTAssertFalse(isRegistered(session.containerName), "the dead launch's AppContainer is still registered")
+    }
+
+    // MARK: Without the lock on access lists
+
+    /// A launch changes no access list without the lock every launch takes
+    /// for it (`AccessList.withLock`). When the lock is not to be had, the
+    /// launch starts nothing and says why.
+    func testALaunchThatCannotHaveTheLockOnAccessListsStartsNothingAndSaysSo() throws {
+        let items = [Probe.windows(runtime), Probe.windows(writable)]
+        let before = items.map(Probe.accessList)
+        let marker = path(writable, "ran.txt")
+        let usual = AccessList.lockWait
+        AccessList.lockWait = 500
+        defer { AccessList.lockWait = usual }
+        // Held by something that shows no life: a program that was stopped, say.
+        let holder = try HeldAccessListLock()
+        let started = Date()
+        let message = refusal(sandboxArguments(["--write=\(marker)"]))
+        let waited = Date().timeIntervalSince(started)
+        holder.release()
+        XCTAssertTrue(message.contains("no sign of life"), message)
+        XCTAssertTrue(message.contains("no access control list is changed without that lock") && message.contains("Nothing was started"), message)
+        XCTAssertGreaterThanOrEqual(waited, 0.45, "it did not wait for the lock")
+        XCTAssertLessThan(waited, 20, "it waited far past its bound")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "something ran")
+        XCTAssertEqual(items.map(Probe.accessList), before, "a list was changed without the lock")
+
+        // And with the lock to be had again, the same launch runs.
+        let (report, _) = try sandboxed(["--write=\(marker)"])
+        XCTAssertEqual(report.outcome("write", "out\\ran.txt"), "ok", report.text)
+    }
+
+    /// A launch that ends while the lock is not to be had leaves its entries
+    /// where they are, with its note, as a launch whose app was killed does:
+    /// they name a capability no process holds any more. The next launch
+    /// takes them away.
+    func testALaunchThatEndsWithoutTheLockLeavesItsEntriesToTheNext() throws {
+        let items = [Probe.windows(writable), path(writable, "private.txt")]
+        let before = items.map(Probe.accessList)
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = sandboxArguments(["--sleep=120000"])
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let launch = try XCTUnwrap(process.session).launch.text
+        XCTAssertTrue(Probe.accessList(items[0])?.contains(launch) == true)
+
+        let usual = AccessList.lockWait
+        AccessList.lockWait = 500
+        defer { AccessList.lockWait = usual }
+        let holder = try HeldAccessListLock()
+        let ended = Date()
+        process.terminate()
+        process.waitUntilExit()
+        let waited = Date().timeIntervalSince(ended)
+        let left = items.map(Probe.accessList)
+        let notes = try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path).count
+        holder.release()
+        XCTAssertLessThan(waited, 20, "the end of the launch waited far past its bound")
+        for (item, list) in zip(items, left) {
+            XCTAssertTrue(list?.contains(launch) == true, "\(item) lost the entry though the launch did not have the lock")
+        }
+        XCTAssertEqual(notes, 1, "the launch's note went, and nothing would find its entries")
+
+        // The app's next sandboxed launch, of anything, takes them away.
+        let (report, _) = try sandboxed([])
+        XCTAssertFalse(report.capabilities.contains(launch))
+        XCTAssertEqual(items.map(Probe.accessList), before)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: Sandbox.journalFolder.path), [])
     }
 
     func testTheNextLaunchTakesAwayWhatAKilledLaunchLeftAnywhere() throws {
