@@ -1,7 +1,7 @@
 // Numbers, JSON and character sets as Mac code reads them, compiled the way
 // an app is: each member below is a pin of the standard overlay
-// (FoundationCompat's JSONReading.swift, NumberParsing.swift and
-// CharacterCategories.swift).
+// (FoundationCompat's JSONReading.swift, NumberParsing.swift,
+// CharacterCategories.swift and CharacterSetAlgebra.swift).
 import ObjectiveC
 import FoundationCompat
 
@@ -57,5 +57,38 @@ final class FoundationReadingPinsTests: XCTestCase {
             XCTAssertFalse(refused.contains(Unicode.Scalar(value)!), String(value, radix: 16))
         }
         XCTAssertEqual(NSCharacterSet.controlCharacters, CharacterSet.controlCharacters)
+    }
+
+    /// As LAD makes the characters a name may not hold: the control and
+    /// format characters and the line breaks, less the few that ordinary text
+    /// needs. The operations keep the members of every plane.
+    func testSetsOfCharactersAreCombinedInEveryPlane() {
+        let needed = CharacterSet(charactersIn: "\u{200C}\u{200D}\u{200E}\u{200F}\u{061C}")
+            .union(CharacterSet(charactersIn: "\u{E0020}"..."\u{E007F}"))
+        let refused = CharacterSet.controlCharacters.union(.newlines).subtracting(needed)
+        for value: UInt32 in [0x00, 0x0A, 0x200B, 0x2028, 0xFEFF, 0x110BD, 0x13430, 0x1BCA0, 0x1D173, 0x1D17A, 0xE0001] {
+            XCTAssertTrue(refused.contains(Unicode.Scalar(value)!), String(value, radix: 16))
+        }
+        for value: UInt32 in [0x200C, 0x200F, 0x061C, 0xE0020, 0xE007F, 0x41, 0x1F600, 0xE0101] {
+            XCTAssertFalse(refused.contains(Unicode.Scalar(value)!), String(value, radix: 16))
+        }
+
+        let musical = CharacterSet(charactersIn: "\u{1D173}"..."\u{1D17A}"), mark: Unicode.Scalar = "\u{1D173}"
+        var set = CharacterSet(charactersIn: "abc")
+        set.formUnion(musical)
+        XCTAssertTrue(set.contains(mark) && set.contains("a"))
+        XCTAssertTrue(musical.isSubset(of: set) && set.isSuperset(of: musical))
+        XCTAssertTrue(musical.isStrictSubset(of: set) && set.isStrictSuperset(of: musical))
+        XCTAssertFalse(set.isDisjoint(with: musical))
+        XCTAssertTrue(musical.isDisjoint(with: needed))
+        XCTAssertEqual(set.intersection(musical), musical)
+        XCTAssertEqual(set.symmetricDifference(musical), CharacterSet(charactersIn: "abc"))
+        set.subtract(CharacterSet(charactersIn: "\u{E0020}"..."\u{E007F}"))
+        XCTAssertTrue(set.contains(mark) && set.contains("a"))
+        set.formSymmetricDifference(CharacterSet(charactersIn: "a\u{1D173}\u{1F600}"))
+        XCTAssertFalse(set.contains(mark) || set.contains("a"))
+        XCTAssertTrue(set.contains("\u{1F600}") && set.contains("\u{1D174}") && set.contains("b"))
+        set.formIntersection(musical)
+        XCTAssertEqual(set, CharacterSet(charactersIn: "\u{1D174}"..."\u{1D17A}"))
     }
 }
