@@ -86,17 +86,17 @@ final class SceneTransactionRenderTests: RenderTestCase {
         let before = image(renderer)
         SCNTransaction.begin()
         node.simdPosition = SIMD3(0.5, 0, 0)
-        var during: [UInt8] = []
+        let seen = Seen()
         let drawn = expectation(description: "drawn")
         Thread {
             SCNTransaction.begin()
             camera.simdPosition = SIMD3(0, 0, 10)
             SCNTransaction.commit()
-            during = self.image(renderer)
+            seen.image = self.image(renderer)
             drawn.fulfill()
         }.start()
         wait(for: [drawn], timeout: 30)
-        XCTAssertEqual(during, before)
+        XCTAssertEqual(seen.image, before)
         SCNTransaction.commit()
         XCTAssertNotEqual(image(renderer), before)
     }
@@ -111,13 +111,13 @@ final class SceneTransactionRenderTests: RenderTestCase {
             return node
         }
         let stop = ManagedAtomicFlag(), finished = expectation(description: "drawn")
-        var torn = 0, heights = Set<Int>()
+        let seen = Seen()
         Thread {
             while !stop.isSet {
                 let image = self.image(renderer)
                 let rows = [16, 48].map { column in (0..<64).first { self.rgba(image, column, $0, width: 64)[3] != 0 } }
-                if rows[0] != rows[1] { torn += 1 }
-                if let row = rows[0] { heights.insert(row) }
+                if rows[0] != rows[1] { seen.torn += 1 }
+                if let row = rows[0] { seen.heights.insert(row) }
             }
             finished.fulfill()
         }.start()
@@ -134,7 +134,12 @@ final class SceneTransactionRenderTests: RenderTestCase {
         }
         stop.set()
         wait(for: [finished], timeout: 30)
-        XCTAssertEqual(torn, 0)
-        XCTAssertGreaterThan(heights.count, 3, "the quads moved while frames were drawn")
+        XCTAssertEqual(seen.torn, 0)
+        XCTAssertGreaterThan(seen.heights.count, 3, "the quads moved while frames were drawn")
+    }
+
+    /// What the drawing thread saw, read after it is done.
+    private final class Seen: @unchecked Sendable {
+        var image: [UInt8] = [], torn = 0, heights = Set<Int>()
     }
 }
