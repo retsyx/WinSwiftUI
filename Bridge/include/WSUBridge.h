@@ -1,7 +1,7 @@
 // WSUBridge.h: the interface between the Swift shim modules and the native
 // Windows bridge (a C++/WinRT DLL hosting WinUI 3 and Direct3D 11).
 //
-// Status: version 14. Version 0 was written from the findings of spike 3.1
+// Status: version 15. Version 0 was written from the findings of spike 3.1
 // (Docs/winui-bridge-spike.md) and implemented in part by work package 3.3.
 // Version 1 rules on the questions that implementation raised
 // (Bridge/INTERFACE-NOTES.md; the rulings are in Bridge/INTERFACE-RULINGS.md)
@@ -103,6 +103,14 @@
 // Version 14 adds a text run's background (Bridge/INTERFACE-RULINGS.md,
 // "Version 14"): `WSUTextRun.background`.
 //
+// Version 15 changes web views (Bridge/INTERFACE-RULINGS.md, "Version 15"):
+// the shim is asked about a load of its own before the engine knows of it,
+// so that the page can be asked meanwhile, and what asks the page fails where
+// the view's thread has waited long for a decision; a load within the
+// document shown is told of (`WSUWebNavigation.same_document`); and a view
+// whose pages' scripts are off shows a blank page of its own for the one
+// the engine starts with.
+//
 // Versions. The bridge is not a public interface: the DLL and the shim that
 // loads it are built from this one header and shipped together. So there is
 // no compatibility between versions, in either direction. Every change to
@@ -165,7 +173,7 @@ extern "C" {
 // MARK: Basic types
 
 /// The version of this header. See "Versions" above for when it changes.
-#define WSU_BRIDGE_VERSION 14
+#define WSU_BRIDGE_VERSION 15
 
 typedef int32_t WSUStatus;
 
@@ -2123,8 +2131,12 @@ WSU_API WSUStatus wsu_drag_begin(WSUElement source, const WSUDataItem *items, in
 //   thread of its own. Every function returns at once and takes effect on
 //   that thread, in the order of the calls; calls made before the engine has
 //   started wait for it.
-// * Callbacks arrive on the view's own thread, never inside a call. The
-//   shim takes them to wherever it works.
+// * Callbacks arrive on the view's own thread, never inside a call, but for
+//   one case: once that thread has waited a quarter of a second for the
+//   decision on a navigation (see `navigation_starting`),
+//   `wsu_web_view_call_devtools` and `wsu_web_view_capture` fail at once,
+//   inside the call, until the answer. The shim takes callbacks to wherever
+//   it works.
 // * Releasing the last reference ends the view: its processes are ended at
 //   once, whatever they are doing, then `closed` is called and nothing
 //   after it. The processes end with the program in any case.
@@ -2132,7 +2144,7 @@ WSU_API WSUStatus wsu_drag_begin(WSUElement source, const WSUDataItem *items, in
 //   and of Windows 10 with Edge), `ready` reports it and nothing else comes.
 // * What would put a window on the desktop is refused: new windows, script
 //   dialogs, downloads, permission requests, sign-in and certificate
-//   prompts, and other programs a link would start.
+//   prompts, printing, and other programs a link would start.
 // * The browser makes no request of its own account: none for its
 //   configuration or its parts, none to a reputation service, and no
 //   connection ahead of a request (Edge's network prediction is off).
@@ -2155,14 +2167,17 @@ typedef struct WSUWebViewOptions {
     /// security policy on the documents of its own schemes, so only those
     /// load then, and what they make themselves (about:blank; in a frame
     /// data: and blob: too): a navigation to any other document ends with
-    /// `WSUWebErrorScriptsNotStopped`, and a frame's is not started.
+    /// `WSUWebErrorScriptsNotStopped`, and a frame's is not started. A blank
+    /// page that nobody made has no policy, so the view starts with one of
+    /// its own that has, and shows that for an about: address it is given.
     bool page_scripts_enabled;
 } WSUWebViewOptions;
 
 /// A navigation that is about to start.
 typedef struct WSUWebNavigation {
     /// The engine's number for the navigation: the same when it is asked
-    /// about again for a redirect, and in `navigation_finished`.
+    /// about again for a redirect, and in `navigation_finished`. 0 for a
+    /// load the shim began, which the engine does not know of yet.
     uint64_t id;
     /// The token of the `wsu_web_view_navigate` that began it; 0 for one the
     /// page began.
@@ -2172,6 +2187,10 @@ typedef struct WSUWebNavigation {
     bool main_frame;
     /// A server redirected an earlier request of this navigation here.
     bool redirected;
+    /// Since version 15. A load that stays in the document shown, at
+    /// another of its parts: `id` is 0, nothing is requested, and no
+    /// `navigation_finished` follows.
+    bool same_document;
 } WSUWebNavigation;
 
 typedef enum WSUWebError {
@@ -2234,8 +2253,13 @@ typedef struct WSUWebViewCallbacks {
     void (*ready)(void *context, WSUStatus status, const char *message);
     /// A navigation of the page or of a frame is about to load `url`; a
     /// redirect asks again. Nothing is requested, and no connection made,
-    /// until `wsu_web_view_decide` answers for `decision`, from any thread;
-    /// the view's thread waits for it.
+    /// until `wsu_web_view_decide` answers for `decision`, from any thread,
+    /// now or later. A load that `wsu_web_view_navigate` began is asked about
+    /// before the engine knows of it, and the page shown can be asked
+    /// meanwhile. Any other navigation (the page's own, a frame's, a
+    /// redirect) is held by the view's thread, which waits, and the engine
+    /// answers nothing about the page then: what asks the page waits for the
+    /// answer too, and fails once a quarter of a second has passed.
     void (*navigation_starting)(void *context, uint64_t decision, const WSUWebNavigation *navigation);
     /// A navigation of the page itself ended. One that `wsu_web_view_decide`
     /// refused is not reported.
@@ -2261,9 +2285,12 @@ typedef struct WSUWebViewCallbacks {
 WSU_API WSUWebView wsu_web_view_create(const WSUWebViewOptions *options, const WSUWebViewCallbacks *callbacks);
 /// The view's size in pixels and its scale, as in `WSUWebViewOptions`.
 WSU_API void wsu_web_view_set_size(WSUWebView view, int32_t width, int32_t height, double scale);
-/// Loads `url` in the page. The navigation it begins carries `token`.
+/// Loads `url` in the page. The navigation it begins carries `token`. A
+/// `url` that names another part of the document shown begins none:
+/// `navigation_starting` asks with `same_document`, and the page moves there.
 WSU_API void wsu_web_view_navigate(WSUWebView view, const char *url, uint64_t token);
-/// Stops loading: navigations under way end as cancelled.
+/// Stops loading: navigations under way end as cancelled, and so do those
+/// `wsu_web_view_navigate` began that the engine has not started yet.
 WSU_API void wsu_web_view_stop(WSUWebView view);
 /// Answers `navigation_starting`: false cancels the navigation before
 /// anything is requested.

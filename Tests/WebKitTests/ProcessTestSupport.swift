@@ -79,6 +79,46 @@ final class ProcessFamily {
         if let handle = handles[process] { TerminateProcess(handle, 1) }
     }
 
+    /// The browser processes this program has started: its children that
+    /// run the engine's program.
+    static func browsersStartedByThisProgram() -> [UInt32] {
+        let snapshot = CreateToolhelp32Snapshot(DWORD(TH32CS_SNAPPROCESS), 0)
+        guard snapshot != INVALID_HANDLE_VALUE else { return [] }
+        defer { CloseHandle(snapshot) }
+        var found: [UInt32] = []
+        var entry = PROCESSENTRY32W()
+        entry.dwSize = DWORD(MemoryLayout<PROCESSENTRY32W>.size)
+        guard Process32FirstW(snapshot, &entry) else { return [] }
+        repeat {
+            let name = withUnsafeBytes(of: entry.szExeFile) { bytes in
+                String(decoding: bytes.bindMemory(to: UInt16.self).prefix { $0 != 0 }, as: UTF16.self)
+            }
+            if entry.th32ParentProcessID == GetCurrentProcessId(), name.lowercased() == "msedgewebview2.exe" {
+                found.append(entry.th32ProcessID)
+            }
+        } while Process32NextW(snapshot, &entry)
+        return found
+    }
+
+    /// The browser processes that use a data folder of this program's web
+    /// views, whichever view they were started for: each names the folder
+    /// in the command line it was started with.
+    static func browsersOfThisProgram() throws -> [UInt32] {
+        let shell = Foundation.Process()
+        let system = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
+        shell.executableURL = URL(fileURLWithPath: system + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+        let folders = "WSUWebView-" + String(GetCurrentProcessId(), radix: 16) + "-"
+        shell.arguments = ["-NoProfile", "-NonInteractive", "-Command",
+                           "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object { $_.CommandLine -like '*\(folders)*' } | ForEach-Object { $_.ProcessId }"]
+        let output = Pipe()
+        shell.standardOutput = output
+        shell.standardError = FileHandle.nullDevice
+        try shell.run()
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        shell.waitUntilExit()
+        return text.split(whereSeparator: \.isNewline).compactMap { UInt32($0.trimmingCharacters(in: .whitespaces)) }
+    }
+
     /// The processes of the family that draw pages and run their scripts,
     /// told by the command line each was started with.
     func contentProcesses() throws -> Set<UInt32> {

@@ -122,6 +122,126 @@ final class WebViewLoadingTests: XCTestCase {
         XCTAssertEqual(request.httpBody.map { String(decoding: $0, as: UTF8.self) }, "sent")
     }
 
+    /// A delegate may ask the page something before it answers: the page
+    /// that is shown answers, and the navigation waits.
+    func testADelegateThatAsksThePageBeforeItAnswersIsAnswered() async throws {
+        site.page("page", "<!DOCTYPE html><body>one</body>")
+        site.page("other", "<!DOCTYPE html><body>two</body>")
+        let webView = site.makeWebView()
+        try await site.load(webView, "page")
+        var seen: String?
+        var drawn = false
+        site.decides = { [weak webView] action, decide in
+            guard action.request.url == TestSite.url("other"), let webView else { return decide(.allow) }
+            webView.callAsyncJavaScript("return document.body.textContent", in: nil, in: .defaultClient) { result in
+                seen = (try? result.get()) as? String
+                webView.takeSnapshot(with: nil) { image, _ in
+                    drawn = image != nil
+                    decide(.allow)
+                }
+            }
+        }
+        try await site.load(webView, "other", timeout: 15)
+        XCTAssertEqual(seen, "one", "The page before is the one that answers while the delegate decides.")
+        XCTAssertTrue(drawn, "And it can be drawn.")
+        XCTAssertFalse(site.events.contains("start wsu-test://site/other") && seen == nil)
+        let text = try await webView.run("return document.body.textContent")
+        XCTAssertEqual(text as? String, "two")
+    }
+
+    /// A navigation the page begins is held by the engine until the delegate
+    /// answers, and the engine answers nothing about the page meanwhile: what
+    /// the delegate asks of the page then fails after a moment, where it
+    /// would wait for the delegate's own answer for good.
+    func testADelegateThatAsksThePageAboutThePagesOwnNavigationIsToldThatItCannot() async throws {
+        site.page("page", "<!DOCTYPE html><body>one</body>")
+        site.page("other", "<!DOCTYPE html><body>two</body>")
+        let webView = site.makeWebView()
+        try await site.load(webView, "page")
+        var scriptFailure: (any Error)?
+        var snapshotFailed = false
+        var asked = false
+        site.decides = { [weak webView] action, decide in
+            guard action.request.url == TestSite.url("other"), let webView else { return decide(.allow) }
+            webView.callAsyncJavaScript("return 1", in: nil, in: .defaultClient) { result in
+                asked = true
+                if case .failure(let error) = result { scriptFailure = error }
+                webView.takeSnapshot(with: nil) { image, _ in
+                    snapshotFailed = image == nil
+                    decide(.allow)
+                }
+            }
+        }
+        let before = site.outcomes.count
+        webView.callAsyncJavaScript("location.href = 'other'; return 1", in: nil, in: .defaultClient) { _ in }
+        let moved = await WebKitTesting.wait(15) { self.site.outcomes.count > before }
+        XCTAssertTrue(moved, "The navigation goes on once the delegate has its answers: \(site.events)")
+        XCTAssertTrue(asked)
+        XCTAssertTrue(scriptFailure is WKError, "\(String(describing: scriptFailure))")
+        XCTAssertTrue(snapshotFailed)
+        let text = try await webView.run("return document.body.textContent")
+        XCTAssertEqual(text as? String, "two")
+    }
+
+    /// Loading the page that is shown at another of its parts moves within
+    /// the document: the delegate is asked, nothing is requested, no load
+    /// ends, and the next load is reported as itself.
+    func testALoadOfAnotherPartOfThePageShownStaysInItsDocument() async throws {
+        site.page("page", "<!DOCTYPE html><body><p id=\"part\">one</p></body>")
+        site.page("other", "<!DOCTYPE html><body>two</body>")
+        let webView = site.makeWebView()
+        try await site.load(webView, "page")
+        _ = try await webView.run("globalThis.kept = 7")
+        let part = URL(string: TestSite.url("page").absoluteString + "#part")!
+        webView.load(URLRequest(url: part))
+        let asked = await WebKitTesting.wait(10) { self.site.events.contains("policy \(part.absoluteString)") }
+        XCTAssertTrue(asked, "The delegate is asked about it: \(site.events)")
+        var hash: String?
+        for _ in 0..<50 where hash != "#part" {
+            hash = try await webView.run("return location.hash") as? String
+            if hash != "#part" { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        XCTAssertEqual(hash, "#part")
+        let kept = try await webView.run("return globalThis.kept")
+        XCTAssertEqual(kept as? Int, 7, "The document is the same, and so is the app's world of scripts in it.")
+        XCTAssertEqual(site.events.filter { $0.hasPrefix("start") }.count, 1, "Nothing is requested again: \(site.events)")
+        XCTAssertEqual(site.outcomes.count, 1, "No load ends: \(site.events)")
+
+        let next = try await site.load(webView, "other")
+        XCTAssertTrue(site.outcomes.last?.navigation === next, "The next load is reported as itself.")
+        let text = try await webView.run("return document.body.textContent")
+        XCTAssertEqual(text as? String, "two")
+    }
+
+    /// A load that is stopped before the engine has begun it was cancelled,
+    /// as one stopped later is.
+    func testALoadStoppedAtOnceEndsAsCancelled() async throws {
+        site.page("page", "<!DOCTYPE html><body>one</body>")
+        site.page("other", "<!DOCTYPE html><body>two</body>")
+        let webView = site.makeWebView()
+        // Before the engine has started, and once a page is shown.
+        for (index, path) in ["page", "other"].enumerated() {
+            let navigation = webView.load(URLRequest(url: TestSite.url(path)))
+            webView.stopLoading()
+            let ended = await WebKitTesting.wait { self.site.outcomes.count == index * 2 + 1 }
+            XCTAssertTrue(ended, "\(site.events)")
+            XCTAssertEqual((site.outcomes.last?.error as? URLError)?.code, .cancelled, "\(path): \(site.events)")
+            XCTAssertTrue(site.outcomes.last?.navigation === navigation, "\(path)")
+            try await site.load(webView, "page")
+        }
+    }
+
+    func testLettingGoOfAWebViewStopsItsTasks() async throws {
+        site.holdsTasks = true
+        var webView: WKWebView? = site.makeWebView()
+        webView?.load(URLRequest(url: TestSite.url("page")))
+        let asked = await WebKitTesting.wait { self.site.held.count == 1 }
+        XCTAssertTrue(asked)
+        webView = nil
+        XCTAssertEqual(site.events.last, "stop wsu-test://site/page", "The handler is told that its task is not wanted.")
+        XCTAssertTrue(site.stopped.first === site.held.first)
+    }
+
     func testStoppingALoadStopsItsTasks() async throws {
         site.holdsTasks = true
         let webView = site.makeWebView()
