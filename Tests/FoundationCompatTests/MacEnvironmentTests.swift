@@ -570,7 +570,7 @@ final class MacEnvironmentTests: XCTestCase {
 
     func testAMacsPythonEndsAGroupAndKnowsTheSignal() throws {
         let text = try runFixture("""
-            import os, signal, subprocess, sys
+            import os, signal, subprocess, sys, time
             TOOL = '/usr/bin/wsu-test-tool'
             def there(number):
                 try: os.kill(number, 0)
@@ -585,7 +585,11 @@ final class MacEnvironmentTests: XCTestCase {
             alone = subprocess.Popen([TOOL, '-c', inner], stdin=subprocess.PIPE)
             os.killpg(leader.pid, 0)
             os.killpg(leader.pid, signal.SIGKILL)
-            print(leader.wait(20), member.wait(20), leader.stdout.read(), there(leader.pid), there(child))
+            print(leader.wait(20), member.wait(20), leader.stdout.read(), there(leader.pid), end=' ')
+            # Nobody here can wait for the leader's child, which ends a moment after the call.
+            until = time.monotonic() + 20
+            while there(child) and time.monotonic() < until: time.sleep(0.02)
+            print(there(child))
             try: os.killpg(leader.pid, signal.SIGKILL)
             except ProcessLookupError: print('no such group')
             try: os.getpgid(alone.pid)
