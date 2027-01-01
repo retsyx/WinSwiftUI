@@ -45,7 +45,6 @@ private struct TransactionManager: Sendable {
 ///
 /// Not Apple API.
 public func _wsuRenameTogether(_ renames: [(from: String, to: String)], between: () -> Bool = { true }) -> Int32 {
-    guard let manager = TransactionManager.shared else { return fail(ENOTSUP) }
     var places: [(source: Location, destination: Location)] = []
     defer { for place in places { place.source.close(); place.destination.close() } }
     for rename in renames {
@@ -56,8 +55,22 @@ public func _wsuRenameTogether(_ renames: [(from: String, to: String)], between:
             return fail(reason)
         }
         places.append((source, destination))
-        guard !FolderLock.isLocked(source) else { return fail(EPERM) }
         guard lockLeavingPrivateFolder(source, for: destination) == 0 else { return -1 }
+    }
+    return renameTogether(places, between: between)
+}
+
+/// The renames of `_wsuRenameTogether`, for entries whose private contents
+/// have their lists already (`lockLeavingPrivateFolder`).
+internal func renameTogether(_ places: [(source: Location, destination: Location)], between: () -> Bool) -> Int32 {
+    guard let manager = TransactionManager.shared else { return fail(ENOTSUP) }
+    var renames: [(from: String, to: String)] = []
+    for place in places {
+        guard !FolderLock.isLocked(place.source) else { return fail(EPERM) }
+        guard let from = PrivateFolder.finalPath(place.source.directory), let to = PrivateFolder.finalPath(place.destination.directory) else {
+            return fail(ENOTSUP)
+        }
+        renames.append((PrivateFolder.child(of: from, named: place.source.name), PrivateFolder.child(of: to, named: place.destination.name)))
     }
     return retryingMomentaryRefusals {
         guard let transaction = manager.create(nil, nil, 0, 0, 0, 0, nil), transaction != INVALID_HANDLE_VALUE else {
@@ -69,8 +82,8 @@ public func _wsuRenameTogether(_ renames: [(from: String, to: String)], between:
                 _ = manager.rollBack(transaction)
                 return (fail(ECANCELED), false)
             }
-            let isRenamed = _wsuExtendedPath(rename.from).withCString(encodedAs: UTF16.self) { from in
-                _wsuExtendedPath(rename.to).withCString(encodedAs: UTF16.self) { MoveFileTransactedW(from, $0, nil, nil, 0, transaction) }
+            let isRenamed = rename.from.withCString(encodedAs: UTF16.self) { from in
+                rename.to.withCString(encodedAs: UTF16.self) { MoveFileTransactedW(from, $0, nil, nil, 0, transaction) }
             }
             if !isRenamed {
                 let code = GetLastError()
