@@ -96,6 +96,7 @@ final class SceneRestorationTests: XCTestCase {
         runtime.restorationURL = file
         runtime.start()
         platform.launch(delegate: NSApplication.shared._platformDelegate)
+        NSApplication.shared.finishLaunching()
         settle(runtime)
         return runtime
     }
@@ -290,6 +291,7 @@ final class SceneRestorationTests: XCTestCase {
         runtime.restorationDelay = 0.05
         runtime.start()
         platform.launch(delegate: NSApplication.shared._platformDelegate)
+        NSApplication.shared.finishLaunching()
         settle(runtime)
         try XCTUnwrap(sheets.notes["untitled"]).wrappedValue = "written"
         runtime.open(id: "sheet", value: Sheet(name: "plate"))

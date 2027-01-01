@@ -64,6 +64,7 @@ final class SceneEventsTests: XCTestCase {
         let runtime = _AppRuntime(app)
         runtime.start()
         platform.launch(delegate: application._platformDelegate)
+        application.finishLaunching()
         return (platform, runtime)
     }
 
