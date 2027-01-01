@@ -386,13 +386,15 @@ final class MacEnvironmentTests: XCTestCase {
     /// what it printed by the time it printed `until`, or by `seconds`.
     /// `then` runs at that moment, before its standard input is closed.
     private func runFixture(
-        _ text: String, input: String = "", close: Bool = true, until marker: String, seconds: Double = 30, then body: () throws -> Void = {}
+        _ text: String, input: String = "", close: Bool = true, until marker: String, seconds: Double = 30, shell: String? = nil,
+        then body: () throws -> Void = {}
     ) throws -> String {
         guard let python = installedPython() else { throw XCTSkip("no Python is installed on this machine") }
         let script = folder.appendingPathComponent("fixture-\(UUID().uuidString.prefix(4))")
         try Data(("#!/usr/bin/python3\n" + text).utf8).write(to: script)
         try FileManager.default._wsuSetAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        return try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/usr/bin/python3=\(python);/usr/bin/wsu-test-tool=\(python);/bin/sh=\(installedShell() ?? "")") {
+        let shell = shell ?? installedShell() ?? ""
+        return try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/usr/bin/python3=\(python);/usr/bin/wsu-test-tool=\(python);/bin/sh=\(shell)") { try withTools(of: shell) {
             let process = FoundationCompat.Process()
             process.executableURL = script
             let inputPipe = Pipe(), output = Pipe()
@@ -426,7 +428,7 @@ final class MacEnvironmentTests: XCTestCase {
                 XCTAssertFalse(timedOut, "the fixture did not print \(marker) within \(seconds) s: \(text)")
                 return text
             }
-        }
+        } }
     }
 
     func testAChildStartsWhileItsParentReadsItsOwnInput() throws {
@@ -619,12 +621,28 @@ final class MacEnvironmentTests: XCTestCase {
 
     // MARK: A Mac's shell
 
-    /// Git's `bin\sh.exe`, if Git is installed on this machine.
-    private func installedShell() -> String? {
+    /// Git's shell, `usr\bin\sh.exe`, if Git is installed on this machine;
+    /// or the program that stands before it, `bin\sh.exe`, which starts it
+    /// with its tools on its `PATH` and waits.
+    private func installedShell(wrapped: Bool = false) -> String? {
         let directories = ProcessLaunch.searchDirectories(childEnvironment: nil, parent: ProcessInfo.processInfo.environment)
         guard let git = ProcessLaunch.search("git", in: directories, isFile: ProcessLaunch.isFile) else { return nil }
         let parts = git.components(separatedBy: "\\")
-        return (1..<parts.count).reversed().lazy.map { (parts[..<$0] + ["bin", "sh.exe"]).joined(separator: "\\") }.first(where: ProcessLaunch.isFile)
+        return (1..<parts.count).reversed().lazy.map { (parts[..<$0] + (wrapped ? [] : ["usr"]) + ["bin", "sh.exe"]).joined(separator: "\\") }
+            .first(where: ProcessLaunch.isFile)
+    }
+
+    /// Runs `body` with `/bin/sh` mapped to `shell`, whose tools are found
+    /// last on `PATH`, as in a run of an app's tests (Scripts/run-app-tests.ps1).
+    private func withShell<T>(_ shell: String, _ body: () throws -> T) rethrows -> T {
+        try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/bin/sh=\(shell)") {
+            try withTools(of: shell, body)
+        }
+    }
+
+    private func withTools<T>(of shell: String, _ body: () throws -> T) rethrows -> T {
+        let path = ProcessInfo.processInfo.environment.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
+        return try withEnvironment("PATH", path + ";" + shell.components(separatedBy: "\\").dropLast().joined(separator: "\\"), body)
     }
 
     /// Before a test's shell sends any signal: it ends here if its `kill` is
@@ -650,7 +668,16 @@ final class MacEnvironmentTests: XCTestCase {
 
     func testTheMappedShellsKillReachesOnlyItsOwnProcesses() throws {
         guard let shell = installedShell() else { throw XCTSkip("Git's sh is not installed on this machine") }
-        try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/bin/sh=\(shell)") {
+        try checkTheKill(of: shell)
+    }
+
+    func testTheKillOfAShellBehindAnotherProgramReachesOnlyItsOwnProcesses() throws {
+        guard let shell = installedShell(wrapped: true) else { throw XCTSkip("Git's sh is not installed on this machine") }
+        try checkTheKill(of: shell)
+    }
+
+    private func checkTheKill(of shell: String) throws {
+        try withShell(shell) {
             func start(_ script: String, _ arguments: [String] = []) throws -> (process: FoundationCompat.Process, input: Pipe, output: Pipe) {
                 let process = FoundationCompat.Process(), input = Pipe(), output = Pipe()
                 process.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -694,7 +721,7 @@ final class MacEnvironmentTests: XCTestCase {
     }
 
     func testAMacsPythonEndsAWrappedShellAndGivesItTheKill() throws {
-        guard installedShell() != nil else { throw XCTSkip("Git's sh is not installed on this machine") }
+        guard let shell = installedShell(wrapped: true) else { throw XCTSkip("Git's sh is not installed on this machine") }
         let text = try runFixture(#"""
             import os, subprocess, time
             for environment in (None, dict(os.environ)):
@@ -705,7 +732,7 @@ final class MacEnvironmentTests: XCTestCase {
             shell.stdout.readline(); shell.kill()
             print(shell.wait(), repr(shell.stdout.read()))
             print('do' + 'ne')
-            """#, until: "done")
+            """#, until: "done", shell: shell)
         XCTAssertEqual(text, "kill is a function\nkill is a function\n-9 ''\ndone\n")
     }
 
@@ -742,7 +769,7 @@ final class MacEnvironmentTests: XCTestCase {
         func expected(_ count: Int) -> String {
             "\(count) 2:one two scenario.sh\n" + #"{"path":""# + folder.path.replacingOccurrences(of: "/", with: #"\/"#) + #"","url":"http://h/C:/x \1"}"# + "\n"
         }
-        try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/bin/sh=\(shell)") {
+        try withShell(shell) {
             for (count, name) in ["/bin/sh", script.path, "/bin/sh in its folder"].enumerated() {
                 let process = FoundationCompat.Process(), output = Pipe()
                 process.executableURL = URL(fileURLWithPath: count == 1 ? script.path : "/bin/sh")
@@ -770,6 +797,49 @@ final class MacEnvironmentTests: XCTestCase {
             print('do' + 'ne')
             """#, until: "done")
         XCTAssertEqual(started, expected(3) + expected(4) + "found\ndone\n")
+    }
+
+    /// A script with such a path in it runs as one without it does.
+    func testAScriptReadForTheShellRunsAsAPlainFileDoes() throws {
+        guard let shell = installedShell() else { throw XCTSkip("Git's sh is not installed on this machine") }
+        let scripts = [
+            """
+            #!/bin/sh
+            : 'PATH'
+            echo "$0 $# $LINENO"
+            wsu-no-such-command
+            set -e
+            trap 'echo ended $?' EXIT
+            inner() { echo "inner $LINENO"; }
+            inner
+
+            false
+            echo not reached
+
+            """,
+            "#!/bin/sh\n: 'PATH'\nset -u\necho \"$unset\"\necho not reached\n",
+            "#!/bin/sh\n: 'PATH'\nexec sh -c 'echo \"$0\"; exit 4' replaced\necho not reached\n",
+        ]
+        try withShell(shell) {
+            for script in scripts {
+                let results = try ["C:/x", "/C:/x"].map { path in
+                    try Data(script.replacingOccurrences(of: "PATH", with: path).utf8).write(to: folder.appendingPathComponent("script"))
+                    let process = FoundationCompat.Process(), output = Pipe()
+                    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+                    process.arguments = ["script", "one", "two"]
+                    process.currentDirectoryURL = folder
+                    process.standardInput = FileHandle.nullDevice
+                    process.standardOutput = output
+                    process.standardError = output
+                    try process.run()
+                    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    process.waitUntilExit()
+                    return "\(text)exit \(process.terminationStatus)"
+                }
+                XCTAssertFalse(results[0].contains("not reached") || results[0].hasSuffix("exit 0"), results[0])
+                XCTAssertEqual(results[1], results[0])
+            }
+        }
     }
 
     func testAMacsPythonWritesItsPathsAsTheAppDoes() throws {

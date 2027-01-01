@@ -58,9 +58,12 @@ enum MacShell {
         return arguments[..<index] + ["-c", script] + arguments[index...]
     }
 
-    /// What the shell runs for such a script.
+    /// What the shell runs for such a script. On its second line, the
+    /// script's lines have the numbers they have in the file, in `LINENO` and
+    /// in what the shell says of an error.
     static let script = #"""
-eval "$(sed -E 's#(^|[[:space:]"'\''=,(\[{:])([\]?/)([A-Za-z]):([\]?/|[\])#\1\3:\4#g' < "$0" || echo exit 127)"
+
+eval "$(/usr/bin/sed -E 's#(^|[[:space:]"'\''=,(\[{:])([\]?/)([A-Za-z]):([\]?/|[\])#\1\3:\4#g' < "$0" || echo exit 127)"
 """#
 
     /// The name bash gives an exported function called `kill`.

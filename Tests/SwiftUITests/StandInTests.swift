@@ -616,6 +616,68 @@ final class StandInTests: XCTestCase {
         XCTAssertTrue(shown.hitView(at: shown.centre(of: button)) === button, "and is still hit")
     }
 
+    /// A menu whose title changes, in a container that chooses among two
+    /// labels and starts again with each title, is as wide as a new one
+    /// with that title, in a window that is shown and in one that is not.
+    func testAMenuIsAsWideAsItsPresentTitle() throws {
+        final class Title: ObservableObject { @Published var text = "Ask each time" }
+        struct Choice: View {
+            @ObservedObject var title: Title
+            let hasIdentity: Bool
+            @ViewBuilder var body: some View {
+                let menus = ViewThatFits(in: .horizontal) {
+                    menu { Text(title.text).lineLimit(1) }
+                    menu { Image(systemName: "hand.raised") }
+                }
+                if hasIdentity { menus.id(title.text) } else { menus }
+            }
+            func menu(@ViewBuilder label: () -> some View) -> some View {
+                Menu { Button("item") {} } label: { label().font(.system(size: 11)).padding(.vertical, 6) }
+                    .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize(horizontal: true, vertical: true)
+                    .accessibilityValue(title.text).help(title.text)
+            }
+        }
+        struct Bar: View {
+            let title: Title
+            let hasIdentity: Bool
+            var body: some View {
+                HStack(spacing: 4) {
+                    Choice(title: title, hasIdentity: hasIdentity)
+                    Menu("Model") { Button("item") {} }.menuStyle(.borderlessButton).fixedSize().layoutPriority(1)
+                }.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        for (hasIdentity, isShown) in [(true, true), (false, true), (true, false), (false, false)] {
+            let what = "\(hasIdentity) \(isShown)"
+            func host(_ title: Title) -> NSHostingView<Bar> {
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled],
+                                      backing: .buffered, defer: true)
+                window.isReleasedWhenClosed = false
+                let hosting = NSHostingView(rootView: Bar(title: title, hasIdentity: hasIdentity))
+                window.contentView = hosting
+                if isShown { window.orderFrontRegardless() }
+                addTeardownBlock { @MainActor in window.close() }
+                return hosting
+            }
+            func menus(_ hosting: NSView) -> [NSRect] {
+                for _ in 0..<3 {
+                    hosting.layoutSubtreeIfNeeded()
+                    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+                }
+                hosting.layoutSubtreeIfNeeded()
+                return hosting.subviews.filter { $0 is NSPopUpButton }.map { $0.convert($0.bounds, to: hosting) }
+            }
+            let title = Title(), fresh = Title()
+            fresh.text = "Always deny"
+            let used = host(title), new = host(fresh)
+            let before = menus(used)
+            XCTAssertEqual(before.count, 2, what)
+            title.text = "Always deny"
+            XCTAssertEqual(menus(used), menus(new), what)
+            XCTAssertLessThan(menus(used)[0].width, before[0].width, what)
+        }
+    }
+
     /// Mac code that wants the menu filled asks its delegate, as SwiftUI's
     /// menus are filled on a Mac; nothing fills a menu nobody asked for.
     func testAMenusItemsAreMadeWhenTheyAreAskedFor() throws {

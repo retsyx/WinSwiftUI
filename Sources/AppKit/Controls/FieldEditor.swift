@@ -15,6 +15,10 @@ import WSUPlatform
 /// responder until its end is announced: when the user presses Return, or
 /// the field editor resigns. AppKit announces the end even when nothing was
 /// typed, and so does this; the beginning is announced at the first change.
+///
+/// Typing is undone through the window's undo manager while the session lasts.
+/// What it recorded is forgotten with the session, and when the program gives
+/// the field another text: it would be put back into a text it does not fit.
 final class _NSFieldEditor: NSTextView {
     weak var _control: NSTextField?
 
@@ -26,6 +30,8 @@ final class _NSFieldEditor: NSTextView {
         super.init(frame: .zero)
         isFieldEditor = true
         isRichText = false
+        // What is typed into a secure field is kept nowhere else.
+        allowsUndo = !_isSecure
         drawsBackground = false
         // It covers the field it edits, whatever size the field takes.
         autoresizingMask = [.width, .height]
@@ -59,8 +65,14 @@ final class _NSFieldEditor: NSTextView {
     /// holds the new text, and nobody is told.
     func _controlTextChanged(_ text: String) {
         guard _storage.string != text else { return }
+        _forgetUndo()
         _storage.replaceCharacters(in: NSRange(location: 0, length: _storage.length), with: text)
         setSelectedRange(selectedRange())
+    }
+
+    private func _forgetUndo() {
+        _breakTypingUndo()
+        (undoManager ?? _keyWindow?.undoManager)?.removeAllActions(withTarget: self)
     }
 
     /// The text changed by program: the field's value follows.
@@ -118,6 +130,7 @@ final class _NSFieldEditor: NSTextView {
         guard _sessionOpen else { return }
         _sessionOpen = false
         _editingBegan = false
+        _forgetUndo()
         let notification = Notification(name: NSText.didEndEditingNotification, object: self,
                                         userInfo: [_NSTextMovement.key: movement])
         NotificationCenter.default.post(notification)

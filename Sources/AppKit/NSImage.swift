@@ -112,7 +112,8 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
     ///
     /// ImageIO decodes it into bitmap representations: every image of a
     /// TIFF or icon file, the first of any other. Data ImageIO does not read
-    /// goes to the platform, which may still show it.
+    /// goes to the platform, which may still show it, on the main thread
+    /// alone: another thread would wait for that one, for the same codecs.
     public convenience init?(data: Data) {
         let bitmaps = NSBitmapImageRep.imageReps(with: data)
         if let first = bitmaps.first {
@@ -120,7 +121,8 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
             _representations = bitmaps
             return
         }
-        guard !data.isEmpty, let image = _onMain({ Platform.current.makeImage(encoded: data) }) else { return nil }
+        guard !data.isEmpty, Thread.isMainThread,
+              let image = _onMain({ Platform.current.makeImage(encoded: data) }) else { return nil }
         self.init(_platformImage: image)
     }
 

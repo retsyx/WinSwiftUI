@@ -15,6 +15,10 @@ package struct CGFontFacts: Sendable {
     /// The middle of the underline, below the baseline and so negative.
     package var underlinePosition: CGFloat = 0
     package var underlineThickness: CGFloat = 0
+    /// The heights of a flat capital and of a flat lowercase letter without
+    /// an ascender, above the baseline.
+    package var capHeight: CGFloat = 0
+    package var xHeight: CGFloat = 0
     package var isFixedPitch = false
     /// The face's PostScript name, if it has one.
     package var postScriptName: String?
@@ -46,7 +50,14 @@ private enum FontFacts {
         guard let index = try collection.findFamily(face.family) else {
             throw COMError(result: HResult.invalidArgument, call: "the font family \(face.family) is not installed")
         }
-        let facts = try read(collection.family(at: index).firstMatchingFont(weight: face.weight, italic: face.isItalic).makeFace())
+        let font = try collection.family(at: index).firstMatchingFont(weight: face.weight, italic: face.isItalic)
+        var facts = try read(font.makeFace())
+        // DirectWrite measures these in a font whose tables do not give them.
+        let metrics = font.metrics()
+        if metrics.designUnitsPerEm > 0 {
+            facts.capHeight = CGFloat(metrics.capHeight) / CGFloat(metrics.designUnitsPerEm)
+            facts.xHeight = CGFloat(metrics.xHeight) / CGFloat(metrics.designUnitsPerEm)
+        }
         known[key] = facts
         return facts
     }

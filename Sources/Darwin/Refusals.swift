@@ -26,10 +26,7 @@ import WinSDK
 //   rename, the folder it goes to must grant adding an entry, and an item in
 //   the way must be open for deletion too; a file is never renamed over a
 //   folder. What remains is a handle in the way (inside a folder being
-//   renamed, or a running program's image): momentary. Unless it is this
-//   process's own, a descriptor's, and the call is made on the main thread:
-//   a Mac app closes its descriptors there or from there, and nothing does
-//   while the main thread waits. That is final, and said at once.
+//   renamed, or a running program's image): momentary.
 // - Anything else (no such item, a folder not empty, a name in the way when
 //   none may be replaced) is final.
 
@@ -121,40 +118,12 @@ internal func renameRefusalIsMomentary(_ status: NTSTATUS, source: HANDLE, to de
             if failure.status == Native.accessDenied { return false }
         }
     }
-    return !(sourceIsDirectory && GetCurrentThreadId() == mainThread && descriptorHoldsItem(inside: source))
+    // What is in the way of a folder may be files of it that this process
+    // has open itself. They are moved off the folder's names, so that the
+    // next try finds none of them (HeldFiles.swift).
+    if sourceIsDirectory { HeldFiles.release(fromFolderOpenAs: source) }
+    return true
 }
-
-/// Whether one of the process's own descriptors holds an item open inside the folder open as `folder`.
-private func descriptorHoldsItem(inside folder: HANDLE) -> Bool {
-    guard let path = PrivateFolder.finalPath(folder)?.lowercased() else { return false }
-    return DescriptorTable.shared.heldItems().contains { item in
-        PrivateFolder.finalPath(item.file.handle)?.lowercased().hasPrefix(path + "\\") == true
-    }
-}
-
-/// The process's first thread. Nothing else tells the main thread from the others.
-private let mainThread: DWORD = {
-    var first: (thread: DWORD, created: UInt64)?
-    let snapshot = CreateToolhelp32Snapshot(DWORD(TH32CS_SNAPTHREAD), 0)
-    guard let snapshot, snapshot != INVALID_HANDLE_VALUE else { return 0 }
-    defer { CloseHandle(snapshot) }
-    var entry = THREADENTRY32()
-    entry.dwSize = DWORD(MemoryLayout<THREADENTRY32>.size)
-    var more = Thread32First(snapshot, &entry)
-    while more {
-        if entry.th32OwnerProcessID == GetCurrentProcessId(),
-           let thread = OpenThread(DWORD(THREAD_QUERY_LIMITED_INFORMATION), false, entry.th32ThreadID) {
-            var times = (FILETIME(), FILETIME(), FILETIME(), FILETIME())
-            if GetThreadTimes(thread, &times.0, &times.1, &times.2, &times.3) {
-                let created = UInt64(times.0.dwHighDateTime) << 32 | UInt64(times.0.dwLowDateTime)
-                if first.map({ created < $0.created }) ?? true { first = (entry.th32ThreadID, created) }
-            }
-            CloseHandle(thread)
-        }
-        more = Thread32Next(snapshot, &entry)
-    }
-    return first?.thread ?? 0
-}()
 
 /// Whether Windows refuses to remove the item at `path` only for a moment:
 /// it can be opened for deletion, or a handle somebody holds is in the way.

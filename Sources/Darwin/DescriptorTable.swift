@@ -377,17 +377,6 @@ internal final class DescriptorTable: @unchecked Sendable {
         return Reference(file: held, lender: nil)
     }
 
-    /// The live entries over files and folders that hold them open.
-    func heldItems() -> [Reference] {
-        lock.withLock {
-            entries.compactMap { file in
-                guard let file, file.unheld == nil, file.kind == .regularFile || file.kind == .directory else { return nil }
-                let (alive, lender) = liveness(of: file)
-                return alive ? Reference(file: file, lender: lender) : nil
-            }
-        }
-    }
-
     /// The entry for a descriptor, as it is. Nil with `errno` set to `EBADF`
     /// when there is none.
     func entry(_ descriptor: Int32) -> Reference? {
@@ -458,6 +447,36 @@ internal final class DescriptorTable: @unchecked Sendable {
             return file
         }
         return previous != nil
+    }
+
+    /// The regular files the table itself owns, each with its descriptor.
+    func ownedRegularFiles() -> [(descriptor: Int32, file: OpenFile)] {
+        lock.withLock {
+            entries.enumerated().compactMap { index, entry in
+                guard let entry, entry.kind == .regularFile, case .table = entry.owner else { return nil }
+                return (Int32(index), entry)
+            }
+        }
+    }
+
+    /// Has `descriptor`, which names `file`, go on over another handle on
+    /// the same file: the access, the description, and so the status flags
+    /// and the lock, stay. Returns the entry taken out, whose handle closes
+    /// with its last reference, for the caller to let go of; nil, with
+    /// nothing changed, when the descriptor no longer names `file`.
+    func replace(_ descriptor: Int32, naming file: OpenFile, withHandle replacement: HANDLE) -> OpenFile? {
+        lock.withLock {
+            guard descriptor >= 0, descriptor < entries.count, let current = entries[Int(descriptor)], current === file,
+                  case .table = file.owner
+            else { return nil }
+            let renewed = OpenFile(
+                handle: replacement, kind: file.kind, access: file.access, description: file.description,
+                closeOnExec: file.closeOnExec)
+            _ = vacate(Int(descriptor))
+            entries[Int(descriptor)] = renewed
+            descriptors[Self.key(replacement)] = descriptor
+            return file
+        }
     }
 
     /// Takes every dead entry out of the table: those borrowed from an object

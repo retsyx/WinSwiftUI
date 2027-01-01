@@ -63,18 +63,11 @@ public func _wsuMacFormPaths(in value: Any) -> Any {
     }
 }
 
-extension JSONSerialization {
-    // `_wsuData(withJSONObject:options:)`, which the standard overlay's pin of
-    // `data(withJSONObject:options:)` forwards to, is in JSONNumbers.swift.
-
-    /// Foundation's `jsonObject(with:options:)`, for an adapter's pin of that
-    /// member to forward to: inside an app module the pin would find itself.
-    ///
-    /// Not Apple API.
-    public static func _wsuJSONObject(with data: Data, options: ReadingOptions = []) throws -> Any {
-        try jsonObject(with: data, options: options)
-    }
-}
+// `JSONSerialization._wsuData(withJSONObject:options:)` and
+// `_wsuJSONObject(with:options:)`, which the standard overlay's pins of
+// `data(withJSONObject:options:)` and `jsonObject(with:options:)` forward to
+// and an adapter pins in their place, are in JSONNumbers.swift and
+// JSONReading.swift.
 
 // MARK: What the standard overlay pins
 

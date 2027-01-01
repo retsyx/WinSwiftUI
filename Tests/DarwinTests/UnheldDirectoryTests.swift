@@ -133,24 +133,4 @@ final class UnheldDirectoryTests: DarwinTestCase {
         XCTAssertEqual(status(watched).st_ino, inode)
         XCTAssertEqual(close(watched), 0)
     }
-
-    /// On the main thread nothing closes the process's own descriptors while
-    /// a rename waits; on another thread the main one may.
-    func testARenameOnTheMainThreadDoesNotWaitForADescriptorOfItsOwn() throws {
-        XCTAssertTrue(Thread.isMainThread)
-        try makeFolder("work/inner")
-        let holding = open(path("work/inner"), O_RDONLY | O_DIRECTORY)
-        let start = Date()
-        XCTAssertEqual(rename(path("work"), path("moved")), -1)
-        XCTAssertEqual(errno, EACCES)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1, "it does not wait for two seconds")
-        let old = path("work"), new = path("moved"), renamed = DispatchSemaphore(value: 0)
-        Thread.detachNewThread {
-            if rename(old, new) == 0 { renamed.signal() }
-        }
-        Thread.sleep(forTimeInterval: 0.3)
-        XCTAssertEqual(close(holding), 0)
-        XCTAssertEqual(renamed.wait(timeout: .now() + 10), .success)
-        XCTAssertTrue(exists("moved/inner"))
-    }
 }

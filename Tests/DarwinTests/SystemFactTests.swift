@@ -78,6 +78,25 @@ final class SystemFactTests: DarwinTestCase {
         XCTAssertGreaterThanOrEqual(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - process, 40_000_000)
     }
 
+    /// It tells apart less than one of the scheduler's ticks, and agrees
+    /// with Windows' own count over many.
+    func testAThreadsProcessorTimeIsFine() {
+        func counted() -> UInt64 {
+            var created = FILETIME(), ended = FILETIME(), kernel = FILETIME(), user = FILETIME()
+            XCTAssertTrue(GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user))
+            return (UInt64(kernel.dwLowDateTime) + UInt64(user.dwLowDateTime)) * 100
+        }
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID), before = counted()
+        var least = UInt64.max, last = start
+        while last - start < 400_000_000 {
+            let now = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            if now > last { least = min(least, now - last) }
+            last = now
+        }
+        XCTAssertLessThan(least, 100_000)
+        XCTAssertEqual(Double(counted() - before), 400_000_000, accuracy: 80_000_000)
+    }
+
     func testTheUsersProcesses() throws {
         func list(_ type: Int32, _ of: UInt32) -> [pid_t] {
             let size = proc_listpids(UInt32(type), of, nil, 0)

@@ -202,8 +202,6 @@ A rename or a removal that Windows refuses for a moment is tried again, for abou
 
 **Telling a holder from a refusal, without waiting.** The item is opened for deletion, sharing everything. A sharing violation, or a deletion already pending, is a holder: momentary. "Access denied" is the access control lists, the item's own granting no deletion and its folder's no deletion of its children: final, at once. When the item opens for deletion and the system still refuses with "access denied" (or "cannot delete", a running program's image), the lists did not refuse it; for a rename, the folder it goes to must grant adding an entry (else final), an item in the way must open for deletion too (a holder: momentary; the lists: final), and a file renamed over a folder is final. What remains is a holder (inside a folder being renamed, say): momentary. Anything else (no such item, a folder not empty, a name in the way when none may be replaced, a read-only file on a volume without POSIX deletion) is final. WSUDarwin reads the system's own status at each step; for Foundation's members, which report only "no permission", the item it names is looked at the same way (`_wsuRemovalIsMomentary`, `_wsuRenameIsMomentary`), and an item inside a folder, which Foundation names by its name alone, is looked for below the folder.
 
-**A holder that cannot let go while the rename waits** is final. When the process's first thread renames a folder and one of the process's own descriptors holds something inside it, `rename` fails at once: an app closes such a descriptor on its main queue as a rule (a dispatch source's cancel handler), which runs nothing while the main thread waits. On any other thread the rename waits as above.
-
 **What a real refusal costs**, measured by the tests on this machine, 100 to 200 calls each: `unlink` of a file the lists refuse, 389 µs a call against 295 µs for the same calls without retrying (the parent opened and the item opened for deletion, which is what it did before); the pinned `removeItem`, 412 µs against 264 µs for Foundation's own. Neither waits.
 
 **What a Mac app can notice**: a removal or rename that a holder blocks for longer than two seconds now fails after two seconds rather than at once. One the lists refuse fails at once, as before.
@@ -249,6 +247,16 @@ Apple's `JSONSerialization` writes a floating-point number as `snprintf(buffer, 
 **`JSONEncoder` is not changed.** On Windows it is swift-foundation's, the same code as Apple's own `JSONEncoder` since macOS 14 and iOS 17, and writes the shortest text that reads back alike (`0.1`, `1e-05`, a `Float` of 7.6 as `7.6`; the probe's last column); before that Apple's wrote through `JSONSerialization` and gave seventeen digits. Apple documents neither, so it is not plainly wrong.
 
 Tests: `FoundationCompatTests.JSONNumberTests` (each value above, in a `Double` and an `NSNumber`; `Float` and `CGFloat`; integers, booleans and decimals unchanged and equal to Foundation's text; nested containers, `.sortedKeys`, `.prettyPrinted`, Foundation's own containers, a string that resembles the marker; non-finite values refused), `StandardOverlayTests.JSONNumberPinsTests`.
+
+**Reading.** Windows Foundation reads JSON as Apple's `JSONSerialization` does but for two things, neither documented by Apple; both are what LAD's tests, which pass on a Mac, expect.
+
+| Document | Windows Foundation | A Mac |
+| --- | --- | --- |
+| `{"a":-1e999}`, `-1e309`, `-1.8e308`: a number below a double's range | refused: "Number -1e999 is not representable in Swift." | read, the number negative infinity, which `isValidJSONObject` then refuses and the writer raises an exception for |
+| `{"a":[1,1e999]}`: one above it | refused the same way | refused: "Number wound up as NaN around line 1, column 8.", the place the number's first character |
+| a mistake, such as `{"a":1,` newline `"b" 2}` | "Invalid value around character 12.", bytes from the start | "… around line 2, column 4." |
+
+In app modules `JSONSerialization.jsonObject(with:options:)` is pinned to `_wsuJSONObject(with:options:)` (`JSONReading.swift`), which is Foundation's reader with those two made a Mac's. A document Foundation refuses for a number it cannot hold is read again with each number whose value as a double is infinite replaced by a string no document holds (found by a scan that skips strings); the strings of numbers below the range are then negative infinities, and a number above the range is Apple's refusal, unless a mistake comes before it in the document. A place is given as a line, from one, and a column, from nought and in bytes, as the one message known exactly has them; the words before it are Windows Foundation's. Text that is not UTF-8 is left to Foundation. An adapter that pins reading pins `_wsuJSONObject`, as for writing. Tests: `FoundationCompatTests.JSONReadingTests`, `StandardOverlayTests.FoundationReadingPinsTests`.
 
 ## Listing a folder that is changing
 
