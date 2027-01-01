@@ -401,6 +401,17 @@ final class RunLoopModeForwardingTests: XCTestCase {
         XCTAssertEqual(firing(addedFor: .common) { XCTAssertFalse(RunLoop.current._wsuRun(mode: other, before: Date(timeIntervalSinceNow: 0.05))) }, 0)
     }
 
+    func testObserversHearThatAPassBeginsAndIsOver() {
+        var heard: [CFRunLoopActivity] = []
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.allActivities.rawValue, true, 0) { heard.append($1) }
+        CFRunLoopAddObserver(CFRunLoopGetCurrent(), observer, .commonModes)
+        defer { CFRunLoopObserverInvalidate(observer) }
+        _ = RunLoop.current._wsuRun(mode: tracking, before: Date())
+        XCTAssertEqual(heard, [.entry, .beforeTimers, .beforeSources, .exit])
+        RunLoop.current._wsuAcceptInput(forMode: .default, before: Date())
+        XCTAssertEqual(heard.count, 8)
+    }
+
     func testCurrentModeIsTheOneAskedFor() {
         final class Seen: @unchecked Sendable { var outer: RunLoop.Mode?; var nested: RunLoop.Mode?; var after: RunLoop.Mode? }
         let seen = Seen()

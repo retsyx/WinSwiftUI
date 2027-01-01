@@ -23,7 +23,7 @@ final class SceneTransactionRenderTests: RenderTestCase {
         lit.lightingModel = .lambert
         lit.locksAmbientWithDiffuse = true
         add(quad(size: 0.3, x: -0.6, y: -0.6), lit, to: scene)
-        let other = quad(size: 0.3, x: -0.6, y: 0.6), extra = SCNNode(geometry: quad(size: 0.2, x: 0.6, y: -0.6))
+        let other = quad(size: 0.3, x: -0.6, y: 0.6), extra = SCNNode(geometry: quad(size: 0.2, x: 0, y: -0.6))
 
         let changes: [(String, () -> Void)] = [
             ("a node's transform", { node.simdPosition = SIMD3(0.2, 0, 0) }),
