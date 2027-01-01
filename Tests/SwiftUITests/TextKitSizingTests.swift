@@ -84,9 +84,10 @@ final class TextKitSizingTests: XCTestCase {
             let text = NSAttributedString(string: sample, attributes: [.font: font, .paragraphStyle: style])
             let message = NSHostingView(rootView: MessageText(text: text).frame(width: 440, alignment: .leading))
             let size = swiftUI.fittingSize, lines = ((size.height + spacing) / (line + spacing)).rounded()
-            XCTAssertEqual(size.height, lines * (line + spacing) - spacing, accuracy: 0.01, sample.debugDescription)
+            XCTAssertEqual(size.height, max(0, lines * (line + spacing) - spacing), accuracy: 0.01, sample.debugDescription)
             XCTAssertEqual(message.fittingSize.width, size.width, sample.debugDescription)
-            XCTAssertEqual(message.fittingSize.height, lines * (whole + spacing) - spacing, accuracy: 0.01, sample.debugDescription)
+            XCTAssertEqual(message.fittingSize.height, max(0, lines * (whole + spacing) - spacing), accuracy: 0.01,
+                           sample.debugDescription)
         }
     }
 }

@@ -171,6 +171,8 @@ final class TextKitLayoutTests: XCTestCase {
         }
     }
 
+    /// As wide as Core Graphics measures it, in as many lines, each in whole
+    /// points.
     func testPlainTextTakesTheSizeCoreGraphicsMeasures() {
         onMainActor {
             installHeadlessPlatform()
@@ -189,7 +191,9 @@ final class TextKitLayoutTests: XCTestCase {
                                                      options: CGTextOptions(lineSpacing: 5),
                                                      proposed: CGSize(width: 300, height: CGFloat.infinity))
                 // The engine rounds its measurement up to 1/256 point.
-                XCTAssertEqual(used.height, measured.height, accuracy: 1.0 / 256, sample.debugDescription)
+                let natural = font.ascender - font.descender, lines = ((measured.height + 5) / (natural + 5)).rounded()
+                XCTAssertEqual(measured.height, max(0, lines * (natural + 5) - 5), accuracy: 1.0 / 256, sample.debugDescription)
+                XCTAssertEqual(used.height, max(0, lines * (lineHeight + 5) - 5), sample.debugDescription)
                 XCTAssertEqual(used.width, measured.width, accuracy: 1.0 / 256, sample.debugDescription)
             }
         }
