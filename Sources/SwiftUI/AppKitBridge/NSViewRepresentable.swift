@@ -169,7 +169,22 @@ open class NSHostingView<Content: View>: NSView {
     }
 
     open override func rightMouseDown(with event: NSEvent) {
-        if !_mouseEvents.mouseDown(event) { super.rightMouseDown(with: event) }
+        if _mouseEvents.mouseDown(event) { return }
+        _platformShowsContextMenu = event._isFromPlatform
+        defer { _platformShowsContextMenu = false }
+        super.rightMouseDown(with: event)
+    }
+
+    /// The user's own secondary press is being handled: the platform opens
+    /// the content's context menu, which is its element's.
+    private var _platformShowsContextMenu = false
+
+    /// The menu a secondary press at the event's place shows: the view's
+    /// own, or the nearest `contextMenu` of the content there, as a menu
+    /// whose items do what choosing them does.
+    open override func menu(for event: NSEvent) -> NSMenu? {
+        if let menu = super.menu(for: event) { return menu }
+        return _platformShowsContextMenu ? nil : _mouseEvents.contextMenu(for: event)
     }
 
     open override func rightMouseDragged(with event: NSEvent) {

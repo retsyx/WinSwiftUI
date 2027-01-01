@@ -467,7 +467,7 @@ internal final class _PopUpStandIn: NSPopUpButton, NSMenuDelegate, _StandInView 
     /// Gives a menu the items. Those it has are kept when they are the same
     /// ones, as far as their kinds and titles tell, and only brought up to
     /// date, so that an item found in the menu stays in it.
-    private static func fill(_ menu: NSMenu, with items: [MenuItem], choose: @escaping @MainActor (UInt64) -> Void) {
+    static func fill(_ menu: NSMenu, with items: [MenuItem], choose: @escaping @MainActor (UInt64) -> Void) {
         let isSame = menu.items.count == items.count && zip(menu.items, items).allSatisfy { item, shown in
             item.isSeparatorItem == (shown.isSeparator && !shown.isSectionHeader)
                 && item.isSectionHeader == shown.isSectionHeader && item.title == shown.title

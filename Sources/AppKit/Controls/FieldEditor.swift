@@ -33,6 +33,7 @@ final class _NSFieldEditor: NSTextView {
 
     required init?(coder: NSCoder) { unimplemented() }
 
+    override var canBecomeKeyView: Bool { false }
     override var _ownsPlatformElement: Bool { false }
     override var _editorField: (any PlatformField)? { _control?._field }
     override var _focusElement: (any PlatformElement)? { _control?._field ?? _control?._element }
@@ -169,15 +170,28 @@ final class _NSFieldEditor: NSTextView {
         }
     }
 
-    /// Tab moves to the next control: the platform's focus order does that.
-    override func insertTab(_ sender: Any?) {
-        _pendingMovement = _NSTextMovement.tab
-        _performNatively { unimplemented("moving to the next key view outside a key press") }
-    }
+    /// Tab moves to the next key view and Shift-Tab to the previous one.
+    override func insertTab(_ sender: Any?) { _moveKeyView(after: true) }
+    override func insertBacktab(_ sender: Any?) { _moveKeyView(after: false) }
 
-    override func insertBacktab(_ sender: Any?) {
-        _pendingMovement = _NSTextMovement.backtab
-        _performNatively { unimplemented("moving to the previous key view outside a key press") }
+    /// The user's own Tab moves in the platform's focus order, unless the app
+    /// linked the field to a view (Runtime/KeyViews.swift). With nowhere else
+    /// to go, the editing ends and begins again with all the text selected.
+    private func _moveKeyView(after: Bool) {
+        _pendingMovement = after ? _NSTextMovement.tab : _NSTextMovement.backtab
+        guard let control = _control, let window = _keyWindow,
+              !_isHandlingPlatformKey || control._hasLinkedKeyView(after: after) else {
+            _passKeyToPlatform = _isHandlingPlatformKey
+            return
+        }
+        defer { _pendingMovement = nil }
+        let next = after ? control.nextValidKeyView : control.previousValidKeyView
+        if let next, next !== control {
+            if after { window.selectKeyView(following: control) } else { window.selectKeyView(preceding: control) }
+        } else if let field = _editorField, !_editingBegan || _askShouldEndEditing() {
+            _endSession(movement: after ? _NSTextMovement.tab : _NSTextMovement.backtab)
+            if window.firstResponder === self { _beginSession(with: field, selectingAll: true) }
+        }
     }
 
     /// One line has no line above or below: Up goes to the start of the

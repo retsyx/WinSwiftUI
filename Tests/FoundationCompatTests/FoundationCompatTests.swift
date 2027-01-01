@@ -345,6 +345,26 @@ final class UndoManagerTests: XCTestCase {
         XCTAssertFalse(manager.canUndo)
     }
 
+    /// What two passes of the main run loop register is undone apart, in a
+    /// process with no platform to report the passes.
+    @MainActor
+    func testEachPassOfTheMainLoopIsAGroup() async throws {
+        let manager = UndoManager(), counter = Counter()
+        set(counter, to: 1, using: manager)
+        set(counter, to: 2, using: manager)
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(manager.groupingLevel, 0)
+        set(counter, to: 3, using: manager)
+        try await Task.sleep(for: .milliseconds(20))
+        manager.undo()
+        XCTAssertEqual(counter.value, 2)
+        manager.redo()
+        XCTAssertEqual(counter.value, 3)
+        manager.undo()
+        manager.undo()
+        XCTAssertEqual(counter.value, 0)
+    }
+
     func testEventGroupingAndDisabledRegistration() {
         let manager = UndoManager(), counter = Counter()
         set(counter, to: 1, using: manager)
