@@ -162,16 +162,20 @@ internal final class _DisclosureGroupNode<Label: View, Content: View>: _Forwardi
             self.setExpanded(!self.isExpanded)
         }
         // Both the binding and the content's closure may read a model.
+        // In a grouped form the label and each view of the content are rows,
+        // as far apart as the form's own.
+        let insets = _GroupedFormMetrics.rowInsets
+        let rowSpacing = environment._isGroupedFormRow ? insets.top + insets.bottom : nil
         let built = observing {
             let expanded = isExpanded
-            return VStack(alignment: .leading, spacing: 0) {
+            return VStack(alignment: .leading, spacing: rowSpacing ?? 0) {
                 HStack(spacing: 0) {
                     _SystemButton(prominence: .borderless, labelStyle: .standard, action: toggle,
                                   label: Self.indicator(expanded: expanded))
                     HStack { group._label }
                 }
                 .padding(.trailing, Self.trailingInset)
-                if expanded { VStack(alignment: .leading) { group._content() } }
+                if expanded { VStack(alignment: .leading, spacing: rowSpacing) { group._content() } }
             }
         }
         child = reconcile(child, with: built, environment: environment)

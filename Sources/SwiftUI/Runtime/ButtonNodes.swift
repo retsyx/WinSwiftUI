@@ -193,7 +193,7 @@ internal final class _BuiltInStyleNode<Style, Configuration>: _ForwardingNode {
         let isDestructive = configuration.role == .destructive
         switch style {
         case is PlainButtonStyle:
-            return _Pressable(action: trigger, content: label)
+            return _Pressable(action: trigger, dimsWhenDisabled: true, content: label)
         case is BorderlessButtonStyle:
             return _SystemButton(prominence: .borderless, labelStyle: isDestructive ? .destructive : .standard,
                                  action: trigger, label: label)
@@ -258,16 +258,22 @@ internal struct _SystemButton<Label: View>: View, _PrimitiveView {
     /// Set for a toggle button: the platform's toggle button, which stays
     /// pressed while on and flips when pressed, instead of a push button.
     var toggle: _ButtonToggle?
+    /// Whether the button is its label and nothing else, as in the plain
+    /// style: no larger than the label, and drawn at half strength while
+    /// disabled. For a menu, which needs the stock button to drop from.
+    var isPlain = false
     var label: Label
 
     init(prominence: ControlProminence, labelStyle: _SystemButtonLabelStyle, action: (@MainActor () -> Void)?,
-         menu: _MenuController? = nil, menuIsSecondary: Bool = false, toggle: _ButtonToggle? = nil, label: Label) {
+         menu: _MenuController? = nil, menuIsSecondary: Bool = false, toggle: _ButtonToggle? = nil,
+         isPlain: Bool = false, label: Label) {
         self.prominence = prominence
         self.labelStyle = labelStyle
         self.action = action
         self.menu = menu
         self.menuIsSecondary = menuIsSecondary
         self.toggle = toggle
+        self.isPlain = isPlain
         self.label = label
     }
 
@@ -327,10 +333,12 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
         self.button = button
         isEnabled = environment.isEnabled
         size = environment.controlSize._platformSize
-        let labelStyle = button.labelStyle, isEnabled = isEnabled
+        let labelStyle = button.labelStyle, isEnabled = isEnabled, isPlain = button.isPlain
         let label = HStack { button.label }
-            .modifier(_EnvironmentTransformModifier { Self.adjustLabel(&$0, style: labelStyle, isEnabled: isEnabled) })
-            .allowsHitTesting(false)
+            .modifier(_EnvironmentTransformModifier {
+                Self.adjustLabel(&$0, style: labelStyle, isEnabled: isEnabled || isPlain)
+            })
+            .modifier(_AllowsHitTestingModifier(enabled: false, opacity: isPlain && !isEnabled ? _disabledPlainOpacity : 1))
         labelNode = reconcile(labelNode, with: label, environment: environment)
         // Its size is its chrome's and its label's, and the label says for itself.
         keepsLayout = previousChrome != nil && previousChrome == chromeInputs
@@ -343,11 +351,12 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
         var size: WSUPlatform.ControlSize
         var hasMenu: Bool
         var menuIsSecondary: Bool
+        var isPlain: Bool
     }
 
     private var chromeInputs: ChromeInputs? {
         button.map { ChromeInputs(kind: $0.kind, prominence: $0.prominence, size: size, hasMenu: $0.menu != nil,
-                                  menuIsSecondary: $0.menuIsSecondary) }
+                                  menuIsSecondary: $0.menuIsSecondary, isPlain: $0.isPlain) }
     }
 
     /// The label's foreground: the style's colour unless the app set one,
@@ -389,9 +398,10 @@ internal final class _SystemButtonNode<Label: View>: _ViewNode, _ElementNode, _F
     /// A borderless or link button has none: on macOS it has no bezel and is
     /// exactly as large as its label, which the platform's control, drawn
     /// with no background until hovered, then fills. A borderless menu,
-    /// which drops its menu when pressed, keeps the control's.
+    /// which drops its menu when pressed, keeps the control's, and a plain
+    /// one has none.
     private var chrome: CGSize {
-        guard let button else { return .zero }
+        guard let button, !button.isPlain else { return .zero }
         if button.prominence == .borderless, button.kind == .button, button.menu == nil || button.menuIsSecondary {
             return .zero
         }

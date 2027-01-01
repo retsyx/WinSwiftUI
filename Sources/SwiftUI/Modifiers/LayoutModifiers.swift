@@ -87,6 +87,9 @@ internal struct _ContentShapeModifier<ContentShape: Shape>: _PrimitiveModifier {
 
 internal struct _AllowsHitTestingModifier: _PrimitiveModifier {
     var enabled: Bool
+    /// How strongly the content is drawn: less than 1 for the label of a
+    /// plain menu that is disabled.
+    var opacity = 1.0
 }
 
 internal struct _ZIndexModifier: _PrimitiveModifier {

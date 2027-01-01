@@ -190,7 +190,7 @@ internal final class _GroupedFormBoxNode: _ViewNode, _ElementNode {
             path = Path(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5),
                         cornerRadius: _GroupedFormMetrics.cornerRadius)
             let insets = _GroupedFormMetrics.rowInsets
-            for offset in boundaries?.offsets(for: size) ?? [] {
+            for offset in boundaries?.offsets(for: frame.size) ?? [] {
                 path.move(to: CGPoint(x: insets.leading, y: offset))
                 path.addLine(to: CGPoint(x: size.width - insets.trailing, y: offset))
             }

@@ -352,10 +352,18 @@ internal struct _Pressable: View, _PrimitiveView {
     var action: (@MainActor () -> Void)?
     /// Told when the content becomes pressed or stops being pressed.
     var pressedChanged: (@MainActor (Bool) -> Void)?
+    /// Whether the content is drawn at half strength while it is disabled.
+    var dimsWhenDisabled = false
     var content: any View
 
     @MainActor func _makeNode() -> _ViewNode { _PressableNode() }
 }
+
+/// How strongly a disabled plain button draws its label. Apple says that the
+/// plain style decorates its content with nothing but a visual effect for the
+/// pressed, focused and enabled state; on a Mac a disabled one is drawn at
+/// half strength, whatever colours the label has.
+internal let _disabledPlainOpacity = 0.5
 
 /// The node of `_Pressable`: a container around the content that tracks the
 /// press through pointer handlers.
@@ -365,12 +373,14 @@ internal final class _PressableNode: _ViewNode, _EffectElementNode {
     private var action: (@MainActor () -> Void)?
     private var pressedChanged: (@MainActor (Bool) -> Void)?
     private var isEnabled = true
+    private var opacity = 1.0
     /// The press began on the content and has not ended.
     private var isTracking = false
     /// The press is under way with the pointer inside.
     private(set) var isPressed = false
     private var bounds = CGRect.zero
     private var pushed: (isEnabled: Bool, takesInput: Bool)?
+    private var pushedOpacity = 1.0
 
     override var children: [_ViewNode] { child.map { [$0] } ?? [] }
     override var hasLayoutOfItsOwn: Bool { false }
@@ -380,6 +390,7 @@ internal final class _PressableNode: _ViewNode, _EffectElementNode {
         action = pressable.action
         pressedChanged = pressable.pressedChanged
         isEnabled = environment.isEnabled
+        opacity = pressable.dimsWhenDisabled && !isEnabled ? _disabledPlainOpacity : 1
         child = reconcile(child, with: pressable.content, environment: environment)
     }
 
@@ -441,6 +452,10 @@ internal final class _PressableNode: _ViewNode, _EffectElementNode {
             element.isEnabled = isEnabled
         }
         pushed = (isEnabled, takesInput)
+        if pushedOpacity != opacity {
+            element.opacity = opacity
+            pushedOpacity = opacity
+        }
     }
 
     override var debugName: String { "Pressable" }
@@ -934,8 +949,7 @@ internal final class _TextFieldNode<Label: View>: _ViewNode, _ElementNode, _Focu
         super.place(at: origin, size: size)
         updateMode()
         guard showsAppKitView, let view = textField else { return }
-        let container = _appKitContainer(of: self)?.origin ?? .zero
-        let frame = NSRect(x: origin.x - container.x, y: origin.y - container.y, width: size.width, height: size.height)
+        let frame = _frameInAppKitContainer(of: self)
         if view.frame != frame { view.frame = frame }
     }
 

@@ -96,6 +96,39 @@ final class GroupedFormTests: XCTestCase {
         }
     }
 
+    /// The background is the system's in the form's own appearance, whatever
+    /// the application's is: a colour of AppKit's follows the environment.
+    func testADarkFormHasTheDarkBackground() throws {
+        let shown = show(Form { Section { Text("row") } }.formStyle(.grouped).environment(\.colorScheme, .dark))
+        shown.root.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let corner = try XCTUnwrap(shown.root.renderImage(scale: 1)?.pixels).pixel(x: 0, y: 0)
+        var expected: CGFloat = 1
+        NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
+            expected = NSColor.windowBackgroundColor.usingColorSpace(.sRGB)!.redComponent
+        }
+        XCTAssertLessThan(expected, 0.5)
+        XCTAssertEqual(CGFloat(corner.red) / 255, expected, accuracy: 0.01)
+    }
+
+    /// The label of a disclosure group and each view of its content are rows
+    /// as far apart as the form's own.
+    func testADisclosureGroupsRowsAreAsFarApartAsTheForms() throws {
+        let shown = show(Form {
+            Section {
+                DisclosureGroup("More", isExpanded: .constant(true)) {
+                    Text("one")
+                    Text("two")
+                }
+            }
+        }
+        .formStyle(.grouped))
+        let more = try XCTUnwrap(shown.frame(ofText: "More"))
+        let one = try XCTUnwrap(shown.frame(ofText: "one")), two = try XCTUnwrap(shown.frame(ofText: "two"))
+        XCTAssertEqual(one.minY - more.maxY, 14)
+        XCTAssertEqual(two.minY - one.maxY, 14)
+        XCTAssertEqual(try XCTUnwrap(shown.frames(of: _GroupedFormBoxNode.self).first).height, 7 + 3 * 20 + 2 * 14 + 7)
+    }
+
     func testARowPutsItsLabelAtTheLeadingEdgeAndItsControlAtTheTrailingEdge() throws {
         let shown = show(Form {
             Section {

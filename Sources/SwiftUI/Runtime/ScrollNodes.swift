@@ -300,9 +300,7 @@ internal final class _ScrollViewNode<Content: View>: _ViewNode, _ScrollableNode,
                               width: axes.contains(.horizontal) ? content.width : viewport.width,
                               height: axes.contains(.vertical) ? content.height : viewport.height)
         if view.document.frame != document { view.document.frame = document }
-        let containerOrigin = _appKitContainer(of: self)?.origin ?? .zero
-        let frame = NSRect(x: viewport.minX - containerOrigin.x, y: viewport.minY - containerOrigin.y,
-                           width: viewport.width, height: viewport.height)
+        let frame = _frameInAppKitContainer(of: self)
         if view.frame != frame { view.frame = frame }
         view.tile()
         if carriesOffsetIntoClipView {

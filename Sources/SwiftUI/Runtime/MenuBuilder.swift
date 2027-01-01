@@ -354,20 +354,22 @@ internal final class _MenuController {
 
 /// How a menu's button looks for the menu style in the environment. The
 /// button menu style follows the button style: a style the app draws itself
-/// cannot draw the stock button a menu needs, which is shown borderless.
+/// cannot draw the stock button a menu needs, which is shown borderless, and
+/// in the plain style as its label alone.
 @MainActor
-private func _menuLook(_ environment: EnvironmentValues) -> (prominence: ControlProminence, label: _SystemButtonLabelStyle) {
+private func _menuLook(_ environment: EnvironmentValues)
+    -> (prominence: ControlProminence, label: _SystemButtonLabelStyle, isPlain: Bool) {
     switch environment._menuStyle {
     case is BorderlessButtonMenuStyle:
-        return (.borderless, .standard)
+        return (.borderless, .standard, false)
     case is ButtonMenuStyle:
         let style = environment._buttonStyle
-        if style == nil || style is DefaultButtonStyle || style is BorderedButtonStyle { return (.standard, .standard) }
-        if style is BorderedProminentButtonStyle { return (.prominent, .prominent) }
-        if style is LinkButtonStyle { return (.borderless, .link) }
-        return (.borderless, .standard)
+        if style == nil || style is DefaultButtonStyle || style is BorderedButtonStyle { return (.standard, .standard, false) }
+        if style is BorderedProminentButtonStyle { return (.prominent, .prominent, false) }
+        if style is LinkButtonStyle { return (.borderless, .link, false) }
+        return (.borderless, .standard, style is PlainButtonStyle)
     default:
-        return (.standard, .standard)
+        return (.standard, .standard, false)
     }
 }
 
@@ -407,7 +409,7 @@ internal final class _MenuNode<Label: View, Content: View>: _ViewNode {
         var action: (@MainActor () -> Void)?
         if let primary = menu._primaryAction { action = { primary() } }
         let button = _SystemButton(prominence: look.prominence, labelStyle: look.label, action: action,
-                                   menu: controller, menuIsSecondary: action != nil, label: menu._label)
+                                   menu: controller, menuIsSecondary: action != nil, isPlain: look.isPlain, label: menu._label)
         display = reconcile(display, with: button, environment: environment)
     }
 

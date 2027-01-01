@@ -176,6 +176,40 @@ final class ButtonTests: XCTestCase {
         XCTAssertEqual(count.value, 0)
     }
 
+    /// The plain style decorates its label with nothing but an effect for
+    /// its state: while disabled the label is drawn at half strength,
+    /// whatever its colours are.
+    func testADisabledPlainButtonIsDrawnAtHalfStrength() throws {
+        struct Switched: View {
+            @State private var isOff = false
+            let capture: ControlCapture<Bool>
+            var body: some View {
+                capture.binding = $isOff
+                return Button {} label: { Text("Go").foregroundStyle(Color.red) }.buttonStyle(.plain).disabled(isOff)
+            }
+        }
+        let capture = ControlCapture<Bool>()
+        let stage = controlStage(Switched(capture: capture))
+        XCTAssertEqual(stage.root.children.first?.opacity, 1)
+        let colour = try stage.text("Go").runs.first?.color
+        capture.binding?.wrappedValue = true
+        stage.update()
+        XCTAssertEqual(stage.root.children.first?.opacity, 0.5)
+        XCTAssertEqual(try stage.text("Go").runs.first?.color, colour, "the label keeps its colour")
+        capture.binding?.wrappedValue = false
+        stage.update()
+        XCTAssertEqual(stage.root.children.first?.opacity, 1)
+    }
+
+    /// A button style of the app's sees `isEnabled` and decides for itself.
+    func testADisabledButtonOfAnAppsStyleIsDrawnAsItIs() throws {
+        struct Bare: ButtonStyle {
+            func makeBody(configuration: Configuration) -> some View { configuration.label }
+        }
+        let stage = controlStage(Button("Go") {}.buttonStyle(Bare()).disabled(true))
+        XCTAssertEqual(stage.root.children.first?.opacity, 1)
+    }
+
     func testAButtonStyleSeesThePressThroughThePointer() throws {
         let count = ControlBox(0)
         let stage = controlStage(Button("Go") { count.value += 1 }.buttonStyle(PressedLabelStyle()))

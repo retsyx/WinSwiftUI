@@ -44,10 +44,18 @@ internal final class _TextNode: _ViewNode, _ElementNode {
     override func measure(_ proposal: ProposedViewSize) -> CGSize {
         guard let host else { return .zero }
         if let known = sizes.first(where: { $0.width == proposal.width }) { return known.size }
-        let size = host.platform.measureText(measured, width: proposal.width)
+        let size = wholePixels(host.platform.measureText(measured, width: proposal.width), within: proposal.width)
         if sizes.count == Self.measurementLimit { sizes.removeFirst(Self.measurementLimit / 2) }
         sizes.append((proposal.width, size))
         return size
+    }
+
+    /// The size of text in whole pixels, as SwiftUI gives it, and no wider
+    /// than it was told to be.
+    private func wholePixels(_ size: CGSize, within width: CGFloat?) -> CGSize {
+        let scale = environment.displayScale
+        func up(_ length: CGFloat) -> CGFloat { (length * scale - 0.001).rounded(.up) / scale }
+        return CGSize(width: max(size.width, min(up(size.width), width ?? .infinity)), height: up(size.height))
     }
 
     /// Text sets its two baselines; every other guide has its default.
