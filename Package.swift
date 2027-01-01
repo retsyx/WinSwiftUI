@@ -133,8 +133,8 @@ let support: [Target] = [
             .define("_CRT_NONSTDC_NO_WARNINGS"),
         ]
     ),
-    // LZFSE 1.0, Apple's reference implementation, vendored unmodified
-    // without its command-line tool.
+    // LZFSE 1.0, Apple's reference implementation (github.com/lzfse/lzfse,
+    // tag lzfse-1.0), vendored unmodified without its command-line tool.
     .target(name: "CWSULZFSE", exclude: ["LICENSE"]),
 ]
 
