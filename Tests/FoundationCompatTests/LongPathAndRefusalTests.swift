@@ -289,9 +289,13 @@ final class MomentaryRefusalFoundationTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 0.2)
 
         // What the refusal costs, against Foundation's own.
-        let count = 100
-        let after = time { for _ in 0..<count { try? manager._wsuRemoveItem(at: url("denied/file.txt")) } } / Double(count)
-        let before = time { for _ in 0..<count { try? manager.removeItem(at: url("denied/file.txt")) } } / Double(count)
+        // The best of several rounds: other programs slow each of them.
+        let count = 20
+        var after = Double.infinity, before = Double.infinity
+        for _ in 0..<10 {
+            after = min(after, time { for _ in 0..<count { try? manager._wsuRemoveItem(at: url("denied/file.txt")) } } / Double(count))
+            before = min(before, time { for _ in 0..<count { try? manager.removeItem(at: url("denied/file.txt")) } } / Double(count))
+        }
         print("a refusal by the access lists: removeItem \(Int(after * 1_000_000)) µs a call; Foundation's alone \(Int(before * 1_000_000)) µs")
         XCTAssertLessThan(after, before * 3 + 0.000_5)
     }
