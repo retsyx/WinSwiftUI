@@ -188,7 +188,10 @@ public final class HeadlessPlatform: PlatformServices {
             previous.delegate?.window(previous, didChangeActivation: false)
         }
         if wasActive != isApplicationActive { delegate?.applicationDidChangeActive(next != nil) }
-        if let next { next.delegate?.window(next, didChangeActivation: true) }
+        if let next {
+            next.endAttentionOnActivation()
+            next.delegate?.window(next, didChangeActivation: true)
+        }
     }
 
     /// The user switches to another app: the active window is deactivated,

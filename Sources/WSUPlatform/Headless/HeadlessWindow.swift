@@ -76,6 +76,23 @@ public final class HeadlessWindow: PlatformWindow {
     private var frameBeforeMaximizing: CGRect?
 
     private weak var ownerWindow: HeadlessWindow?
+    /// The attention the window asks for now: what it was last asked to,
+    /// until it is taken back or the window becomes active, as a taskbar
+    /// button is lit until then. An active window asks for none.
+    public private(set) var attention: PlatformAttention?
+    /// Every request made of the window, in order; nil takes one back.
+    public private(set) var attentionRequests: [PlatformAttention?] = []
+
+    public func requestAttention(_ attention: PlatformAttention?) {
+        attentionRequests.append(attention)
+        self.attention = isActive ? nil : attention
+    }
+
+    /// The window came to the front, which ends what it asked for.
+    func endAttentionOnActivation() {
+        attention = nil
+    }
+
     public var isAlwaysOnTop = false
     public var opacity: Double = 1
     /// As set; true by default. What the window draws is
@@ -1297,6 +1314,7 @@ public final class HeadlessWindow: PlatformWindow {
         if isClosed { flags.append("closed") }
         if isVisible { flags.append("visible") }
         if isActive { flags.append("active") }
+        if let attention { flags.append(attention == .critical ? "asks-attention-critical" : "asks-attention") }
         if isMinimized { flags.append("minimized") }
         if isMaximized { flags.append("maximized") }
         if isFullScreen { flags.append("full-screen") }
