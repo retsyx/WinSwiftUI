@@ -84,12 +84,28 @@ func webPageScenario(_ h: Harness, _ runner: Runner) async {
             "a navigation the delegate refuses requests nothing and is not reported as a failure")
 
     let identifier = page.processIdentifier
-    let process = identifier == 0 ? nil : OpenProcess(DWORD(SYNCHRONIZE), false, identifier)
+    let process = identifier == 0 ? nil : OpenProcess(DWORD(PROCESS_TERMINATE) | DWORD(SYNCHRONIZE), false, identifier)
     h.check(process != nil, "the page has a browser process of its own")
     page.close()
     if let process {
-        let ended = await h.waitUntil(15) { WaitForSingleObject(process, 0) == WAIT_OBJECT_0 }
-        h.check(ended, "closing the page ends its browser process")
+        // Windows ends a process at once, but on a busy machine the process
+        // is there a while longer (Bridge/INTERFACE-NOTES.md, 177). One that
+        // is being ended refuses to be ended again, which tells it from one
+        // that runs freely; it is the scenario's own process.
+        let gone = { WaitForSingleObject(process, 0) == WAIT_OBJECT_0 }
+        await h.waitUntil(2, gone)
+        h.check(gone() || !TerminateProcess(process, 1), "closing the page ends its browser process at once")
+        let left = await h.waitUntil(60, gone)
+        h.check(left, "the browser process is gone within a minute")
         CloseHandle(process)
     }
+    // The page kept its data in a folder of the temporary folder named after
+    // this process (Bridge/src/WebView.cpp), which goes once the page's
+    // processes are all gone.
+    let prefix = "WSUWebView-" + String(GetCurrentProcessId(), radix: 16) + "-"
+    let folders = {
+        ((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []).filter { $0.hasPrefix(prefix) }
+    }
+    await h.waitUntil(60) { folders().isEmpty }
+    h.check(folders().isEmpty, "the page's data is gone from the temporary folder: \(folders())")
 }
