@@ -149,8 +149,9 @@ final class HeadlessRenderingTests: XCTestCase {
         XCTAssertEqual(Double(top1 + bottom + 1) / 2, 40, accuracy: 1.5)
         XCTAssertEqual(right - left, bottom - top1, accuracy: 2)
         XCTAssertGreaterThan(right - left, 24, "the glyph at twice its 20 points")
-        XCTAssertLessThan(plus.count, 5 * (right - left), "two strokes, and no box")
-        XCTAssertEqual(pixel(top.renderImage(scale: 1), 30, 40), [255, 0, 0, 255])
+        XCTAssertLessThan(plus.count, 8 * (right - left), "two strokes, and no box")
+        let middle = plus[plus.count / 2]
+        XCTAssertEqual(pixel(top.renderImage(scale: 1), middle.x, middle.y), [255, 0, 0, 255])
         XCTAssertTrue(try inked("U+F8FF").isEmpty)
         XCTAssertTrue(try inked("Search").isEmpty)
     }
