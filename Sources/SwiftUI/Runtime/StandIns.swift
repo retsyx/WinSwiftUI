@@ -19,10 +19,10 @@ import WSUPlatform
 // else.** The controls are a `Button` of every style, a `Toggle`, a `Slider`,
 // a `Picker`, a `Menu`, a `ProgressView`'s indicator and a
 // `DisclosureGroup`'s (and `Stepper`, `Link`, `ColorPicker` and `DatePicker`
-// when the runtime shows them), and the dividers of an `HSplitView` or a
-// `VSplitView`. Text,
-// images, shapes, backgrounds and rows have none; text fields, secure fields
-// and editors have none either, because they are to be real `NSTextField`s.
+// when the runtime shows them), and an `HSplitView` or a `VSplitView`, whose
+// dividers the user drags. Text, images, shapes, backgrounds and rows have
+// none; text fields, secure fields and editors have none either, because they
+// are to be real `NSTextField`s.
 // Classes particular to one macOS release, focus-ring views and row-wide
 // views are left out. LAD's revision test counts exactly two leaves per row,
 // its two buttons, so any other view in a row changes what it sees.
@@ -598,8 +598,7 @@ internal final class _SplitStandIn: NSSplitView, NSSplitViewDelegate, _StandInVi
     }
 }
 
-/// The views of a split view that AppKit's split view would manage: all of
-/// it, as the node lays it out.
+/// A split view's stand-in covers all of it, panes and dividers.
 extension _SplitViewNode: _ControlStandInNode {
     var standInFrame: CGRect? { layoutBounds }
     var standInKind: _StandInKind { .splitView }
