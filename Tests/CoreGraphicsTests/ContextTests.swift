@@ -292,6 +292,33 @@ final class ContextTests: XCTestCase {
         XCTAssertEqual(pixel(context, 3, 0), red)
     }
 
+    /// Whole pixels are cleared as parts of pixels are: inside the clip,
+    /// inside the bitmap, under a transform, and no others.
+    func testClearOfWholeAndPartialPixels() {
+        let context = rgbaContext(6, 6)
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        func cleared(_ rect: CGRect) -> [[Int]] {
+            context.saveGState()
+            context.resetClip()
+            context.concatenate(context.ctm.inverted())
+            context.fill(CGRect(x: 0, y: 0, width: 6, height: 6))
+            context.restoreGState()
+            context.clear(rect)
+            return (0..<6).map { y in (0..<6).filter { pixel(context, $0, y) == clear } }
+        }
+        XCTAssertEqual(cleared(CGRect(x: -3, y: -3, width: 20, height: 20)), Array(repeating: [0, 1, 2, 3, 4, 5], count: 6))
+        XCTAssertEqual(cleared(CGRect(x: 7, y: 7, width: 3, height: 3)), Array(repeating: [], count: 6))
+        context.saveGState()
+        context.clip(to: CGRect(x: 1, y: 1, width: 3, height: 4))
+        context.scaleBy(x: 2, y: -2)
+        // From 2 to 6 across and from 2 to 4 up, in the clip from 1 to 4.
+        XCTAssertEqual(cleared(CGRect(x: 1, y: -2, width: 2, height: 1)), [[], [], [2, 3], [2, 3], [], []])
+        context.restoreGState()
+        // Half a pixel is half cleared.
+        XCTAssertEqual(cleared(CGRect(x: 0, y: 0, width: 1.5, height: 6)), Array(repeating: [0], count: 6))
+        XCTAssertEqual(pixel(context, 1, 0)[3], 128, accuracy: 1)
+    }
+
     // MARK: Clipping and state
 
     func testClipToRectsAndPaths() {

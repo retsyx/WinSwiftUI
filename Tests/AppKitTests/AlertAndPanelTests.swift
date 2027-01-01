@@ -327,6 +327,52 @@ final class AlertAndPanelTests: XCTestCase {
         }
     }
 
+    /// The accessory view is in the picture at its place in the window,
+    /// though the dialog has its element: a layer's colour in its upper
+    /// third, and the text of a scrolled text view below.
+    func testAPictureOfAnAlertsWindowShowsItsAccessoryView() throws {
+        try onMainActor {
+            _ = setUpPlatform()
+            let window = makeShownWindow()
+            let alert = NSAlert()
+            alert.messageText = "Allow this?"
+            alert.addButton(withTitle: "Allow")
+            let accessory = NSView(frame: rect(0, 0, 240, 90)), band = NSView(frame: rect(0, 60, 240, 30))
+            band.wantsLayer = true
+            band.layer?.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).cgColor
+            let scroll = NSScrollView(frame: rect(0, 0, 240, 60)), text = NSTextView(frame: scroll.contentView.bounds)
+            text.isEditable = false
+            text.string = "What the agent asks for"
+            text.textColor = NSColor(srgbRed: 1, green: 0, blue: 1, alpha: 1)
+            scroll.documentView = text
+            accessory.addSubview(band)
+            accessory.addSubview(scroll)
+            alert.accessoryView = accessory
+            alert.beginSheetModal(for: window) { _ in }
+            let content = try XCTUnwrap(window.attachedSheet?.contentView)
+
+            func pixels(_ area: NSRect, where matches: (NSColor) -> Bool) throws -> Int {
+                let image = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+                content.cacheDisplay(in: content.bounds, to: image)
+                let scale = CGFloat(image.pixelsWide) / content.bounds.width
+                let place = content.convert(area, from: accessory)
+                let top = content.isFlipped ? place.minY : content.bounds.height - place.maxY
+                var count = 0
+                for y in Int(top * scale)..<Int((top + place.height) * scale) {
+                    for x in Int(place.minX * scale)..<Int(place.maxX * scale) {
+                        if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), matches(color) { count += 1 }
+                    }
+                }
+                return count
+            }
+            func isRed(_ color: NSColor) -> Bool { color.redComponent > 0.9 && color.blueComponent < 0.1 && color.alphaComponent > 0.9 }
+            XCTAssertGreaterThanOrEqual(try pixels(band.frame, where: isRed), 240 * 30)
+            XCTAssertEqual(try pixels(scroll.frame, where: isRed), 0)
+            XCTAssertGreaterThan(try pixels(scroll.frame) { $0.redComponent - $0.greenComponent > 0.4 && $0.blueComponent - $0.greenComponent > 0.4 }, 20)
+            window.endSheet(alert.window, returnCode: .abort)
+        }
+    }
+
     func testAnAlertShownAloneEndsWithTheClickedButtonsAction() {
         onMainActor {
             let platform = setUpPlatform()
