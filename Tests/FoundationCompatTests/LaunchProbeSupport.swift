@@ -106,6 +106,58 @@ struct TestLaunchNamesLock {
     }
 }
 
+/// The lock on access lists (`AccessList.withLock`), held as a program that
+/// is no launch of this shim's would hold it: by its name, on a thread of the
+/// test's own. It shows no sign of life, unless it is to raise the holders'
+/// number now and then, as launches that take the lock in turn do.
+final class HeldAccessListLock: @unchecked Sendable {
+    struct NotTaken: Error {}
+
+    private let letGo = DispatchSemaphore(value: 0)
+    private let gone = DispatchSemaphore(value: 0)
+    private let state = NSLock()
+    private var taken = false
+
+    /// Returns once the lock is held. `beat` is how often the number is
+    /// raised, in seconds; nil for never.
+    init(beat: TimeInterval? = nil) throws {
+        let holding = DispatchSemaphore(value: 0)
+        Thread { [self] in
+            let mutex = AccessList.lockName.withCString(encodedAs: UTF16.self) { CreateMutexW(nil, false, $0) }
+            let waited = mutex.map { WaitForSingleObject($0, 60_000) }
+            let has = waited == 0 || waited == 0x80
+            state.lock()
+            taken = has
+            state.unlock()
+            holding.signal()
+            if has {
+                if let beat {
+                    while letGo.wait(timeout: .now() + beat) == .timedOut { AccessList.raiseBeat() }
+                } else {
+                    letGo.wait()
+                }
+                ReleaseMutex(mutex)
+            }
+            if let mutex { CloseHandle(mutex) }
+            gone.signal()
+        }.start()
+        holding.wait()
+        state.lock()
+        let has = taken
+        state.unlock()
+        guard has else {
+            gone.wait()
+            throw NotTaken()
+        }
+    }
+
+    /// Lets the lock go. Once.
+    func release() {
+        letGo.signal()
+        gone.wait()
+    }
+}
+
 enum Probe {
     /// Where the build put `wsu-launch-probe.exe`: beside the tests.
     static func location() throws -> URL {

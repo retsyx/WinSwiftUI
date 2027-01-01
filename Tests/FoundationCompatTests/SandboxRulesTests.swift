@@ -296,11 +296,25 @@ final class SandboxRulesTests: XCTestCase {
         XCTAssertEqual(control.outcome("times", "out"), "ok", control.text)
     }
 
-    func testAFixedModeInsideAWritableFolderIsRefused() {
+    func testAFixedModeInsideAWritableFolderIsRefused() throws {
         let profile = plainProfile + "(deny file-write-mode (literal \"\(writable.appendingPathComponent("inner").path)\"))"
-        XCTAssertThrowsError(try sandboxed(["--exit=0"], profile: profile)) { error in
-            XCTAssertTrue(error.localizedDescription.contains("is not itself a place the profile names for writing"), error.localizedDescription)
-        }
+        // Refused as a sandbox that could not be applied: the probe never
+        // starts, and standard error names the rule.
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = ["-D", "RUNTIME=\(runtime.path)", "-D", "OUT=\(writable.path)", "-D", "PROBE=\(probe.path)", "-p", profile,
+                             probe.path, "--write=\(path(writable, "ran.txt"))"]
+        let errors = Pipe()
+        process.standardError = errors
+        process.standardOutput = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        process.currentDirectoryURL = runtime
+        try process.run()
+        let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 71, text)
+        XCTAssertTrue(text.contains("is not itself a place the profile names for writing"), text)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path(writable, "ran.txt")), "the probe ran")
     }
 
     // MARK: FIFOs

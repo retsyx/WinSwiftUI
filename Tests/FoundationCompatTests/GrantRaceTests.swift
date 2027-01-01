@@ -43,6 +43,17 @@ final class GrantRaceTests: XCTestCase {
         }
     }
 
+    /// What a launch does for a folder it may read (`Sandbox.Session.grantLocations`).
+    private static func grant(_ identifier: SecurityIdentifier, on path: String) -> DWORD {
+        guard let reader = AccessList.open(path, write: false) else { return GetLastError() }
+        let granted = AccessList.hasOwnEntry(reader, mask: AccessList.read, for: identifier)
+        CloseHandle(reader)
+        if granted { return 0 }
+        guard let writer = AccessList.open(path) else { return GetLastError() }
+        defer { CloseHandle(writer) }
+        return AccessList.grantTree(writer, mask: AccessList.read, to: identifier)
+    }
+
     /// Without the lock, the same rounds lost 37 of 40 grants (measured on
     /// Windows 11 build 26300): each launch reads the list, adds its entry
     /// and writes the list back over the others'.
@@ -54,16 +65,9 @@ final class GrantRaceTests: XCTestCase {
             var failures: [DWORD] = Array(repeating: 0, count: identifiers.count)
             let results = NSLock()
             DispatchQueue.concurrentPerform(iterations: identifiers.count) { index in
-                // What a launch does for a location it may read (Sandbox.Session.grantLocations).
-                let code = AccessList.withLock { locked -> DWORD in
-                    guard locked else { return DWORD.max }
-                    guard let reader = AccessList.open(path, write: false) else { return GetLastError() }
-                    let reachable = AccessList.allows(reader, mask: AccessList.read, toAnyOf: [identifiers[index]])
-                    CloseHandle(reader)
-                    if reachable { return 0 }
-                    guard let writer = AccessList.open(path) else { return GetLastError() }
-                    defer { CloseHandle(writer) }
-                    return AccessList.edit(writer, removing: { _ in false }, adding: (identifiers[index], AccessList.read, AccessList.subtree))
+                let code = AccessList.withLock { turn -> DWORD in
+                    guard turn.isHeld else { return DWORD.max }
+                    return GrantRaceTests.grant(identifiers[index], on: path)
                 }
                 results.lock()
                 failures[index] = code
@@ -75,14 +79,114 @@ final class GrantRaceTests: XCTestCase {
         XCTAssertEqual(lost, Array(repeating: 0, count: 10), "grants lost to one another in each round")
     }
 
+    // MARK: A tree counts as granted only once all of it is
+
+    func testATreeIsGrantedInTwoStepsAndItsOwnEntryIsTheMark() throws {
+        let path = Probe.windows(folder)
+        let identifier = madeUpIdentifier()
+        let before = try XCTUnwrap(Probe.accessList(path))
+        XCTAssertEqual(GrantRaceTests.grant(identifier, on: path), 0)
+
+        // The folder: an entry for what is below, and one of its own that nothing inherits.
+        let below = "(A;OICIIO;0x1200a9;;;\(identifier.text))", own = "(A;;0x1200a9;;;\(identifier.text))"
+        let after = try XCTUnwrap(Probe.accessList(path))
+        XCTAssertTrue(after.contains(below) && after.contains(own), after)
+        // Nothing else of its list has changed, its marks included.
+        XCTAssertEqual(after.replacingOccurrences(of: below, with: "").replacingOccurrences(of: own, with: ""), before)
+        // Everything below has the entry by inheritance, and can be read.
+        XCTAssertEqual(shutOut([identifier]), [])
+        for item in AccessList.descendants(of: path) {
+            let list = try XCTUnwrap(Probe.accessList(item.path))
+            XCTAssertTrue(list.contains(item.isDirectory ? "(A;OICIID;0x1200a9;;;\(identifier.text))" : "(A;ID;0x1200a9;;;\(identifier.text))"), "\(item.path): \(list)")
+        }
+        // A second launch finds it granted and writes nothing.
+        XCTAssertEqual(GrantRaceTests.grant(identifier, on: path), 0)
+        XCTAssertEqual(Probe.accessList(path), after)
+    }
+
+    /// A launch that was killed while the system was still writing the lists
+    /// below, or a grant that lost them to another's, leaves the folder with
+    /// an entry and files below without it. The folder then has no entry of
+    /// its own, and the next launch grants the tree again.
+    func testATreeWhoseGrantDidNotGetBelowIsGrantedAgain() throws {
+        let path = Probe.windows(folder)
+        // The entry of the first step, on the folder and on nothing below; and
+        // the entry a grant made before there were two steps left, likewise.
+        for flags in [AccessList.subtree | AccessList.below, AccessList.subtree] {
+            let identifier = madeUpIdentifier()
+            let handle = try XCTUnwrap(AccessList.open(path))
+            XCTAssertEqual(AccessList.addOwnEntry(handle, mask: AccessList.read, for: identifier, flags: flags), 0)
+            CloseHandle(handle)
+            XCTAssertTrue(Probe.accessList(path)?.contains(identifier.text) == true)
+            let items = AccessList.descendants(of: path)
+            XCTAssertFalse(items.isEmpty)
+            for item in items {
+                XCTAssertFalse(Probe.accessList(item.path)?.contains(identifier.text) == true, "the entry went below: \(item.path)")
+            }
+
+            XCTAssertEqual(GrantRaceTests.grant(identifier, on: path), 0)
+            XCTAssertEqual(shutOut([identifier]), [], "flags \(flags)")
+            let list = try XCTUnwrap(Probe.accessList(path))
+            XCTAssertTrue(list.contains("(A;OICIIO;0x1200a9;;;\(identifier.text))") && list.contains("(A;;0x1200a9;;;\(identifier.text))"), list)
+            XCTAssertFalse(list.contains("(A;OICI;0x1200a9;;;\(identifier.text))"), "the earlier entry stayed: \(list)")
+        }
+    }
+
+    /// While the system writes the lists below, which takes long for a
+    /// runtime, the folder must not say that the tree is granted: a second
+    /// launch that looked then would start a child that cannot read its files.
+    func testAFolderSaysItIsGrantedOnlyWhenEverythingBelowIs() throws {
+        // Enough below that the system is a while at it.
+        for index in 0..<30 {
+            let sub = folder.appendingPathComponent("more\(index)")
+            try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+            for file in 0..<50 { try Data("x".utf8).write(to: sub.appendingPathComponent("m\(file).py")) }
+        }
+        let path = Probe.windows(folder)
+        let items = [path] + AccessList.descendants(of: path).map(\.path)
+        let identifier = madeUpIdentifier()
+        let done = DispatchSemaphore(value: 0)
+        let result = Mutex<DWORD>(DWORD.max)
+        Thread {
+            let code = AccessList.withLock { turn in turn.isHeld ? GrantRaceTests.grant(identifier, on: path) : DWORD.max }
+            result.withLock { $0 = code }
+            done.signal()
+        }.start()
+
+        // Another launch's look at the folder, again and again until the grant is over.
+        var looks = 0, shutWhenGranted: [String] = []
+        var finished = false
+        while !finished, shutWhenGranted.isEmpty {
+            finished = done.wait(timeout: .now()) == .success
+            guard let reader = AccessList.open(path, write: false) else { continue }
+            let granted = AccessList.hasOwnEntry(reader, mask: AccessList.read, for: identifier)
+            CloseHandle(reader)
+            looks += 1
+            guard granted else { continue }
+            shutWhenGranted = items.filter { item in
+                guard let handle = AccessList.open(item, write: false) else { return true }
+                defer { CloseHandle(handle) }
+                return !AccessList.allows(handle, mask: AccessList.read, toAnyOf: [identifier])
+            }
+            break
+        }
+        if !finished { done.wait() }
+        XCTAssertEqual(result.withLock { $0 }, 0)
+        XCTAssertEqual(shutWhenGranted, [], "the folder said it was granted while these were not")
+        XCTAssertGreaterThan(looks, 0)
+        XCTAssertEqual(shutOut([identifier]), [])
+    }
+
+    // MARK: The lock
+
     func testTheLockIsOneForEveryLaunch() throws {
         // Taken again on the same thread, as a launch's grant and its removal may be.
-        XCTAssertEqual(AccessList.serialized { AccessList.withLock { $0 ? 7 : 0 } }, 7)
+        XCTAssertEqual(AccessList.withLock { _ in AccessList.withLock { $0.isHeld ? 7 : 0 } }, 7)
         // Another thread waits for it.
         let holding = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
         let order = Mutex<[String]>([])
         Thread {
-            AccessList.serialized {
+            AccessList.withLock { _ in
                 holding.signal()
                 release.wait()
                 order.withLock { $0.append("first") }
@@ -90,7 +194,7 @@ final class GrantRaceTests: XCTestCase {
         }.start()
         holding.wait()
         let second = Thread {
-            AccessList.serialized { order.withLock { $0.append("second") } }
+            AccessList.withLock { turn in order.withLock { $0.append(turn.isHeld ? "second" : "second, without the lock") } }
         }
         second.start()
         Thread.sleep(forTimeInterval: 0.2)
@@ -105,51 +209,73 @@ final class GrantRaceTests: XCTestCase {
         XCTAssertEqual(order.withLock { $0 }, ["first", "second"])
     }
 
-    func testTheWaitForTheLockRunsOutAndTheWorkGoesAheadWithoutIt() throws {
-        // Something holds the lock and does not let go: here a thread of the
-        // test's own; in life any program of the user's, stopped or hostile.
-        let holding = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0), released = DispatchSemaphore(value: 0)
+    /// How a wait for the lock ended, and after how long.
+    private func waitForTheLock(quiet: DWORD, cap: DWORD) -> (turn: AccessList.Turn, seconds: TimeInterval) {
+        let started = Date()
+        let turn = AccessList.withLock(quiet: quiet, cap: cap) { $0 }
+        return (turn, Date().timeIntervalSince(started))
+    }
+
+    private func reason(_ turn: AccessList.Turn) -> String {
+        if case .gaveUp(let why) = turn { return why }
+        return "held"
+    }
+
+    func testAWaitEndsWhenTheHolderShowsNoSignOfLife() throws {
+        // Something holds the lock and does nothing: in life a program of the
+        // user's that was stopped, or one that is hostile.
+        let holder = try HeldAccessListLock()
+        defer { holder.release() }
+        let (turn, seconds) = waitForTheLock(quiet: 400, cap: 60_000)
+        XCTAssertFalse(turn.isHeld)
+        XCTAssertTrue(reason(turn).contains("no sign of life"), reason(turn))
+        XCTAssertGreaterThanOrEqual(seconds, 0.35, "it did not wait for the lock at all")
+        XCTAssertLessThan(seconds, 5, "it waited far past its bound")
+    }
+
+    /// Launches that take the lock one after another, each for less than a
+    /// wait for a silent holder lasts, hold it between them for longer: the
+    /// one at the end of the queue waits them all out.
+    func testAWaitLastsWhileTheLockChangesHands() throws {
+        let holder = try HeldAccessListLock(beat: 0.3)
+        let released = DispatchSemaphore(value: 0)
         Thread {
-            AccessList.serialized {
-                holding.signal()
-                release.wait()
-            }
+            Thread.sleep(forTimeInterval: 2.5)
+            holder.release()
             released.signal()
         }.start()
+        let (turn, seconds) = waitForTheLock(quiet: 1_000, cap: 60_000)
+        released.wait()
+        XCTAssertEqual(turn, .held, reason(turn))
+        XCTAssertGreaterThanOrEqual(seconds, 2.0, "it had the lock while another held it")
+    }
+
+    /// A launch that holds the lock for long, as one that grants a whole
+    /// runtime does, shows life by itself all the while.
+    func testAHolderAtWorkShowsLifeByItself() throws {
+        let holding = DispatchSemaphore(value: 0)
+        Thread {
+            AccessList.withLock { _ in
+                holding.signal()
+                Thread.sleep(forTimeInterval: 4)
+            }
+        }.start()
         holding.wait()
-        defer {
-            release.signal()
-            released.wait()
-        }
+        let (turn, seconds) = waitForTheLock(quiet: 2_500, cap: 60_000)
+        XCTAssertEqual(turn, .held, reason(turn))
+        XCTAssertGreaterThanOrEqual(seconds, 3.0, "it had the lock while another held it")
+    }
 
-        // The work is done all the same, once the wait has run out, and is told it has no lock.
-        let started = Date()
-        let outcome = AccessList.withLock(wait: 300) { locked in locked ? "locked" : "went ahead without the lock" }
-        let waited = Date().timeIntervalSince(started)
-        XCTAssertEqual(outcome, "went ahead without the lock")
-        XCTAssertGreaterThanOrEqual(waited, 0.25, "it did not wait for the lock at all")
-        XCTAssertLessThan(waited, 5, "it waited far past its bound")
-
-        // So does a launch's own change of a list, which is what must never wait for ever:
-        // an entry is added and taken away again while the lock is held elsewhere.
-        let path = Probe.windows(folder)
-        let identifier = madeUpIdentifier()
-        let before = Probe.accessList(path)
-        let added: DWORD = AccessList.serialized(wait: 100) {
-            guard let handle = AccessList.open(path) else { return GetLastError() }
-            defer { CloseHandle(handle) }
-            return AccessList.edit(handle, removing: { _ in false }, adding: (identifier, AccessList.read, AccessList.subtree))
-        }
-        XCTAssertEqual(added, 0)
-        XCTAssertTrue(Probe.accessList(path)?.contains(identifier.text) == true)
-        let removed: DWORD = AccessList.serialized(wait: 100) {
-            guard let handle = AccessList.open(path) else { return GetLastError() }
-            defer { CloseHandle(handle) }
-            return AccessList.edit(handle, removing: { EqualSid($0, identifier.pointer) }, adding: nil)
-        }
-        XCTAssertEqual(removed, 0)
-        XCTAssertEqual(Probe.accessList(path), before)
-        // The bound every launch uses is one, and not for ever.
+    func testAWaitEndsAtTheCapThoughTheHolderShowsLife() throws {
+        let holder = try HeldAccessListLock(beat: 0.2)
+        defer { holder.release() }
+        let (turn, seconds) = waitForTheLock(quiet: 5_000, cap: 1_200)
+        XCTAssertFalse(turn.isHeld)
+        XCTAssertTrue(reason(turn).contains("the most a launch waits"), reason(turn))
+        XCTAssertGreaterThanOrEqual(seconds, 1.1)
+        XCTAssertLessThan(seconds, 5, "it waited far past the cap")
+        // The bounds every launch uses have an end.
         XCTAssertLessThanOrEqual(AccessList.lockWait, 60_000)
+        XCTAssertLessThanOrEqual(AccessList.lockCap, 900_000)
     }
 }
