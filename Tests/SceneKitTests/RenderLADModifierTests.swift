@@ -29,13 +29,16 @@ final class RenderLADModifierTests: RenderTestCase {
     }
 
     /// The text of the multi-line string literal `name = """ … """` in a
-    /// Swift file, its indentation removed. Interpolations become the
-    /// numbers they print in LAD: `CADSectionPlane.renderRoundoff` is
-    /// 8 × Float.ulpOfOne, printed 9.536743e-07, and
-    /// `Float(CADStrokeGeometry.normalWidth)` is 1.6.
-    private func literal(_ name: String, in file: String) throws -> String {
+    /// Swift file, or of the one the function `name(…)` returns, its
+    /// indentation removed. Interpolations become the numbers they print in
+    /// LAD: `CADSectionPlane.renderRoundoff` is 8 × Float.ulpOfOne, printed
+    /// 9.536743e-07, `Float(CADStrokeGeometry.normalWidth)` is 1.6 and
+    /// `leastOverlapWidth` is 2; `pixels` is the function's argument.
+    private func literal(_ name: String, in file: String, pixels: String = "1.0") throws -> String {
         let lines = try source(file).components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
-        guard let start = lines.firstIndex(where: { $0.contains(" \(name) = \"\"\"") }) else {
+        guard let start = lines.firstIndex(where: {
+            $0.contains(" \(name) = \"\"\"") || ($0.contains(" func \(name)(") && $0.hasSuffix("\"\"\""))
+        }) else {
             XCTFail("no literal '\(name)' in \(file)")
             return ""
         }
@@ -54,7 +57,8 @@ final class RenderLADModifierTests: RenderTestCase {
                 index = text.index(after: index)
             }
             let expression = text[open.lowerBound..<index]
-            let value = expression.contains("renderRoundoff") ? "9.536743e-07" : expression.contains("normalWidth") ? "1.6" : "1.0"
+            let value = expression.contains("renderRoundoff") ? "9.536743e-07" : expression.contains("normalWidth") ? "1.6"
+                : expression.contains("leastOverlapWidth") ? "2.0" : expression.contains("pixels") ? pixels : "1.0"
             text.replaceSubrange(open.lowerBound..<index, with: value)
         }
         return text + "\n"
@@ -216,5 +220,55 @@ final class RenderLADModifierTests: RenderTestCase {
                 XCTAssertLessThan(drawn, 900)
             }
         }
+    }
+
+    /// A strip thinner than a pixel is drawn two points wide, in front of the
+    /// surface it lies in, and one that is wide enough is not drawn at all.
+    func testTheStripModifierWidensOnlyWhatIsTooThin() throws {
+        let file = "CADViewportSectionRendering.swift"
+        let widening = try literal("widening", in: file)
+        let isOpen = "dot(cross(cadViewAlong, cadViewAcross), cadParallel ? float3(0.0, 0.0, 1.0) : -cadView.xyz) > 0.0"
+        let lifted = widening + (try literal("lift", in: file, pixels: "(\(isOpen) ? 8.0 : 1.0)"))
+        for modifier in [widening, lifted] {
+            for projection in ["parallel", "perspective"] {
+                // Both show two units in 64 pixels' height at the strip.
+                let (scene, _, renderer) = projection == "parallel" ? scene(orthographicScale: 1)
+                    : scene(orthographicScale: nil, fieldOfView: 2 * atan(0.1) * 180 / .pi)
+                for (width, rows) in [(Float(0.001), 2), (0.25, 0)] {
+                    let strip = strip(from: -0.5, to: 0.5, width: width)
+                    let material = constant(1, 0, 0)
+                    material.shaderModifiers = [.geometry: modifier]
+                    material.setValue(NSNumber(value: 64.0), forKey: "cadStripViewportHeight")
+                    let node = add(strip, material, to: scene)
+                    let target = target()
+                    render(renderer, into: target)
+                    node.removeFromParentNode()
+                    let image = bytes(target.readable)
+                    let column = (0..<64).filter { rgba(image, 32, $0, width: 64)[0] > 200 }
+                    XCTAssertEqual(column, rows == 0 ? [] : [31, 32], "\(projection), lifted \(modifier == lifted), \(width) wide")
+                    let all = stride(from: 0, to: image.count, by: 4).filter { image[$0 + 3] != 0 }.count
+                    XCTAssertEqual(all, 32 * rows, "\(projection), lifted \(modifier == lifted), \(width) wide")
+                }
+            }
+        }
+    }
+
+    /// A strip along x in the plane z = 0 as LAD lays its corners out: both
+    /// of an end on the middle line, with (side, kind), the widths here and at
+    /// the other end, (length, normal x) and (normal y, normal z) as texture
+    /// coordinates in one buffer.
+    private func strip(from start: Float, to end: Float, width: Float) -> SCNGeometry {
+        var corners: [Float] = []
+        for (side, atStart) in [(Float(1), true), (-1, true), (-1, false), (1, false)] {
+            corners += [atStart ? start : end, 0, 0, atStart ? 1 : -1, 0, 0, atStart ? side : -side, 0, width, width, end - start, 0, 0, 1]
+        }
+        let data = corners.withUnsafeBufferPointer { Data(buffer: $0) }
+        func source(_ semantic: SCNGeometrySource.Semantic, _ components: Int, _ offset: Int) -> SCNGeometrySource {
+            SCNGeometrySource(data: data, semantic: semantic, vectorCount: 4, usesFloatComponents: true, componentsPerVector: components,
+                              bytesPerComponent: 4, dataOffset: offset * 4, dataStride: 56)
+        }
+        return SCNGeometry(sources: [source(.vertex, 3, 0), source(.normal, 3, 3), source(.texcoord, 2, 6), source(.texcoord, 2, 8),
+                                     source(.texcoord, 2, 10), source(.texcoord, 2, 12)],
+                           elements: [SCNGeometryElement(indices: [UInt32(0), 1, 2, 0, 2, 3], primitiveType: .triangles)])
     }
 }

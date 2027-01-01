@@ -370,7 +370,7 @@ final class UndoManagerTests: XCTestCase {
             for value in 1...3 {
                 set(counter, to: value, using: manager)
                 set(counter, to: value * 10, using: manager)
-                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: wait))
+                _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: wait))
                 XCTAssertEqual(manager.groupingLevel, 0)
             }
             manager.undo()
