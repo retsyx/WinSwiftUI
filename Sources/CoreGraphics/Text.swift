@@ -279,7 +279,7 @@ enum Engine {
         return metrics
     }
 
-    private static func systemFont(_ face: Face) throws -> COMPointer<DWrite.Font> {
+    static func systemFont(_ face: Face) throws -> COMPointer<DWrite.Font> {
         let collection = try DWrite.factory().systemFontCollection()
         guard let index = try collection.findFamily(face.family) else {
             throw COMError(result: HResult.invalidArgument, call: "the font family \(face.family) is not installed")

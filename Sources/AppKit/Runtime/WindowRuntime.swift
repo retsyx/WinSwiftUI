@@ -461,6 +461,14 @@ extension NSWindow {
         for entry in _layerBackedViews { entry.view?._syncLayerToElement() }
     }
 
+    /// The same for the layers of one view and its descendants.
+    func _commitLayers(in ancestor: NSView) {
+        for entry in _layerBackedViews {
+            guard let view = entry.view, view.window === self, view === ancestor || view.isDescendant(of: ancestor) else { continue }
+            view._syncLayerToElement()
+        }
+    }
+
     func _registerLayerBackedView(_ view: NSView) {
         guard !_layerBackedViews.contains(where: { $0.view === view }) else { return }
         _layerBackedViews.append(_WeakView(view))
