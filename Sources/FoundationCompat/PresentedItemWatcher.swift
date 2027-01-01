@@ -21,12 +21,14 @@ private struct ItemIdentity: Equatable {
 internal final class PresentedItemWatcher: @unchecked Sendable {
     static let shared = PresentedItemWatcher()
 
-    /// Changes that come within this time are told together: a program
-    /// replaces a file in several steps.
-    private static let gathering = DispatchTimeInterval.milliseconds(50)
+    /// Changes are told together once this long nothing more came: a program
+    /// writes a file in several steps.
+    private static let quiet: UInt64 = 100_000_000
+    /// But no later than this after the first of them.
+    private static let limit: UInt64 = 500_000_000
     /// How long an item that left its place is waited for there, before it is
     /// taken for moved or removed: a program may put the next version there.
-    private static let patience = DispatchTimeInterval.milliseconds(250)
+    private static let patience: UInt64 = 250_000_000
     /// How often a folder that is not there is looked for.
     private static let returning = DispatchTimeInterval.seconds(2)
 
@@ -60,6 +62,11 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
         var changes: [DirectoryWatch.Change] = []
         /// It is looked at soon.
         var isDue = false
+        /// When the first and the last of the changes came.
+        var first: UInt64 = 0
+        var last: UInt64 = 0
+        /// Somebody is writing it under a coordinator: it is looked at afterwards.
+        var isHeld = false
         /// It was not in its place the last time.
         var isMissed = false
 
@@ -102,11 +109,20 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
         }
     }
 
-    /// A presenter can have another item, or its first, without a word.
-    /// Called after a coordinated write, which is when one usually has.
-    func followPresenters() {
+    /// A coordinated write is over: what it changed is told. And a presenter
+    /// can have another item, or its first, without a word; this is when one
+    /// usually has.
+    func coordinatedWriteEnded() {
         queue.async { [self] in
-            for item in items where item.presenter?.presentedItemURL != item.url { place(item, at: item.presenter?.presentedItemURL) }
+            for item in items {
+                if item.presenter?.presentedItemURL != item.url {
+                    place(item, at: item.presenter?.presentedItemURL)
+                    if item.isHeld { (item.changes, item.isTouched) = ([], true) }
+                }
+                guard item.isHeld else { continue }
+                item.isHeld = false
+                schedule(item, in: 0)
+            }
             releaseFolders()
         }
     }
@@ -190,7 +206,7 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
                 }
                 guard !own.isEmpty else { continue }
                 item.changes += own
-                schedule(item, in: Self.gathering)
+                gather(item)
             case .tooMany:
                 touch(item)
             case .ended:
@@ -204,16 +220,25 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
     /// Something happened that may concern the item.
     private func touch(_ item: Item) {
         item.isTouched = true
-        schedule(item, in: Self.gathering)
+        gather(item)
     }
 
-    private func schedule(_ item: Item, in time: DispatchTimeInterval) {
+    /// Something came: the item is looked at once nothing more does.
+    private func gather(_ item: Item) {
+        item.last = DispatchTime.now().uptimeNanoseconds
+        guard !item.isDue else { return }
+        item.first = item.last
+        schedule(item, in: Self.quiet)
+    }
+
+    private func schedule(_ item: Item, in time: UInt64) {
         guard !item.isDue else { return }
         item.isDue = true
-        queue.asyncAfter(deadline: .now() + time) { [weak self, weak item] in
+        queue.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + time)) { [weak self, weak item] in
             guard let self, let item else { return }
             item.isDue = false
-            self.look(at: item)
+            let now = DispatchTime.now().uptimeNanoseconds, next = min(item.last + Self.quiet, item.first + Self.limit)
+            if next > now { self.schedule(item, in: next - now) } else { self.look(at: item) }
         }
     }
 
@@ -228,6 +253,8 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
             (item.changes, item.isTouched) = ([], true)
         }
         guard let place = item.url, !item.path.isEmpty else { return }
+        // As on a Mac, a coordinated write is told when it is done, not in its midst.
+        guard !FileCoordination.shared.isWriting(place) else { item.isHeld = true; return }
 
         if let found = Self.find(item.path) {
             (item.identity, item.isMissed) = (found.identity, false)

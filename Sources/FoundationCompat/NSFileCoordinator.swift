@@ -296,6 +296,12 @@ internal final class FileCoordination: @unchecked Sendable {
         a == b || a.hasPrefix(b + "/") || b.hasPrefix(a + "/")
     }
 
+    /// Whether somebody is writing the item, something in it or what it is in.
+    func isWriting(_ url: URL) -> Bool {
+        let key = Self.key(url)
+        return condition.withLock { claims.values.contains { $0.writing && Self.overlap($0.path, key) } }
+    }
+
     /// Runs `body` while holding the given claims. A claim waits for
     /// conflicting claims of other purposes; claims of one purpose, which
     /// includes nested calls on one coordinator, never wait for each other.
@@ -318,7 +324,7 @@ internal final class FileCoordination: @unchecked Sendable {
                 identifiers.forEach { claims[$0] = nil }
                 condition.broadcast()
             }
-            if requests.contains(where: \.writing) { PresentedItemWatcher.shared.followPresenters() }
+            if requests.contains(where: \.writing) { PresentedItemWatcher.shared.coordinatedWriteEnded() }
         }
         body()
     }

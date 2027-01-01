@@ -167,6 +167,21 @@ final class PresentedItemTests: XCTestCase {
         wait(for: presenter, toHear: "changed manifest")
     }
 
+    /// A coordinated write is told once it is over, however long it takes.
+    func testACoordinatedWriteIsToldWhenItIsDone() throws {
+        let url = try package("Design.pkg"), presenter = presenter(of: url)
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: [], error: nil) { url in
+            for number in 0..<3 {
+                try? Data("\(number)".utf8).write(to: url.appendingPathComponent("manifest"))
+                Thread.sleep(forTimeInterval: 0.3)
+            }
+            XCTAssertEqual(presenter.calls, [])
+        }
+        wait(for: presenter, toHear: "changed manifest")
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(presenter.calls, ["changed manifest"])
+    }
+
     /// A presenter that gets its item after it was registered.
     func testAnItemGivenLater() throws {
         let presenter = presenter(of: nil), url = folder.appendingPathComponent("Later.txt")

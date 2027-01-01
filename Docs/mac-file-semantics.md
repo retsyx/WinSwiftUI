@@ -279,10 +279,10 @@ Windows Foundation's `moveItem` throws "unknown" (512, over Win32 error 0) whene
 
 A Mac tells a registered `NSFilePresenter` of every change to its item, by any program, coordinated or not: an app that shows a file brings in, or asks about, what another program or a sync client wrote, instead of writing over it. Before, a presenter here heard only of what a coordinator of its own process said it moved, so LAD never saw a design changed outside it.
 
-**Built** (`Sources/FoundationCompat/PresentedItemWatcher.swift`): from `addFilePresenter` on, the folder the item is in is watched with Windows' change notifications (`ReadDirectoryChangesW`), with everything below it when the item is a folder. What comes within 50 ms is told together, on the presenter's queue:
+**Built** (`Sources/FoundationCompat/PresentedItemWatcher.swift`): from `addFilePresenter` on, the folder the item is in is watched with Windows' change notifications (`ReadDirectoryChangesW`), with everything below it when the item is a folder. What came is told together, on the presenter's queue, once nothing more came for 100 ms, or half a second after the first of it; what a coordinated write of this process does, once that write is over:
 
 - `presentedItemDidChange()`: a file's contents or attributes, an item replaced by another of its name, one that is gone, and one that is there again.
-- `presentedSubitemDidAppear(at:)`, `presentedSubitemDidChange(at:)`, `presentedSubitem(at:didMoveTo:)`: what is below a folder. Something that came and went within the 50 ms is not told. A presenter of a package that has none of the three hears `presentedItemDidChange()`, as Apple documents.
+- `presentedSubitemDidAppear(at:)`, `presentedSubitemDidChange(at:)`, `presentedSubitem(at:didMoveTo:)`: what is below a folder. Something that came and went meanwhile is not told. A presenter of a package that has none of the three hears `presentedItemDidChange()`, as Apple documents.
 - `presentedItemDidMove(to:)`: an item that is no more in its place after 250 ms, and is found by its file number elsewhere on the volume (or, on a volume without such numbers, by its renaming in the folder). It is watched there from then on, or where the presenter then says its item is.
 
 The handle is on the item's folder and never on the item: an open handle on a folder keeps the folders *around* it from being renamed (not itself), so the folder the item's folder is in cannot be renamed while the item is presented. A folder that is not there, or is removed, is looked for every two seconds.
