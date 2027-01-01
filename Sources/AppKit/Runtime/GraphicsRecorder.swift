@@ -189,7 +189,9 @@ extension NSFont {
 }
 
 /// An attributed string as the platform lays text out: runs of one font and
-/// colour, and the options of its first paragraph style.
+/// colours, and the options of its first paragraph style. An offset from the
+/// baseline, and the pattern and colour of an underline or a strikethrough,
+/// have no place in a run and are not shown.
 struct _NSTextLayout {
     var runs: [TextRun] = []
     var options = TextLayoutOptions()
@@ -207,6 +209,7 @@ struct _NSTextLayout {
             run.isStruckThrough = _NSTextLayout.isSet(attributes[.strikethroughStyle])
             if let kern = attributes[.kern] as? NSNumber { run.tracking = kern.doubleValue }
             if let tracking = attributes[.tracking] as? NSNumber { run.tracking = tracking.doubleValue }
+            run.backgroundColor = (attributes[.backgroundColor] as? NSColor)?._platformColor
             runs.append(run)
             if paragraph == nil { paragraph = attributes[.paragraphStyle] as? NSParagraphStyle }
         }

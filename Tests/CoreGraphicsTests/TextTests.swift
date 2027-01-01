@@ -271,6 +271,13 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(lines[1].rect.width, width("goes on"), accuracy: 0.1)
         XCTAssertEqual(lines[1].rect.minY - lines[0].rect.maxY, 6, accuracy: 0.01)
 
+        // Nor is the white space the text ends in, or a line ends in before a line break.
+        let ends = CGContext.textBackgrounds([CGTextRun("one  \ntwo  ", font: body, color: red, backgroundColor: blue)],
+                                             options: CGTextOptions(), size: CGSize(width: 200, height: 40))
+        XCTAssertEqual(ends.count, 2)
+        XCTAssertEqual(ends[0].rect.width, width("one"), accuracy: 0.1)
+        XCTAssertEqual(ends[1].rect.width, width("two"), accuracy: 0.1)
+
         // Two fonts side by side in one colour are filled without a seam.
         let bold = CGTextFont(size: 13, weight: 700)
         let pair = CGContext.textBackgrounds([CGTextRun("one", font: body, color: red, backgroundColor: blue),
@@ -296,6 +303,22 @@ final class TextTests: XCTestCase {
         XCTAssertLessThanOrEqual(head[0].maxX, 130.1)
         XCTAssertGreaterThan(head[0].minX, 90)
         XCTAssertEqual(boxes(.middle, 200).count, 2)
+
+        // The ellipsis of a line that is cut has the background of the text before it.
+        let cut = boxes(.tail, whole[0].maxX + 2)
+        XCTAssertEqual(cut.count, 1)
+        XCTAssertEqual(cut[0].minX, whole[0].minX, accuracy: 0.1)
+        let c = context(120, 20)
+        c.drawText(text, options: CGTextOptions(lineLimit: 1), in: CGRect(x: 0, y: 0, width: whole[0].maxX + 2, height: 20), flipped: false)
+        let letters = context(120, 20)
+        letters.drawText(text.map { CGTextRun($0.text, font: $0.font, color: $0.color) }, options: CGTextOptions(lineLimit: 1),
+                         in: CGRect(x: 0, y: 0, width: whole[0].maxX + 2, height: 20), flipped: false)
+        XCTAssertEqual(pixel(c, Int(ink(letters)!.maxX) - 1, 1), [0, 0, 255, 255], "behind the last dot")
+
+        // Clipped text's backgrounds end at the box.
+        let clipped = boxes(.clip, whole[0].midX)
+        XCTAssertEqual(clipped.count, 1)
+        XCTAssertEqual(clipped[0].maxX, whole[0].midX, accuracy: 0.01)
     }
 
     func testDecorationsLineSpacingAndMixedSizes() {

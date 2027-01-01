@@ -109,8 +109,8 @@ package struct CGTextOptions: Equatable, Sendable {
 // MARK: Measuring and drawing
 
 extension CGContext {
-    /// What `drawText` fills behind the runs that have a background in a box
-    /// of `size`, from its top-left corner, y growing downward.
+    /// Where `drawText` fills behind the runs that have a background in a box
+    /// of `size`: from its top-left corner, y growing downward.
     package static func textBackgrounds(_ runs: [CGTextRun], options: CGTextOptions, size: CGSize) -> [(rect: CGRect, color: CGColor)] {
         guard runs.contains(where: { $0.backgroundColor != nil }) else { return [] }
         guard let drawing = Engine.run({ try Engine.drawing(Engine.Spec(runs, options), size: size) }) else { return [] }

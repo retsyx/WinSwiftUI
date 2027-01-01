@@ -586,7 +586,7 @@ private struct _TextAttributes {
 
     func run(_ string: String) -> TextRun {
         TextRun(string, font: description, color: color, isUnderlined: isUnderlined, isStruckThrough: isStruckThrough,
-                tracking: Double(tracking))
+                tracking: Double(tracking), backgroundColor: backgroundColor)
     }
 }
 
