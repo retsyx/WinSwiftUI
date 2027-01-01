@@ -8,6 +8,9 @@ import Synchronization
 //
 //     // One per module, in a generated file:
 //     let __objcLoweredModule: Void = { __objcLowered_FileA(); __objcLowered_FileB() }()
+//     enum __ObjCLoweredModule: WSUObjectiveC._ObjCLoweredModule {
+//         static func _register() { _ = WSUObjectiveC._objcEnsure(__objcLoweredModule) }
+//     }
 //
 //     // Appended to each source file that declares @objc members:
 //     extension Controller {
@@ -31,7 +34,9 @@ import Synchronization
 // Reading the module's lazy global forces its registrations to run once.
 // Both a selector expression and the creation of an instance read it, so a
 // class's methods are always registered before a selector can reach an
-// instance of it.
+// instance of it. A class asked about, or sent a message, before either has
+// happened, or from another module, has its module's registrations run by the
+// name of the enumeration.
 //
 // A class that is generic, or nested in a generic type, is a different class
 // for each choice of type arguments, and the module's registrations have no
@@ -66,6 +71,35 @@ import Synchronization
 /// It is optional, always nil, and `Codable`, so that it adds nothing to a
 /// class's synthesized conformances or its encoded form.
 public struct _ObjCToken: Sendable, Hashable, Codable {}
+
+/// What a lowered module declares so that the runtime finds its registrations
+/// by the module's name: an enumeration named `__ObjCLoweredModule`.
+public protocol _ObjCLoweredModule {
+    /// Forces the module's registrations.
+    static func _register()
+}
+
+/// The modules whose registrations were looked for by name.
+private let soughtModules = Mutex(Set<Substring>())
+
+/// Forces the registrations of the modules that declare `cls` and its
+/// superclasses, which a class of an app has had since its image was loaded on
+/// a Mac. Returns whether any were looked for now: a lookup that failed may
+/// then succeed.
+func _objcRegisterModules(of cls: AnyClass) -> Bool {
+    var ranAny = false
+    var current: AnyClass? = cls
+    while let candidate = current {
+        let module = _typeName(candidate, qualified: true).prefix { $0 != "." }
+        if soughtModules.withLock({ $0.insert(module).inserted }),
+           let found = _typeByName("\(module.utf8.count)\(module)19__ObjCLoweredModuleO") as? any _ObjCLoweredModule.Type {
+            found._register()
+            ranAny = true
+        }
+        current = _getSuperclass(candidate)
+    }
+    return ranAny
+}
 
 /// Forces a module's registrations and yields the (nil) token.
 @inlinable

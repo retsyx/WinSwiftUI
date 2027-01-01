@@ -52,6 +52,7 @@ final class UniformTypeIdentifiersTests: XCTestCase {
         XCTAssertTrue(UTType.png.isSubtype(of: .image))
         XCTAssertFalse(UTType.png.isSubtype(of: .png))
         XCTAssertTrue(UTType.svg.supertypes.isSuperset(of: [.image, .xml, .text, .data, .content, .item]))
+        XCTAssertEqual(UTType(filenameExtension: "svgz"), .svg)
     }
 
     /// An extension nothing declares gets a dynamic type, as on macOS, so that

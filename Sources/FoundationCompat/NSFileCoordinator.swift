@@ -134,6 +134,17 @@ open class NSFileCoordinator: NSObject {
 
     // MARK: Coordinated access
 
+    /// The URL a reader is given for `url`: the item's own, whose name is
+    /// spelled as the disk keeps it where that differs in capitals alone.
+    private static func readingURL(_ url: URL, _ options: ReadingOptions) -> URL {
+        let target = options.contains(.resolvesSymbolicLink) ? url.resolvingSymlinksInPath() : url
+        let name = target.lastPathComponent
+        guard target.isFileURL, let kept = FolderEntry.entry(ofItemAtPath: _wsuWindowsPath(target.path))?.name,
+              kept != name, kept.compare(name, options: .caseInsensitive) == .orderedSame
+        else { return target }
+        return target.deletingLastPathComponent().appendingPathComponent(kept, isDirectory: target.hasDirectoryPath)
+    }
+
     /// Reads the item at `url`. `reader` is called once the read may proceed,
     /// with the URL to read from, and the method returns when it has finished.
     open func coordinate(
@@ -141,7 +152,7 @@ open class NSFileCoordinator: NSObject {
         byAccessor reader: (URL) -> Void
     ) {
         let target = options.contains(.resolvesSymbolicLink) ? url.resolvingSymlinksInPath() : url
-        FileCoordination.shared.access([(target, false)], purpose: purposeIdentifier) { reader(target) }
+        FileCoordination.shared.access([(target, false)], purpose: purposeIdentifier) { reader(Self.readingURL(url, options)) }
     }
 
     /// Writes the item at `url`. `writer` is called once the write may
@@ -161,7 +172,7 @@ open class NSFileCoordinator: NSObject {
     ) {
         let source = readingOptions.contains(.resolvesSymbolicLink) ? readingURL.resolvingSymlinksInPath() : readingURL
         FileCoordination.shared.access([(source, false), (writingURL, true)], purpose: purposeIdentifier) {
-            readerWriter(source, writingURL)
+            readerWriter(Self.readingURL(readingURL, readingOptions), writingURL)
         }
     }
 

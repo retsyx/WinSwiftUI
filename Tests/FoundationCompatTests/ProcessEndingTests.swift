@@ -79,6 +79,33 @@ final class ProcessEndingTests: XCTestCase {
         XCTAssertEqual(terminated.terminationStatus, WSUDarwin.SIGTERM)
     }
 
+    /// A test that stands for a crash of a child sends it the fault's signal
+    /// (`kill(pid, SIGSEGV)`), and an app reads from the signal's number what
+    /// ended the child.
+    func testEverySignalThatEndsAProcessEndsItAsThatSignal() throws {
+        // By the shim's names: the C runtime has some of them too.
+        let numbers: [Int32] = [
+            WSUDarwin.SIGSEGV, WSUDarwin.SIGBUS, WSUDarwin.SIGILL, WSUDarwin.SIGFPE, WSUDarwin.SIGTRAP, WSUDarwin.SIGABRT,
+            WSUDarwin.SIGHUP, WSUDarwin.SIGINT, WSUDarwin.SIGQUIT, WSUDarwin.SIGPIPE, WSUDarwin.SIGALRM, WSUDarwin.SIGUSR1, WSUDarwin.SIGUSR2,
+            WSUDarwin.SIGKILL, WSUDarwin.SIGTERM,
+        ]
+        for number in numbers {
+            let process = try run(["--sleep=60000"])
+            let sent = WSUDarwin.kill(process.processIdentifier, number)
+            XCTAssertEqual(sent, 0, "signal \(number): errno \(WSUDarwin.errno)")
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationReason, .uncaughtSignal, "signal \(number)")
+            XCTAssertEqual(process.terminationStatus, number)
+        }
+        // One that stops a process, or continues it, ends none.
+        let process = try run(["--sleep=60000"])
+        XCTAssertEqual(WSUDarwin.kill(process.processIdentifier, WSUDarwin.SIGSTOP), -1)
+        XCTAssertEqual(WSUDarwin.errno, WSUDarwin.EINVAL)
+        XCTAssertTrue(process.isRunning)
+        process.terminate()
+        process.waitUntilExit()
+    }
+
     func testAChildThatEndsWithTheAppEndsWhenTheAppsHandleOnItsJobCloses() throws {
         let process = try run(["--sleep=60000"]) { $0._wsuEndsWithApp = true }
         XCTAssertTrue(process.isRunning)

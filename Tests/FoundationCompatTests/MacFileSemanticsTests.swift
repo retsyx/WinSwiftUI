@@ -341,6 +341,81 @@ final class ItemReplacementTests: XCTestCase {
         XCTAssertEqual(try names(), ["File", "New", "Original"])
     }
 
+    /// The original's folder never shows what is unfinished: an original that
+    /// cannot be removed once it is replaced is left where the new item was.
+    func testAnOriginalIsSetAsideWhereTheNewItemWas() throws {
+        let original = try directory("Original", holding: ["a": "old"]), locked = original.appendingPathComponent("Locked")
+        try manager.createDirectory(at: locked, withIntermediateDirectories: false)
+        try Data("inner".utf8).write(to: locked.appendingPathComponent("inner"))
+        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: locked.path, to: 0), 0)
+
+        let elsewhere = try Probe.makeFolder("ItemReplacementStaging"), new = elsewhere.appendingPathComponent("Original", isDirectory: true)
+        defer { try? manager.removeItem(at: elsewhere) }
+        try manager.createDirectory(at: new, withIntermediateDirectories: false)
+        try Data("new".utf8).write(to: new.appendingPathComponent("a"))
+
+        _ = try manager._wsuReplaceItemAt(original, withItemAt: new, options: .usingNewMetadataOnly)
+        XCTAssertEqual(try text(original.appendingPathComponent("a")), "new")
+        XCTAssertEqual(try names(), ["Original"])
+        let left = try manager.contentsOfDirectory(atPath: elsewhere.path)
+        XCTAssertEqual(left.count, 1)
+        XCTAssertTrue(try XCTUnwrap(left.first).hasPrefix(".Original.wsu-replaced-"))
+        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: elsewhere.path + "/\(left.first ?? "")/Locked", to: 0o755), 0)
+    }
+
+    /// An original whose folder takes no new items stays where it is: what is
+    /// moved out of such a folder cannot be put back.
+    func testNothingIsReplacedInAFolderThatMayNotBeWritten() throws {
+        let closed = try directory("Closed", holding: ["file": "old"]), package = closed.appendingPathComponent("Package", isDirectory: true)
+        try manager.createDirectory(at: package, withIntermediateDirectories: false)
+        try Data("old".utf8).write(to: package.appendingPathComponent("a"))
+        defer { _ = _wsuChangeMode(ofItemAtPath: closed.path, to: 0o755) }
+        for mode: mode_t in [0o555, 0o500] {
+            XCTAssertEqual(_wsuChangeMode(ofItemAtPath: closed.path, to: mode), 0)
+            for original in [package, closed.appendingPathComponent("file")] {
+                for options: FileManager.ItemReplacementOptions in [[], .usingNewMetadataOnly] {
+                    let new = try directory("New", holding: ["a": "new"])
+                    XCTAssertThrowsError(try manager._wsuReplaceItemAt(original, withItemAt: new, options: options)) { error in
+                        XCTAssertEqual((error as? CocoaError)?.code, .fileWriteNoPermission)
+                        XCTAssertNil((error as NSError).userInfo[NSFileOriginalItemLocationKey])
+                    }
+                    try manager.removeItem(at: new)
+                }
+            }
+            XCTAssertEqual(try manager.contentsOfDirectory(atPath: closed.path).sorted(), ["Package", "file"])
+            XCTAssertEqual(try text(package.appendingPathComponent("a")), "old")
+            XCTAssertEqual(try text(closed.appendingPathComponent("file")), "old")
+        }
+    }
+
+    /// A directory that may not be written keeps its parent: an item from
+    /// another folder does not take its place, one from its own does.
+    func testADirectoryThatMayNotBeWrittenStaysInItsFolder() throws {
+        let original = try directory("Original", holding: ["a": "old"]), staging = try directory("Staging", holding: [:])
+        defer { _ = _wsuChangeMode(ofItemAtPath: original.path, to: 0o755) }
+        let new = staging.appendingPathComponent("Original", isDirectory: true)
+        try manager.createDirectory(at: new, withIntermediateDirectories: false)
+        try Data("new".utf8).write(to: new.appendingPathComponent("a"))
+
+        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: original.path, to: 0o555), 0)
+        for options: FileManager.ItemReplacementOptions in [[], .usingNewMetadataOnly] {
+            XCTAssertThrowsError(try manager._wsuReplaceItemAt(original, withItemAt: new, options: options)) { error in
+                XCTAssertEqual((error as? CocoaError)?.code, .fileWriteNoPermission)
+            }
+            XCTAssertEqual(try text(original.appendingPathComponent("a")), "old")
+            XCTAssertEqual(try text(new.appendingPathComponent("a")), "new")
+        }
+        XCTAssertEqual(try names(), ["Original", "Staging"])
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: staging.path), ["Original"])
+
+        let beside = try directory("Beside", holding: ["a": "beside"])
+        _ = try manager._wsuReplaceItemAt(original, withItemAt: beside, options: .usingNewMetadataOnly)
+        XCTAssertEqual(try text(original.appendingPathComponent("a")), "beside")
+        _ = try manager._wsuReplaceItemAt(original, withItemAt: new, options: .usingNewMetadataOnly)
+        XCTAssertEqual(try text(original.appendingPathComponent("a")), "new")
+        XCTAssertEqual(try names(), ["Original", "Staging"])
+    }
+
     func testWhatIsNotAFileURLOrAFileNameIsRefused() throws {
         let original = try write("Original", "old"), new = try write("New", "new")
         XCTAssertThrowsError(try manager._wsuReplaceItemAt(URL(string: "https://example.com/x")!, withItemAt: new)) { error in

@@ -24,6 +24,18 @@ final class FontFactsTests: XCTestCase {
         return layout.boundingRect(forGlyphRange: NSRange(location: 0, length: (text as NSString).length), in: container).width
     }
 
+    func testTextStylesHaveTheMacsSizes() {
+        let sizes: [(NSFont.TextStyle, CGFloat)] = [
+            (.largeTitle, 26), (.title1, 22), (.title2, 17), (.title3, 15), (.headline, 13), (.body, 13),
+            (.callout, 12), (.subheadline, 11), (.footnote, 10), (.caption1, 10), (.caption2, 10),
+        ]
+        for (style, size) in sizes {
+            XCTAssertEqual(NSFont.preferredFont(forTextStyle: style).pointSize, size, style.rawValue)
+        }
+        XCTAssertEqual(NSFont.preferredFont(forTextStyle: .body).fontName, NSFont.systemFont(ofSize: 13).fontName)
+        XCTAssertEqual(NSFont.preferredFont(forTextStyle: .headline, options: [:]).fontName, NSFont.boldSystemFont(ofSize: 13).fontName)
+    }
+
     func testAFixedPitchFontsMaximumAdvancementIsAColumn() {
         onMainActor { installHeadlessPlatform() }
         for font in [NSFont.monospacedSystemFont(ofSize: 11, weight: .regular), .monospacedSystemFont(ofSize: 24, weight: .bold),

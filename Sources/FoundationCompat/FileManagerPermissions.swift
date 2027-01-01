@@ -46,19 +46,21 @@ extension FileManager {
         // A path in POSIX drive form, `/c/Users/...`, is accepted: see ProcessPaths.swift.
         let path = _wsuWindowsPath(path)
         guard let mode = Self.mode(in: attributes) else {
-            return try createDirectory(atPath: path, withIntermediateDirectories: createIntermediates, attributes: attributes)
+            return try _wsuSayingTooLongANameIsOne(path) {
+                try createDirectory(atPath: path, withIntermediateDirectories: createIntermediates, attributes: attributes)
+            }
         }
 
         // The directories to make, outermost first.
         var wanted = [path]
         if createIntermediates {
             var isDirectory: ObjCBool = false
-            if fileExists(atPath: path, isDirectory: &isDirectory) {
+            if _wsuIsThere(atPath: path, isDirectory: &isDirectory) {
                 if isDirectory.boolValue { return }
                 throw Self.failure(WSUDarwin.EEXIST, path: path)
             }
             var parent = (path as NSString).deletingLastPathComponent
-            while !parent.isEmpty, parent != wanted[0], !fileExists(atPath: parent) {
+            while !parent.isEmpty, parent != wanted[0], !_wsuIsThere(atPath: parent) {
                 wanted.insert(parent, at: 0)
                 parent = (parent as NSString).deletingLastPathComponent
             }
@@ -73,7 +75,7 @@ extension FileManager {
             let reason = WSUDarwin.errno
             // Made by somebody else in the meantime: as good as found.
             var isDirectory: ObjCBool = false
-            if createIntermediates, reason == WSUDarwin.EEXIST, fileExists(atPath: directory, isDirectory: &isDirectory),
+            if createIntermediates, reason == WSUDarwin.EEXIST, _wsuIsThere(atPath: directory, isDirectory: &isDirectory),
                isDirectory.boolValue {
                 continue
             }
@@ -93,7 +95,9 @@ extension FileManager {
         at url: URL, withIntermediateDirectories createIntermediates: Bool, attributes: [FileAttributeKey: Any]?
     ) throws {
         guard url.isFileURL, Self.mode(in: attributes) != nil || _wsuWindowsPath(url.path) != url.path else {
-            return try createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
+            return try _wsuSayingTooLongANameIsOne(url.path) {
+                try createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
+            }
         }
         try _wsuCreateDirectory(atPath: url.path, withIntermediateDirectories: createIntermediates, attributes: attributes)
     }
@@ -149,15 +153,34 @@ extension FileManager {
     public func _wsuSetAttributes(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
         // A path in POSIX drive form, `/c/Users/...`, is accepted: see ProcessPaths.swift.
         let path = _wsuWindowsPath(path)
-        guard let mode = Self.mode(in: attributes) else { return try setAttributes(attributes, ofItemAtPath: path) }
+        guard let mode = Self.mode(in: attributes) else { return try setAttributesWithoutMode(attributes, ofItemAtPath: path) }
         // The rest first: a mode that takes the owner's right to write away
         // would take away the right to set a date as well.
         let rest = Self.withoutMode(attributes)
-        if !rest.isEmpty { try setAttributes(rest, ofItemAtPath: path) }
+        if !rest.isEmpty { try setAttributesWithoutMode(rest, ofItemAtPath: path) }
         guard _wsuChangeMode(ofItemAtPath: path, to: mode) == 0 else {
             throw Self.failure(WSUDarwin.errno, path: path, reading: WSUDarwin.errno == WSUDarwin.ENOENT)
         }
         rememberMode(mode, ofItemAtPath: path)
+    }
+
+    /// Foundation's `setAttributes(_:ofItemAtPath:)`, with the dates set here
+    /// where it fails: it leaves a creation date alone and says nothing, and
+    /// it opens the item for reading, which a Mac does not ask of an owner who
+    /// sets a date.
+    private func setAttributesWithoutMode(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
+        let created = (attributes[.creationDate] as? Date).map(Self.ticks), modified = (attributes[.modificationDate] as? Date).map(Self.ticks)
+        do { try setAttributes(attributes, ofItemAtPath: path) } catch {
+            guard let code = (error as? CocoaError)?.code, code == .fileReadNoPermission || code == .fileWriteNoPermission,
+                  modified != nil, Self.setTimes(ofItemAtPath: path, created: created, modified: modified)
+            else { throw error }
+            let rest = attributes.filter { $0.key != .modificationDate && $0.key != .creationDate }
+            if !rest.isEmpty { try setAttributes(rest, ofItemAtPath: path) }
+            return
+        }
+        if created != nil, !Self.setTimes(ofItemAtPath: path, created: created, modified: nil) {
+            throw Self.failure(WSUDarwin.EACCES, path: path)
+        }
     }
 
     /// `attributesOfItem(atPath:)`.
@@ -170,12 +193,21 @@ extension FileManager {
     /// from here agrees with one taken from `stat`. Foundation's own file
     /// number keeps only the low half of the system's. Everything else is
     /// Foundation's. As on a Mac, a final symbolic link is not followed.
+    ///
+    /// Foundation opens the item for reading, and throws for one that may not
+    /// be read or that somebody holds without sharing it. A Mac asks the
+    /// folder's permission only, so what such an item is comes from `lstat`.
     public func _wsuAttributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {
         // A path in POSIX drive form, `/c/Users/...`, is accepted: see ProcessPaths.swift.
         let path = _wsuWindowsPath(path)
-        var result = try attributesOfItem(atPath: path)
         var info = WSUDarwin.stat()
-        if lstat(path, &info) == 0 {
+        let isKnown = lstat(path, &info) == 0
+        var result: [FileAttributeKey: Any]
+        do { result = try attributesOfItem(atPath: path) } catch {
+            guard isKnown else { throw error }
+            result = Self.attributes(info)
+        }
+        if isKnown {
             let computed = info.st_mode & 0o7777
             result[.posixPermissions] = NSNumber(value: Self.modeRecord(ofItemAtPath: path).flatMap { $0.computed == computed ? $0.asked : nil } ?? computed)
             result[.ownerAccountID] = NSNumber(value: info.st_uid)
@@ -189,6 +221,25 @@ extension FileManager {
             result[.groupOwnerAccountID] = nil
         }
         return result
+    }
+
+    /// What Foundation's `attributesOfItem(atPath:)` says besides the
+    /// permissions and the owner, from `lstat`.
+    private static func attributes(_ info: WSUDarwin.stat) -> [FileAttributeKey: Any] {
+        func date(_ time: WSUDarwin.timespec) -> Date {
+            Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9)
+        }
+        let type: FileAttributeType = switch info.st_mode & S_IFMT {
+        case S_IFDIR: .typeDirectory
+        case S_IFLNK: .typeSymbolicLink
+        case S_IFREG: .typeRegular
+        default: .typeUnknown
+        }
+        return [
+            .type: type, .size: NSNumber(value: UInt64(max(0, info.st_size))),
+            .modificationDate: date(info.st_mtimespec), .creationDate: date(info.st_birthtimespec),
+            .systemNumber: NSNumber(value: UInt32(bitPattern: info.st_dev)),
+        ]
     }
 
     // MARK: A mode the lists cannot say
@@ -216,9 +267,9 @@ extension FileManager {
         let wanted = mode & 0o077 != 0 && computed != mode ? (asked: mode, computed: computed) : nil
         let earlier = Self.modeRecord(ofItemAtPath: path)
         guard earlier?.asked != wanted?.asked || earlier?.computed != wanted?.computed else { return }
-        // A file that may not be written takes no attribute either: it is
+        // An item that may not be written takes no attribute either: it is
         // the owner's to write for the moment.
-        let locked = info.st_mode & S_IFMT == S_IFREG && mode & 0o200 == 0
+        let locked = [S_IFREG, S_IFDIR].contains(info.st_mode & S_IFMT) && mode & 0o200 == 0
         if locked, _wsuChangeMode(ofItemAtPath: path, to: mode | 0o200) != 0 { return }
         if let wanted {
             let text = Array("\(String(wanted.asked, radix: 8)) \(String(wanted.computed, radix: 8))".utf8)
@@ -246,7 +297,7 @@ extension FileManager {
     }
 
     /// The error Foundation would throw for a POSIX failure while writing.
-    private static func failure(_ number: Int32, path: String, reading: Bool = false) -> CocoaError {
+    internal static func failure(_ number: Int32, path: String, reading: Bool = false) -> CocoaError {
         let code: CocoaError.Code
         switch number {
         case WSUDarwin.EEXIST: code = .fileWriteFileExists
@@ -261,5 +312,17 @@ extension FileManager {
             NSFilePathErrorKey: path,
             NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(number)),
         ])
+    }
+}
+
+/// Runs a call of Foundation's that makes an item at `path`, and throws what a
+/// Mac does where a name in the path is longer than any file system here
+/// takes: "invalid file name" over `ENAMETOOLONG`. Foundation puts Windows'
+/// own code under its error, which is the one for any name that is not
+/// allowed, and Mac code tells its user which of the two it was.
+internal func _wsuSayingTooLongANameIsOne<Result>(_ path: String, _ body: () throws -> Result) throws -> Result {
+    do { return try body() } catch {
+        guard path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains(where: { $0.utf16.count > 255 }) else { throw error }
+        throw FileManager.failure(WSUDarwin.ENAMETOOLONG, path: path)
     }
 }

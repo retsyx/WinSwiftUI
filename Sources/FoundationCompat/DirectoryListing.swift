@@ -13,9 +13,8 @@ import WinSDK
 // Its `contentsOfDirectory(atPath:)`, which lists names alone, never failed so.
 //
 // Its `enumerator(at:includingPropertiesForKeys:options:errorHandler:)` has
-// the same fault: it looks at each item again after it has listed it, and
-// tells the error handler, or without one ends early, where a Mac's goes on.
-// `_wsuSteadyEnumerator` goes on past an item that went.
+// the same fault, and leaves out what may not be read: `FolderEnumerator`
+// (FolderEntries.swift) takes its place.
 
 extension FileManager {
     /// `contentsOfDirectory(at:includingPropertiesForKeys:options:)`: the
@@ -52,32 +51,19 @@ extension FileManager {
         return result
     }
 
-    /// Foundation's `enumerator(at:includingPropertiesForKeys:options:errorHandler:)`,
-    /// which goes on past an item that went after it was listed, without
-    /// telling the handler: on a Mac there is no error to tell. Without a
-    /// handler it goes on past every error, as Apple documents for nil.
-    ///
-    /// Foundation reports an item other than the folder only when it looks
-    /// for an item it listed and finds none, `fileExists(atPath:)` saying no:
-    /// the item went, or was going (a file being deleted cannot be looked
-    /// at). It is not looked for again, which could only find a file of its
-    /// name come back: Foundation's atomic writes make every temporary file
-    /// of a thread under one name, so in a folder written to that way a name
-    /// goes and comes back all the time.
+    /// `enumerator(at:includingPropertiesForKeys:options:errorHandler:)`. An
+    /// item that went after it was listed is no error; a folder that may not
+    /// be listed is one, told to the handler, and without a handler passed
+    /// over, as Apple documents for nil. Options this does not take
+    /// (`.producesRelativePathURLs`, `.includesDirectoriesPostOrder`) and a URL
+    /// that is not a file URL go to Foundation's own.
     internal func _wsuSteadyEnumerator(
         at folder: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: DirectoryEnumerationOptions,
         errorHandler handler: ((URL, any Error) -> Bool)?
     ) -> DirectoryEnumerator? {
-        func spelled(_ url: URL) -> String {
-            var path = url.standardizedFileURL.path
-            while path.count > 3, path.hasSuffix("/") { path.removeLast() }
-            return path.lowercased()
+        guard folder.isFileURL, mask.subtracting(FolderEnumerator.options).isEmpty else {
+            return enumerator(at: folder, includingPropertiesForKeys: keys, options: mask) { item, error in handler?(item, error) ?? true }
         }
-        let root = spelled(folder)
-        return enumerator(at: folder, includingPropertiesForKeys: keys, options: mask) { item, error in
-            // The folder asked for is not an item that went: its failure is the caller's to hear.
-            if spelled(item) != root { return true }
-            return handler?(item, error) ?? true
-        }
+        return FolderEnumerator(folder: folder, options: mask, errorHandler: handler)
     }
 }

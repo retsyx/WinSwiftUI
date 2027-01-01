@@ -21,6 +21,10 @@ import WSUPlatform
 // sheet that is up). When a sheet ends, the parent forgets it and posts that
 // it ended, then the completion handler is called, then the next waiting
 // sheet begins if the handler began none.
+//
+// A sheet begun on a minimized window brings the window back, as on a Mac,
+// where the sheet could not be seen otherwise: in front only while the
+// application is active.
 
 /// One sheet on a window.
 @MainActor
@@ -66,6 +70,7 @@ extension NSWindow {
             _NSSheets.waiting[ObjectIdentifier(self)] = queue
             return
         }
+        _deminiaturize(activating: NSApplication.shared.isActive)
         let session = _NSSheetSession(sheet: sheet, parent: self, handler: handler)
         _NSSheets.sessions[ObjectIdentifier(sheet)] = session
         sheet._sheetParent = self

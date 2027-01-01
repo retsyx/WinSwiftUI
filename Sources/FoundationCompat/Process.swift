@@ -96,7 +96,10 @@ open class Process: NSObject, @unchecked Sendable {
     ///
     /// Throws if there is nothing to run at the path, and, for a launch
     /// through `/usr/bin/sandbox-exec`, if the sandbox its profile asks for
-    /// cannot be made in full. Such a launch never runs unsandboxed.
+    /// cannot be made in full. Such a launch never runs unsandboxed. A
+    /// profile that is refused for what it says does not throw: the launch
+    /// ends as a Mac's `sandbox-exec` that could not apply its sandbox
+    /// (`startSandboxThatCannotBeApplied`).
     open func run() throws {
         state.lock()
         guard !launched else {
@@ -136,7 +139,12 @@ open class Process: NSObject, @unchecked Sendable {
             let invocation = try SandboxProfile.invocation(arguments: arguments) {
                 try String(contentsOfFile: _wsuWindowsPath($0), encoding: .utf8)
             }
-            policy = try SandboxProfile.policy(profile: invocation.profile, parameters: invocation.parameters)
+            do {
+                policy = try SandboxProfile.policy(profile: invocation.profile, parameters: invocation.parameters)
+            } catch let refusal as SandboxProfileError {
+                try startSandboxThatCannotBeApplied(refusal)
+                return
+            }
             written = invocation.command
             arguments = invocation.arguments
         }
@@ -217,6 +225,8 @@ open class Process: NSObject, @unchecked Sendable {
             let site = try MacPython.siteFolder(in: MacPython.baseFolder())
             environment = MacPython.environment(environment ?? parent, siteFolder: site, temporaryFolder: _wsuMacTemporaryFolder())
         }
+        // A shell it gave gets a `kill` that ends nothing of another program's (MacShell.swift).
+        if resolution.isMacShell, policy == nil { environment = MacShell.environment(environment ?? parent) }
 
         // Step 3, and paths in a Mac app's form (`/C:/...`), which the child,
         // a Windows program, is given without their first slash.
@@ -307,6 +317,12 @@ open class Process: NSObject, @unchecked Sendable {
         if let pipe = standardOutput as? Pipe { try? pipe.fileHandleForWriting.close() }
         if let pipe = standardError as? Pipe { try? pipe.fileHandleForWriting.close() }
 
+        watch(created, session: session, group: group)
+    }
+
+    /// Takes a process that was created as this object's, and tells whoever
+    /// waits when it has ended.
+    private func watch(_ created: PROCESS_INFORMATION, session: Sandbox.Session?, group: HANDLE?) {
         state.lock()
         process = created.hProcess
         identifier = created.dwProcessId
@@ -337,6 +353,82 @@ open class Process: NSObject, @unchecked Sendable {
         }
         watcher.name = "WSU process \(created.dwProcessId)"
         watcher.start()
+    }
+
+    /// The exit status of a Mac's `sandbox-exec` that could not apply its
+    /// sandbox: `EX_OSERR`.
+    internal static let sandboxNotAppliedStatus: Int32 = 71
+
+    /// A launch through `sandbox-exec` whose profile is refused, done as a
+    /// Mac does one whose sandbox cannot be applied: `sandbox-exec` starts
+    /// there, writes "sandbox-exec: sandbox_apply: Operation not permitted" on
+    /// its standard error and ends with status 71, and the command is never
+    /// run. An app that asks whether a sandbox is to be had asks it so.
+    ///
+    /// Here the launch's standard error gets the refusal, which names the
+    /// rule, and then that line, and a process that never runs an
+    /// instruction ends with 71 in `sandbox-exec`'s place. The command is not
+    /// started, in a sandbox or out of one.
+    private func startSandboxThatCannotBeApplied(_ refusal: SandboxProfileError) throws {
+        for stream in [standardInput, standardOutput, standardError] {
+            guard stream == nil || stream is Pipe || stream is FileHandle else {
+                throw LaunchFailure(code: WSUDarwin.EINVAL, message: "A standard stream must be a Pipe or a FileHandle")
+            }
+        }
+        let failure = LaunchFailure(code: WSUDarwin.EPERM, message: refusal.message + ". Nothing was started.")
+
+        // The process that stands for `sandbox-exec`: the system's command
+        // interpreter, created suspended and ended with the status before it
+        // runs. It inherits nothing and is given nothing of the command.
+        var directory = [UInt16](repeating: 0, count: Int(MAX_PATH) + 1)
+        let length = Int(GetSystemDirectoryW(&directory, DWORD(directory.count)))
+        guard length > 0, length < directory.count else { throw failure }
+        let image = String(decoding: directory[..<length], as: UTF16.self) + "\\cmd.exe"
+        var startup = STARTUPINFOW()
+        startup.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
+        var information = PROCESS_INFORMATION()
+        var command = Array("cmd.exe".utf16) + [0]
+        // CREATE_SUSPENDED | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT.
+        let made = image.withCString(encodedAs: UTF16.self) {
+            CreateProcessW($0, &command, nil, nil, false, 0x0000_0004 | 0x0000_0008 | 0x0000_0400, nil, nil, &startup, &information)
+        }
+        guard made else { throw failure }
+        CloseHandle(information.hThread)
+        guard TerminateProcess(information.hProcess, UINT(Process.sandboxNotAppliedStatus)) else {
+            // It is suspended and holds nothing; it is not let run.
+            TerminateProcess(information.hProcess, 1)
+            CloseHandle(information.hProcess)
+            throw failure
+        }
+
+        // What `sandbox-exec` would have written, on the stream it would
+        // have had: a pipe's writing end, a file, or this process's own
+        // standard error. The null device takes nothing.
+        let text = Array("sandbox-exec: \(refusal.message)\nsandbox-exec: sandbox_apply: Operation not permitted\n".utf8)
+        var destination: HANDLE?
+        if let pipe = standardError as? Pipe {
+            destination = pipe.fileHandleForWriting._handle
+        } else if let file = standardError as? FileHandle {
+            if !(file === FileHandle.nullDevice || String(describing: type(of: file)).contains("NullDevice")) { destination = file._handle }
+        } else {
+            destination = GetStdHandle(STD_ERROR_HANDLE)
+        }
+        if let destination, destination != INVALID_HANDLE_VALUE {
+            var written = 0
+            while written < text.count {
+                var count: DWORD = 0
+                let wrote = text[written...].withUnsafeBufferPointer { WriteFile(destination, $0.baseAddress, DWORD($0.count), &count, nil) }
+                guard wrote, count > 0 else { break }
+                written += Int(count)
+            }
+        }
+
+        // As after any launch: this process's copies of the pipes' far ends
+        // go, so that reading one ends.
+        if let pipe = standardInput as? Pipe { try? pipe.fileHandleForReading.close() }
+        if let pipe = standardOutput as? Pipe { try? pipe.fileHandleForWriting.close() }
+        if let pipe = standardError as? Pipe { try? pipe.fileHandleForWriting.close() }
+        watch(information, session: nil, group: nil)
     }
 
     /// A job for an unsandboxed child and what it starts: it only holds them

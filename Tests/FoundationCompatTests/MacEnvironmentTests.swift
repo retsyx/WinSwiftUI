@@ -384,12 +384,15 @@ final class MacEnvironmentTests: XCTestCase {
     /// Runs a `#!/usr/bin/python3` fixture under the test table, writes
     /// `input` to its standard input, closing it only if `close`, and gives
     /// what it printed by the time it printed `until`, or by `seconds`.
-    private func runFixture(_ text: String, input: String, close: Bool, until marker: String, seconds: Double = 30) throws -> String {
+    /// `then` runs at that moment, before its standard input is closed.
+    private func runFixture(
+        _ text: String, input: String = "", close: Bool = true, until marker: String, seconds: Double = 30, then body: () throws -> Void = {}
+    ) throws -> String {
         guard let python = installedPython() else { throw XCTSkip("no Python is installed on this machine") }
         let script = folder.appendingPathComponent("fixture-\(UUID().uuidString.prefix(4))")
         try Data(("#!/usr/bin/python3\n" + text).utf8).write(to: script)
         try FileManager.default._wsuSetAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        return try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/usr/bin/python3=\(python);/usr/bin/wsu-test-tool=\(python)") {
+        return try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/usr/bin/python3=\(python);/usr/bin/wsu-test-tool=\(python);/bin/sh=\(installedShell() ?? "")") {
             let process = FoundationCompat.Process()
             process.executableURL = script
             let inputPipe = Pipe(), output = Pipe()
@@ -414,6 +417,8 @@ final class MacEnvironmentTests: XCTestCase {
                 seen.signal()
             }.start()
             let timedOut = seen.wait(timeout: .now() + seconds) == .timedOut
+            defer { if process.isRunning { process.terminate() } }
+            if !timedOut { try body() }
             if !close { try? inputPipe.fileHandleForWriting.close() }
             if timedOut, process.isRunning { process.terminate() }
             process.waitUntilExit()
@@ -451,6 +456,248 @@ final class MacEnvironmentTests: XCTestCase {
             print('child read ' + child.stdout.strip(), flush=True)
             """, input: "shared input\n", close: true, until: "child read")
         XCTAssertTrue(text.contains("child read shared input"), text)
+    }
+
+    // MARK: A Mac's Python: files, locks, signals, groups
+
+    func testAMacsPythonRenamesAndRemovesAnOpenFile() throws {
+        let work = "/" + folder.path
+        let text = try runFixture("""
+            import os, pathlib
+            FOLDER = pathlib.Path('\(work)')
+            one, two = FOLDER / 'one', FOLDER / 'two'
+            one.write_text('1'); two.write_text('2')
+            opened, replaced = open(one), open(two)
+            one.rename(two)
+            print(two.read_text(), opened.read(), replaced.read())
+            two.unlink()
+            print(one.exists() or two.exists())
+            descriptor = os.open(one, os.O_WRONLY | os.O_CREAT)
+            os.write(descriptor, b'a\\n'); os.rename(one, two); os.close(descriptor)
+            print(two.read_bytes())
+            for path, mode in ((one, 'r'), (two, 'x')):
+                try: open(path, mode)
+                except OSError as error: print(type(error).__name__, error.errno, error.filename == str(path))
+            print('do' + 'ne')
+            """, until: "done")
+        XCTAssertEqual(text, "1 1 2\nFalse\nb'a\\n'\nFileNotFoundError 2 True\nFileExistsError 17 True\ndone\n")
+    }
+
+    func testAMacsPythonSharesItsFileLocksWithTheApp() throws {
+        let file = folder.appendingPathComponent("locked")
+        try Data("x".utf8).write(to: file)
+        func ask(_ operation: String) throws -> String {
+            try runFixture("""
+                import fcntl
+                file = open('/\(file.path)')
+                try: fcntl.flock(file, fcntl.\(operation) | fcntl.LOCK_NB); print('fr' + 'ee.')
+                except BlockingIOError: print('he' + 'ld.')
+                """, until: ".").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // The app's lock, seen by Python.
+        let descriptor = WSUDarwin.open(file.path, WSUDarwin.O_RDWR)
+        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        XCTAssertEqual(WSUDarwin.flock(descriptor, WSUDarwin.LOCK_EX), 0)
+        XCTAssertEqual(try ask("LOCK_SH"), "held.")
+        XCTAssertEqual(WSUDarwin.flock(descriptor, WSUDarwin.LOCK_SH), 0)
+        XCTAssertEqual(try ask("LOCK_EX"), "held.")
+        XCTAssertEqual(try ask("LOCK_SH"), "free.")
+        XCTAssertEqual(WSUDarwin.flock(descriptor, WSUDarwin.LOCK_UN), 0)
+        XCTAssertEqual(try ask("LOCK_EX"), "free.")
+        // Python's lock, seen by the app, on a file that has been renamed
+        // since it was opened. It ends with the process.
+        let text = try runFixture("""
+            import fcntl, os, sys
+            file = open('/\(file.path)'); fcntl.flock(file, fcntl.LOCK_EX)
+            os.rename('/\(file.path)', '/\(file.path).moved'); os.rename('/\(file.path).moved', '/\(file.path)')
+            print('lock' + 'ed', flush=True)
+            sys.stdin.read()
+            """, close: false, until: "locked", then: {
+            XCTAssertEqual(WSUDarwin.flock(descriptor, WSUDarwin.LOCK_SH | WSUDarwin.LOCK_NB), -1)
+            XCTAssertEqual(WSUDarwin.errno, WSUDarwin.EWOULDBLOCK)
+        })
+        XCTAssertEqual(text, "locked\n")
+        XCTAssertEqual(WSUDarwin.flock(descriptor, WSUDarwin.LOCK_EX | WSUDarwin.LOCK_NB), 0)
+        // A lock that the app left with a child: only its marker is there.
+        guard let python = installedPython(), _wsuLockCanBeInherited(descriptor) else { return }
+        let duplicate = WSUDarwin.fcntl(descriptor, F_DUPFD_CLOEXEC, 3)
+        XCTAssertGreaterThanOrEqual(duplicate, 0)
+        let holder = FoundationCompat.Process(), input = Pipe()
+        holder.executableURL = URL(fileURLWithPath: python)
+        holder.arguments = ["-c", "import sys; sys.stdin.read()"]
+        holder.standardInput = input
+        holder.standardOutput = FileHandle(_wsuFileDescriptor: duplicate, closeOnDealloc: true)
+        try holder.run()
+        defer { if holder.isRunning { holder.terminate() } }
+        holder.standardOutput = nil
+        XCTAssertEqual(WSUDarwin.close(descriptor), 0)
+        _wsuReleaseDeadDescriptors()
+        XCTAssertEqual(try ask("LOCK_SH"), "held.")
+        try input.fileHandleForWriting.close()
+        holder.waitUntilExit()
+        XCTAssertEqual(try ask("LOCK_EX"), "free.")
+    }
+
+    func testAMacsPythonsLocksAndItsLibrary() throws {
+        let text = try runFixture("""
+            import errno, fcntl, mailbox, os, subprocess, threading, time
+            os.chdir('/\(folder.path)')
+            open('a', 'w').close()
+            one, two = open('a'), open('a')
+            fcntl.flock(one, fcntl.LOCK_SH); fcntl.flock(two.fileno(), fcntl.LOCK_SH); fcntl.flock(two, fcntl.LOCK_UN)
+            fcntl.flock(one, fcntl.LOCK_EX)
+            start = time.monotonic()
+            threading.Timer(0.3, one.close).start()
+            fcntl.flock(two, fcntl.LOCK_EX)
+            print('waited', 0.2 < time.monotonic() - start < 10)
+            for arguments in ((two, 64), (0, fcntl.LOCK_EX)):
+                try: fcntl.flock(*arguments)
+                except OSError as error: print(errno.errorcode[error.errno])
+            try: fcntl.lockf(two, fcntl.LOCK_EX, 1)
+            except OSError as error: print(errno.errorcode[error.errno])
+            box = mailbox.mbox('box'); box.lock(); box.unlock(); box.close()
+            print('mailbox', subprocess.fcntl, hasattr(os, 'fork'), hasattr(os, 'setsid'), hasattr(fcntl, 'ioctl'))
+            print('do' + 'ne')
+            """, until: "done")
+        XCTAssertEqual(text.split(separator: "\n").map(String.init),
+                       ["waited True", "EINVAL", "ENOTSUP", "ENOTSUP", "mailbox None False False False", "done"])
+    }
+
+    func testAMacsPythonEndsAGroupAndKnowsTheSignal() throws {
+        let text = try runFixture("""
+            import os, signal, subprocess, sys
+            TOOL = '/usr/bin/wsu-test-tool'
+            def there(number):
+                try: os.kill(number, 0)
+                except ProcessLookupError: return False
+                return True
+            inner = 'import sys; print(1, flush=True); sys.stdin.read()'
+            outer = 'import subprocess, sys; child = subprocess.Popen([sys.executable, "-c", %r], stdin=subprocess.PIPE, stdout=subprocess.PIPE); child.stdout.readline(); print(child.pid, flush=True); child.wait()' % inner
+            leader = subprocess.Popen([TOOL, '-c', outer], stdout=subprocess.PIPE, start_new_session=True)
+            child = int(leader.stdout.readline())
+            print(there(leader.pid), there(child), os.getpgid(child) == leader.pid)
+            member = subprocess.Popen([TOOL, '-c', inner], stdin=subprocess.PIPE, process_group=leader.pid)
+            alone = subprocess.Popen([TOOL, '-c', inner], stdin=subprocess.PIPE)
+            os.killpg(leader.pid, 0)
+            os.killpg(leader.pid, signal.SIGKILL)
+            print(leader.wait(20), member.wait(20), leader.stdout.read(), there(leader.pid), there(child))
+            try: os.killpg(leader.pid, signal.SIGKILL)
+            except ProcessLookupError: print('no such group')
+            try: os.getpgid(alone.pid)
+            except OSError as error: print('unknown')
+            print(alone.poll()); alone.terminate(); print(alone.wait(20), signal.Signals(9).name, signal.SIGKILL == 9)
+            try: os.kill(os.getpid(), 17)
+            except OSError as error: print(error.errno)
+            signal.signal(signal.SIGTERM, lambda number, frame: print('handled', number))
+            os.kill(os.getpid(), signal.SIGTERM)
+            print('do' + 'ne')
+            """, until: "done")
+        XCTAssertEqual(text.split(separator: "\n").map(String.init),
+                       ["True True True", "-9 -9 b'' False False", "no such group", "unknown", "None", "-15 SIGKILL True", "22", "handled 15", "done"])
+        // And the app knows by what signal a Mac's Python ended itself.
+        guard let python = installedPython() else { return }
+        try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/usr/bin/python3=\(python)") {
+            let process = FoundationCompat.Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            process.arguments = ["-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"]
+            process.standardInput = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationReason, .uncaughtSignal)
+            XCTAssertEqual(process.terminationStatus, 9)
+        }
+    }
+
+    // MARK: A Mac's shell
+
+    /// Git's `bin\sh.exe`, if Git is installed on this machine.
+    private func installedShell() -> String? {
+        let directories = ProcessLaunch.searchDirectories(childEnvironment: nil, parent: ProcessInfo.processInfo.environment)
+        guard let git = ProcessLaunch.search("git", in: directories, isFile: ProcessLaunch.isFile) else { return nil }
+        let parts = git.components(separatedBy: "\\")
+        return (1..<parts.count).reversed().lazy.map { (parts[..<$0] + ["bin", "sh.exe"]).joined(separator: "\\") }.first(where: ProcessLaunch.isFile)
+    }
+
+    /// Before a test's shell sends any signal: it ends here if its `kill` is
+    /// the shell's own, which would reach whatever process has the number.
+    private let guarded = #"case $(type kill) in "kill is a function"*) ;; *) echo NO FUNCTION; exit 9;; esac"# + "\n"
+
+    func testAShellAVirtualExecutableNamesGetsTheKill() throws {
+        XCTAssertTrue(MacShell.isShell(#"C:\Git\bin\SH.exe"#) && MacShell.isShell("C:/Git/usr/bin/bash.exe"))
+        XCTAssertFalse(MacShell.isShell(#"C:\x\dash.exe"#) || MacShell.isShell(#"C:\sh.exe\python.exe"#))
+        XCTAssertEqual(MacShell.environment(["A": "1", "BASH_FUNC_KILL%%": "x"]), ["A": "1", "BASH_FUNC_kill%%": MacShell.kill])
+        // The probe stands for the shell.
+        let shell = folder.appendingPathComponent("sh.exe")
+        try FileManager.default.copyItem(at: try Probe.location(), to: shell)
+        try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/bin/sh=" + Probe.windows(shell)) {
+            let (mapped, first) = try Probe.run(URL(fileURLWithPath: "/bin/sh"), ["report"]) { $0.environment = ["A": "1"] }
+            XCTAssertEqual(first.terminationStatus, 0, mapped.text)
+            XCTAssertTrue(mapped.environment.keys.contains(MacShell.variable), mapped.text)
+            let (direct, second) = try Probe.run(shell, ["report"])
+            XCTAssertEqual(second.terminationStatus, 0, direct.text)
+            XCTAssertFalse(direct.environment.keys.contains(MacShell.variable), direct.text)
+        }
+    }
+
+    func testTheMappedShellsKillReachesOnlyItsOwnProcesses() throws {
+        guard let shell = installedShell() else { throw XCTSkip("Git's sh is not installed on this machine") }
+        try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/bin/sh=\(shell)") {
+            func start(_ script: String, _ arguments: [String] = []) throws -> (process: FoundationCompat.Process, input: Pipe, output: Pipe) {
+                let process = FoundationCompat.Process(), input = Pipe(), output = Pipe()
+                process.executableURL = URL(fileURLWithPath: "/bin/sh")
+                process.arguments = ["-c", guarded + script, "test"] + arguments
+                process.standardInput = input
+                process.standardOutput = output
+                process.standardError = output
+                try process.run()
+                return (process, input, output)
+            }
+            func run(_ script: String, _ arguments: [String] = []) throws -> String {
+                let (process, input, output) = try start(script, arguments)
+                try input.fileHandleForWriting.close()
+                let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                process.waitUntilExit()
+                return text
+            }
+            // A shell of this test's that is not in the other's process tree.
+            let other = try start(#"echo $$; read -r _; echo ended by itself"#)
+            defer { if other.process.isRunning { other.process.terminate() } }
+            let number = String(decoding: other.output.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            XCTAssertNotNil(Int(number), number)
+            XCTAssertEqual(
+                try run(#"kill -KILL -- "-$1" || echo 1; kill -9 "$1" || echo 2; kill -s TERM "$1" || echo 3; set -euf; kill "$1" || echo 4"#, [number]),
+                "test: kill: (-\(number)) - No such process\n1\n" + (2...4).map { "test: kill: (\(number)) - No such process\n\($0)\n" }.joined())
+            XCTAssertTrue(other.process.isRunning)
+            try other.input.fileHandleForWriting.write(contentsOf: Data("\n".utf8))
+            XCTAssertEqual(String(decoding: other.output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), "ended by itself\n")
+            other.process.waitUntilExit()
+            // Its own: itself, its child, and a child whose parent has gone.
+            // A signal to a child that is still being started is lost, the
+            // shell's own `kill`'s too (measured), so each gets a second.
+            XCTAssertEqual(try run("""
+                kill -0 $$ && echo self
+                sleep 20 & sleep 1; kill $!; wait $! 2>/dev/null; echo $?
+                read -r orphan < <(sleep 20 >/dev/null & echo $!); sleep 1; kill -KILL "$orphan" && echo orphan
+                sleep 1; kill -0 "$orphan" 2>/dev/null || echo gone
+                trap 'echo caught; exit' TERM; kill -s TERM $$; echo not reached
+                """), "self\n143\norphan\ngone\ncaught\n")
+        }
+    }
+
+    func testAMacsPythonEndsAWrappedShellAndGivesItTheKill() throws {
+        guard installedShell() != nil else { throw XCTSkip("Git's sh is not installed on this machine") }
+        let text = try runFixture(#"""
+            import os, subprocess, time
+            for environment in (None, dict(os.environ)):
+                print(subprocess.run(['/bin/sh', '-c', 'type kill | head -n 1'], env=environment, capture_output=True, text=True).stdout.strip())
+            # The shell goes on for five seconds by itself.
+            shell = subprocess.Popen(['/bin/sh', '-c', 'echo up; for n in 1 2 3 4 5; do read -t 1 -r _; done; echo went on'],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            shell.stdout.readline(); shell.kill()
+            print(shell.wait(), repr(shell.stdout.read()))
+            print('do' + 'ne')
+            """#, until: "done")
+        XCTAssertEqual(text, "kill is a function\nkill is a function\n-9 ''\ndone\n")
     }
 
     func testAMappedPythonIsAMacsPython() throws {

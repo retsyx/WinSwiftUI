@@ -139,7 +139,7 @@ open class NSRunningApplication: NSObject, @unchecked Sendable {
 
     open var isFinishedLaunching: Bool {
         guard _isCurrent else { unimplemented("NSRunningApplication.isFinishedLaunching of another application") }
-        return _onMain { NSApplication.shared._didFinishLaunching }
+        return _onMain { NSApplication.shared._launchStage == .finished }
     }
 
     /// Whether the process has ended.

@@ -199,6 +199,8 @@ internal enum ProcessLaunch {
         /// gave for a Mac path, directly or as a script's interpreter: the
         /// child is to be a Mac's python3 (MacPython.swift).
         var isMacPython = false
+        /// The same of a shell: the child is to be a Mac's sh (MacShell.swift).
+        var isMacShell = false
     }
 
     /// Resolves what the app asked to run.
@@ -237,7 +239,7 @@ internal enum ProcessLaunch {
                     code: WSUDarwin.ENOEXEC,
                     message: "\(written) is set by \(configurationVariable) to \(program), which is not a program", path: written)
             }
-            return Resolution(program: program, isMacPython: MacPython.isInterpreter(program))
+            return Resolution(program: program, isMacPython: MacPython.isInterpreter(program), isMacShell: MacShell.isShell(program))
         }
         guard !isMacPath(written) else {
             throw LaunchFailure(code: WSUDarwin.ENOENT, message: "The file \(written) doesn't exist: Windows has no such program", path: written)
@@ -300,7 +302,7 @@ internal enum ProcessLaunch {
         return Resolution(
             program: interpreter.program,
             leadingArguments: interpreter.leadingArguments + (line.argument.map { [$0] } ?? []) + [path],
-            isMacPython: interpreter.isMacPython)
+            isMacPython: interpreter.isMacPython, isMacShell: interpreter.isMacShell)
     }
 
     /// The interpreter a `#!` line names, and the one argument it may carry:
@@ -714,11 +716,22 @@ extension FileManager {
     /// `fileExists(atPath:isDirectory:)`, as above.
     public func _wsuFileExists(atPath path: String, isDirectory: UnsafeMutablePointer<ObjCBool>?) -> Bool {
         let windows = _wsuWindowsPath(path)
-        if fileExists(atPath: windows, isDirectory: isDirectory) { return true }
+        if _wsuIsThere(atPath: windows, isDirectory: isDirectory) { return true }
         // A program a Mac app names without the extension Windows gives it.
         let name = windows.parts(separatedWhere: { $0 == "/" || $0 == "\\" }).last ?? windows
         guard !name.isEmpty, !name.holds("."), ProcessLaunch.isFile(windows + ".exe") else { return false }
         isDirectory?.pointee = false
+        return true
+    }
+
+    /// Foundation's `fileExists(atPath:isDirectory:)`, and true for an item
+    /// that is there and may not be read: Foundation opens it for reading,
+    /// where a Mac only looks it up.
+    internal func _wsuIsThere(atPath path: String, isDirectory: UnsafeMutablePointer<ObjCBool>? = nil) -> Bool {
+        if fileExists(atPath: path, isDirectory: isDirectory) { return true }
+        var info = WSUDarwin.stat()
+        guard !path.isEmpty, _wsuStat(path, &info) == 0 else { return false }
+        isDirectory?.pointee = ObjCBool(info.st_mode & S_IFMT == S_IFDIR)
         return true
     }
 }
