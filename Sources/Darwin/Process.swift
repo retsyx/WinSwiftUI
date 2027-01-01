@@ -81,14 +81,19 @@ public func proc_pid_rusage(_ pid: Int32, _ flavor: Int32, _ buffer: UnsafeMutab
 /// A process ID is the Windows process ID, which is what Foundation's
 /// `Process` reports. Windows has no signals, so what can be done is:
 /// - Signal 0 tests whether the process exists.
-/// - `SIGKILL` and `SIGTERM` end it. It gets no chance to clean up, whichever
-///   of the two is sent. Its exit code is the one Foundation's `Process`
-///   reads back as "ended by this signal".
-/// - Any other signal fails with `EINVAL`.
+/// - A signal that ends a process unless the process handles it ends it
+///   here: `SIGKILL` and `SIGTERM`, the signals of a fault (`SIGSEGV`,
+///   `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGTRAP`, `SIGABRT`), and `SIGHUP`,
+///   `SIGINT`, `SIGQUIT`, `SIGPIPE`, `SIGALRM`, `SIGUSR1` and `SIGUSR2`. The
+///   process gets no chance to handle it or to clean up. Its exit code is
+///   the one Foundation's `Process` reads back as "ended by this signal"
+///   (`endingStatus`).
+/// - Any other signal fails with `EINVAL`: one that stops or continues a
+///   process, and one a process ignores unless it asks for it.
 /// - A process group (an ID of zero or less) fails with `ENOTSUP`.
 @discardableResult
 public func kill(_ pid: pid_t, _ sig: Int32) -> Int32 {
-    guard sig == 0 || sig == SIGKILL || sig == SIGTERM else { return fail(EINVAL) }
+    guard sig == 0 || endingStatus(forSignal: sig) != nil else { return fail(EINVAL) }
     guard pid > 0 else { return fail(ENOTSUP) }
 
     var access = DWORD(PROCESS_QUERY_LIMITED_INFORMATION) | DWORD(SYNCHRONIZE)
@@ -101,11 +106,32 @@ public func kill(_ pid: pid_t, _ sig: Int32) -> Int32 {
     // A process that has exited can still be opened for as long as somebody
     // holds a handle to it. Its handle is signalled; a live one's is not.
     guard WaitForSingleObject(process, 0) == DWORD(WAIT_TIMEOUT) else { return fail(ESRCH) }
-    guard sig != 0 else { return 0 }
-    guard TerminateProcess(process, 0xC000_0000 | UINT(sig)) else {
+    guard sig != 0, let status = endingStatus(forSignal: sig) else { return 0 }
+    guard TerminateProcess(process, status) else {
         return fail(GetLastError() == DWORD(ERROR_ACCESS_DENIED) ? EPERM : ESRCH)
     }
     return 0
+}
+
+/// The exit code a process is ended with for a signal that ends it, or nil
+/// for a signal that does not end a process by itself.
+///
+/// It is the code Foundation's `Process` reads back as that signal
+/// (`Process.terminationStatus`). For the signal of a fault it is the status
+/// Windows ends a process with for that fault: `0xC0000000` and the signal's
+/// number would, for some, be another fault's status (5, `SIGTRAP`, gives an
+/// access violation's). For the others it is `0xC0000000` and the number.
+private func endingStatus(forSignal signal: Int32) -> UINT? {
+    switch signal {
+    case SIGSEGV: return 0xC000_0005  // STATUS_ACCESS_VIOLATION
+    case SIGBUS: return 0xC000_0006  // STATUS_IN_PAGE_ERROR
+    case SIGILL: return 0xC000_001D  // STATUS_ILLEGAL_INSTRUCTION
+    case SIGFPE: return 0xC000_008E  // STATUS_FLOAT_DIVIDE_BY_ZERO
+    case SIGTRAP: return 0x8000_0003  // STATUS_BREAKPOINT
+    case SIGABRT: return 0xC000_0409  // STATUS_STACK_BUFFER_OVERRUN, a fast failure
+    case SIGKILL, SIGTERM, SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGALRM, SIGUSR1, SIGUSR2: return 0xC000_0000 | UINT(signal)
+    default: return nil
+    }
 }
 
 /// Sets how the process handles a signal and returns the previous handler.
