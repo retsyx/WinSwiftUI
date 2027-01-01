@@ -427,6 +427,22 @@ internal final class CreationSecurity {
         return rights
     }
 
+    /// What a shared mode withholds of a directory from its owner: listing
+    /// it, adding to it and removing through it what is inside, searching it.
+    private static func rights(withheldByOwnerBits bits: mode_t) -> DWORD {
+        var rights: DWORD = 0
+        if bits & 0o4 == 0 { rights |= DWORD(FILE_LIST_DIRECTORY) }
+        if bits & 0o2 == 0 { rights |= DWORD(FILE_ADD_FILE) | DWORD(FILE_ADD_SUBDIRECTORY) | DWORD(FILE_DELETE_CHILD) }
+        if bits & 0o1 == 0 { rights |= DWORD(FILE_TRAVERSE) }
+        return rights
+    }
+
+    /// Whether a directory created with `mode` has its list set once more
+    /// when it exists (`mkdirat`).
+    static func settlesCreatedDirectory(_ mode: mode_t) -> Bool {
+        mode & 0o077 == 0 || mode & 0o700 != 0o700
+    }
+
     /// What `chmod` does: gives the object open as `handle` the access control
     /// list that `mode` stands for, by the same rule as creation.
     ///
@@ -447,6 +463,9 @@ internal final class CreationSecurity {
     ///   granting the current user the right to execute and nothing else: an
     ///   entry inherited from the folder gives a file no execute bit
     ///   (`Ownership.permissions`), so this entry is the file's execute bit.
+    ///   A directory whose mode withholds something from its owner gets one
+    ///   entry of its own, which denies the current user that and passes on
+    ///   to nothing: a Mac's `0o555` folder takes no new files.
     ///
     /// The system carries the change on to whatever is inside a directory and
     /// inherits from it, so the contents of a directory made private become
@@ -470,7 +489,9 @@ internal final class CreationSecurity {
             if result == 0 { for launch in keepers { launch.admit(handle, .keptFile) } }
             return result
         }
-        return inheritShared(handle, executable: !isDirectory && mode & 0o100 != 0)
+        return inheritShared(
+            handle, executable: !isDirectory && mode & 0o100 != 0,
+            denied: isDirectory ? rights(withheldByOwnerBits: mode >> 6) : 0)
     }
 
     /// What a regular file created with a shared mode that lets its owner
@@ -479,7 +500,7 @@ internal final class CreationSecurity {
     /// with the list its folder passes on, so nothing else changes. Returns
     /// 0, or -1 with `errno` set.
     static func grantExecute(toCreated handle: HANDLE) -> Int32 {
-        withReopened(handle) { inheritShared($0, executable: true) }
+        withReopened(handle) { inheritShared($0, executable: true, denied: 0) }
     }
 
     /// What a regular file created with a private mode is given after
@@ -524,20 +545,41 @@ internal final class CreationSecurity {
     /// to pass nothing on would leave it with its own entries alone, which
     /// let nobody read it; it gets the private list instead.
     private static func takePrivateFolderList(_ handle: HANDLE, mode: mode_t, isDirectory: Bool) -> Int32 {
-        guard inheritFromFolder(handle, executable: !isDirectory && mode & 0o100 != 0, madePrivate: true) == 0 else { return -1 }
+        guard inheritFromFolder(handle, executable: !isDirectory && mode & 0o100 != 0, denied: 0, madePrivate: true) == 0 else {
+            return -1
+        }
         return inheritsNothing(handle) ? setPrivateList(mode: mode, isDirectory: isDirectory, on: handle) : 0
     }
 
-    /// Gives an object with a shared mode the list its folder passes on.
+    /// Gives an object with a shared mode the list its folder passes on, and
+    /// an entry of its own that denies the current user `denied`, if anything.
     ///
     /// A folder that passes nothing on would leave the object with no entry
     /// but its own, if any, which lets nobody read it. A new object in such a
     /// folder gets the list the process gives by default; so does this one.
     /// That list is the object's own, and lets its owner execute it.
-    private static func inheritShared(_ handle: HANDLE, executable: Bool) -> Int32 {
-        guard inheritFromFolder(handle, executable: executable, madePrivate: false) == 0 else { return -1 }
+    private static func inheritShared(_ handle: HANDLE, executable: Bool, denied: DWORD) -> Int32 {
+        guard inheritFromFolder(handle, executable: executable, denied: denied, madePrivate: false) == 0 else { return -1 }
         guard inheritsNothing(handle) else { return 0 }
-        return withDefaultList { set($0, protected: false, on: handle) } ?? 0
+        return withDefaultList { entries in
+            guard denied != 0 else { return set(entries, protected: false, on: handle) }
+            guard let user = Identity.currentUser else { return fail(EACCES) }
+            let size = Int(entries.pointee.AclSize) + MemoryLayout<ACCESS_DENIED_ACE>.size + Int(GetLengthSid(user))
+            let memory = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
+            defer { memory.deallocate() }
+            let own = memory.assumingMemoryBound(to: ACL.self)
+            let revision = DWORD(entries.pointee.AclRevision)
+            guard InitializeAcl(own, DWORD(size), revision), AddAccessDeniedAceEx(own, revision, 0, denied, user) else {
+                return failWithLastError()
+            }
+            for index in 0..<DWORD(entries.pointee.AceCount) {
+                var entry: UnsafeMutableRawPointer?
+                guard GetAce(entries, index, &entry), let entry,
+                      AddAce(own, revision, DWORD.max, entry, DWORD(entry.load(as: ACE_HEADER.self).AceSize))
+                else { return failWithLastError() }
+            }
+            return set(own, protected: false, on: handle)
+        } ?? 0
     }
 
     private static let listInformation: DWORD = 0x4
@@ -549,20 +591,23 @@ internal final class CreationSecurity {
     }
 
     /// Gives the object the list its folder passes on, with entries of its
-    /// own: when `madePrivate`, the private mark; when `executable`, the one
-    /// that lets the current user execute it.
-    private static func inheritFromFolder(_ handle: HANDLE, executable: Bool, madePrivate: Bool) -> Int32 {
-        let user = executable ? Identity.currentUser : nil
-        if executable, user == nil { return fail(EACCES) }
+    /// own: one that denies the current user `denied`, if anything; when
+    /// `madePrivate`, the private mark; when `executable`, the one that lets
+    /// the current user execute it.
+    private static func inheritFromFolder(_ handle: HANDLE, executable: Bool, denied: DWORD, madePrivate: Bool) -> Int32 {
+        let user = executable ? Identity.currentUser : nil, refused = denied != 0 ? Identity.currentUser : nil
+        if executable && user == nil || denied != 0 && refused == nil { return fail(EACCES) }
         let mark = madePrivate ? Identity.madePrivate : nil
         if madePrivate, mark == nil { return fail(EACCES) }
-        let size = MemoryLayout<ACL>.size + [mark, user].reduce(0) {
+        let size = MemoryLayout<ACL>.size + [refused, mark, user].reduce(0) {
             $0 + ($1.map { MemoryLayout<ACCESS_ALLOWED_ACE>.size + Int(GetLengthSid($0)) } ?? 0)
         }
         let own = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
         defer { own.deallocate() }
         let entries = own.assumingMemoryBound(to: ACL.self)
         guard InitializeAcl(entries, DWORD(size), DWORD(ACL_REVISION)) else { return failWithLastError() }
+        // Denials come first: the system takes the entries in order.
+        if let refused, !AddAccessDeniedAceEx(entries, DWORD(ACL_REVISION), 0, denied, refused) { return failWithLastError() }
         if let mark, !AddAccessAllowedAceEx(entries, DWORD(ACL_REVISION), 0, Rights.synchronize, mark) {
             return failWithLastError()
         }

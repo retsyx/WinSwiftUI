@@ -381,6 +381,71 @@ final class PermissionTests: DarwinTestCase {
         XCTAssertEqual(close(parent), 0)
     }
 
+    /// A shared mode that withholds writing from a folder's owner keeps new
+    /// items out of it, as on a Mac, until the mode says otherwise; what
+    /// others may do stays what the folder above passes on.
+    func testAFolderItsOwnerMayNotWriteTakesNothingNew() throws {
+        try makeFolderOpenToUsers("open")
+        let parent = open(path("open"), O_RDONLY | O_DIRECTORY)
+        XCTAssertEqual(mkdirat(parent, "changed", 0o755), 0)
+        try make("open/changed/inside", containing: "x")
+        try make("open/outside", containing: "y")
+        XCTAssertEqual(chmod(path("open/changed"), 0o555), 0, "errno \(errno)")
+        // Made with the mode it is the same.
+        XCTAssertEqual(mkdirat(parent, "made", 0o555), 0, "errno \(errno)")
+
+        for name in ["changed", "made"] {
+            let folder = "open/" + name
+            XCTAssertEqual(permissions(folder), 0o555)
+            XCTAssertTrue(access(folder)?.allowed.contains(.users) == true)
+            XCTAssertEqual(access(folder)?.protected, false)
+            XCTAssertEqual(status(folder).st_flags, 0)
+            assertFails(WSUDarwin.access(path(folder), W_OK), EACCES)
+            XCTAssertEqual(WSUDarwin.access(path(folder), R_OK | X_OK), 0)
+            assertFails(open(path(folder + "/new"), O_WRONLY | O_CREAT, 0o644), EACCES)
+            assertFails(mkdirat(AT_FDCWD, path(folder + "/new"), 0o755), EACCES)
+            assertFails(rename(path("open/outside"), path(folder + "/new")), EACCES)
+            XCTAssertThrowsError(try Data("x".utf8).write(to: URL(fileURLWithPath: path(folder + "/new"))))
+            XCTAssertThrowsError(try Data("x".utf8).write(to: URL(fileURLWithPath: path(folder + "/new")), options: .atomic))
+        }
+        // What is inside keeps its own mode, and can be read and written.
+        assertFails(rename(path("open/changed/inside"), path("open/changed/other")), EACCES)
+        XCTAssertEqual(permissions("open/changed/inside"), 0o644)
+        try Data("z".utf8).write(to: URL(fileURLWithPath: path("open/changed/inside")))
+
+        for name in ["changed", "made"] {
+            XCTAssertEqual(chmod(path("open/" + name), 0o755), 0, "errno \(errno)")
+            XCTAssertEqual(permissions("open/" + name), 0o755)
+            try make("open/" + name + "/new", containing: "x")
+        }
+        XCTAssertEqual(rename(path("open/changed/inside"), path("open/changed/other")), 0)
+        XCTAssertEqual(close(parent), 0)
+    }
+
+    /// Listing and searching are withheld the same way, and a folder that is
+    /// given nothing by the one above it holds to its mode too.
+    func testASharedModeWithholdsListingAndSearching() throws {
+        try makeFolderOpenToUsers("open")
+        XCTAssertEqual(mkdirat(AT_FDCWD, path("open/folder"), 0o755), 0)
+        try make("open/folder/inside", containing: "x")
+        XCTAssertEqual(chmod(path("open/folder"), 0o355), 0, "errno \(errno)")
+        XCTAssertEqual(permissions("open/folder"), 0o355)
+        assertFails(open(path("open/folder"), O_RDONLY | O_DIRECTORY), EACCES)
+        XCTAssertEqual(permissions("open/folder/inside"), 0o644)
+        XCTAssertEqual(chmod(path("open/folder"), 0o655), 0, "errno \(errno)")
+        XCTAssertEqual(permissions("open/folder"), 0o655)
+        XCTAssertEqual(chmod(path("open/folder"), 0o755), 0, "errno \(errno)")
+        XCTAssertEqual(permissions("open/folder"), 0o755)
+
+        try makeDirectory("closed")
+        setAccess("closed", [Entry(identifier: .currentUser, mask: Self.fullControl)])
+        XCTAssertEqual(mkdirat(AT_FDCWD, path("closed/folder"), 0o555), 0, "errno \(errno)")
+        assertFails(mkdirat(AT_FDCWD, path("closed/folder/new"), 0o755), EACCES)
+        XCTAssertEqual(permissions("closed/folder") & 0o700, 0o500)
+        XCTAssertEqual(chmod(path("closed/folder"), 0o755), 0, "errno \(errno)")
+        XCTAssertEqual(mkdirat(AT_FDCWD, path("closed/folder/new"), 0o755), 0, "errno \(errno)")
+    }
+
     // MARK: Execute bits
 
     /// A regular file's execute bits are its own entries': the right to

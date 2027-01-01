@@ -173,13 +173,14 @@ private func removeEntry(_ location: Location, directory removesDirectory: Bool)
 public func mkdirat(_ fd: Int32, _ path: UnsafePointer<CChar>!, _ mode: mode_t) -> Int32 {
     guard let location = Location(directory: fd, path: path) else { return -1 }
     defer { location.close() }
-    let isPrivate = mode & 0o077 == 0
+    let settles = CreationSecurity.settlesCreatedDirectory(mode)
     // A private directory's list is set again once it exists: the system
     // marks a list given at creation as taking no part in automatic
     // inheritance, and would then not mark what is created inside as having
-    // inherited its entries (Security.swift, `CreationSecurity`). Its owner,
-    // who creates it, may read and rewrite its list.
-    let access = DWORD(FILE_LIST_DIRECTORY) | (isPrivate ? DWORD(READ_CONTROL) | DWORD(WRITE_DAC) : 0)
+    // inherited its entries (Security.swift, `CreationSecurity`). So is that
+    // of a shared directory which its owner may not write, list or search.
+    // Its owner, who creates it, may read and rewrite its list.
+    let access = DWORD(FILE_LIST_DIRECTORY) | (settles ? DWORD(READ_CONTROL) | DWORD(WRITE_DAC) : 0)
     return CreationSecurity.with(mode: mode, isDirectory: true) { security in
         switch Native.open(
             relativeTo: location.directory, name: location.name, access: access, disposition: FILE_CREATE,
@@ -187,10 +188,10 @@ public func mkdirat(_ fd: Int32, _ path: UnsafePointer<CChar>!, _ mode: mode_t) 
         {
         case .success(let created):
             defer { CloseHandle(created.handle) }
-            // The directory is private either way. This marks its list, or,
-            // inside a private folder, gives it the list the folder passes
-            // on; if that fails it keeps the list it was created with.
-            if isPrivate { _ = CreationSecurity.apply(mode: mode, to: created.handle, isDirectory: true) }
+            // A private directory is private either way. This marks its list,
+            // or, inside a private folder, gives it the list the folder
+            // passes on; if that fails it keeps the list it was created with.
+            if settles { _ = CreationSecurity.apply(mode: mode, to: created.handle, isDirectory: true) }
             return 0
         case .failure(let failure):
             return fail(failure.errorNumber)
