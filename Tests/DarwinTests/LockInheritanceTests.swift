@@ -254,6 +254,33 @@ final class LockInheritanceTests: DarwinTestCase {
         XCTAssertEqual(close(descriptor), 0)
     }
 
+    /// A child holds a lock's marker, which is all it is given it for: it
+    /// may wait on it, and may neither set it nor read or rewrite the list
+    /// that says who may.
+    func testTheHandleAChildIsGivenHoldsTheMarkerAndDoesNothingElse() throws {
+        let descriptor = openLease(creating: true)
+        XCTAssertEqual(flock(descriptor, LOCK_EX | LOCK_NB), 0, "errno \(errno)")
+        _wsuWithLockHandles(heldThrough: [descriptor]) { handles in
+            XCTAssertEqual(handles.count, 1)
+            guard let handle = handles.first else { return }
+            // 0x102, WAIT_TIMEOUT: it can be waited on, and a marker is never set.
+            XCTAssertEqual(WaitForSingleObject(handle, 0), 0x102)
+            if SetEvent(handle) {
+                ResetEvent(handle)
+                XCTFail("the child could set the marker")
+            } else {
+                XCTAssertEqual(GetLastError(), DWORD(ERROR_ACCESS_DENIED))
+            }
+            var security: PSECURITY_DESCRIPTOR?
+            XCTAssertEqual(
+                GetSecurityInfo(handle, SE_KERNEL_OBJECT, 0x4, nil, nil, nil, nil, &security), DWORD(ERROR_ACCESS_DENIED),
+                "the child could read the marker's list")
+            if let security { LocalFree(security) }
+        }
+        XCTAssertEqual(flock(descriptor, LOCK_UN), 0)
+        XCTAssertEqual(close(descriptor), 0)
+    }
+
     /// Descriptors that hold no lock, or share one, ask nothing extra of the launcher.
     func testTheSeamYieldsOneHandlePerLockAndNoneWithoutOne() throws {
         let locked = openLease(creating: true)

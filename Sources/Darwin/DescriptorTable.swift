@@ -103,12 +103,17 @@ internal final class Description: @unchecked Sendable {
     /// A duplicate of the lock's marker that a child process can inherit, for
     /// the caller to close once the child exists. Nil if no lock is held or
     /// the lock has no marker.
+    ///
+    /// The child holds the marker and does nothing else with it, so the
+    /// duplicate may be waited on (SYNCHRONIZE) and no more: the marker's
+    /// maker may set it and rewrite its list, and a child, which may be a
+    /// sandboxed one, is not to.
     func inheritableMarker() -> HANDLE? {
         lock.withLock {
             guard let marker else { return nil }
             let process = GetCurrentProcess()
             var copy: HANDLE?
-            guard DuplicateHandle(process, marker, process, &copy, 0, true, DWORD(DUPLICATE_SAME_ACCESS)) else { return nil }
+            guard DuplicateHandle(process, marker, process, &copy, DWORD(SYNCHRONIZE), true, 0) else { return nil }
             return copy
         }
     }
