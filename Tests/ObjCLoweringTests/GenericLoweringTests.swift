@@ -207,7 +207,7 @@ final class GenericLoweringTests: XCTestCase {
             #endif
             """)
         XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
-        let call = "{ \(token)__objcLoweredModule, Coordinator.self, Coordinator.__objcLowered_Picker_Coordinator);"
+        let call = "{ \(word)\(token)__objcLoweredModule, Coordinator.self, Coordinator.__objcLowered_Picker_Coordinator);"
         XCTAssertEqual(text.components(separatedBy: call).count, 3, text)
         XCTAssertTrue(text.contains("#if (os(macOS))\n        WSUObjectiveC._objcRegisterMethod(Picker.Coordinator.self, \"plain\")"), text)
         XCTAssertTrue(text.contains("#if (!(os(macOS)))\n        WSUObjectiveC._objcRegisterMethod(Self.self, \"generic\")"), text)

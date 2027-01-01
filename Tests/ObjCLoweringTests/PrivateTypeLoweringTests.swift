@@ -63,7 +63,7 @@ final class PrivateTypeLoweringTests: XCTestCase {
         let lines = text.components(separatedBy: "\n")
         let brace = source.range(of: "NSObject {")!.upperBound
         let head = String(source[..<brace])
-        XCTAssertEqual(lines[2], head + " \(token)__objcLoweredModule, Button.self, Button.__objcLowered_Space_Button);")
+        XCTAssertEqual(lines[2], head + " \(word)\(token)__objcLoweredModule, Button.self, Button.__objcLowered_Space_Button);")
         XCTAssertEqual(lines[3], "#sourceLocation()")
         XCTAssertEqual(lines[4], "    private nonisolated static func __objcLowered_Space_Button() {")
         XCTAssertEqual(lines[5], "        WSUObjectiveC._objcRegisterMethod(Self.self, \"press\") { o, a in o.press() }")
