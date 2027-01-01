@@ -58,6 +58,41 @@ final class FIFOBeforeItsReaderTests: DarwinTestCase {
         XCTAssertEqual(unlink(fifo), 0)
     }
 
+    /// Removing the name takes nothing from who has the FIFO open.
+    func testAWriterGoesOnOnceTheNameIsRemoved() throws {
+        for writesBefore in [true, false] {
+            let fifo = path("named")
+            XCTAssertEqual(mkfifo(fifo, 0o600), 0, "errno \(errno)")
+            let name = try XCTUnwrap(_wsuPipeName(forFIFO: fifo))
+            let descriptor = open(fifo, O_RDWR | O_NONBLOCK)
+            XCTAssertGreaterThanOrEqual(descriptor, 0, "errno \(errno)")
+            if writesBefore { XCTAssertEqual(writeAll(descriptor, "first\n"), 6) }
+            XCTAssertEqual(unlink(fifo), 0, "errno \(errno)")
+            assertFails(open(fifo, O_WRONLY | O_NONBLOCK), ENOENT)
+            // Time for what was kept to be let go of.
+            Thread.sleep(forTimeInterval: 0.05)
+            XCTAssertEqual(writeAll(descriptor, "second\n"), 7, "errno \(errno)")
+            let twin = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
+            XCTAssertEqual(close(descriptor), 0)
+
+            let (process, _, output) = try Tools.python("""
+                import sys
+                with open(sys.argv[1], 'rb') as pipe:
+                    for line in pipe:
+                        print(line.decode().strip(), flush=True)
+                print('end', flush=True)
+                """, [name])
+            try process.run()
+            if writesBefore { XCTAssertEqual(output.readLine(), "first") }
+            XCTAssertEqual(output.readLine(), "second")
+            XCTAssertEqual(writeAll(twin, "third\n"), 6)
+            XCTAssertEqual(output.readLine(), "third")
+            XCTAssertEqual(close(twin), 0)
+            XCTAssertEqual(output.readLine(), "end")
+            process.waitUntilExit()
+        }
+    }
+
     func testAsMuchAsThePipeHoldsIsKeptAndNoMore() throws {
         let fifo = path("full")
         XCTAssertEqual(mkfifo(fifo, 0o600), 0, "errno \(errno)")

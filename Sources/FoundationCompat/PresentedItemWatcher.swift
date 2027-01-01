@@ -21,6 +21,11 @@ private struct ItemIdentity: Equatable {
 internal final class PresentedItemWatcher: @unchecked Sendable {
     static let shared = PresentedItemWatcher()
 
+    /// For tests: called before anything at a path is looked at. It stands
+    /// for a share that does not answer by taking its time and then saying
+    /// true, that nothing is there.
+    nonisolated(unsafe) static var _unreachableForTesting: (@Sendable (String) -> Bool)?
+
     /// Changes are told together once this long nothing more came: a program
     /// writes a file in several steps.
     private static let quiet: UInt64 = 100_000_000
@@ -132,6 +137,7 @@ internal final class PresentedItemWatcher: @unchecked Sendable {
     private func place(_ item: Item, at url: URL?) {
         item.url = url
         item.path = url.map { $0.isFileURL ? _wsuWindowsPath($0.path) : "" } ?? ""
+        if Self._unreachableForTesting?(item.path) == true { item.folder = nil; item.identity = nil; return }
         item.name = FolderEntry.entry(ofItemAtPath: item.path)?.name ?? NSString(string: item.path).lastPathComponent
         item.folder = nil
         guard !item.path.isEmpty else { item.identity = nil; return }

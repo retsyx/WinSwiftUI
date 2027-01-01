@@ -41,6 +41,14 @@ import WinSDK
 // goes on over the old handle, and the rename waits for it like for any
 // other handle.
 
+/// Where the layer's tests come in between.
+internal enum HeldFilesSeam {
+    /// Called with the name a file is opened by once more, before it is removed.
+    @TaskLocal static var linked: (@Sendable (String) -> Void)?
+    /// Called before the descriptors go over to the new handle.
+    @TaskLocal static var beforeSwitch: (@Sendable () -> Void)?
+}
+
 internal enum HeldFiles {
     private static let counter = Lock()
     nonisolated(unsafe) private static var made: UInt64 = 0
@@ -76,6 +84,7 @@ internal enum HeldFiles {
             first.path.withCString(encodedAs: UTF16.self) { CreateHardLinkW(link, $0, nil) }
         }
         guard linked else { return 0 }
+        HeldFilesSeam.linked?(link)
         var access: DWORD = 0
         if first.file.canRead { access |= DWORD(GENERIC_READ) }
         if first.file.canWrite { access |= DWORD(GENERIC_WRITE) }
@@ -103,6 +112,7 @@ internal enum HeldFiles {
             return 0
         }
 
+        HeldFilesSeam.beforeSwitch?()
         var moved = 0
         var former: [OpenFile] = []
         let process = GetCurrentProcess()

@@ -13,6 +13,13 @@ import WinSDK
 //
 // They are an item's by its path: an item that is moved leaves them behind.
 
+/// How the layer's tests stop a version's being added between its steps.
+internal enum VersionSeam {
+    @TaskLocal static var betweenSteps: (@Sendable () throws -> Void)?
+    /// Undoes nothing, as the end of the program would.
+    struct Ended: Error {}
+}
+
 /// A version of a file or a file package at a moment in its life.
 open class NSFileVersion: NSObject, @unchecked Sendable {
     /// How a version is added.
@@ -235,7 +242,9 @@ open class NSFileVersion: NSObject, @unchecked Sendable {
             let url = inside.appendingPathComponent(item.lastPathComponent)
             do {
                 try manager._wsuCreateDirectory(at: inside, withIntermediateDirectories: true, attributes: nil)
+                try VersionSeam.betweenSteps?()
                 if moving { try manager._wsuMoveItem(at: contents, to: url) } else { try manager._wsuCopyItem(at: contents, to: url) }
+                try VersionSeam.betweenSteps?()
                 // Written last: without it there is no version.
                 var record: [String: Any] = [pathKey: FileCoordination.key(item), addedKey: Date()]
                 record[computerKey] = computer
@@ -243,6 +252,7 @@ open class NSFileVersion: NSObject, @unchecked Sendable {
                 try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
                     .write(to: place.appendingPathComponent(recordName))
             } catch {
+                if error is VersionSeam.Ended { throw error }
                 try? manager._wsuRemoveItem(at: place)
                 throw error
             }
