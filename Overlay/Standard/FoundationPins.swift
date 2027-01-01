@@ -565,6 +565,46 @@ extension UserDefaults {
 }
 
 
+// MARK: Numbers and characters
+
+// A string a number formatter does not read to its end is no number, as on
+// a Mac; Windows Foundation gives the number at its start. See
+// FoundationCompat/NumberParsing.swift.
+extension NumberFormatter {
+    func number(from string: String) -> NSNumber? { _wsuNumber(from: string) }
+}
+
+// Unicode's control and format characters (Cc and Cf) and no others; Windows
+// Foundation's set has thousands more in plane 14. See
+// FoundationCompat/CharacterCategories.swift.
+extension CharacterSet {
+    static var controlCharacters: CharacterSet { _wsuControlCharacters }
+}
+
+extension NSCharacterSet {
+    class var controlCharacters: CharacterSet { _wsuControlCharacters }
+}
+
+// The operations between two sets, right for characters of every plane;
+// Windows Foundation's lose and add members beyond the basic plane. See
+// FoundationCompat/CharacterSetAlgebra.swift.
+extension CharacterSet {
+    func union(_ other: CharacterSet) -> CharacterSet { _wsuUnion(other) }
+    func intersection(_ other: CharacterSet) -> CharacterSet { _wsuIntersection(other) }
+    func subtracting(_ other: CharacterSet) -> CharacterSet { _wsuSubtracting(other) }
+    func symmetricDifference(_ other: CharacterSet) -> CharacterSet { _wsuSymmetricDifference(other) }
+    mutating func formUnion(_ other: CharacterSet) { self = _wsuUnion(other) }
+    mutating func formIntersection(_ other: CharacterSet) { self = _wsuIntersection(other) }
+    mutating func subtract(_ other: CharacterSet) { self = _wsuSubtracting(other) }
+    mutating func formSymmetricDifference(_ other: CharacterSet) { self = _wsuSymmetricDifference(other) }
+    func isSubset(of other: CharacterSet) -> Bool { _wsuIsSubset(of: other) }
+    func isSuperset(of other: CharacterSet) -> Bool { other._wsuIsSubset(of: self) }
+    func isDisjoint(with other: CharacterSet) -> Bool { _wsuIsDisjoint(with: other) }
+    func isStrictSubset(of other: CharacterSet) -> Bool { _wsuIsStrictSubset(of: other) }
+    func isStrictSuperset(of other: CharacterSet) -> Bool { other._wsuIsStrictSubset(of: self) }
+}
+
+
 // MARK: XML
 
 // Apple's `XMLParser.parse()` stops at the first fatal error and returns
