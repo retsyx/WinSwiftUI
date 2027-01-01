@@ -155,8 +155,8 @@ final class AccessibilityRepresentationTests: XCTestCase {
         application.delegate = nil
         Platform.install(HeadlessPlatform())
         var isRunning = false
-        _ScreenReader.look = { isRunning }
         let look = _ScreenReader.look
+        _ScreenReader.look = { isRunning }
         defer {
             _ScreenReader.look = look
             _ScreenReader.refresh()

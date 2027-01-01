@@ -196,3 +196,12 @@ func inheritedTypeName(_ type: TypeSyntax) -> String {
     let text = current.trimmedDescription
     return text.split(separator: ".").last.map(String.init) ?? text
 }
+
+/// The names in a type of an inheritance clause or a type alias, each of a
+/// composition's by itself: `Codable & Sendable` is two.
+func inheritedTypeNames(_ type: TypeSyntax) -> [String] {
+    if let attributed = type.as(AttributedTypeSyntax.self) { return inheritedTypeNames(attributed.baseType) }
+    if let composition = type.as(CompositionTypeSyntax.self) { return composition.elements.flatMap { inheritedTypeNames($0.type) } }
+    if let tuple = type.as(TupleTypeSyntax.self), tuple.elements.count == 1, let only = tuple.elements.first { return inheritedTypeNames(only.type) }
+    return [inheritedTypeName(type)]
+}

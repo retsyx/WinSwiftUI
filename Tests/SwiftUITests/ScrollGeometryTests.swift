@@ -105,6 +105,29 @@ final class ScrollViewTests: XCTestCase {
         XCTAssertEqual(scrollView.contentOffset.y, 60)
     }
 
+    /// Two candidates of a `ViewThatFits` have rows of the same identifiers:
+    /// the one that is shown scrolls.
+    func testScrollingFindsTheViewThatIsShown() {
+        let captured = Captured()
+        let host = layoutViewsHost(ScrollViewReader { proxy in
+            let _ = (captured.scrollProxy = proxy)
+            ViewThatFits(in: .horizontal) {
+                ScrollView { rows() }.frame(width: 300)
+                ScrollView { rows() }.frame(width: 80)
+            }
+        }, width: 100, height: 100)
+        let scrollViews = host.layoutNodes(of: (any _ScrollableNode).self)
+        XCTAssertEqual(scrollViews.map { $0.isLeftOut }, [true, false])
+        captured.scrollProxy?.scrollTo(3, anchor: .top)
+        host.update()
+        XCTAssertEqual(scrollViews.map { $0.contentOffset.y }, [0, 60])
+        host.size = CGSize(width: 320, height: 100)
+        host.update()
+        captured.scrollProxy?.scrollTo(2, anchor: .top)
+        host.update()
+        XCTAssertEqual(scrollViews.map { $0.contentOffset.y }, [40, 60])
+    }
+
     func testLazyStackOfIdentifiedRowsScrolledToTheCentre() {
         // As LAD's revision picker builds it.
         let captured = Captured()

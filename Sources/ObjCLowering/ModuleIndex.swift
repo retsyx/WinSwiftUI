@@ -73,6 +73,9 @@ struct ModuleIndex {
     /// The types that the module declares with generic parameters of their
     /// own, by dotted name.
     var genericTypes: Set<String> = []
+    /// What each protocol of the module refines and each type alias stands
+    /// for, by the name without the types around it.
+    var namesBehind: [String: Set<String>] = [:]
 
     mutating func add(_ method: MethodInfo, to type: String) {
         types[type, default: TypeInfo(name: type)].methods.append(method)
@@ -91,6 +94,18 @@ struct ModuleIndex {
         typesOverridingCategoryMethods.formUnion(later.typesOverridingCategoryMethods)
         propertyNames.formUnion(later.propertyNames)
         genericTypes.formUnion(later.genericTypes)
+        namesBehind.merge(later.namesBehind) { $0.union($1) }
+    }
+
+    /// Whether one of `names` is one of `targets`, or is a protocol or a type
+    /// alias of the module behind which one of them is.
+    func names(_ names: Set<String>, leadTo targets: Set<String>) -> Bool {
+        var seen: Set<String> = [], waiting = Array(names)
+        while let name = waiting.popLast() {
+            if targets.contains(name) { return true }
+            if seen.insert(name).inserted { waiting += namesBehind[name] ?? [] }
+        }
+        return false
     }
 
     mutating func noteType(_ type: String, superclass: String?) {
@@ -475,12 +490,19 @@ final class IndexVisitor: SyntaxVisitor {
 
     private func noteInheritance(_ clause: InheritanceClauseSyntax?, of type: String) {
         guard let clause else { return }
-        let names = clause.inheritedTypes.map { inheritedTypeName($0.type) }
+        let names = clause.inheritedTypes.flatMap { inheritedTypeNames($0.type) }
         index.types[type, default: TypeInfo(name: type)].inheritedNames.formUnion(names)
     }
 
     override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
+        let refined = node.inheritanceClause?.inheritedTypes.flatMap { inheritedTypeNames($0.type) } ?? []
+        index.namesBehind[node.name.text, default: []].formUnion(refined)
         context.push(.init(typeName: node.name.text, isProtocol: true)); return .visitChildren
+    }
+
+    override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
+        index.namesBehind[node.name.text, default: []].formUnion(inheritedTypeNames(node.initializer.value))
+        return .visitChildren
     }
     override func visitPost(_ node: ProtocolDeclSyntax) { context.pop() }
 

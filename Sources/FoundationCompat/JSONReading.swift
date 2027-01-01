@@ -10,16 +10,15 @@
 // below the range, `-1e999` or `-1.8e308`, as negative infinity, and refuses
 // one above it, `1e999`, with "Number wound up as NaN around line 1, column
 // 8.", the place being the number's first character. Neither is documented:
-// both are what LAD's tests, which pass on a Mac, expect of it
-// (CheckedJSONTests), and LAD's code says why they matter: an agent's JSON
-// with such a number is read, and the value must then be refused by name
-// before it is written, since Apple's writer raises an exception for it. So
+// both are what an app's tests that pass on a Mac expect of it. They matter
+// to an app that refuses such a value by name before it writes it, since
+// Apple's writer raises an exception for it. So
 // here a document Windows Foundation refuses for such a number is read with
 // each of those numbers set aside, and read as Apple's reads it.
 //
 // Where a mistake is. Windows Foundation says "Invalid value around
 // character 12.", counting bytes from the start; Apple's says "… around line
-// 2, column 4.", which is the form LAD's tests look for. The words before
+// 2, column 4.", which is the form Mac code looks for. The words before
 // the place are Windows Foundation's, whose reader was written after
 // Apple's; Apple documents none of them. The line is counted from one and
 // the column from nought, in bytes from the line's start, as the one message

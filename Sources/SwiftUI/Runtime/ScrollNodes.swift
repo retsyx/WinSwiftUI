@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import WSUAppKit
 import WSUPlatform
 
@@ -526,7 +525,7 @@ internal class _ScrollReaderNodeBase: _ForwardingNode {
     override func treeDidLayout() {
         guard let request = pending else { return }
         var target: _ViewNode?
-        walk { node in
+        walkShown { node in
             if target == nil, let identified = node as? any _AnyIdentityNode, identified.anyID == request.id {
                 target = node
             }
@@ -589,6 +588,7 @@ internal final class _ScrollViewReaderNode<Content: View>: _ScrollReaderNodeBase
     /// Set when something the content read has changed, so that a refresh
     /// must make the content again. A refresh for a scroll request does not.
     private var contentIsStale = false
+    private let reading = _ObservedReading()
 
     override var passesOnItsValue: Bool { true }
 
@@ -613,7 +613,7 @@ internal final class _ScrollViewReaderNode<Content: View>: _ScrollReaderNodeBase
         let proxy = proxy
         // Reading an `@Observable` model while making the content subscribes
         // this node, as a body does.
-        let content = withObservationTracking {
+        let content = reading.read {
             makeContent(proxy)
         } onChange: { [weak self] in
             _onMainActor {

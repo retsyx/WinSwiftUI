@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import WSUAppKit
 import WSUPlatform
 
@@ -112,11 +111,7 @@ internal final class _CommandsBodyNode<C: Commands>: _ForwardingNode, _CommandsB
             readsFocusedValues = _readsFocusedValues(commands)
         }
         _linkProperties(of: commands, to: self, slots: &slots)
-        let body = withObservationTracking {
-            commands.body
-        } onChange: { [weak self] in
-            self?.invalidate()
-        }
+        let body = observing { commands.body }
         child = reconcile(child, with: _CommandsView(content: body), environment: environment)
     }
 

@@ -31,6 +31,34 @@ private class Announcing: ObservableObject {
 private final class AnnouncingMore: Announcing {}
 
 final class CombineTests: XCTestCase {
+    /// A subscriber that goes with the publisher of an object that is gone
+    /// may ask for a publisher itself.
+    func testASubscribersEndMayAskForAPublisher() {
+        final class Asking: Subscriber, @unchecked Sendable {
+            let other: Announcing
+            let ended: XCTestExpectation
+            init(other: Announcing, ended: XCTestExpectation) { (self.other, self.ended) = (other, ended) }
+            deinit {
+                _ = other.objectWillChange
+                ended.fulfill()
+            }
+            func receive(subscription: Subscription) { subscription.request(.unlimited) }
+            func receive(_ input: Void) -> Subscribers.Demand { .none }
+            func receive(completion: Subscribers.Completion<Never>) {}
+        }
+        let ended = expectation(description: "the subscribers of the objects that are gone have ended")
+        ended.expectedFulfillmentCount = 50
+        let thread = Thread {
+            let other = Announcing()
+            for _ in 0..<50 { Announcing().objectWillChange.subscribe(Asking(other: other, ended: ended)) }
+            // What is kept for objects that are gone is let go of by and by.
+            let others = (0..<200).map { _ in Announcing() }
+            for object in others { _ = object.objectWillChange }
+        }
+        thread.start()
+        wait(for: [ended], timeout: 20)
+    }
+
     /// An object without `@Published` properties has one publisher of its
     /// changes as well, its own.
     func testAnObjectThatPublishesNothingAnnouncesItsChangesItself() {

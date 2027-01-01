@@ -5,10 +5,9 @@ import WinSDK
 //
 // A Mac renames a folder whatever is open inside it. Windows refuses while
 // any file of it is open through a name in the folder, by anyone and with
-// any sharing (measured). Mac code does hold such a file itself: LAD locks
-// `.in-use` in a runtime it is about to retire and renames the runtime's
-// folder with the lock held, so that no other LAD takes the runtime in
-// between; refused here, a retired runtime, a gigabyte, was never reclaimed.
+// any sharing (measured). Mac code does hold such a file itself: an app locks
+// a file of a folder it is about to retire and renames the folder with the
+// lock held, so that no other copy of it takes the folder in between.
 //
 // A file that is open through a name outside the folder is not in the way
 // (measured: through a hard link beside the folder, the folder renames, and
