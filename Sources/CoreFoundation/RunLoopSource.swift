@@ -1,4 +1,5 @@
 import Dispatch
+import ShimSupport
 
 // Run-loop sources.
 //
@@ -36,6 +37,7 @@ public final class CFRunLoopSource: @unchecked Sendable {
 
     /// `work` runs on the loop's thread after a signal.
     internal init(order: CFIndex, work: @escaping () -> Void) {
+        if order != 0 { unimplemented("a CFRunLoopSource with an order other than 0") }
         self.order = order
         self.work = work
     }
@@ -158,8 +160,8 @@ public func CFRunLoopSourceIsValid(_ source: CFRunLoopSource!) -> Bool {
     source.isValid
 }
 
-/// A source's position among the sources of its run loop. Each runs when its
-/// signal arrives; the order is kept and orders nothing.
+/// A source's position among the sources of its run loop: 0, since each runs
+/// when its signal arrives.
 public func CFRunLoopSourceGetOrder(_ source: CFRunLoopSource!) -> CFIndex {
     source.order
 }

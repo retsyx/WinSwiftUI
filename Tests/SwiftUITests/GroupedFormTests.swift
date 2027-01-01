@@ -1,3 +1,4 @@
+import WSUAppKit
 import WSUPlatform
 import XCTest
 
@@ -50,6 +51,8 @@ private func show<V: View>(_ view: V) -> Shown {
     let platform = HeadlessPlatform()
     platform.characterWidthFactor = 1
     platform.lineHeightFactor = 2
+    // The form's background is a system colour, which the platform in use knows.
+    Platform.install(platform)
     let host = _ViewHost(services: platform)
     var environment = EnvironmentValues()
     environment.font = .system(size: 10)
@@ -77,6 +80,20 @@ final class GroupedFormTests: XCTestCase {
         XCTAssertEqual(box.minY, head.maxY + 6, "the box is under the header")
         XCTAssertEqual(box.minX, 20)
         XCTAssertEqual(box.width, 360, "the box is as wide as the form, inset")
+    }
+
+    /// The form has the system's background behind everything in it, so that
+    /// a picture of it alone shows one.
+    func testTheFormHasTheWindowsBackground() throws {
+        let shown = show(Form { Section { Text("row") } }.formStyle(.grouped))
+        shown.root.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let bitmap = try XCTUnwrap(shown.root.renderImage(scale: 1)?.pixels)
+        let corners = [(0, 0), (399, 0), (0, 299), (399, 299)].map { bitmap.pixel(x: $0.0, y: $0.1) }
+        let expected = NSColor.windowBackgroundColor.usingColorSpace(.sRGB)!
+        for corner in corners {
+            XCTAssertEqual(corner.alpha, 255)
+            XCTAssertEqual(CGFloat(corner.red) / 255, expected.redComponent, accuracy: 0.01)
+        }
     }
 
     func testARowPutsItsLabelAtTheLeadingEdgeAndItsControlAtTheTrailingEdge() throws {
@@ -141,7 +158,7 @@ final class GroupedFormTests: XCTestCase {
             }
         }
         .formStyle(.grouped))
-        let box = try XCTUnwrap(shown.shapes.first)
+        let box = try XCTUnwrap(shown.shapes.dropFirst().first, "after the form's background")
         XCTAssertEqual(box.frame.size, CGSize(width: 360, height: 102), "three rows, each 20 and 14 of insets")
         // The outline, then a line between each two rows, inset as the rows are.
         let moves = box.path.elements.compactMap { element -> CGPoint? in

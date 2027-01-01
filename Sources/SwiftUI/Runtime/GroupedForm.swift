@@ -1,4 +1,5 @@
 import Foundation
+import WSUAppKit
 import WSUPlatform
 
 // The grouped form style. Apple documents it as "a form style with
@@ -42,7 +43,8 @@ internal enum _GroupedFormMetrics {
 }
 
 /// The form itself: its content in a vertical scroll view, starting at the
-/// top, its sections one below another.
+/// top, its sections one below another, on the system's background for
+/// scrolling content, which is a window's.
 @MainActor
 internal func _groupedForm(_ content: some View) -> some View {
     ScrollView {
@@ -51,6 +53,7 @@ internal func _groupedForm(_ content: some View) -> some View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
     .environment(\._isInGroupedForm, true)
+    .background(Color(nsColor: .windowBackgroundColor))
 }
 
 /// A section of a grouped form: the header, the box of rows, the footer.

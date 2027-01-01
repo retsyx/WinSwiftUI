@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import WSUAppKit
 import WSUPlatform
 
@@ -461,6 +460,7 @@ extension ToggleStyleConfiguration.Label {
 internal struct _StyleEvaluator {
     private var slots: [Any?] = []
     private var styleType: ObjectIdentifier?
+    private let reading = _ObservedReading()
 
     mutating func body(of style: Any, for node: _ViewNode, _ make: () -> any View) -> any View {
         let type = ObjectIdentifier(Swift.type(of: style))
@@ -469,11 +469,7 @@ internal struct _StyleEvaluator {
             styleType = type
         }
         _linkProperties(of: style, to: node, slots: &slots)
-        return withObservationTracking {
-            make()
-        } onChange: { [weak node] in
-            node?.invalidate()
-        }
+        return reading.read(make) { [weak node] in node?.invalidate() }
     }
 }
 

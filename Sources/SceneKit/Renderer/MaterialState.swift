@@ -54,7 +54,7 @@ enum RenderValues {
 
     /// The value of a colour property: linear, straight alpha, colour
     /// components multiplied by the property's intensity.
-    static func color(of property: SCNMaterialProperty, default fallback: SIMD4<Float>, _ name: String) -> SIMD4<Float> {
+    static func color(of property: SCNMaterialProperty.Values, default fallback: SIMD4<Float>, _ name: String) -> SIMD4<Float> {
         let intensity = Float(property.intensity)
         var value: SIMD4<Float>
         if let contents = property.contents {
@@ -73,7 +73,7 @@ enum RenderValues {
 
     /// The value of a scalar property (metalness, roughness): a number, or a
     /// colour's luminance; times the property's intensity.
-    static func scalar(of property: SCNMaterialProperty, default fallback: Float, _ name: String) -> Float {
+    static func scalar(of property: SCNMaterialProperty.Values, default fallback: Float, _ name: String) -> Float {
         guard let contents = property.contents else { return fallback * Float(property.intensity) }
         if let number = number(contents) { return Float(number) * Float(property.intensity) }
         if let color = linearColor(contents) {
@@ -124,7 +124,11 @@ struct MaterialSnapshot {
     /// of its diffuse colour, transparent colour or transparency is below 1.
     var hasTransparentValues: Bool { diffuse.w < 1 || transparent.w < 1 || transparency < 1 }
 
-    init(_ material: SCNMaterial) {
+    /// The material as renderers show it, or as the app has set it, for
+    /// preparing what no frame shows yet. The caller holds SCNTransaction's lock.
+    init(_ object: SCNMaterial, asShown: Bool) {
+        let material = object._state[asShown: asShown]
+        func values(_ property: SCNMaterialProperty) -> SCNMaterialProperty.Values { property._state[asShown: asShown] }
         let lighting = SurfaceLighting(material.lightingModel)
         switch material.transparencyMode {
         case .aOne, .singleLayer: break
@@ -139,28 +143,28 @@ struct MaterialSnapshot {
                                     singleLayer: material.transparencyMode == .singleLayer)
         // Properties the surface shader has no use for yet: drawing them
         // would need textures or the environment.
-        for (property, name) in [(material.normal, "normal"), (material.displacement, "displacement"),
-                                 (material.ambientOcclusion, "ambientOcclusion"),
-                                 (material.selfIllumination, "selfIllumination"), (material.reflective, "reflective")]
-        where property.contents != nil {
+        for (property, name) in [(object.normal, "normal"), (object.displacement, "displacement"),
+                                 (object.ambientOcclusion, "ambientOcclusion"),
+                                 (object.selfIllumination, "selfIllumination"), (object.reflective, "reflective")]
+        where values(property).contents != nil {
             unimplemented(case: "SCNMaterial.\(name) with contents, for rendering")
         }
-        diffuse = RenderValues.color(of: material.diffuse, default: SIMD4(1, 1, 1, 1), "diffuse")
-        ambient = RenderValues.color(of: material.ambient, default: SIMD4(0, 0, 0, 1), "ambient")
-        specular = RenderValues.color(of: material.specular, default: SIMD4(0, 0, 0, 1), "specular")
-        emission = RenderValues.color(of: material.emission, default: SIMD4(0, 0, 0, 1), "emission")
+        diffuse = RenderValues.color(of: values(object.diffuse), default: SIMD4(1, 1, 1, 1), "diffuse")
+        ambient = RenderValues.color(of: values(object.ambient), default: SIMD4(0, 0, 0, 1), "ambient")
+        specular = RenderValues.color(of: values(object.specular), default: SIMD4(0, 0, 0, 1), "specular")
+        emission = RenderValues.color(of: values(object.emission), default: SIMD4(0, 0, 0, 1), "emission")
         selfIllumination = SIMD4(0, 0, 0, 1)
-        multiply = RenderValues.color(of: material.multiply, default: SIMD4(1, 1, 1, 1), "multiply")
-        transparent = RenderValues.color(of: material.transparent, default: SIMD4(1, 1, 1, 1), "transparent")
+        multiply = RenderValues.color(of: values(object.multiply), default: SIMD4(1, 1, 1, 1), "multiply")
+        transparent = RenderValues.color(of: values(object.transparent), default: SIMD4(1, 1, 1, 1), "transparent")
         reflective = SIMD4(0, 0, 0, 1)
-        metalness = RenderValues.scalar(of: material.metalness, default: 0, "metalness")
-        roughness = RenderValues.scalar(of: material.roughness, default: 0.5, "roughness")
+        metalness = RenderValues.scalar(of: values(object.metalness), default: 0, "metalness")
+        roughness = RenderValues.scalar(of: values(object.roughness), default: 0.5, "roughness")
         shininess = Float(material.shininess)
         fresnelExponent = Float(material.fresnelExponent)
         transparency = Float(material.transparency)
         locksAmbientWithDiffuse = material.locksAmbientWithDiffuse
         modifiers = material.shaderModifiers.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.key.rawValue, $0.value) }) } ?? [:]
-        values = material._customValues
+        self.values = material.customValues
         name = material.name
     }
 

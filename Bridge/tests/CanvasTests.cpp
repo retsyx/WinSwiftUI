@@ -675,6 +675,9 @@ Task scenario_canvas_text()
         {"a background before the cut of one line", paragraph,
          {marked("The quick ", font), run_for("brown fox jumps over the lazy dog and keeps on running far away", font)}, one_line,
          {10, 10, 160, 0}, {160, INFINITY}},
+        {"a background before the cut in the middle of one line", paragraph,
+         {marked("The quick ", font), run_for("brown fox jumps over the lazy dog and keeps on running far ", font), marked("away", font)},
+         middle, {10, 10, 160, 0}, {160, INFINITY}},
         {"a background, head truncation", paragraph, {marked(paragraph, font)}, head, {10, 10, 160, 0}, {160, INFINITY}},
         {"a background, clipped at the frame", paragraph, {marked(paragraph, font)}, clipped, {10, 10, 160, 0}, {160, INFINITY}},
         {"a background, centred", hello, {marked(hello, font)}, centred, {10, 10, 190, 30}, {}},
@@ -837,8 +840,8 @@ Task scenario_canvas_text()
                   bands.empty() ? 0.0 : bands.front().first, bands.empty() ? 0.0 : bands.front().second, describe(ink).c_str());
         }
 
-        // A line that is cut: the ellipsis has the background of the text before it. The same text in black, with
-        // no background, shows how far the ellipsis reaches.
+        // A line that is cut in a run: the ellipsis has the run's background too. The same text in black, with no
+        // background, shows how far the ellipsis reaches.
         const std::vector<WSUTextRun> black_text = {run_for(paragraph, font)};
         shown->pixels = co_await show(paragraph, black_text, two_lines, {150, INFINITY});
         // The second line by itself: the rows below the first line's.
@@ -856,6 +859,35 @@ Task scenario_canvas_text()
                   "%s: a cut line's background reaches under its ellipsis (the line's to %.2f, its text's ink to %.2f, of %.2f)",
                   sides[which].first, last.x1, glyphs[which].x1, shown->measured.width);
         }
+
+        // A line that is cut where a run with a background ends, or begins: the ellipsis has the background of the
+        // text it stands for, not of the text beside it.
+        const double word = width_of("The quick"), sign = width_of("\xE2\x80\xA6");
+        const WSUSize room{word + sign + 2, INFINITY};
+        // All of the text in white. A text element draws its ellipsis in the text block's own colour, black, so what
+        // is behind it is looked for above its dots, in the upper half of the line.
+        auto upper = [&](const char *name, double x0, double x1) {
+            for (auto const &side : sides)
+            {
+                const Ink ink = ink_in(shown->pixels, {side.second.x, side.second.y, side.second.width, shown->measured.height / 2});
+                check(ink.count > 0 && std::abs(ink.x0 - x0) <= 1.5 * pixel && std::abs(ink.x1 - x1) <= 1.5 * pixel,
+                      "%s: %s's background is from %.2f to %.2f: %s", name, side.first, x0, x1, describe(ink).c_str());
+            }
+        };
+        auto behind = [&](const char *text, bool mark) {
+            WSUTextRun run = white(text, font, false);
+            if (mark) run.background = marker;
+            return run;
+        };
+        const std::vector<WSUTextRun> before_cut = {behind("The quick", true), behind(" brown fox jumps", false)};
+        shown->pixels = co_await show("The quick brown fox jumps", before_cut, one_line, room);
+        upper("a run that ends at the cut", 0, word);
+        const std::vector<WSUTextRun> after_cut = {behind("The quick", false), behind(" brown fox jumps", true)};
+        shown->pixels = co_await show("The quick brown fox jumps", after_cut, one_line, room);
+        upper("a run that begins at the cut", word, word + sign);
+        const std::vector<WSUTextRun> after_head = {behind("jumps over the ", false), behind("The quick", true)};
+        shown->pixels = co_await show("jumps over the The quick", after_head, head, room);
+        upper("a run that begins after an ellipsis at the head", sign, sign + word);
 
         // Two runs in one colour that touch show no seam between them: every row of the line is ink all the way.
         const std::vector<WSUTextRun> touching = {white("aaa ", font, true), white("bbb", large, true)};

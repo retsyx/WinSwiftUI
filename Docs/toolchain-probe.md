@@ -25,6 +25,7 @@ What the stock Swift toolchain on Windows accepts, measured on 2026-11-29 with S
 | `DispatchSource.makeFileSystemObjectSource` | No such member | Supplied by `FoundationCompat` |
 | `Selector`, `NSFileCoordinator`, `NSItemProvider`, `NSKeyValueObservation`, `NSHashTable`, `NSMapTable`, `UndoManager`, `CGVector`, `CGAffineTransform` | Not in Foundation | Supplied by the shim modules |
 | `URLSession` | Not in `Foundation`; lives in `FoundationNetworking` | LAD does not use it |
+| An `async` function with a SIMD value beyond its fourth argument slot (a `simd_float4x4` takes four; `self` is not counted) | Crashes when called (0xC0000005), with and without optimization; four slots or fewer, an `Optional` of the value, or returning it are right. Measured with Swift 6.4.3+Asserts and no shim | None possible in the shim: a defect of the compiler |
 
 Present in Foundation, contrary to first guesses: `NSCache`, `NSCondition`, `Host`, `NSAffineTransform`, `NSValue`, `NSRegularExpression`, `ISO8601DateFormatter`, `Process`, `Pipe`.
 

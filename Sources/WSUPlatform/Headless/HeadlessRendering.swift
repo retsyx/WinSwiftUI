@@ -13,9 +13,13 @@ import WSUCoreGraphics
 /// transforms, opacity and clips; background colours; shapes' fills and
 /// strokes; images, stretched to the element and tinted when they are
 /// templates; text; a canvas's commands; a scroll element's content at its
-/// offset, cut at the viewport. Not drawn: stock controls, shadows,
-/// materials, swap-chain content, and images without pixels (symbols, file
-/// icons, snapshots, encoded formats other than PNG and JPEG).
+/// offset, cut at the viewport; a symbol named by its code point, as that
+/// glyph of Segoe Fluent Icons; what a field or an editor holds, a picker's
+/// choice and a segmented control's titles, without the control. Not
+/// drawn: anything else of a stock control, shadows,
+/// materials, swap-chain content, symbols that font lacks or named
+/// otherwise, and other images without pixels (file icons, snapshots,
+/// encoded formats other than PNG and JPEG).
 /// A gradient is drawn in the colour halfway along it.
 @MainActor
 enum HeadlessRendering {
@@ -76,6 +80,8 @@ enum HeadlessRendering {
             context.saveGState()
             replay(canvas.commands, in: context, opacity: opacity)
             context.restoreGState()
+        case let control as HeadlessControl:
+            drawText(of: control, in: context)
         default:
             break
         }
@@ -179,13 +185,75 @@ enum HeadlessRendering {
         context.drawText(text.runs, options: text.options, in: rect, flipped: true)
     }
 
+    /// The text of a field or an editor, or its placeholder, or a picker's
+    /// selected item, or a segmented control's titles, each in the middle of
+    /// its share of the width. A colour the control was not given is the theme's.
+    private static func drawText(of control: HeadlessControl, in context: CGContext) {
+        let theme = control.headlessWindow?.effectiveTheme ?? control.platform.theme
+        let isDark = theme == .dark || theme == .system && control.platform.appearance.isDark
+        /// Black in the light theme and white in the dark one.
+        func shade(_ light: Float, _ dark: Float) -> PlatformColor {
+            let level: Float = isDark ? 1 : 0
+            return PlatformColor(red: level, green: level, blue: level, alpha: isDark ? dark : light)
+        }
+        let primary = shade(0.89, 1), secondary = shade(0.62, 0.77), disabled = shade(0.36, 0.36)
+        /// One line, half way down the box.
+        func drawLine(_ run: TextRun, _ alignment: TextAlignment, in box: CGRect) {
+            let options = TextLayoutOptions(alignment: alignment, lineLimit: 1, truncation: .clip)
+            let height = coreGraphicsSize([run], options, width: .infinity).height
+            drawText([run], options: options, in: CGRect(x: box.minX, y: box.midY - height / 2, width: box.width, height: height), context: context)
+        }
+        if let field = control as? HeadlessField {
+            let held = field.controlKind == .secureField ? String(repeating: "\u{2022}", count: field.text.count) : field.text
+            let color = !field.isEffectivelyEnabled ? disabled : held.isEmpty ? secondary : field.textColor ?? primary
+            let run = TextRun(held.isEmpty ? field.placeholder : held, font: field.effectiveFont, color: color)
+            let insets = field.contentInsets
+            let box = CGRect(x: insets.leading, y: insets.top, width: Double(field.bounds.width) - insets.leading - insets.trailing,
+                             height: Double(field.bounds.height) - insets.top - insets.bottom)
+            guard !run.text.isEmpty, box.width > 0, box.height > 0 else { return }
+            guard field.controlKind == .textEditor else { return drawLine(run, field.alignment, in: box) }
+            let options = TextLayoutOptions(alignment: field.alignment)
+            let size = coreGraphicsSize([run], options, width: field.wrapsLines ? box.width : .infinity)
+            context.saveGState()
+            context.clip(to: box)
+            drawText([run], options: options, in: CGRect(origin: box.origin, size: CGSize(width: max(box.width, size.width), height: size.height)),
+                     context: context)
+            context.restoreGState()
+            return
+        }
+        let font = FontDescription(size: HeadlessControl.sizeMetrics(control.controlSize).fontSize)
+        if control.controlKind == .picker, control.value >= 0, Int(control.value) < control.items.count {
+            let insets = control.contentInsets
+            drawLine(TextRun(control.items[Int(control.value)], font: font, color: control.isEffectivelyEnabled ? primary : disabled), .leading,
+                     in: CGRect(x: insets.leading, y: 0, width: Double(control.bounds.width) - insets.leading - insets.trailing,
+                                height: Double(control.bounds.height)))
+        } else if control.controlKind == .segmented, !control.items.isEmpty {
+            let width = control.bounds.width / CGFloat(control.items.count)
+            for (index, title) in control.items.enumerated() where !title.isEmpty {
+                let isEnabled = control.isEffectivelyEnabled && !control.disabledItems.contains(index)
+                drawLine(TextRun(title, font: font, color: isEnabled ? primary : disabled), .center,
+                         in: CGRect(x: CGFloat(index) * width, y: 0, width: width, height: control.bounds.height))
+            }
+        }
+    }
+
+    private static func coreGraphicsSize(_ runs: [TextRun], _ options: TextLayoutOptions, width: CGFloat) -> CGSize {
+        let text = HeadlessPlatform.coreGraphicsText(runs, options)
+        return CGContext.measureText(text.runs, options: text.options, proposed: CGSize(width: width, height: .infinity))
+    }
+
     // MARK: Images
 
     /// An image stretched to `rect`. A template with a tint is drawn in the
     /// tint, with the image's coverage.
     private static func drawImage(_ image: any PlatformImage, in rect: CGRect, interpolation: ImageInterpolation,
                                   tint: PlatformColor?, in context: CGContext) {
-        guard rect.width > 0, rect.height > 0, var picture = cgImage(of: image) else { return }
+        guard rect.width > 0, rect.height > 0 else { return }
+        if let symbol = image as? HeadlessImage, let glyph = glyph(of: symbol) {
+            drawGlyph(glyph, sized: symbol.size, in: rect, color: image.isTemplate ? tint : nil, context: context)
+            return
+        }
+        guard var picture = cgImage(of: image) else { return }
         if image.isTemplate, let tint, let tinted = tinted(picture, with: tint) { picture = tinted }
         context.saveGState()
         defer { context.restoreGState() }
@@ -199,6 +267,33 @@ enum HeadlessRendering {
         context.translateBy(x: rect.minX, y: rect.maxY)
         context.scaleBy(x: 1, y: -1)
         context.draw(picture, in: CGRect(origin: .zero, size: rect.size))
+    }
+
+    private static func iconFont(_ size: CGFloat) -> CGTextFont { CGTextFont(family: "Segoe Fluent Icons", size: size) }
+
+    /// The character of the icon font a symbol ("U+E710") is, if it is
+    /// named by its code point and the font has it.
+    private static func glyph(of image: HeadlessImage) -> String? {
+        guard case .symbol(let name, _) = image.source, name.hasPrefix("U+"), let code = UInt32(name.dropFirst(2), radix: 16),
+              let scalar = Unicode.Scalar(code) else { return nil }
+        let character = String(scalar)
+        return CGContext.nominalGlyphs(Array(character.utf16), font: iconFont(1)).contains { $0 != 0 } ? character : nil
+    }
+
+    /// A symbol's glyph as the bridge makes its image: in the middle of a box
+    /// of the symbol's size, at that point size whatever the weight, which
+    /// is then stretched to `rect`. Without a colour it is black.
+    private static func drawGlyph(_ glyph: String, sized size: CGSize, in rect: CGRect, color tint: PlatformColor?, context: CGContext) {
+        guard size.width > 0, size.height > 0 else { return }
+        let ink = color(tint ?? PlatformColor(red: 0, green: 0, blue: 0, alpha: 1))
+        let runs = [CGTextRun(glyph, font: iconFont(size.width), color: ink)]
+        let options = CGTextOptions(alignment: .center, lineLimit: 1, truncation: .clip)
+        let height = CGContext.measureText(runs, options: options, proposed: CGSize(width: CGFloat.infinity, height: .infinity)).height
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: rect.minX, y: rect.minY)
+        context.scaleBy(x: rect.width / size.width, y: rect.height / size.height)
+        context.drawText(runs, options: options, in: CGRect(x: 0, y: (size.height - height) / 2, width: size.width, height: height), flipped: true)
     }
 
     /// The pixels of a platform image, decoding PNG and JPEG data.

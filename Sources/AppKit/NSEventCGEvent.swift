@@ -2,12 +2,29 @@ import ShimSupport
 
 // Conversion between AppKit events and Quartz events.
 
+/// The fields of a trackpad gesture's event. Quartz has no names for them, and
+/// Apple does not document their numbers: these are the ones with which apps
+/// make such events.
+private enum GestureField {
+    /// Which gesture: `zoom` or another number of IOKit's event types.
+    static let kind = CGEventField(rawValue: 110)!
+    static let zoom: Int64 = 8
+    /// How far a zoom gesture magnifies.
+    static let magnification = CGEventField(rawValue: 113)!
+}
+
 extension NSEvent {
     /// An event with the contents of a Quartz event, or nil when AppKit has
     /// no event of that kind. The event belongs to no window, so its
     /// `locationInWindow` is in screen coordinates.
     public convenience init?(cgEvent: CGEvent) {
-        guard let type = EventType(rawValue: UInt(cgEvent.type.rawValue)) else { return nil }
+        guard var type = EventType(rawValue: UInt(cgEvent.type.rawValue)) else { return nil }
+        if type == .gesture {
+            guard cgEvent.getIntegerValueField(GestureField.kind) == GestureField.zoom else {
+                unimplemented("NSEvent.init(cgEvent:) for a gesture other than a zoom")
+            }
+            type = .magnify
+        }
         var record = _Record()
         record.type = type
         record.modifierFlags = ModifierFlags(rawValue: UInt(truncatingIfNeeded: cgEvent.flags.rawValue))
@@ -45,6 +62,8 @@ extension NSEvent {
             record.pressure = Float(cgEvent.getDoubleValueField(.mouseEventPressure))
             record.deltaX = CGFloat(cgEvent.getIntegerValueField(.mouseEventDeltaX))
             record.deltaY = CGFloat(cgEvent.getIntegerValueField(.mouseEventDeltaY))
+        case .magnify:
+            record.magnification = CGFloat(cgEvent.getDoubleValueField(GestureField.magnification))
         case .keyDown, .keyUp, .flagsChanged:
             // The characters of a key event come from the keyboard layout.
             unimplemented("NSEvent.init(cgEvent:) for a keyboard event")

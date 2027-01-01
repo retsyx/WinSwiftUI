@@ -1,7 +1,9 @@
 // Text measured by Core Graphics (WSUCoreGraphics's DirectWrite layout, for
 // AppKit's string drawing into a bitmap) against the same text measured by
-// the bridge (XAML's TextBlock): they must agree within a point. Nothing is
-// shown: both sides only measure.
+// the bridge (XAML's TextBlock): they must agree within a point. And the
+// runs' backgrounds, which both fill by the same rules (version 14's T1 to
+// T3): they must fill the same pixels. Nothing is shown: both sides only
+// measure, and draw into an image.
 import Foundation
 import WSUBridgePlatform
 import WSUCoreGraphics
@@ -117,4 +119,81 @@ func coreGraphicsTextScenario(_ h: Harness, _ runner: Runner) async {
             + " (ascent \(metrics.ascent), descent \(metrics.descent), gap \(metrics.leading))")
     }
     Harness.log("  the largest difference: \(worst) points")
+    compareBackgrounds(h)
+}
+
+/// The runs' backgrounds by themselves, their text in no colour, drawn by the
+/// bridge and by Core Graphics. Where an edge is inside a pixel the two may
+/// differ by an eighth of it: one draws with the graphics processor, the other
+/// does not.
+@MainActor
+private func compareBackgrounds(_ h: Harness) {
+    struct Case {
+        var name: String
+        /// Runs with and without a background, in turn, beginning without.
+        var texts: [String]
+        var options = TextLayoutOptions()
+        var width: Double
+        var sizes: [Double] = [13]
+    }
+    let quick = ["The quick ", "brown fox jumps", " over the lazy ", "dog"]
+    // Just enough for two words and the ellipsis beside them.
+    let words = ["The quick", "\u{2026}"].map {
+        h.platform.measureText([TextRun($0, font: FontDescription(size: 13), color: .black)], options: TextLayoutOptions(),
+                               proposed: CGSize(width: CGFloat.infinity, height: .infinity)).width
+    }
+    let room = Double((words[0] + words[1]).rounded(.up)) + 1
+    let cases: [Case] = [
+        Case(name: "on one line", texts: quick, width: 300),
+        Case(name: "wrapped, line spacing 6", texts: quick, options: TextLayoutOptions(lineSpacing: 6), width: 90),
+        Case(name: "white space at the ends of lines", texts: ["", "one  \ntwo  "], width: 200),
+        Case(name: "centred", texts: quick, options: TextLayoutOptions(alignment: .center), width: 120),
+        Case(name: "two sizes", texts: ["small ", "LARGE and", " small ", "again"], width: 110, sizes: [11, 20]),
+        Case(name: "cut in a marked run", texts: quick, options: TextLayoutOptions(lineLimit: 1, truncation: .tail), width: 120),
+        Case(name: "cut after a marked run", texts: quick, options: TextLayoutOptions(lineLimit: 1, truncation: .tail), width: 200),
+        Case(name: "cut where a marked run ends", texts: ["", "The quick", " brown fox"],
+             options: TextLayoutOptions(lineLimit: 1, truncation: .tail), width: room),
+        Case(name: "cut where a marked run begins", texts: ["The quick", " brown fox"],
+             options: TextLayoutOptions(lineLimit: 1, truncation: .tail), width: room),
+        Case(name: "cut at the head where a marked run begins", texts: ["jumps over the ", "The quick"],
+             options: TextLayoutOptions(lineLimit: 1, truncation: .head), width: room),
+        Case(name: "cut at the head", texts: quick, options: TextLayoutOptions(lineLimit: 1, truncation: .head), width: 120),
+        Case(name: "cut in the middle", texts: quick, options: TextLayoutOptions(lineLimit: 1, truncation: .middle), width: 120),
+        Case(name: "clipped", texts: quick, options: TextLayoutOptions(lineLimit: 1, truncation: .clip), width: 100),
+        Case(name: "Hebrew", texts: ["\u{5D0}\u{5D1}\u{5D2} ", "\u{5D3}\u{5D4} two", " \u{5D5}\u{5D6}"], width: 200),
+    ]
+    let marked = PlatformColor(red: 0, green: 0, blue: 1)
+    for item in cases {
+        let runs = item.texts.enumerated().map { index, text in
+            TextRun(text, font: FontDescription(size: item.sizes[index % item.sizes.count]), color: .clear,
+                    backgroundColor: index % 2 == 1 ? marked : nil)
+        }
+        let height = Int(h.platform.measureText(runs, options: item.options, proposed: CGSize(width: item.width, height: .infinity)).height.rounded(.up))
+        let frame = CGRect(x: 0, y: 0, width: item.width, height: Double(height))
+        let text = h.platform.makeText()
+        text.frame = frame
+        text.setText(runs, options: item.options)
+        let width = Int(item.width)
+        guard let bridge = text.renderImage(scale: 1)?.pixels, bridge.width == width, bridge.height == height,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let data = context.data else {
+            h.check(false, "backgrounds, \(item.name): pictures of \(width) by \(height) pixels")
+            continue
+        }
+        context.drawText(runs.map { run in
+            CGTextRun(run.text, font: cgFont(run.font), color: CGColor(gray: 0, alpha: 0),
+                      backgroundColor: run.backgroundColor.map { _ in CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1) })
+        }, options: cgOptions(item.options), in: frame, flipped: false)
+        let bytes = data.assumingMemoryBound(to: UInt8.self)
+        var filled = 0, worst = 0
+        for y in 0..<height {
+            for x in 0..<width {
+                let alpha = Int(bytes[y * context.bytesPerRow + x * 4 + 3])
+                if alpha > 128 { filled += 1 }
+                worst = max(worst, abs(alpha - Int(bridge.pixel(x: x, y: y).alpha)))
+            }
+        }
+        h.check(filled > 0 && worst <= 32, "backgrounds, \(item.name): \(filled) pixels filled, the largest difference \(worst) of 255")
+    }
 }

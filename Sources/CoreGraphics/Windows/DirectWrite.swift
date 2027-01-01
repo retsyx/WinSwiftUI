@@ -177,6 +177,18 @@ extension COMPointer where Interface == DWrite.Factory {
     }
 }
 
+extension COMPointer where Interface == DWrite.InlineObject {
+    /// How much of a line the object takes: IDWriteInlineObject::GetMetrics,
+    /// slot 4, which fills a DWRITE_INLINE_OBJECT_METRICS (three floats, the
+    /// width first, and a BOOL).
+    func width() throws -> Float {
+        typealias Method = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> HRESULT
+        var metrics: (width: Float, height: Float, baseline: Float, supportsSideways: Int32) = (0, 0, 0, 0)
+        try comCheck(comMethod(raw, 4, Method.self)(raw, &metrics), "IDWriteInlineObject::GetMetrics")
+        return metrics.width
+    }
+}
+
 // MARK: Fonts
 
 extension COMPointer where Interface == DWrite.FontCollection {
@@ -437,6 +449,11 @@ extension COMPointer where Interface == DWrite.TextLayout {
         try comCheck(comMethod(raw, 65, Method.self)(raw, UInt32(position), trailing ? 1 : 0, &x, &y, &metrics),
                      "IDWriteTextLayout::HitTestTextPosition")
         return (x, y, metrics)
+    }
+
+    /// Whether an ellipsis is shown in place of a character.
+    func isTrimmed(at position: Int) throws -> Bool {
+        try hitTest(position: position, trailing: false).metrics.isTrimmed != 0
     }
 
     /// IDWriteTextLayout::HitTestTextRange, slot 66, at the layout's origin.

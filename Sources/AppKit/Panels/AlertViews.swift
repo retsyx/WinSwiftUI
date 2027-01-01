@@ -4,7 +4,9 @@ import WSUPlatform
 // window into a bitmap (`cacheDisplay(in:to:)`). The platform's dialog shows
 // the alert, so the views own no elements and nothing of them is on a screen
 // (see the top of Panels/Alerts.swift): each draws itself, in AppKit's
-// colours, when the window's content is asked for its picture.
+// colours, when the window's content is asked for its picture. The accessory
+// view has an element, which is in the dialog and not in the window's content,
+// so it is drawn into the picture from there.
 
 /// A view that owns no platform element and draws itself where
 /// `cacheDisplay(in:to:)` draws a view it is in.
@@ -84,16 +86,23 @@ extension _NSAlertButton: _NSDrawnWithoutElement {
 
 extension NSView {
     /// Draws into the bitmap, which shows `rect` of this view, the views in
-    /// it that own no element and draw themselves.
+    /// it that own no element and draw themselves, and an alert's accessory
+    /// view, whose element is in the platform's dialog.
     func _drawViewsWithoutElements(in rect: NSRect, into bitmap: NSBitmapImageRep) {
         var drawn: [any _NSDrawnWithoutElement] = []
+        var accessory: NSView?
+        let hosted = (window as? _NSAlertPanel)?._hostedAccessory
         func collect(_ view: NSView) {
             guard !view.isHidden else { return }
+            if view === hosted {
+                accessory = view
+                return
+            }
             if view._element == nil, let view = view as? any _NSDrawnWithoutElement { drawn.append(view) }
             for child in view.subviews { collect(child) }
         }
         for child in subviews { collect(child) }
-        guard !drawn.isEmpty, let context = bitmap._makeCGContext() else { return }
+        guard !drawn.isEmpty || accessory != nil, let context = bitmap._makeCGContext() else { return }
 
         // A point of a view in the bitmap's pixels, which count up from its bottom.
         let scaleX = CGFloat(bitmap.pixelsWide) / rect.width, scaleY = CGFloat(bitmap.pixelsHigh) / rect.height
@@ -114,6 +123,12 @@ extension NSView {
                 }
             }
             context.restoreGState()
+        }
+        if let accessory, let element = accessory._element,
+           let image = element.renderImage(scale: Double(max(scaleX, scaleY))).flatMap(NSImage._cgImage(of:)) {
+            let size = element.frame.size, corner = place(accessory.isFlipped ? NSPoint(x: accessory.bounds.minX, y: accessory.bounds.maxY)
+                                                                              : accessory.bounds.origin, of: accessory)
+            context.draw(image, in: CGRect(x: corner.x, y: corner.y, width: size.width * scaleX, height: size.height * scaleY))
         }
         bitmap._concealMemory()
     }

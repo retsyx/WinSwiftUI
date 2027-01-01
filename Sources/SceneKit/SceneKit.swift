@@ -22,6 +22,7 @@
 //   SCNRenderer.swift     SCNSceneRenderer, SCNRenderer, SCNNodeRendererDelegate, SCNHitTestResult
 //   SCNHitTesting.swift   hit-test options, the triangle hierarchy, the search
 //   SCNTransaction.swift  SCNTransaction
+//   SceneState.swift      what an open transaction keeps from renderers
 //   SCNParametricGeometry.swift  SCNBoundingVolume, SCNPlane, SCNBox, SCNSphere
 //   Renderer/             the renderer: frame, surface shader, resources, prepare
 //

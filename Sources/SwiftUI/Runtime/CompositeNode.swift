@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import WSUCombine
 
 // Nodes for views that have a `body`, and the link between a view's state
@@ -53,11 +52,7 @@ internal final class _CompositeNode<V: View>: _ForwardingNode {
         guard let view else { return }
         _linkProperties(of: view, to: self, slots: &slots)
         // Reading an `@Observable` model inside `body` subscribes this node.
-        let body = withObservationTracking {
-            view.body
-        } onChange: { [weak self] in
-            self?.invalidate()
-        }
+        let body = observing { view.body }
         self.body = body
         bodyEnvironment = environment
         child = reconcile(child, with: body, environment: environment)
@@ -279,11 +274,7 @@ internal final class _CustomModifierNode<M: ViewModifier>: _ForwardingNode {
     private func evaluate() {
         guard let modifier else { return }
         _linkProperties(of: modifier, to: self, slots: &slots)
-        let body = withObservationTracking {
-            modifier.body(content: _ViewModifier_Content<M>())
-        } onChange: { [weak self] in
-            self?.invalidate()
-        }
+        let body = observing { modifier.body(content: _ViewModifier_Content<M>()) }
         self.body = body
         bodyEnvironment = environment
         child = reconcile(child, with: body, environment: environment)

@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import WSUAppKit
 import WSUPlatform
 
@@ -455,11 +454,7 @@ internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _Hos
     /// it read calls it again.
     private func updateView() {
         guard let representable, let nsView, let context else { return }
-        withObservationTracking {
-            representable.updateNSView(nsView, context: context)
-        } onChange: { [weak self] in
-            self?.invalidate()
-        }
+        observing { representable.updateNSView(nsView, context: context) }
     }
 
     override func didMount() {

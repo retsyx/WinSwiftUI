@@ -348,6 +348,13 @@ final class LoweringTests: XCTestCase {
             final class Kept: NSObject {}
             extension Kept: Encodable {}
             final class Keyed: NSObject, Codable { enum CodingKeys: CodingKey { case x } }
+            protocol Stored: Named, Codable {}
+            protocol Named {}
+            typealias Coded = Swift.Codable & Sendable
+            final class Refined: NSObject, Stored {}
+            final class Both: NSObject, Codable & Sendable {}
+            final class Aliased: NSObject, Coded {}
+            final class Titled: NSObject, Named {}
             protocol Asked: NSObject {}
             extension Origin: CustomReflectable {}
             func make() {
@@ -367,6 +374,13 @@ final class LoweringTests: XCTestCase {
             final class Kept: NSObject {}
             extension Kept: Encodable {}
             final class Keyed: NSObject, Codable { \(word) enum CodingKeys: CodingKey { case x } }
+            protocol Stored: Named, Codable {}
+            protocol Named {}
+            typealias Coded = Swift.Codable & Sendable
+            final class Refined: NSObject, Stored {}
+            final class Both: NSObject, Codable & Sendable {}
+            final class Aliased: NSObject, Coded {}
+            final class Titled: NSObject, Named { \(word)}
             protocol Asked: NSObject {}
             extension Origin: CustomReflectable {}
             func make() {

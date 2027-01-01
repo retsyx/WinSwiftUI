@@ -208,8 +208,7 @@ private func startsAPath(after unit: UInt8) -> Bool {
 /// has a name Windows would rewrite, and an item of exactly that name
 /// exists, the path is that item's, unrewritten; where none does, it is
 /// what Windows makes of it, as before, which is also the file that
-/// Foundation, which goes through Win32, made under the name. LAD removes a
-/// build folder so, whatever the sandboxed program in it left.
+/// Foundation, which goes through Win32, made under the name.
 ///
 /// Only for a call that opens, creates, renames or removes a file system
 /// item by its path. Not for what a program is given (an argument, an

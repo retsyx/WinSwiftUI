@@ -562,13 +562,29 @@ extension NSAttributedString {
     /// Whether Core Graphics's text engine measures, not the platform.
     private var _isMeasuredByCoreGraphics: Bool { NSGraphicsContext._drawingCG != nil || !Thread.isMainThread }
 
-    /// The size the string takes when drawn without a width to wrap in.
+    /// The size the string takes when drawn without a width to wrap in. The
+    /// white space a line ends in counts, as in every line AppKit measures;
+    /// the platform's text elements leave it out.
     public func size() -> NSSize {
+        var size = NSSize.zero
         if _isMeasuredByCoreGraphics {
             let text = _cgText
-            return CGContext.measureText(text.runs, options: text.options, proposed: _NSTextLayout.unconstrained)
+            size = CGContext.measureText(text.runs, options: text.options, proposed: _NSTextLayout.unconstrained)
+        } else {
+            size = _NSTextLayout(self).size(proposed: _NSTextLayout.unconstrained)
         }
-        return _NSTextLayout(self).size(proposed: _NSTextLayout.unconstrained)
+        size.width = max(size.width, _widthWithTrailingWhiteSpace)
+        return size
+    }
+
+    /// The unwrapped string's width with the white space its lines end in, or
+    /// zero when none does. Only Core Graphics's text engine measures it.
+    private var _widthWithTrailingWhiteSpace: CGFloat {
+        let endsInWhiteSpace = string.split(whereSeparator: \.isNewline).contains { $0.last?.isWhitespace == true }
+        guard endsInWhiteSpace else { return 0 }
+        let text = _cgText
+        return CGContext.measureText(text.runs, options: text.options, proposed: _NSTextLayout.unconstrained,
+                                     countsTrailingWhitespace: true).width
     }
 
     /// Draws the string, unwrapped, with the corner of its box at `point`:
@@ -639,11 +655,15 @@ extension NSAttributedString {
     /// The rectangle the string takes. With `.usesLineFragmentOrigin` it
     /// wraps to the size's width, when that is not zero, and the rectangle's
     /// origin is zero. Without it the origin is relative to the first
-    /// line's baseline, so for one line `minY` is the descent, negated.
+    /// line's baseline, so for one line `minY` is the descent, negated. The
+    /// white space a line ends in counts where the string does not wrap.
     public func boundingRect(with size: NSSize, options: NSStringDrawingOptions = [], context: NSStringDrawingContext? = nil) -> NSRect {
-        let bounds = _isMeasuredByCoreGraphics
+        var bounds = _isMeasuredByCoreGraphics
             ? _cgBoundingRect(_cgText, with: size, options: options)
             : _boundingRect(_NSTextLayout(self), with: size, options: options)
+        if !options.contains(.usesLineFragmentOrigin) || size.width <= 0 {
+            bounds.size.width = max(bounds.width, _widthWithTrailingWhiteSpace)
+        }
         context?.totalBounds = bounds
         return bounds
     }

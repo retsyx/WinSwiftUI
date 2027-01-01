@@ -44,7 +44,7 @@ final class PickTimingTests: XCTestCase {
         let first = pick()
         let firstPick = Date().timeIntervalSince(firstStart)
         XCTAssertEqual(first.count, 1)
-        XCTAssertTrue(geometry._mesh().hasAcceleration)
+        XCTAssertTrue(geometry._mesh(geometry._state.current).hasAcceleration)
 
         // Later picks use it.
         let count = 500

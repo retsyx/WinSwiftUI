@@ -125,6 +125,110 @@ final class HeadlessRenderingTests: XCTestCase {
         XCTAssertEqual(pixel(again, 10, 17), [0, 0, 255, 255])
     }
 
+    /// A symbol is the icon font's glyph in its tint, stretched to its
+    /// element. One the font lacks, or not named by its code point, is
+    /// nothing, and not a box.
+    func testSymbols() throws {
+        let f = Fixture()
+        let top = f.container(rect(0, 0, 60, 60))
+        let symbol = f.platform.makeImageElement() as! HeadlessImageElement
+        symbol.frame = rect(10, 20, 40, 40)
+        top.insertChild(symbol, at: nil)
+        func inked(_ name: String) throws -> [(x: Int, y: Int)] {
+            let image = try XCTUnwrap(f.platform.makeSymbolImage(named: name, pointSize: 20, weight: 700))
+            symbol.setImage(image, interpolation: .default, tint: red)
+            let bitmap = try XCTUnwrap(top.renderImage(scale: 1)?.pixels)
+            return (0..<60).flatMap { y in (0..<60).filter { bitmap.pixel(x: $0, y: y).alpha > 128 }.map { ($0, y) } }
+        }
+        // A plus: in the middle of its box, as wide as high, one stroke across and one down.
+        let plus = try inked("U+E710")
+        let columns = plus.map(\.x), rows = plus.map(\.y)
+        let (left, right) = (try XCTUnwrap(columns.min()), try XCTUnwrap(columns.max()))
+        let (top1, bottom) = (try XCTUnwrap(rows.min()), try XCTUnwrap(rows.max()))
+        XCTAssertEqual(Double(left + right + 1) / 2, 30, accuracy: 1.5)
+        XCTAssertEqual(Double(top1 + bottom + 1) / 2, 40, accuracy: 1.5)
+        XCTAssertEqual(right - left, bottom - top1, accuracy: 2)
+        XCTAssertGreaterThan(right - left, 24, "the glyph at twice its 20 points")
+        XCTAssertLessThan(plus.count, 8 * (right - left), "two strokes, and no box")
+        let middle = plus[plus.count / 2]
+        XCTAssertEqual(pixel(top.renderImage(scale: 1), middle.x, middle.y), [255, 0, 0, 255])
+        XCTAssertTrue(try inked("U+F8FF").isEmpty)
+        XCTAssertTrue(try inked("Search").isEmpty)
+    }
+
+    /// A control's own text is drawn and nothing else of it: a field's text
+    /// in its colour or its placeholder, an editor's lines, a picker's choice,
+    /// and a segmented control's titles, paler when the control or the
+    /// segment is disabled.
+    func testTheTextOfControls() throws {
+        let f = Fixture()
+        let top = f.container(rect(0, 0, 200, 100))
+        /// The columns with ink in a part of the picture, and the most opaque of it.
+        func ink(_ area: CGRect) throws -> (columns: ClosedRange<Int>?, strength: Int) {
+            let bitmap = try XCTUnwrap(top.renderImage(scale: 1)?.pixels)
+            var columns: [Int] = [], strength = 0
+            for y in Int(area.minY)..<Int(area.maxY) {
+                for x in Int(area.minX)..<Int(area.maxX) {
+                    let alpha = Int(bitmap.pixel(x: x, y: y).alpha)
+                    if alpha > 40 { columns.append(x) }
+                    strength = max(strength, alpha)
+                }
+            }
+            return (columns.min().map { $0...(columns.max() ?? $0) }, strength)
+        }
+
+        let field = f.platform.makeField(.textField) as! HeadlessField
+        field.frame = rect(0, 0, 200, 32)
+        field.textInsets = PlatformInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
+        top.insertChild(field, at: nil)
+        XCTAssertNil(try ink(field.frame).columns, "an empty field")
+        field.placeholder = "Search"
+        let placeholder = try ink(field.frame)
+        XCTAssertEqual(try XCTUnwrap(placeholder.columns).lowerBound, 11, accuracy: 2)
+        field.text = "Search"
+        field.setFont(FontDescription(size: 14), color: red)
+        let text = try ink(field.frame)
+        XCTAssertGreaterThan(text.strength, placeholder.strength)
+        field.alignment = .trailing
+        XCTAssertEqual(try XCTUnwrap(try ink(field.frame).columns).upperBound, 189, accuracy: 2)
+        field.isEnabled = false
+        XCTAssertLessThan(try ink(field.frame).strength, 110)
+        field.removeFromParent()
+
+        let editor = f.platform.makeField(.textEditor) as! HeadlessField
+        editor.frame = rect(0, 0, 100, 100)
+        editor.textInsets = PlatformInsets(top: 0, leading: 0, bottom: 60, trailing: 0)
+        editor.setFont(FontDescription(size: 14), color: red)
+        editor.text = "One line that wraps, and another\nand more\nand more"
+        top.insertChild(editor, at: nil)
+        XCTAssertNotNil(try ink(rect(0, 0, 100, 18)).columns)
+        XCTAssertNotNil(try ink(rect(0, 20, 100, 18)).columns)
+        XCTAssertNil(try ink(rect(0, 41, 100, 59)).columns, "what does not fit is cut")
+        editor.removeFromParent()
+
+        let segments = f.platform.makeControl(.segmented) as! HeadlessControl
+        segments.frame = rect(0, 0, 200, 32)
+        segments.items = ["Front", "Back"]
+        segments.disabledItems = [1]
+        top.insertChild(segments, at: nil)
+        let front = try ink(rect(0, 0, 100, 32)), back = try ink(rect(100, 0, 100, 32))
+        for (columns, middle) in [(try XCTUnwrap(front.columns), 50.0), (try XCTUnwrap(back.columns), 150.0)] {
+            XCTAssertEqual(Double(columns.lowerBound + columns.upperBound + 1) / 2, middle, accuracy: 2)
+        }
+        XCTAssertGreaterThan(front.strength, 2 * back.strength)
+        segments.removeFromParent()
+
+        let picker = f.platform.makeControl(.picker) as! HeadlessControl
+        picker.frame = rect(0, 0, 200, 32)
+        picker.items = ["A", "The longer of the two"]
+        top.insertChild(picker, at: nil)
+        let short = try XCTUnwrap(try ink(picker.frame).columns)
+        picker.value = 1
+        XCTAssertGreaterThan(try XCTUnwrap(try ink(picker.frame).columns).count, 5 * short.count, "the chosen item alone")
+        picker.value = -1
+        XCTAssertNil(try ink(picker.frame).columns)
+    }
+
     /// Text in a text element and on a canvas is drawn at its place, in its
     /// runs' colours, as wide as the platform measures it with DirectWrite.
     func testText() throws {

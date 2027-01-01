@@ -22,6 +22,23 @@ public protocol SCNBoundingVolume: NSObjectProtocol {
     var boundingSphere: (center: SCNVector3, radius: Float) { get }
 }
 
+/// The measurements of every built-in shape; each uses its own.
+struct ShapeMeasurements {
+    var width: CGFloat = 1
+    var height: CGFloat = 1
+    var length: CGFloat = 1
+    var cornerRadius: CGFloat = 0
+    var chamferRadius: CGFloat = 0
+    var radius: CGFloat = 0.5
+    var widthSegmentCount = 1
+    var heightSegmentCount = 1
+    var lengthSegmentCount = 1
+    var cornerSegmentCount = 10
+    var chamferSegmentCount = 5
+    var segmentCount = 48
+    var isGeodesic = false
+}
+
 /// A rectangle in the plane of the X and Y axes, centred on the origin and
 /// facing the positive Z axis. It has one side.
 open class SCNPlane: SCNGeometry {
@@ -33,23 +50,41 @@ open class SCNPlane: SCNGeometry {
     }
 
     /// The extent along the X axis.
-    open var width: CGFloat = 1
+    open var width: CGFloat {
+        get { _state.current.measurements.width }
+        set { _change { $0.measurements.width = newValue } }
+    }
     /// The extent along the Y axis.
-    open var height: CGFloat = 1
+    open var height: CGFloat {
+        get { _state.current.measurements.height }
+        set { _change { $0.measurements.height = newValue } }
+    }
     /// The number of subdivisions along the X axis.
-    open var widthSegmentCount: Int = 1
+    open var widthSegmentCount: Int {
+        get { _state.current.measurements.widthSegmentCount }
+        set { _change { $0.measurements.widthSegmentCount = newValue } }
+    }
     /// The number of subdivisions along the Y axis.
-    open var heightSegmentCount: Int = 1
+    open var heightSegmentCount: Int {
+        get { _state.current.measurements.heightSegmentCount }
+        set { _change { $0.measurements.heightSegmentCount = newValue } }
+    }
     /// The radius of the rounded corners; zero for square corners.
-    open var cornerRadius: CGFloat = 0
+    open var cornerRadius: CGFloat {
+        get { _state.current.measurements.cornerRadius }
+        set { _change { $0.measurements.cornerRadius = newValue } }
+    }
     /// The number of line segments that draw each rounded corner.
-    open var cornerSegmentCount: Int = 10
+    open var cornerSegmentCount: Int {
+        get { _state.current.measurements.cornerSegmentCount }
+        set { _change { $0.measurements.cornerSegmentCount = newValue } }
+    }
 
     /// Positions, normals and texture coordinates, in that order.
-    open override var sources: [SCNGeometrySource] { built().sources }
+    open override var sources: [SCNGeometrySource] { _data(_state.current).sources }
 
     /// One element of triangles.
-    open override var elements: [SCNGeometryElement] { built().elements }
+    open override var elements: [SCNGeometryElement] { _data(_state.current).elements }
 
     private struct Measurements: Hashable {
         var width, height, cornerRadius: CGFloat
@@ -61,10 +96,11 @@ open class SCNPlane: SCNGeometry {
     /// them, a fan from the centre to an outline whose straight sides are
     /// cut into the segment counts and whose corners are arcs of
     /// `cornerSegmentCount` segments; the inside is not subdivided.
-    private func built() -> (sources: [SCNGeometrySource], elements: [SCNGeometryElement]) {
-        let key = Measurements(width: width, height: height, cornerRadius: cornerRadius,
-                               widthSegments: max(1, widthSegmentCount), heightSegments: max(1, heightSegmentCount),
-                               cornerSegments: max(1, cornerSegmentCount))
+    override func _data(_ values: Values) -> (sources: [SCNGeometrySource], elements: [SCNGeometryElement]) {
+        let shape = values.measurements
+        let key = Measurements(width: shape.width, height: shape.height, cornerRadius: shape.cornerRadius,
+                               widthSegments: max(1, shape.widthSegmentCount), heightSegments: max(1, shape.heightSegmentCount),
+                               cornerSegments: max(1, shape.cornerSegmentCount))
         return _queryCache.shape(key: AnyHashable(key)) {
             var mesh = ShapeMesh()
             let w = Double(key.width), h = Double(key.height)
@@ -117,8 +153,9 @@ open class SCNPlane: SCNGeometry {
         }
     }
 
-    override func _vertexBounds() -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
-        let half = SIMD3(Float(width) / 2, Float(height) / 2, 0)
+    override func _vertexBounds(_ values: Values) -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
+        let shape = values.measurements
+        let half = SIMD3(Float(shape.width) / 2, Float(shape.height) / 2, 0)
         return (-half, half)
     }
 
@@ -154,29 +191,53 @@ open class SCNBox: SCNGeometry {
     }
 
     /// The extent along the X axis.
-    open var width: CGFloat = 1
+    open var width: CGFloat {
+        get { _state.current.measurements.width }
+        set { _change { $0.measurements.width = newValue } }
+    }
     /// The extent along the Y axis.
-    open var height: CGFloat = 1
+    open var height: CGFloat {
+        get { _state.current.measurements.height }
+        set { _change { $0.measurements.height = newValue } }
+    }
     /// The extent along the Z axis.
-    open var length: CGFloat = 1
+    open var length: CGFloat {
+        get { _state.current.measurements.length }
+        set { _change { $0.measurements.length = newValue } }
+    }
     /// The radius of the rounded edges and corners; zero for sharp ones.
-    open var chamferRadius: CGFloat = 0
+    open var chamferRadius: CGFloat {
+        get { _state.current.measurements.chamferRadius }
+        set { _change { $0.measurements.chamferRadius = newValue } }
+    }
     /// The number of subdivisions of each face along the X axis.
-    open var widthSegmentCount: Int = 1
+    open var widthSegmentCount: Int {
+        get { _state.current.measurements.widthSegmentCount }
+        set { _change { $0.measurements.widthSegmentCount = newValue } }
+    }
     /// The number of subdivisions of each face along the Y axis.
-    open var heightSegmentCount: Int = 1
+    open var heightSegmentCount: Int {
+        get { _state.current.measurements.heightSegmentCount }
+        set { _change { $0.measurements.heightSegmentCount = newValue } }
+    }
     /// The number of subdivisions of each face along the Z axis.
-    open var lengthSegmentCount: Int = 1
+    open var lengthSegmentCount: Int {
+        get { _state.current.measurements.lengthSegmentCount }
+        set { _change { $0.measurements.lengthSegmentCount = newValue } }
+    }
     /// The number of line segments that draw each rounded edge.
-    open var chamferSegmentCount: Int = 5
+    open var chamferSegmentCount: Int {
+        get { _state.current.measurements.chamferSegmentCount }
+        set { _change { $0.measurements.chamferSegmentCount = newValue } }
+    }
 
     /// Positions, normals and texture coordinates, in that order.
-    open override var sources: [SCNGeometrySource] { built().sources }
+    open override var sources: [SCNGeometrySource] { _data(_state.current).sources }
 
     /// Six elements of triangles, one for each face, in the order of the
     /// materials SceneKit documents for a box: front (+Z), right (+X), back
     /// (-Z), left (-X), top (+Y), bottom (-Y).
-    open override var elements: [SCNGeometryElement] { built().elements }
+    open override var elements: [SCNGeometryElement] { _data(_state.current).elements }
 
     private struct Measurements: Hashable {
         var width, height, length, chamferRadius: CGFloat
@@ -190,10 +251,11 @@ open class SCNBox: SCNGeometry {
     /// through 45 degrees to meet the neighbouring face's. A rounded edge so
     /// has chamferSegmentCount segments, or one more when the count is odd.
     /// The radius is limited to half the smallest side.
-    private func built() -> (sources: [SCNGeometrySource], elements: [SCNGeometryElement]) {
-        let key = Measurements(width: width, height: height, length: length, chamferRadius: chamferRadius,
-                               widthSegments: max(1, widthSegmentCount), heightSegments: max(1, heightSegmentCount),
-                               lengthSegments: max(1, lengthSegmentCount), chamferSegments: max(1, chamferSegmentCount))
+    override func _data(_ values: Values) -> (sources: [SCNGeometrySource], elements: [SCNGeometryElement]) {
+        let shape = values.measurements
+        let key = Measurements(width: shape.width, height: shape.height, length: shape.length, chamferRadius: shape.chamferRadius,
+                               widthSegments: max(1, shape.widthSegmentCount), heightSegments: max(1, shape.heightSegmentCount),
+                               lengthSegments: max(1, shape.lengthSegmentCount), chamferSegments: max(1, shape.chamferSegmentCount))
         return _queryCache.shape(key: AnyHashable(key)) {
             let half = SIMD3(Double(key.width), Double(key.height), Double(key.length)) / 2
             let radius = min(max(0, Double(key.chamferRadius)), half.x, half.y, half.z)
@@ -249,8 +311,9 @@ open class SCNBox: SCNGeometry {
         }
     }
 
-    override func _vertexBounds() -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
-        let half = SIMD3(Float(width) / 2, Float(height) / 2, Float(length) / 2)
+    override func _vertexBounds(_ values: Values) -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
+        let shape = values.measurements
+        let half = SIMD3(Float(shape.width) / 2, Float(shape.height) / 2, Float(shape.length) / 2)
         return (-half, half)
     }
 
@@ -284,18 +347,27 @@ open class SCNSphere: SCNGeometry {
         self.radius = radius
     }
 
-    open var radius: CGFloat = 0.5
+    open var radius: CGFloat {
+        get { _state.current.measurements.radius }
+        set { _change { $0.measurements.radius = newValue } }
+    }
     /// Whether the surface is built from triangles of nearly equal size
     /// instead of from lines of latitude and longitude.
-    open var isGeodesic: Bool = false
+    open var isGeodesic: Bool {
+        get { _state.current.measurements.isGeodesic }
+        set { _change { $0.measurements.isGeodesic = newValue } }
+    }
     /// The number of subdivisions around the sphere and from pole to pole.
-    open var segmentCount: Int = 48
+    open var segmentCount: Int {
+        get { _state.current.measurements.segmentCount }
+        set { _change { $0.measurements.segmentCount = newValue } }
+    }
 
     /// Positions, normals and texture coordinates, in that order.
-    open override var sources: [SCNGeometrySource] { built().sources }
+    open override var sources: [SCNGeometrySource] { _data(_state.current).sources }
 
     /// One element of triangles.
-    open override var elements: [SCNGeometryElement] { built().elements }
+    open override var elements: [SCNGeometryElement] { _data(_state.current).elements }
 
     private struct Measurements: Hashable {
         var radius: CGFloat
@@ -317,8 +389,9 @@ open class SCNSphere: SCNGeometry {
     ///
     /// How SceneKit turns `segmentCount` into rows and columns is not
     /// documented; these are choices.
-    private func built() -> (sources: [SCNGeometrySource], elements: [SCNGeometryElement]) {
-        let key = Measurements(radius: radius, geodesic: isGeodesic, segments: max(3, segmentCount))
+    override func _data(_ values: Values) -> (sources: [SCNGeometrySource], elements: [SCNGeometryElement]) {
+        let shape = values.measurements
+        let key = Measurements(radius: shape.radius, geodesic: shape.isGeodesic, segments: max(3, shape.segmentCount))
         return _queryCache.shape(key: AnyHashable(key)) {
             let r = Double(key.radius)
             var mesh = ShapeMesh()
@@ -395,8 +468,9 @@ open class SCNSphere: SCNGeometry {
         }
     }
 
-    override func _vertexBounds() -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
-        let half = SIMD3<Float>(repeating: Float(radius))
+    override func _vertexBounds(_ values: Values) -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
+        let shape = values.measurements
+        let half = SIMD3<Float>(repeating: Float(shape.radius))
         return (-half, half)
     }
 

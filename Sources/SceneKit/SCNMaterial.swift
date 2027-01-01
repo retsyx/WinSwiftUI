@@ -57,7 +57,22 @@ public enum SCNWrapMode: Int, Sendable {
 
 /// One visual property of a material, a scene background or a light: a
 /// colour, a number or an image, and how an image is mapped.
-open class SCNMaterialProperty: NSObject {
+open class SCNMaterialProperty: NSObject, SceneObject {
+    struct Values {
+        var contents: Any?
+        var intensity: CGFloat = 1
+        var minificationFilter: SCNFilterMode = .linear
+        var magnificationFilter: SCNFilterMode = .linear
+        var mipFilter: SCNFilterMode = .nearest
+        var contentsTransform: SCNMatrix4 = SCNMatrix4Identity
+        var wrapS: SCNWrapMode = .clamp
+        var wrapT: SCNWrapMode = .clamp
+        var mappingChannel: Int = 0
+        var maxAnisotropy: CGFloat = 1
+    }
+
+    final var _state = SceneValues(Values())
+
     public override init() {
         super.init()
     }
@@ -72,33 +87,55 @@ open class SCNMaterialProperty: NSObject {
     /// properties such as metalness) or image the property takes its value
     /// from. Nil stands for the default of the slot the property fills: for
     /// example white for a material's `diffuse` and black for its `emission`.
-    open var contents: Any?
+    open var contents: Any? {
+        get { _state.current.contents }
+        set { _change { $0.contents = newValue } }
+    }
 
     /// A factor applied to the contents.
-    open var intensity: CGFloat = 1
+    open var intensity: CGFloat {
+        get { _state.current.intensity }
+        set { _change { $0.intensity = newValue } }
+    }
 
-    open var minificationFilter: SCNFilterMode = .linear
-    open var magnificationFilter: SCNFilterMode = .linear
-    open var mipFilter: SCNFilterMode = .nearest
-    open var contentsTransform: SCNMatrix4 = SCNMatrix4Identity
-    open var wrapS: SCNWrapMode = .clamp
-    open var wrapT: SCNWrapMode = .clamp
+    open var minificationFilter: SCNFilterMode {
+        get { _state.current.minificationFilter }
+        set { _change { $0.minificationFilter = newValue } }
+    }
+    open var magnificationFilter: SCNFilterMode {
+        get { _state.current.magnificationFilter }
+        set { _change { $0.magnificationFilter = newValue } }
+    }
+    open var mipFilter: SCNFilterMode {
+        get { _state.current.mipFilter }
+        set { _change { $0.mipFilter = newValue } }
+    }
+    open var contentsTransform: SCNMatrix4 {
+        get { _state.current.contentsTransform }
+        set { _change { $0.contentsTransform = newValue } }
+    }
+    open var wrapS: SCNWrapMode {
+        get { _state.current.wrapS }
+        set { _change { $0.wrapS = newValue } }
+    }
+    open var wrapT: SCNWrapMode {
+        get { _state.current.wrapT }
+        set { _change { $0.wrapT = newValue } }
+    }
     /// Which set of texture coordinates maps an image.
-    open var mappingChannel: Int = 0
-    open var maxAnisotropy: CGFloat = 1
+    open var mappingChannel: Int {
+        get { _state.current.mappingChannel }
+        set { _change { $0.mappingChannel = newValue } }
+    }
+    open var maxAnisotropy: CGFloat {
+        get { _state.current.maxAnisotropy }
+        set { _change { $0.maxAnisotropy = newValue } }
+    }
 
     /// Copies every setting of this property into another.
     func copySettings(to other: SCNMaterialProperty) {
-        other.contents = contents
-        other.intensity = intensity
-        other.minificationFilter = minificationFilter
-        other.magnificationFilter = magnificationFilter
-        other.mipFilter = mipFilter
-        other.contentsTransform = contentsTransform
-        other.wrapS = wrapS
-        other.wrapT = wrapT
-        other.mappingChannel = mappingChannel
-        other.maxAnisotropy = maxAnisotropy
+        let values = _state.current
+        other._change { $0 = values }
     }
 }
 
@@ -154,7 +191,7 @@ public struct SCNColorMask: OptionSet, Sendable {
 }
 
 /// The appearance of a geometry's surface.
-open class SCNMaterial: NSObject, NSCopying, SCNShadable {
+open class SCNMaterial: NSObject, NSCopying, SCNShadable, SceneObject {
     /// The formula that combines a material's properties with the lights.
     public struct LightingModel: RawRepresentable, Hashable, Sendable {
         public let rawValue: String
@@ -170,11 +207,38 @@ open class SCNMaterial: NSObject, NSCopying, SCNShadable {
         public static let shadowOnly = LightingModel("SCNLightingModelShadowOnly")
     }
 
+    struct Values {
+        var name: String?
+        var shininess: CGFloat = 1
+        var transparency: CGFloat = 1
+        var lightingModel: LightingModel = .blinn
+        var isLitPerPixel: Bool = true
+        var isDoubleSided: Bool = false
+        var fillMode: SCNFillMode = .fill
+        var cullMode: SCNCullMode = .back
+        var transparencyMode: SCNTransparencyMode = .default
+        var locksAmbientWithDiffuse: Bool = true
+        var writesToDepthBuffer: Bool = true
+        var colorBufferWriteMask: SCNColorMask = .all
+        var readsFromDepthBuffer: Bool = true
+        var fresnelExponent: CGFloat = 3
+        var blendMode: SCNBlendMode = .alpha
+        var shaderModifiers: [SCNShaderModifierEntryPoint: String]?
+        /// What `setValue(_:forKey:)` has set, which the renderer reads for the
+        /// modifiers' arguments.
+        var customValues: [String: Any] = [:]
+    }
+
+    final var _state = SceneValues(Values())
+
     public override init() {
         super.init()
     }
 
-    open var name: String?
+    open var name: String? {
+        get { _state.current.name }
+        set { _change { $0.name = newValue } }
+    }
 
     // MARK: Visual properties
 
@@ -203,59 +267,98 @@ open class SCNMaterial: NSObject, NSCopying, SCNShadable {
     open private(set) var roughness = SCNMaterialProperty()
 
     /// The sharpness of specular highlights.
-    open var shininess: CGFloat = 1
+    open var shininess: CGFloat {
+        get { _state.current.shininess }
+        set { _change { $0.shininess = newValue } }
+    }
 
     /// The opacity of the whole surface, from 0 to 1.
-    open var transparency: CGFloat = 1
+    open var transparency: CGFloat {
+        get { _state.current.transparency }
+        set { _change { $0.transparency = newValue } }
+    }
 
-    open var lightingModel: LightingModel = .blinn
+    open var lightingModel: LightingModel {
+        get { _state.current.lightingModel }
+        set { _change { $0.lightingModel = newValue } }
+    }
 
-    open var isLitPerPixel: Bool = true
+    open var isLitPerPixel: Bool {
+        get { _state.current.isLitPerPixel }
+        set { _change { $0.isLitPerPixel = newValue } }
+    }
 
     /// Whether both sides of the surface are drawn.
-    open var isDoubleSided: Bool = false
+    open var isDoubleSided: Bool {
+        get { _state.current.isDoubleSided }
+        set { _change { $0.isDoubleSided = newValue } }
+    }
 
-    open var fillMode: SCNFillMode = .fill
-    open var cullMode: SCNCullMode = .back
-    open var transparencyMode: SCNTransparencyMode = .default
+    open var fillMode: SCNFillMode {
+        get { _state.current.fillMode }
+        set { _change { $0.fillMode = newValue } }
+    }
+    open var cullMode: SCNCullMode {
+        get { _state.current.cullMode }
+        set { _change { $0.cullMode = newValue } }
+    }
+    open var transparencyMode: SCNTransparencyMode {
+        get { _state.current.transparencyMode }
+        set { _change { $0.transparencyMode = newValue } }
+    }
 
     /// Whether the ambient property follows the diffuse property.
-    open var locksAmbientWithDiffuse: Bool = true
+    open var locksAmbientWithDiffuse: Bool {
+        get { _state.current.locksAmbientWithDiffuse }
+        set { _change { $0.locksAmbientWithDiffuse = newValue } }
+    }
 
     /// Whether drawing the surface records its depth.
-    open var writesToDepthBuffer: Bool = true
+    open var writesToDepthBuffer: Bool {
+        get { _state.current.writesToDepthBuffer }
+        set { _change { $0.writesToDepthBuffer = newValue } }
+    }
 
     /// The colour channels drawing the surface may change.
-    open var colorBufferWriteMask: SCNColorMask = .all
+    open var colorBufferWriteMask: SCNColorMask {
+        get { _state.current.colorBufferWriteMask }
+        set { _change { $0.colorBufferWriteMask = newValue } }
+    }
 
     /// Whether the surface is hidden behind nearer surfaces already drawn.
-    open var readsFromDepthBuffer: Bool = true
+    open var readsFromDepthBuffer: Bool {
+        get { _state.current.readsFromDepthBuffer }
+        set { _change { $0.readsFromDepthBuffer = newValue } }
+    }
 
-    open var fresnelExponent: CGFloat = 3
+    open var fresnelExponent: CGFloat {
+        get { _state.current.fresnelExponent }
+        set { _change { $0.fresnelExponent = newValue } }
+    }
 
-    open var blendMode: SCNBlendMode = .alpha
+    open var blendMode: SCNBlendMode {
+        get { _state.current.blendMode }
+        set { _change { $0.blendMode = newValue } }
+    }
 
     // MARK: Shader modifiers and their arguments
 
-    open var shaderModifiers: [SCNShaderModifierEntryPoint: String]?
-
-    private var customValues: [String: Any] = [:]
+    open var shaderModifiers: [SCNShaderModifierEntryPoint: String]? {
+        get { _state.current.shaderModifiers }
+        set { _change { $0.shaderModifiers = newValue } }
+    }
 
     /// Sets the value of a custom shader argument, such as one a shader
     /// modifier declares. This stands in for key-value coding, which SceneKit
     /// uses for these values and which has no general form here.
     open func setValue(_ value: Any?, forKey key: String) {
-        customValues[key] = value
+        _change { $0.customValues[key] = value }
     }
 
     /// The value last set for a custom shader argument.
     open func value(forKey key: String) -> Any? {
-        customValues[key]
+        _state.current.customValues[key]
     }
-
-    /// Every value set with `setValue(_:forKey:)`, which the renderer reads
-    /// for the modifiers' arguments.
-    var _customValues: [String: Any] { customValues }
 
     // MARK: Copying
 
@@ -271,7 +374,8 @@ open class SCNMaterial: NSObject, NSCopying, SCNShadable {
             unimplemented("SCNMaterial.copy(with:) of a subclass; override it to create the subclass")
         }
         let copy = SCNMaterial()
-        copy.name = name
+        let values = _state.current
+        copy._change { $0 = values }
         diffuse.copySettings(to: copy.diffuse)
         ambient.copySettings(to: copy.ambient)
         specular.copySettings(to: copy.specular)
@@ -285,22 +389,6 @@ open class SCNMaterial: NSObject, NSCopying, SCNShadable {
         selfIllumination.copySettings(to: copy.selfIllumination)
         metalness.copySettings(to: copy.metalness)
         roughness.copySettings(to: copy.roughness)
-        copy.shininess = shininess
-        copy.transparency = transparency
-        copy.lightingModel = lightingModel
-        copy.isLitPerPixel = isLitPerPixel
-        copy.isDoubleSided = isDoubleSided
-        copy.fillMode = fillMode
-        copy.cullMode = cullMode
-        copy.transparencyMode = transparencyMode
-        copy.locksAmbientWithDiffuse = locksAmbientWithDiffuse
-        copy.writesToDepthBuffer = writesToDepthBuffer
-        copy.colorBufferWriteMask = colorBufferWriteMask
-        copy.readsFromDepthBuffer = readsFromDepthBuffer
-        copy.fresnelExponent = fresnelExponent
-        copy.blendMode = blendMode
-        copy.shaderModifiers = shaderModifiers
-        copy.customValues = customValues
         return copy
     }
 }

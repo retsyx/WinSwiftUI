@@ -77,7 +77,7 @@ extension SCNRenderer {
     private func _snapshotBackground() -> MTLClearColor {
         SCNTransaction.lock()
         defer { SCNTransaction.unlock() }
-        guard let contents = scene?.background.contents else { return MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0) }
+        guard let contents = scene?.background._state.shown.contents else { return MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0) }
         guard let color = RenderValues.linearColor(contents) else {
             unimplemented(case: "SCNScene.background with contents of type \(type(of: contents)), for a snapshot")
         }
