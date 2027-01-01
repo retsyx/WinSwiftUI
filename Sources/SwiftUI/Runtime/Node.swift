@@ -264,6 +264,9 @@ internal class _ViewNode: _LayoutItem {
     final var element: (any PlatformElement)?
     /// What the commit step last pushed for the node.
     final var committed = _CommittedState()
+    /// The node's element in AppKit's accessibility tree, once something has
+    /// asked for it. See AccessibilityElements.swift.
+    final var accessibilityElement: _NodeAccessibilityElement?
 
     var stackOrientation: Axis? {
         didSet { if oldValue != stackOrientation { sizeCache.reset() } }
