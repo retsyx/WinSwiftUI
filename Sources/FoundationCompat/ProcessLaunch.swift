@@ -716,11 +716,22 @@ extension FileManager {
     /// `fileExists(atPath:isDirectory:)`, as above.
     public func _wsuFileExists(atPath path: String, isDirectory: UnsafeMutablePointer<ObjCBool>?) -> Bool {
         let windows = _wsuWindowsPath(path)
-        if fileExists(atPath: windows, isDirectory: isDirectory) { return true }
+        if _wsuIsThere(atPath: windows, isDirectory: isDirectory) { return true }
         // A program a Mac app names without the extension Windows gives it.
         let name = windows.parts(separatedWhere: { $0 == "/" || $0 == "\\" }).last ?? windows
         guard !name.isEmpty, !name.holds("."), ProcessLaunch.isFile(windows + ".exe") else { return false }
         isDirectory?.pointee = false
+        return true
+    }
+
+    /// Foundation's `fileExists(atPath:isDirectory:)`, and true for an item
+    /// that is there and may not be read: Foundation opens it for reading,
+    /// where a Mac only looks it up.
+    internal func _wsuIsThere(atPath path: String, isDirectory: UnsafeMutablePointer<ObjCBool>? = nil) -> Bool {
+        if fileExists(atPath: path, isDirectory: isDirectory) { return true }
+        var info = WSUDarwin.stat()
+        guard !path.isEmpty, _wsuStat(path, &info) == 0 else { return false }
+        isDirectory?.pointee = ObjCBool(info.st_mode & S_IFMT == S_IFDIR)
         return true
     }
 }

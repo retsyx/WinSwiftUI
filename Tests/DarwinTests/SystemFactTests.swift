@@ -116,6 +116,11 @@ final class SystemFactTests: DarwinTestCase {
         for number in Int32(1)...140 where !numbers.contains(number) {
             XCTAssertFalse(["Disc quota exceeded", "Host is down"].contains(String(cString: WSUDarwin.strerror(number))))
         }
+        // The C runtime's words for these are not Darwin's.
+        for (number, message) in [(WSUDarwin.EBUSY, "Resource busy"), (WSUDarwin.ENOTTY, "Inappropriate ioctl for device"),
+                                  (WSUDarwin.EADDRINUSE, "Address already in use"), (Int32(9999), "Unknown error: 9999")] {
+            XCTAssertEqual(String(cString: WSUDarwin.strerror(number)), message)
+        }
         let others: [Int32] = [
             WSUDarwin.ENOSPC, WSUDarwin.EIO, WSUDarwin.ETIMEDOUT, WSUDarwin.EHOSTUNREACH, WSUDarwin.ENOTCONN, WSUDarwin.EROFS,
         ]

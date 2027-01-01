@@ -82,7 +82,7 @@ extension Data {
     ///
     /// Not Apple API. The standard overlay pins `write(to:options:)` to this.
     public func _wsuWrite(to url: URL, options: Data.WritingOptions = []) throws {
-        try write(to: _wsuFileSystemURL(url), options: options)
+        try _wsuSayingTooLongANameIsOne(url.path) { try write(to: _wsuFileSystemURL(url), options: options) }
     }
 }
 
@@ -105,14 +105,18 @@ extension String {
     ///
     /// Not Apple API. The standard overlay pins `write(to:atomically:encoding:)` to this.
     public func _wsuWrite(to url: URL, atomically useAuxiliaryFile: Bool, encoding: String.Encoding) throws {
-        try write(to: _wsuFileSystemURL(url), atomically: useAuxiliaryFile, encoding: encoding)
+        try _wsuSayingTooLongANameIsOne(url.path) {
+            try write(to: _wsuFileSystemURL(url), atomically: useAuxiliaryFile, encoding: encoding)
+        }
     }
 
     /// `write(toFile:atomically:encoding:)`, for a path in a Mac's `/tmp` too.
     ///
     /// Not Apple API. The standard overlay pins `write(toFile:atomically:encoding:)` to this.
     public func _wsuWrite(toFile path: String, atomically useAuxiliaryFile: Bool, encoding: String.Encoding) throws {
-        try write(toFile: _wsuFileSystemPath(path), atomically: useAuxiliaryFile, encoding: encoding)
+        try _wsuSayingTooLongANameIsOne(path) {
+            try write(toFile: _wsuFileSystemPath(path), atomically: useAuxiliaryFile, encoding: encoding)
+        }
     }
 }
 
@@ -187,10 +191,15 @@ extension URL {
     // `resourceValues(forKeys:)`, for a URL in a Mac's `/tmp` too, is in
     // FileFacts.swift, with what a Mac says a file is.
 
-    /// `checkResourceIsReachable()`, for a URL in a Mac's `/tmp` too.
+    /// `checkResourceIsReachable()`, for a URL in a Mac's `/tmp` too, and
+    /// for an item that may not be read: Foundation opens it for reading.
     ///
     /// Not Apple API. The standard overlay pins `checkResourceIsReachable()` to this.
     public func _wsuCheckResourceIsReachable() throws -> Bool {
-        try _wsuFileSystemURL(self).checkResourceIsReachable()
+        let url = _wsuFileSystemURL(self)
+        do { return try url.checkResourceIsReachable() } catch {
+            guard url.isFileURL, FileManager.default._wsuIsThere(atPath: url.path) else { throw error }
+            return true
+        }
     }
 }

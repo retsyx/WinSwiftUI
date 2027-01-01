@@ -63,7 +63,7 @@ extension FileManager {
     /// by `\`). Nil where Foundation's `enumerator(at:...)` gives nil.
     internal func _wsuLongEnumerator(atPath path: String) -> DirectoryEnumerator? {
         let root = URL(fileURLWithPath: path, isDirectory: true)
-        guard let inner = enumerator(at: root, includingPropertiesForKeys: nil, options: [], errorHandler: nil) else { return nil }
+        guard let inner = _wsuSteadyEnumerator(at: root, includingPropertiesForKeys: nil, options: [], errorHandler: nil) else { return nil }
         return RelativePathEnumerator(root: root, inner: inner, manager: self)
     }
 }
