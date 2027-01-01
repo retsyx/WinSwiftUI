@@ -65,7 +65,7 @@ public func lstat(_ path: UnsafePointer<CChar>!, _ buf: UnsafeMutablePointer<sta
         }
         guard opened != nil else { return fail(EACCES) }
     }
-    guard let opened else { return failWithLastError() }
+    guard let opened else { return failWithLastError(opening: text) }
     defer { CloseHandle(opened) }
     return fileStatus(of: opened, into: buf)
 }
@@ -428,6 +428,15 @@ internal struct Location {
 
     /// Resolves `path` against the directory descriptor `fd`. Returns nil with `errno` set.
     init?(directory fd: Int32, path: UnsafePointer<CChar>?) {
+        self.init(finding: path, below: fd)
+        guard name.utf16.count <= longestName else {
+            close()
+            errno = ENAMETOOLONG
+            return nil
+        }
+    }
+
+    private init?(finding path: UnsafePointer<CChar>?, below fd: Int32) {
         guard let path, path.pointee != 0 else {
             errno = ENOENT
             return nil
@@ -572,7 +581,7 @@ private func openFile(_ directory: Int32, _ path: UnsafePointer<CChar>, _ oflag:
                     $0, access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), &inheritance,
                     DWORD(disposition), flags | attributes, nil)
             }
-            guard let result, result != INVALID_HANDLE_VALUE else { return failWithLastError() }
+            guard let result, result != INVALID_HANDLE_VALUE else { return failWithLastError(opening: text) }
             // Opening a file that was already there leaves this error behind.
             created = creates && GetLastError() != DWORD(ERROR_ALREADY_EXISTS)
             handle = result

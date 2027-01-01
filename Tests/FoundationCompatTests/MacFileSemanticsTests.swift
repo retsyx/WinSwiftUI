@@ -341,6 +341,28 @@ final class ItemReplacementTests: XCTestCase {
         XCTAssertEqual(try names(), ["File", "New", "Original"])
     }
 
+    /// The original's folder never shows what is unfinished: an original that
+    /// cannot be removed once it is replaced is left where the new item was.
+    func testAnOriginalIsSetAsideWhereTheNewItemWas() throws {
+        let original = try directory("Original", holding: ["a": "old"]), locked = original.appendingPathComponent("Locked")
+        try manager.createDirectory(at: locked, withIntermediateDirectories: false)
+        try Data("inner".utf8).write(to: locked.appendingPathComponent("inner"))
+        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: locked.path, to: 0), 0)
+
+        let elsewhere = try Probe.makeFolder("ItemReplacementStaging"), new = elsewhere.appendingPathComponent("Original", isDirectory: true)
+        defer { try? manager.removeItem(at: elsewhere) }
+        try manager.createDirectory(at: new, withIntermediateDirectories: false)
+        try Data("new".utf8).write(to: new.appendingPathComponent("a"))
+
+        _ = try manager._wsuReplaceItemAt(original, withItemAt: new, options: .usingNewMetadataOnly)
+        XCTAssertEqual(try text(original.appendingPathComponent("a")), "new")
+        XCTAssertEqual(try names(), ["Original"])
+        let left = try manager.contentsOfDirectory(atPath: elsewhere.path)
+        XCTAssertEqual(left.count, 1)
+        XCTAssertTrue(try XCTUnwrap(left.first).hasPrefix(".Original.wsu-replaced-"))
+        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: elsewhere.path + "/\(left.first ?? "")/Locked", to: 0o755), 0)
+    }
+
     func testWhatIsNotAFileURLOrAFileNameIsRefused() throws {
         let original = try write("Original", "old"), new = try write("New", "new")
         XCTAssertThrowsError(try manager._wsuReplaceItemAt(URL(string: "https://example.com/x")!, withItemAt: new)) { error in

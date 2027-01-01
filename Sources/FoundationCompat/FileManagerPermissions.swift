@@ -46,7 +46,9 @@ extension FileManager {
         // A path in POSIX drive form, `/c/Users/...`, is accepted: see ProcessPaths.swift.
         let path = _wsuWindowsPath(path)
         guard let mode = Self.mode(in: attributes) else {
-            return try createDirectory(atPath: path, withIntermediateDirectories: createIntermediates, attributes: attributes)
+            return try _wsuSayingTooLongANameIsOne(path) {
+                try createDirectory(atPath: path, withIntermediateDirectories: createIntermediates, attributes: attributes)
+            }
         }
 
         // The directories to make, outermost first.
@@ -93,7 +95,9 @@ extension FileManager {
         at url: URL, withIntermediateDirectories createIntermediates: Bool, attributes: [FileAttributeKey: Any]?
     ) throws {
         guard url.isFileURL, Self.mode(in: attributes) != nil || _wsuWindowsPath(url.path) != url.path else {
-            return try createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
+            return try _wsuSayingTooLongANameIsOne(url.path) {
+                try createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
+            }
         }
         try _wsuCreateDirectory(atPath: url.path, withIntermediateDirectories: createIntermediates, attributes: attributes)
     }
@@ -289,5 +293,17 @@ extension FileManager {
             NSFilePathErrorKey: path,
             NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(number)),
         ])
+    }
+}
+
+/// Runs a call of Foundation's that makes an item at `path`, and throws what a
+/// Mac does where a name in the path is longer than any file system here
+/// takes: "invalid file name" over `ENAMETOOLONG`. Foundation puts Windows'
+/// own code under its error, which is the one for any name that is not
+/// allowed, and Mac code tells its user which of the two it was.
+internal func _wsuSayingTooLongANameIsOne<Result>(_ path: String, _ body: () throws -> Result) throws -> Result {
+    do { return try body() } catch {
+        guard path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains(where: { $0.utf16.count > 255 }) else { throw error }
+        throw FileManager.failure(WSUDarwin.ENAMETOOLONG, path: path)
     }
 }

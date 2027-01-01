@@ -102,7 +102,7 @@ extension FileManager {
                 for entry in entries where entry.isDirectory && !entry.isLink { pending.append(folder + "/" + entry.name) }
             case .failure(let failure):
                 // An empty one can go all the same. What else is the matter Foundation says.
-                guard failure.isRefusal, rmdir(folder) != 0, lstat(folder, &info) == 0 else { continue }
+                guard failure.isRefusal, WSUDarwin.rmdir(folder) != 0, lstat(folder, &info) == 0 else { continue }
                 throw Self.failure(WSUDarwin.EACCES, path: folder)
             }
         }

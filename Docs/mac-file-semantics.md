@@ -99,9 +99,9 @@ Removing or renaming a file the app holds then succeeds, as on a Mac, and the ho
 | File, file, `.usingNewMetadataOnly` | One rename with POSIX semantics over the original (WSUDarwin's `rename`). A backup is a hard link to the original made first, a copy where a link cannot be made. | Yes: the name always names one or the other, even while the original is held open sharing deletion. |
 | File, file, the original's metadata kept | `ReplaceFileW`, which keeps the original's creation time, access control list, attributes and the named streams the new file lacks (so its extended attributes). It is always given a backup name, the caller's or a temporary one, so that the original survives a failure at any step under one of the two names, and it is renamed back if it was left under the backup name. | Not documented by Microsoft. |
 | Directory, empty directory, no backup | One rename with POSIX semantics over it. | Yes. |
-| Any other pair: a directory on either side | The original renamed aside (under the backup name, or `.<name>.wsu-replaced-<UUID>`), then the new item renamed into its place without replacing; if that fails, the original is renamed back. The original set aside is then removed, unless it is a backup to keep. | No: between the two renames the original's name is absent. The original itself is never removed before the new item is in place. |
+| Any other pair: a directory on either side | The original renamed aside (under the backup name, or, in the folder the new item comes from, `.<name>.wsu-replaced-<UUID>`), then the new item renamed into its place without replacing; if that fails, the original is renamed back. The original set aside is then removed, unless it is a backup to keep. | No: between the two renames the original's name is absent. The original itself is never removed before the new item is in place. |
 
-NTFS renames neither a file over a directory, nor a directory over a file or over a directory with anything in it (measured above), and has no exchange of two names, so a directory cannot be replaced in one step; a Mac exchanges them. A new item on another volume is first copied beside the original, and removed from where it was afterwards. An original set aside that cannot be removed (something inside it is open and does not share deletion) stays under its temporary name; the replacement has succeeded and is reported so.
+NTFS renames neither a file over a directory, nor a directory over a file or over a directory with anything in it (measured above), and has no exchange of two names, so a directory cannot be replaced in one step; a Mac exchanges them. A new item on another volume is first copied beside the original, and removed from where it was afterwards. An original is set aside where the new item was, as a Mac's exchange leaves it, so that its own folder shows nothing unfinished (iCloud hides what begins with a dot, and keeps it hidden under its next name); beside itself only where that folder will not take it. One that cannot be removed then stays under its temporary name; the replacement has succeeded and is reported so.
 
 LAD's autosave (`ProjectAutosaveStore.writeCopy`, a package by a package) and `ProjectDevelopmentMigrationTests/testAtomicReplacementSupportsLegacyFilesPackagesAndRollback` (a file by a package and back) take the last row.
 
@@ -265,6 +265,16 @@ On a Mac, whether an item is there and what it is are its folder's to say; its o
 ## Moving an item
 
 Windows Foundation's `moveItem` throws "unknown" (512, over Win32 error 0) whenever something has the destination's name, and takes the item itself for that when only the capitals of its name change. The pinned one renames in that case (WSUDarwin's `renamex_np` with `RENAME_EXCL`), and otherwise says "the file exists" (516), as a Mac does.
+
+## What a failure is called
+
+Mac code tells its user what went wrong by the error's number, and some of Windows' are not the Mac's:
+
+- **A name that is too long** (over 255 UTF-16 units; a Mac's limit is 255 bytes) is "invalid" to every Windows file system, like one with a character it does not allow. WSUDarwin's calls fail with `ENAMETOOLONG`, and the pinned `createDirectory` and `write` throw 514 over that error.
+- **`strerror`** gives Darwin's words. The C runtime's differ for many errors ("Resource device" for `EBUSY`), and Foundation's `localizedDescription` of a POSIX error still has those.
+- **`error as? POSIXError`** of an `NSError` with the domain `NSPOSIXErrorDomain` gave nil, and `catch let error as POSIXError` did not catch it, because Windows Foundation does not bridge the type; FoundationCompat does (`POSIXErrors.swift`). Foundation's own bridge to `CocoaError` takes an `NSError` of any domain; that is left.
+
+Tests: `FoundationCompatTests.POSIXErrorTests`.
 
 ## Markdown in attributed strings
 

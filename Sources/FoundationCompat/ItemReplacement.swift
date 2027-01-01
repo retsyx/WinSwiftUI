@@ -47,6 +47,10 @@ import WinSDK
 //   set aside is then removed, if it is not a backup to keep; one that cannot
 //   be removed (something inside it is open and does not share deletion)
 //   stays under its temporary name, `.<name>.wsu-replaced-<UUID>`.
+// - An original that is no backup is set aside in the folder the new item
+//   comes from, where a Mac's exchange of the two leaves it: the original's
+//   own folder is somebody's, who would see it there, if only for a moment.
+//   It is beside the original only where that folder will not take it.
 // - A new item on another volume is first copied beside the original, and
 //   removed from where it was after the replacement.
 
@@ -143,9 +147,7 @@ extension FileManager {
 
     /// `ReplaceFileW`, always with a backup name, so that the original survives a failure at any step.
     private func replaceFileKeepingMetadata(_ original: String, with new: String, backup: String?, url: URL) throws {
-        let name = (original as NSString).lastPathComponent
-        let aside = backup ?? ((original as NSString).deletingLastPathComponent as NSString)
-            .appendingPathComponent(".\(name).wsu-replaced-\(UUID().uuidString)")
+        let aside = backup ?? Self.temporaryName(for: original, inFolderOf: new)
         let flags = DWORD(REPLACEFILE_IGNORE_MERGE_ERRORS) | DWORD(REPLACEFILE_IGNORE_ACL_ERRORS)
         struct Refused: Error { var code: DWORD }
         var code = DWORD(NO_ERROR)
@@ -189,10 +191,12 @@ extension FileManager {
     /// The original renamed aside, the new item renamed into its place, and
     /// the original renamed back if that fails.
     private func replaceBySettingAside(_ original: String, with new: String, backup: String?, url: URL) throws {
-        let name = (original as NSString).lastPathComponent
-        let aside = backup ?? ((original as NSString).deletingLastPathComponent as NSString)
-            .appendingPathComponent(".\(name).wsu-replaced-\(UUID().uuidString)")
-        guard renamex_np(original, aside, UInt32(RENAME_EXCL)) == 0 else { throw Self.replacementError(WSUDarwin.errno, url) }
+        var aside = backup ?? Self.temporaryName(for: original, inFolderOf: new)
+        if renamex_np(original, aside, UInt32(RENAME_EXCL)) != 0 {
+            guard backup == nil else { throw Self.replacementError(WSUDarwin.errno, url) }
+            aside = Self.temporaryName(for: original, inFolderOf: original)
+            guard renamex_np(original, aside, UInt32(RENAME_EXCL)) == 0 else { throw Self.replacementError(WSUDarwin.errno, url) }
+        }
         guard renamex_np(new, original, UInt32(RENAME_EXCL)) == 0 else {
             let reason = WSUDarwin.errno
             if renamex_np(aside, original, UInt32(RENAME_EXCL)) != 0 {
@@ -205,6 +209,15 @@ extension FileManager {
     }
 
     // MARK: Helpers
+
+    /// A name for the original while it is set aside, in the folder of
+    /// `item`: its own, less what a name has no room for, and a unique ending.
+    private static func temporaryName(for original: String, inFolderOf item: String) -> String {
+        var name = (original as NSString).lastPathComponent
+        while name.utf16.count > 200 { name.removeLast() }
+        return ((item as NSString).deletingLastPathComponent as NSString)
+            .appendingPathComponent(".\(name).wsu-replaced-\(UUID().uuidString)")
+    }
 
     /// A file URL's path as the file system takes it: Windows' form, with a
     /// Mac's `/tmp` in the user's temporary folder.

@@ -49,6 +49,19 @@ internal func failWithLastError() -> Int32 {
     return -1
 }
 
+/// The longest name an item can have, in UTF-16 units: no Windows file system
+/// takes a longer one. A Mac's `NAME_MAX` is as many bytes.
+internal let longestName = 255
+
+/// `failWithLastError` after opening `path`. Windows calls a name that is too
+/// long invalid, which is no telling what is wrong with it.
+internal func failWithLastError(opening path: String) -> Int32 {
+    if GetLastError() == DWORD(ERROR_INVALID_NAME), let name = splitLastComponent(path)?.name, name.utf16.count > longestName {
+        return fail(ENAMETOOLONG)
+    }
+    return failWithLastError()
+}
+
 /// Sets `errno` and returns -1.
 internal func fail(_ number: Int32) -> Int32 {
     errno = number

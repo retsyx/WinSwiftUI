@@ -27,23 +27,25 @@ import WSUPlatform
 //
 // The alert's window holds what AppKit's does, as views, so that code finds
 // them there: its content view has the buttons, in `buttons` order, the
-// suppression check box while it is shown, and the accessory view. The
-// buttons and the check box own no platform element (the dialog draws the
-// real ones), as the SwiftUI runtime's control stand-ins do. A click on a
+// suppression check box while it is shown, the accessory view, and the
+// message and informative text, each while there is any. All but the
+// accessory view own no platform element (the dialog draws the real ones), as
+// the SwiftUI runtime's control stand-ins do; a picture of the window taken
+// with `cacheDisplay(in:to:)` shows them (Panels/AlertViews.swift). A click on a
 // button, by `performClick(_:)`, by its key equivalent or by a mouse event
 // sent through AppKit, chooses it as the dialog's button does: the dialog
 // is closed with that button, through the alert's session, and its answer
 // does the rest. The suppression check box is the alert's: what the
 // application sets on it while the alert is up is what the alert reports,
 // unless the user changes the dialog's own check box. A Mac's alert window
-// also holds its icon, its message and informative text and its help
-// button; those are the dialog's alone here.
+// also holds its icon and its help button; those are the dialog's alone here.
 //
 // The views are laid out in AppKit's classic arrangement, which Apple does
 // not document: 20 points from the edges, the buttons in a row along the
 // bottom, the first on the right, each at least 80 points wide and 12 apart;
-// above them, on the left, the check box, then the accessory view, 8 points
-// apart; the window at least 260 points wide. The platform's dialog places
+// above them, on the left, the check box, the accessory view, the informative
+// text and the message, 8 points apart, the texts as wide as the window
+// allows; the window at least 260 points wide. The platform's dialog places
 // its own.
 //
 // The accessory view is shown through its element: the view is put in the
@@ -138,6 +140,11 @@ extension NSAlert {
             }
             wanted.append(accessory)
         }
+        let texts = [(panel._messageLabel, messageText), (panel._informativeLabel, informativeText)]
+        for (label, text) in texts {
+            if label.stringValue != text { label.stringValue = text }
+            if text.isEmpty { label.removeFromSuperview() } else { wanted.append(label) }
+        }
         for view in wanted where view.superview !== content { content.addSubview(view) }
 
         // Sizes.
@@ -153,6 +160,8 @@ extension NSAlert {
         var height = margin + rowHeight + margin
         if suppression != nil { height += suppressionSize.height + rowSpacing }
         if accessoryView != nil { height += accessorySize.height + rowSpacing }
+        let labels = texts.filter { !$0.1.isEmpty }.map { ($0.0, $0.0._height(forWidth: width - 2 * margin)) }
+        for (_, labelHeight) in labels { height += labelHeight + rowSpacing }
         if panel.contentLayoutRect.size != NSSize(width: width, height: height) {
             panel.setContentSize(NSSize(width: width, height: height))
         }
@@ -169,7 +178,14 @@ extension NSAlert {
             suppression.frame = NSRect(origin: NSPoint(x: margin, y: y), size: suppressionSize)
             y += suppressionSize.height + rowSpacing
         }
-        accessoryView?.setFrameOrigin(NSPoint(x: margin, y: y))
+        if let accessoryView {
+            accessoryView.setFrameOrigin(NSPoint(x: margin, y: y))
+            y += accessorySize.height + rowSpacing
+        }
+        for (label, labelHeight) in labels.reversed() {
+            label.frame = NSRect(x: margin, y: y, width: width - 2 * margin, height: labelHeight)
+            y += labelHeight + rowSpacing
+        }
     }
 
     /// The alert as the platform's dialog shows it, with the panel laid out
@@ -259,6 +275,16 @@ final class _NSAlertPanel: NSPanel {
     weak var _alert: NSAlert?
     /// The accessory view now in the panel.
     weak var _hostedAccessory: NSView?
+    /// What shows the alert's message and informative text in the panel.
+    let _messageLabel = _NSAlertPanel._makeLabel(.boldSystemFont(ofSize: NSFont.systemFontSize))
+    let _informativeLabel = _NSAlertPanel._makeLabel(.systemFont(ofSize: NSFont.smallSystemFontSize))
+
+    private static func _makeLabel(_ font: NSFont) -> _NSAlertLabel {
+        let label = _NSAlertLabel(labelWithString: "")
+        label.font = font
+        return label
+    }
+
     /// Whether the alert is shown as a dialog of its own, from the panel
     /// being ordered front.
     var _isShownAlone = false

@@ -35,7 +35,7 @@ final class UnreadableItemTests: XCTestCase {
     }
 
     private func lock(_ url: URL, _ mode: mode_t = 0) {
-        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: url.path, to: mode), 0, "errno \(errno)")
+        XCTAssertEqual(_wsuChangeMode(ofItemAtPath: url.path, to: mode), 0, "errno \(WSUDarwin.errno)")
     }
 
     private func names(_ enumerator: FileManager.DirectoryEnumerator?) -> [String] {
