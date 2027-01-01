@@ -83,16 +83,19 @@ extension SecurityIdentifier {
     }()
 }
 
-/// What every session of this user shares by name, and nobody else: the lock
-/// on access lists, its sign of life, and the marker of a running launch.
+/// What every session of this user shares by name: the lock on access lists,
+/// its sign of life, and the marker of a running launch.
 ///
 /// The lists a launch changes, the notes of its grants and its AppContainer
 /// belong to the user, whichever session a launch runs in, so the names are
 /// in the namespace all sessions share (`Global\`). That namespace is also
 /// every other user's. The lock's name therefore ends in the user's
 /// identifier, and each object is made with a list that lets the user and
-/// the system in and nobody else: no other user can hold this user's lock,
-/// or make an object of its name first.
+/// the system in and nobody else: no other user can open this user's lock,
+/// hold it, or show life for a holder that has none. A user who makes an
+/// object of one of the names first can keep this user's launches from
+/// starting, and gains nothing else: a launch that cannot have the lock
+/// starts nothing.
 internal enum UserNamed {
     static func name(_ stem: String) -> String {
         "Global\\" + stem + (SecurityIdentifier.currentUser.map { "." + $0.text } ?? "")

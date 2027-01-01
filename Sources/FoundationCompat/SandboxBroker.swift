@@ -131,6 +131,11 @@ internal final class SandboxBroker: @unchecked Sendable {
         thread.start()
     }
 
+    /// The reply the serving thread gives to one request line.
+    func serve(_ line: String) -> Int32 {
+        SandboxBroker.answer(line, handler: handler)
+    }
+
     /// The reply to one request line: an error number, 0 for done.
     static func answer(_ line: String, handler: (Request) -> Int32) -> Int32 {
         guard let request = request(line) else { return WSUDarwin.ENOSYS }
