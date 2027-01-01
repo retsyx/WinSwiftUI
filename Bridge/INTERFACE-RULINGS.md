@@ -450,7 +450,7 @@ LAD draws on a canvas in a page whose scripts it does not allow, and its picture
 
 # Version 13: a window asks for the user's attention
 
-AppKit's `NSApp.requestUserAttention(_:)` and `cancelUserAttentionRequest(_:)`, which LAD calls when an agent waits for the user's permission while the user works in another app. A Mac bounces the app's Dock icon; Windows has a taskbar button for each window, and flashes it.
+AppKit's `NSApp.requestUserAttention(_:)` and `cancelUserAttentionRequest(_:)`, which LAD calls when an agent waits for the user's permission while the user works in another app. A Mac bounces the app's Dock icon; Windows has a taskbar button for each window, and flashes it. What Windows was measured to do is in note 177.
 
 | Item | Header | Swift | Rule in brief |
 | --- | --- | --- | --- |
