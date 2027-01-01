@@ -20,10 +20,12 @@ final class OtherThreadTests: XCTestCase {
         }
         guard done.wait(timeout: .now() + 20) == .success else {
             XCTFail("waits for the main thread", file: file, line: line)
-            throw XCTSkip("no answer")
+            throw NoAnswer()
         }
         return result!
     }
+
+    private struct NoAnswer: Error {}
 
     private func bitmap(_ width: Int, _ height: Int) -> NSBitmapImageRep {
         NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,

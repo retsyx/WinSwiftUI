@@ -616,6 +616,47 @@ final class StandInTests: XCTestCase {
         XCTAssertTrue(shown.hitView(at: shown.centre(of: button)) === button, "and is still hit")
     }
 
+    /// A menu whose title changes, in a container that chooses among two
+    /// labels and starts again with each title, is as wide as a new one
+    /// with that title.
+    func testAMenuIsAsWideAsItsPresentTitle() throws {
+        final class Title: ObservableObject { @Published var text = "Ask each time" }
+        struct Bar: View {
+            @ObservedObject var title: Title
+            let hasIdentity: Bool
+            @ViewBuilder var menu: some View {
+                let menus = ViewThatFits(in: .horizontal) {
+                    menu { Text(title.text).lineLimit(1) }
+                    menu { Image(systemName: "hand.raised") }
+                }
+                if hasIdentity { menus.id(title.text) } else { menus }
+            }
+            func menu(@ViewBuilder label: () -> some View) -> some View {
+                Menu { Button("item") {} } label: { label().font(.system(size: 11)).padding(.vertical, 6) }
+                    .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize(horizontal: true, vertical: true)
+            }
+            var body: some View {
+                HStack { Spacer(); menu; Text("end") }
+            }
+        }
+        for hasIdentity in [true, false] {
+            let title = Title(), fresh = Title()
+            fresh.text = "Always deny"
+            let used = show(Bar(title: title, hasIdentity: hasIdentity)), new = show(Bar(title: fresh, hasIdentity: hasIdentity))
+            used.layOut()
+            new.layOut()
+            let before = used.frame(of: try used.standIn("Ask each time")).width
+            title.text = "Always deny"
+            for _ in 0..<3 {
+                used.layOut()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+            }
+            let after = used.frame(of: try used.standIn("Always deny"))
+            XCTAssertEqual(after, new.frame(of: try new.standIn("Always deny")), "\(hasIdentity)")
+            XCTAssertLessThan(after.width, before, "\(hasIdentity)")
+        }
+    }
+
     /// Mac code that wants the menu filled asks its delegate, as SwiftUI's
     /// menus are filled on a Mac; nothing fills a menu nobody asked for.
     func testAMenusItemsAreMadeWhenTheyAreAskedFor() throws {
