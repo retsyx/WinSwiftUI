@@ -386,9 +386,11 @@ void replay(ID2D1DeviceContext *context, CommandList &list, D2D1_MATRIX_3X2_F co
 
 void text_draw(ID2D1DeviceContext *context, TextDrawing &text, float opacity, bool cache)
 {
-    std::vector<com_ptr<ID2D1SolidColorBrush>> made;
+    std::vector<com_ptr<ID2D1SolidColorBrush>> made, made_behind;
     auto &brushes = cache ? text.brushes : made;
-    if (brushes.size() != text.spans.size() || (cache && text.generation != g_device_generation))
+    auto &behind = cache ? text.background_brushes : made_behind;
+    if (brushes.size() != text.spans.size() || behind.size() != text.backgrounds.size() ||
+        (cache && text.generation != g_device_generation))
     {
         brushes.clear();
         for (auto const &span : text.spans)
@@ -396,6 +398,13 @@ void text_draw(ID2D1DeviceContext *context, TextDrawing &text, float opacity, bo
             com_ptr<ID2D1SolidColorBrush> brush;
             check_hresult(context->CreateSolidColorBrush(d2d_color(span.color), brush.put()));
             brushes.push_back(brush);
+        }
+        behind.clear();
+        for (auto const &background : text.backgrounds)
+        {
+            com_ptr<ID2D1SolidColorBrush> brush;
+            check_hresult(context->CreateSolidColorBrush(d2d_color(background.color), brush.put()));
+            behind.push_back(brush);
         }
         if (cache) text.generation = g_device_generation;
     }
@@ -407,6 +416,15 @@ void text_draw(ID2D1DeviceContext *context, TextDrawing &text, float opacity, bo
     if (brushes.empty()) return;
     // Clipping truncation cuts the text off at its bounds.
     if (text.clip) context->PushAxisAlignedClip(text.clip_rect, D2D1_ANTIALIAS_MODE_ALIASED);
+    // The runs' backgrounds, under all of the text.
+    for (size_t i = 0; i < text.backgrounds.size(); ++i)
+    {
+        auto const &rect = text.backgrounds[i].rect;
+        behind[i]->SetOpacity(opacity);
+        context->FillRectangle(D2D1::RectF(text.corner.x + rect.left, text.corner.y + rect.top, text.corner.x + rect.right,
+                                           text.corner.y + rect.bottom),
+                               behind[i].get());
+    }
     if (text.lines.empty())
     {
         context->DrawTextLayout(text.origin, text.layout.get(), brushes.front().get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
@@ -522,6 +540,122 @@ static bool place_lines(TextDrawing &drawing, std::vector<DWRITE_LINE_METRICS> c
     return true;
 }
 
+/// Where the backgrounds of the drawing's runs go, once its layout is as it
+/// is drawn: on each of the first `count` lines a rectangle as wide as the
+/// run is there, without the white space a line ends in, which takes no
+/// room in the text's width either, and as high as the line where a text
+/// element puts it, without the line spacing. DirectWrite says where a
+/// run's characters are across; how high a line is and where its top is,
+/// is the text element's (place_lines, plan_text), which the layout's own
+/// lines are not always. `ellipsis` is the width of the sign a cut line ends
+/// in: it has the background of the text before it.
+static void place_backgrounds(TextDrawing &drawing, size_t count, double ellipsis)
+{
+    auto const &runs = drawing.plan.shown.runs;
+    if (std::none_of(runs.begin(), runs.end(), [](TextRunSpec const &run) { return run.background.alpha > 0; })) return;
+    auto &layout = drawing.layout;
+    UINT32 line_count = 0;
+    layout->GetLineMetrics(nullptr, 0, &line_count);
+    std::vector<DWRITE_LINE_METRICS> lines(line_count);
+    if (line_count) check_hresult(layout->GetLineMetrics(lines.data(), line_count, &line_count));
+    const double spacing = std::max(0.0, drawing.plan.shown.options.line_spacing);
+    // The run each character is in.
+    std::vector<UINT32> ends;
+    UINT32 total = 0;
+    for (auto const &run : runs) ends.push_back(total += static_cast<UINT32>(run.text.size()));
+    auto run_at = [&](UINT32 position) {
+        size_t run = 0;
+        while (run + 1 < ends.size() && position >= ends[run]) ++run;
+        return run;
+    };
+    auto trimmed = [&](UINT32 position) {
+        FLOAT x = 0, y = 0;
+        DWRITE_HIT_TEST_METRICS metrics{};
+        return SUCCEEDED(layout->HitTestTextPosition(position, FALSE, &x, &y, &metrics)) && metrics.isTrimmed;
+    };
+    UINT32 start = 0;
+    double top = 0;
+    for (size_t i = 0; i < count && i < lines.size(); ++i)
+    {
+        auto const &metrics = lines[i];
+        double line_top = top, height = std::max(0.0, metrics.height - spacing);
+        if (i < drawing.lines.size())
+        {
+            line_top = drawing.lines[i].top;
+            height = drawing.lines[i].height;
+        }
+        // What of the line is shown: up to the white space it ends in, or to where it is cut.
+        UINT32 end = start + metrics.length - std::min(metrics.length, metrics.trailingWhitespaceLength);
+        bool cut = false;
+        if (metrics.isTrimmed && end > start && trimmed(end - 1))
+        {
+            cut = true;
+            UINT32 low = start, high = end - 1;
+            while (low < high)
+            {
+                const UINT32 middle = low + (high - low) / 2;
+                if (trimmed(middle)) high = middle;
+                else low = middle + 1;
+            }
+            end = low;
+        }
+        // The rectangles of the line, from its start to its end; two that touch in one colour are one, so that no
+        // seam shows between them.
+        const size_t first = drawing.backgrounds.size();
+        auto add = [&](double left, double right, WSUColor color) {
+            if (!(right > left)) return;
+            if (drawing.backgrounds.size() > first)
+            {
+                auto &last = drawing.backgrounds.back();
+                if (std::abs(last.rect.right - left) < 0.02 && std::memcmp(&last.color, &color, sizeof color) == 0)
+                {
+                    last.rect.right = static_cast<float>(right);
+                    return;
+                }
+            }
+            drawing.backgrounds.push_back({D2D1::RectF(static_cast<float>(left), static_cast<float>(line_top),
+                                                       static_cast<float>(right), static_cast<float>(line_top + height)),
+                                           color});
+        };
+        struct Piece
+        {
+            double left, right;
+            WSUColor color;
+        };
+        std::vector<Piece> pieces;
+        UINT32 run_start = 0;
+        for (size_t r = 0; r < runs.size(); ++r)
+        {
+            const UINT32 run_end = ends[r];
+            const UINT32 from = std::max(run_start, start), to = std::min(run_end, end);
+            run_start = run_end;
+            if (!(runs[r].background.alpha > 0) || from >= to) continue;
+            UINT32 hits = 0;
+            layout->HitTestTextRange(from, to - from, 0, 0, nullptr, 0, &hits);
+            std::vector<DWRITE_HIT_TEST_METRICS> ranges(hits);
+            if (hits) check_hresult(layout->HitTestTextRange(from, to - from, 0, 0, ranges.data(), hits, &hits));
+            for (auto const &range : ranges) pieces.push_back({range.left, static_cast<double>(range.left) + range.width, runs[r].background});
+        }
+        if (cut && ellipsis > 0)
+        {
+            // The sign follows the last character shown, and is as the text before it.
+            const size_t beside = run_at(end > start ? end - 1 : end);
+            if (runs[beside].background.alpha > 0)
+            {
+                FLOAT x = 0, y = 0;
+                DWRITE_HIT_TEST_METRICS at{};
+                if (end > start) check_hresult(layout->HitTestTextPosition(end - 1, TRUE, &x, &y, &at));
+                else check_hresult(layout->HitTestTextPosition(end, FALSE, &x, &y, &at));
+                pieces.push_back({x, x + ellipsis, runs[beside].background});
+            }
+        }
+        std::sort(pieces.begin(), pieces.end(), [](Piece const &a, Piece const &b) { return a.left < b.left; });
+        for (auto const &piece : pieces) add(piece.left, piece.right, piece.color);
+        start += metrics.length;
+        top += metrics.height;
+    }
+}
+
 /// Lays text out as a text element with the frame `bounds` shows it.
 std::shared_ptr<TextDrawing> text_layout(TextSpec const &spec, WSURect bounds)
 {
@@ -530,6 +664,7 @@ std::shared_ptr<TextDrawing> text_layout(TextSpec const &spec, WSURect bounds)
     if (shown.empty()) return nullptr;
     auto drawing = std::make_shared<TextDrawing>();
     drawing->plan = plan;
+    drawing->corner = D2D1::Point2F(static_cast<float>(bounds.x), static_cast<float>(bounds.y));
     if (spec.options.truncation == WSUTruncationClip)
     {
         drawing->clip = true;
@@ -605,12 +740,15 @@ std::shared_ptr<TextDrawing> text_layout(TextSpec const &spec, WSURect bounds)
                                static_cast<float>(plan.line_height + shown.options.line_spacing),
                                static_cast<float>(plan.first_baseline));
     }
+    double ellipsis_width = 0;
     if (plan.trim)
     {
         com_ptr<IDWriteInlineObject> ellipsis;
         check_hresult(factory->CreateEllipsisTrimmingSign(format.get(), ellipsis.put()));
         DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
         layout->SetTrimming(&trimming, ellipsis.get());
+        DWRITE_INLINE_OBJECT_METRICS sign{};
+        if (SUCCEEDED(ellipsis->GetMetrics(&sign))) ellipsis_width = sign.width;
     }
     UINT32 line_count = 0;
     layout->GetLineMetrics(nullptr, 0, &line_count);
@@ -625,6 +763,7 @@ std::shared_ptr<TextDrawing> text_layout(TextSpec const &spec, WSURect bounds)
                                static_cast<float>(drawing->baseline));
         if (cut) layout->SetMaxHeight(static_cast<float>(shown_lines * drawing->pitch + 0.01));
         drawing->origin = D2D1::Point2F(static_cast<float>(bounds.x), static_cast<float>(bounds.y));
+        place_backgrounds(*drawing, shown_lines, ellipsis_width);
         return drawing;
     }
     if (cut)
@@ -638,6 +777,7 @@ std::shared_ptr<TextDrawing> text_layout(TextSpec const &spec, WSURect bounds)
     const double baseline = line_count ? lines.front().baseline : 0;
     drawing->origin = D2D1::Point2F(static_cast<float>(bounds.x),
                                     static_cast<float>(bounds.y + plan.first_baseline - baseline));
+    place_backgrounds(*drawing, shown_lines, ellipsis_width);
     return drawing;
 }
 

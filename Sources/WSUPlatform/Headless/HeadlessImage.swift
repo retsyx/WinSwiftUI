@@ -29,14 +29,15 @@ public final class HeadlessImage: PlatformImage {
         case elementRender(kind: String)
     }
 
-    public let source: Source
+    // What the image is made of never changes, and is read on any thread.
+    public nonisolated let source: Source
     /// In points.
-    public let size: CGSize
+    public nonisolated let size: CGSize
     /// Pixels per point.
-    public let scale: Double
-    public let pixels: PlatformBitmap?
+    public nonisolated let scale: Double
+    public nonisolated let pixels: PlatformBitmap?
     /// The data an encoded image was made from.
-    public let encodedData: Data?
+    public nonisolated let encodedData: Data?
     public var isTemplate: Bool
 
     init(source: Source, size: CGSize, scale: Double = 1, pixels: PlatformBitmap? = nil, encodedData: Data? = nil) {
@@ -52,7 +53,7 @@ public final class HeadlessImage: PlatformImage {
         }
     }
 
-    public func encoded(as type: String, quality: Double) -> Data? {
+    public nonisolated func encoded(as type: String, quality: Double) -> Data? {
         switch source {
         case .encoded(let ownType):
             return ownType == type ? encodedData : nil

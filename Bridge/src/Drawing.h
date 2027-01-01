@@ -48,6 +48,19 @@ struct TextDrawing
     };
     std::vector<Line> lines;
     double pitch = 0, baseline = 0;
+    /// The runs' backgrounds, measured from `corner`, the text's top-left:
+    /// each as wide as its run is on one line and as high as that line
+    /// where the text element puts it, without the line spacing. They are
+    /// under all of the text. The ellipsis of a line that is cut has the
+    /// background of the text before it.
+    struct Background
+    {
+        D2D1_RECT_F rect;
+        WSUColor color;
+    };
+    std::vector<Background> backgrounds;
+    std::vector<winrt::com_ptr<ID2D1SolidColorBrush>> background_brushes;
+    D2D1_POINT_2F corner{};
 };
 /// NULL for text with nothing to show.
 std::shared_ptr<TextDrawing> text_layout(TextSpec const &spec, WSURect bounds);

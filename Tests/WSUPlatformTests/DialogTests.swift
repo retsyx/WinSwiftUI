@@ -226,6 +226,48 @@ final class ServicesTests: XCTestCase {
                                         format: .bgra8Premultiplied, scale: 1), "too little data")
     }
 
+    /// An app reads an image on a worker while its main thread waits for
+    /// that worker: the reading is nonisolated, and waits for nobody.
+    func testAnImagesContentsAreReadOnAWorkerWhileTheMainThreadWaitsForIt() {
+        final class Read: @unchecked Sendable {
+            var size = CGSize.zero
+            var pixels: PlatformBitmap?
+            var png: Data?
+        }
+        let platform = HeadlessPlatform()
+        let image = platform.makeImage(pixels: Data(repeating: 255, count: 3 * 2 * 4), width: 3, height: 2,
+                                       bytesPerRow: 12, format: .bgra8Premultiplied, scale: 1)!
+        let read = Read()
+        let done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            read.size = image.size
+            read.pixels = image.pixels
+            read.png = image.encoded(as: "public.png", quality: 1)
+            done.signal()
+        }
+        XCTAssertEqual(done.wait(timeout: .now() + 20), .success, "The worker must not wait for the main thread.")
+        XCTAssertEqual(read.size, CGSize(width: 3, height: 2))
+        XCTAssertEqual(read.pixels, image.pixels)
+        XCTAssertEqual(read.png, image.encoded(as: "public.png", quality: 1))
+        XCTAssertNotNil(read.png)
+    }
+
+    func testATextRunsBackgroundIsKeptWithTheRun() {
+        let platform = HeadlessPlatform()
+        let font = FontDescription(size: 13)
+        let plain = TextRun("found", font: font, color: .black)
+        XCTAssertNil(plain.backgroundColor, "A run has no background unless it is given one.")
+        let marked = TextRun("found", font: font, color: .black, backgroundColor: PlatformColor(red: 1, green: 1, blue: 0))
+        XCTAssertNotEqual(plain, marked)
+        let text = platform.makeText() as! HeadlessTextElement
+        text.setText([plain, marked], options: TextLayoutOptions())
+        XCTAssertEqual(text.runs.map(\.backgroundColor), [nil, PlatformColor(red: 1, green: 1, blue: 0)])
+        let unlimited = CGSize(width: CGFloat.infinity, height: CGFloat.infinity)
+        XCTAssertEqual(platform.measureText([marked], options: TextLayoutOptions(), proposed: unlimited),
+                       platform.measureText([plain], options: TextLayoutOptions(), proposed: unlimited),
+                       "A background changes no measurement.")
+    }
+
     func testAnEncodedImageReportsItsPNGSizeAndEncodesBackToItsData() {
         let platform = HeadlessPlatform()
         let pixels = platform.makeImage(pixels: Data(repeating: 255, count: 3 * 2 * 4), width: 3, height: 2,

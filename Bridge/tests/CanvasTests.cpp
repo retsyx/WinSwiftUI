@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <optional>
 
 namespace bridge_tests {
 
@@ -100,6 +101,34 @@ Pixels image_on_white(WSUImage image, double scale)
         nullptr);
     out.scale = scale;
     return out;
+}
+
+/// The bands of rows that have ink in a region of a render, each from its
+/// top to its bottom in points from the region's top.
+std::vector<std::pair<double, double>> ink_rows(Pixels const &p, WSURect region)
+{
+    std::vector<std::pair<double, double>> bands;
+    const int px0 = std::max(0, static_cast<int>(std::floor(region.x * p.scale)));
+    const int px1 = std::min(p.width, static_cast<int>(std::ceil((region.x + region.width) * p.scale)));
+    const int py0 = std::max(0, static_cast<int>(std::floor(region.y * p.scale)));
+    const int py1 = std::min(p.height, static_cast<int>(std::ceil((region.y + region.height) * p.scale)));
+    int start = -1;
+    for (int y = py0; y <= py1; ++y)
+    {
+        bool any = false;
+        for (int x = px0; y < py1 && x < px1 && !any; ++x)
+        {
+            auto c = p.at_pixel(x, y);
+            any = 255 - std::min({c.r, c.g, c.b}) >= 60;
+        }
+        if (any && start < 0) start = y;
+        if (!any && start >= 0)
+        {
+            bands.push_back({start / p.scale - region.y, y / p.scale - region.y});
+            start = -1;
+        }
+    }
+    return bands;
 }
 
 std::string describe(Ink const &ink)
@@ -617,7 +646,38 @@ Task scenario_canvas_text()
     const std::vector<WSUTextRun> sized_runs = {run_for("small\n", font), run_for("LARGE\n", large), run_for("small", font)};
     const std::vector<WSUTextRun> mixed_runs = {run_for("small words that wrap ", font), run_for("LARGE", large),
                                                 run_for(" then small again to the end", font)};
+    // Runs with a background (version 14): the fill is ink like the text.
+    const WSUColor marker{1, 0.85f, 0, 1};
+    auto marked = [&](const char *text, WSUFont f) {
+        WSUTextRun run = run_for(text, f);
+        run.background = marker;
+        return run;
+    };
+    WSUTextLayoutOptions clipped = plain;
+    clipped.line_limit = 1;
+    clipped.truncation = WSUTruncationClip;
+    WSUTextLayoutOptions one_line = plain;
+    one_line.line_limit = 1;
+    const std::vector<WSUTextRun> marked_middle = {run_for("The quick brown ", font), marked("fox jumps over", font),
+                                                   run_for(" the lazy dog and keeps on running far away", font)};
     const std::vector<Case> cases = {
+        {"a background behind one of three runs", "aaa bbb ccc", {run_for("aaa ", font), marked("bbb", font), run_for(" ccc", font)},
+         plain, {10, 10, 0, 0}, unlimited},
+        {"a background across a line's end", paragraph, marked_middle, plain, {10, 10, 0, 0}, {150, INFINITY}},
+        {"a background with line spacing", paragraph, {marked(paragraph, font)}, spaced, {10, 10, 0, 0}, {150, INFINITY}},
+        {"a background behind the small run of two sizes", "small LARGE", {marked("small ", font), run_for("LARGE", large)}, plain,
+         {10, 10, 0, 0}, unlimited},
+        {"a background behind wrapped lines of two sizes", mixed,
+         {marked("small words that wrap ", font), run_for("LARGE", large), marked(" then small again to the end", font)}, plain,
+         {10, 10, 0, 0}, {150, INFINITY}},
+        {"a background cut by an ellipsis", paragraph, {marked(paragraph, font)}, two_lines, {10, 10, 0, 0}, {150, INFINITY}},
+        {"a background, one line cut at its tail", paragraph, {marked(paragraph, font)}, one_line, {10, 10, 160, 0}, {160, INFINITY}},
+        {"a background before the cut of one line", paragraph,
+         {marked("The quick ", font), run_for("brown fox jumps over the lazy dog and keeps on running far away", font)}, one_line,
+         {10, 10, 160, 0}, {160, INFINITY}},
+        {"a background, head truncation", paragraph, {marked(paragraph, font)}, head, {10, 10, 160, 0}, {160, INFINITY}},
+        {"a background, clipped at the frame", paragraph, {marked(paragraph, font)}, clipped, {10, 10, 160, 0}, {160, INFINITY}},
+        {"a background, centred", hello, {marked(hello, font)}, centred, {10, 10, 190, 30}, {}},
         {"lines of different sizes", sized, sized_runs, plain, {10, 10, 0, 0}, unlimited},
         {"a wrapped paragraph of two sizes", mixed, mixed_runs, plain, {10, 10, 0, 0}, {150, INFINITY}},
         {"two sizes, two lines with an ellipsis", mixed, mixed_runs, two_lines, {10, 10, 0, 0}, {150, INFINITY}},
@@ -674,6 +734,146 @@ Task scenario_canvas_text()
                                  std::abs(rendered.y1 - (element_ink.y1 - frame.y)) <= slack_r;
         check(same_render, "%s: the synchronous render draws the text element's ink (%s vs %s at its frame)", c.name,
               describe(rendered).c_str(), describe(element_ink).c_str());
+    }
+
+    // Where a run's background is (version 14). The text is in the colour
+    // of what is behind it, so the backgrounds are all the ink there is: the
+    // text element's on the left, the canvas's on the right.
+    {
+        auto white = [&](const char *text, WSUFont f, bool mark) {
+            WSUTextRun run = run_for(text, f, mark ? marker : WSUColor{1, 1, 1, 1});
+            if (mark) run.background = marker;
+            return run;
+        };
+        auto width_of = [&](const char *text) {
+            WSUTextRun run = run_for(text, font);
+            return wsu_text_measure(text, &run, 1, &plain, unlimited).width;
+        };
+        struct Shown
+        {
+            WSUSize measured;
+            Pixels pixels;
+        };
+        // Sets the text in both, the frame at (10, 10) as large as it measures, and renders.
+        std::optional<Shown> shown;
+        auto show = [&](const char *text, std::vector<WSUTextRun> const &runs, WSUTextLayoutOptions const &options,
+                        WSUSize proposed) -> Render {
+            const int32_t count = static_cast<int32_t>(runs.size());
+            const WSUSize measured = wsu_text_measure(text, runs.data(), count, &options, proposed);
+            const WSURect frame{10, 10, measured.width, measured.height};
+            wsu_text_set(label, text, runs.data(), count, &options);
+            wsu_element_set_frame(label, frame);
+            wsu_canvas_begin(canvas, {220, 160});
+            wsu_canvas_draw_text(canvas, text, runs.data(), count, &options, frame);
+            wsu_canvas_end(canvas);
+            shown = Shown{measured, {}};
+            return Render{board, 440};
+        };
+        const WSURect left{10, 10, 210, 150}, right{230, 10, 210, 150};
+        const std::pair<const char *, WSURect> sides[] = {{"the text element", left}, {"the canvas", right}};
+        auto both = [&](const char *name, double x0, double x1, double y0, double y1, double slack) {
+            for (auto const &side : sides)
+            {
+                const Ink ink = ink_in(shown->pixels, side.second);
+                const bool there = ink.count > 0 && std::abs(ink.x0 - x0) <= slack && std::abs(ink.x1 - x1) <= slack &&
+                                   std::abs(ink.y0 - y0) <= slack && std::abs(ink.y1 - y1) <= slack;
+                check(there, "%s: %s's background is (%.2f, %.2f)-(%.2f, %.2f): %s", name, side.first, x0, y0, x1, y1,
+                      describe(ink).c_str());
+            }
+        };
+
+        // One run of three: as wide as the run, as high as the line.
+        const std::vector<WSUTextRun> three = {white("aaa ", font, false), white("bbb", font, true), white(" ccc", font, false)};
+        shown->pixels = co_await show("aaa bbb ccc", three, plain, unlimited);
+        const double pixel = 1.01 / shown->pixels.scale;
+        both("one run of three", width_of("aaa bbb") - width_of("bbb"), width_of("aaa bbb"), 0, shown->measured.height, 1.5 * pixel);
+        {
+            // It changes no measurement.
+            const std::vector<WSUTextRun> unmarked = {white("aaa ", font, false), white("bbb", font, false), white(" ccc", font, false)};
+            const WSUSize plain_size = wsu_text_measure("aaa bbb ccc", unmarked.data(), 3, &plain, unlimited);
+            check(plain_size.width == shown->measured.width && plain_size.height == shown->measured.height,
+                  "a background changes no measurement (%.3f x %.3f, %.3f x %.3f with it)", plain_size.width, plain_size.height,
+                  shown->measured.width, shown->measured.height);
+        }
+
+        // A tracked run: the space after each of its characters is the run's.
+        std::vector<WSUTextRun> tracked = three;
+        tracked[1].tracking = 4;
+        shown->pixels = co_await show("aaa bbb ccc", tracked, plain, unlimited);
+        both("a tracked run", width_of("aaa bbb") - width_of("bbb"), width_of("aaa bbb") + 12, 0, shown->measured.height, 1.5 * pixel);
+
+        // A small run beside a large one: as high as the line, not as its own font.
+        const std::vector<WSUTextRun> two_sizes = {white("small ", font, true), white("LARGE", large, false)};
+        shown->pixels = co_await show("small LARGE", two_sizes, plain, unlimited);
+        {
+            const Ink ink = ink_in(shown->pixels, left);
+            check(ink.count > 0 && std::abs(ink.y0) <= pixel && std::abs(ink.y1 - shown->measured.height) <= pixel &&
+                      ink.x0 <= pixel && ink.x1 < shown->measured.width / 2,
+                  "a small run beside a large one has a background as high as the line (%s of %.2f)", describe(ink).c_str(),
+                  shown->measured.height);
+        }
+
+        // Wrapped lines with line spacing: each line's background is as high as the line without the spacing, none
+        // is above the first line or below the last, and none is wider than the text, whose lines end in spaces.
+        const std::vector<WSUTextRun> all = {white(paragraph, font, true)};
+        shown->pixels = co_await show(paragraph, all, spaced, {150, INFINITY});
+        for (auto const &side : sides)
+        {
+            const auto bands = ink_rows(shown->pixels, side.second);
+            const Ink ink = ink_in(shown->pixels, side.second);
+            WSURect first{};
+            wsu_text_line_rect(paragraph, all.data(), 1, &spaced, {150, INFINITY}, 0, &first);
+            bool apart = bands.size() == 3;
+            for (size_t i = 0; apart && i < bands.size(); ++i)
+            {
+                const double top = static_cast<double>(i) * (first.height + 10);
+                apart = std::abs(bands[i].first - top) <= pixel && std::abs(bands[i].second - (top + first.height)) <= pixel;
+            }
+            check(apart && std::abs(ink.y1 - shown->measured.height) <= pixel && ink.x0 <= pixel &&
+                      ink.x1 <= shown->measured.width + pixel,
+                  "%s: three lines' backgrounds, each %.2f high and 10 apart, inside the text's %.2f x %.2f (%zu bands, first "
+                  "%.2f-%.2f, ink %s)",
+                  side.first, first.height, shown->measured.width, shown->measured.height, bands.size(),
+                  bands.empty() ? 0.0 : bands.front().first, bands.empty() ? 0.0 : bands.front().second, describe(ink).c_str());
+        }
+
+        // A line that is cut: the ellipsis has the background of the text before it. The same text in black, with
+        // no background, shows how far the ellipsis reaches.
+        const std::vector<WSUTextRun> black_text = {run_for(paragraph, font)};
+        shown->pixels = co_await show(paragraph, black_text, two_lines, {150, INFINITY});
+        // The second line by itself: the rows below the first line's.
+        auto second_line = [&](WSURect side) {
+            return ink_in(shown->pixels, {side.x, side.y + shown->measured.height / 2 + 2, side.width, shown->measured.height / 2 - 2});
+        };
+        const Ink glyphs[] = {second_line(left), second_line(right)};
+        shown->pixels = co_await show(paragraph, all, two_lines, {150, INFINITY});
+        for (int which = 0; which < 2; ++which)
+        {
+            const Ink ink = ink_in(shown->pixels, sides[which].second);
+            const Ink last = second_line(sides[which].second);
+            check(ink.count > 0 && last.count > 0 && glyphs[which].count > 0 && last.x1 >= glyphs[which].x1 - pixel &&
+                      ink.x1 <= shown->measured.width + pixel && std::abs(ink.y1 - shown->measured.height) <= pixel,
+                  "%s: a cut line's background reaches under its ellipsis (the line's to %.2f, its text's ink to %.2f, of %.2f)",
+                  sides[which].first, last.x1, glyphs[which].x1, shown->measured.width);
+        }
+
+        // Two runs in one colour that touch show no seam between them: every row of the line is ink all the way.
+        const std::vector<WSUTextRun> touching = {white("aaa ", font, true), white("bbb", large, true)};
+        shown->pixels = co_await show("aaa bbb", touching, plain, unlimited);
+        for (auto const &side : sides)
+        {
+            const Ink ink = ink_in(shown->pixels, side.second);
+            int gaps = 0;
+            const double y = side.second.y + shown->measured.height / 2;
+            for (double x = ink.x0 + 1; x < ink.x1 - 1; x += 1 / shown->pixels.scale)
+            {
+                auto c = shown->pixels.at(side.second.x + x, y);
+                if (255 - std::min({c.r, c.g, c.b}) < 200) ++gaps;
+            }
+            check(ink.count > 0 && gaps == 0 && std::abs(ink.x1 - shown->measured.width) <= 1.5 * pixel,
+                  "%s: two runs' backgrounds in one colour are one, with no seam (%d paler pixels across, ink %s)", side.first, gaps,
+                  describe(ink).c_str());
+        }
     }
 
     // The rectangles of lines of different sizes: each as high as its own

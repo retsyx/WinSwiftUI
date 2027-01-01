@@ -3,11 +3,15 @@ import Foundation
 import WSUPlatform
 
 /// An image of the bridge. Images, like paths and fonts, may be made, read
-/// and released on any thread, so this one releases its handle in its deinit.
+/// and released on any thread, so this one releases its handle in its deinit,
+/// and its size, pixels and encoded forms are the bridge's own, asked on
+/// whichever thread wants them: the bridge keeps an image's pixels unchanged
+/// from the moment it is made, and reads them without any object of WinUI's.
 @MainActor
 public final class BridgeImage: PlatformImage {
-    /// The bridge's handle; the image owns one reference.
-    public let handle: OpaquePointer
+    /// The bridge's handle; the image owns one reference. It never changes,
+    /// and what the bridge reads through it is any thread's.
+    public nonisolated(unsafe) let handle: OpaquePointer
     private var templateFlag: Bool
 
     /// Takes over the caller's reference to `handle`.
@@ -28,14 +32,14 @@ public final class BridgeImage: PlatformImage {
         }
     }
 
-    public var size: CGSize { CGSize(bridge.wsu_image_size(handle)) }
+    public nonisolated var size: CGSize { CGSize(bridge.wsu_image_size(handle)) }
 
     private final class PixelReceiver {
         var bitmap: PlatformBitmap?
     }
 
     /// The pixels, as BGRA8 premultiplied, at the image's own scale.
-    public var pixels: PlatformBitmap? {
+    public nonisolated var pixels: PlatformBitmap? {
         let receiver = PixelReceiver()
         let context = PendingCallbacks.register(receiver)
         defer { PendingCallbacks.withdraw(context) }
@@ -54,7 +58,7 @@ public final class BridgeImage: PlatformImage {
         var data: Data?
     }
 
-    public func encoded(as type: String, quality: Double) -> Data? {
+    public nonisolated func encoded(as type: String, quality: Double) -> Data? {
         let receiver = DataReceiver()
         let context = PendingCallbacks.register(receiver)
         defer { PendingCallbacks.withdraw(context) }
