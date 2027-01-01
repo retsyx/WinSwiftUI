@@ -9,7 +9,8 @@ import WSUPlatform
 // rendered by the platform into an image (`PlatformElement.renderImage`).
 // Drawing it again through `draw(_:)` would leave out everything the platform
 // draws itself, which is most of a window. The rendering has the platform's
-// limits: no swap-chain content, stock controls perhaps simplified.
+// limits: no swap-chain content, stock controls perhaps simplified. A view in
+// no window has no element, and is given one for the time of the rendering.
 
 extension NSView {
     /// What `bitmapImageRepForCachingDisplay(in:)` does: a cleared bitmap of
@@ -31,9 +32,17 @@ extension NSView {
     /// cleared first, so where the view draws nothing it is transparent.
     func _cacheDisplay(in rect: NSRect, to bitmap: NSBitmapImageRep) {
         guard rect.width > 0, rect.height > 0, bitmap.pixelsWide > 0, bitmap.pixelsHigh > 0 else { return }
+        _withElementsInNoWindow { _cacheElement(in: rect, to: bitmap) }
+    }
+
+    private func _cacheElement(in rect: NSRect, to bitmap: NSBitmapImageRep) {
         guard let element = _element else {
-            unimplemented("NSView.cacheDisplay of a view in no window: the platform renders what a window shows")
+            unimplemented("NSView.cacheDisplay of a view without an element of its own")
         }
+        // What hasn't been drawn yet, as in a window that was never on
+        // screen, is drawn for this.
+        _displayIfNeededInSubtree()
+        _window?._commitLayers(in: self)
         // A view too large to draw whole shows only a part: the one asked for.
         _drawPartsShowing(rect)
         // The rectangle in the element's coordinates, from its top-left.

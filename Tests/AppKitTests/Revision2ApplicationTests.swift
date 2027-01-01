@@ -109,6 +109,57 @@ final class Revision2ApplicationTests: XCTestCase {
         }
     }
 
+    /// A view draws for `cacheDisplay` what it hasn't drawn yet: in a window
+    /// that was never on screen, and in no window at all, which it is in
+    /// afterwards too.
+    func testCachingTheDisplayOfAViewThatWasNeverShownDrawsIt() throws {
+        final class Marked: NSView {
+            override func draw(_ dirtyRect: NSRect) {
+                NSColor.red.setFill()
+                NSRect(x: 0, y: 0, width: 10, height: 10).fill()
+            }
+        }
+        try onMainActor {
+            installHeadlessPlatform()
+            /// A plain view with a marked one at (20, 10) in it, and another
+            /// with a layer's background beside that.
+            func makeView() -> NSView {
+                let view = NSView(frame: rect(30, 40, 100, 50)), marked = Marked(frame: rect(20, 10, 10, 10))
+                let layered = NSView(frame: rect(40, 10, 10, 10))
+                layered.wantsLayer = true
+                layered.layer?.backgroundColor = NSColor.blue.cgColor
+                view.addSubview(marked)
+                view.addSubview(layered)
+                return view
+            }
+            func check(_ view: NSView, _ message: String) throws {
+                let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                let mark = bitmap.colorAt(x: 25, y: 35), layer = bitmap.colorAt(x: 45, y: 35)
+                XCTAssertEqual(mark?.redComponent, 1, message)
+                XCTAssertEqual(mark?.alphaComponent, 1, message)
+                XCTAssertEqual(layer?.blueComponent, 1, message)
+                XCTAssertEqual(layer?.alphaComponent, 1, message)
+                XCTAssertEqual(bitmap.colorAt(x: 15, y: 35)?.alphaComponent, 0, message)
+            }
+            let window = NSWindow(contentRect: rect(0, 0, 200, 100), styleMask: [.titled], backing: .buffered, defer: false)
+            let view = makeView()
+            window.contentView?.addSubview(view)
+            try check(view, "in a window that isn't shown")
+            view.subviews[1].layer?.backgroundColor = NSColor(srgbRed: 0, green: 0.5, blue: 1, alpha: 1).cgColor
+            try check(view, "a layer's change since")
+
+            let alone = makeView()
+            try check(alone, "in no window")
+            XCTAssertNil(alone._element)
+            XCTAssertNil(alone.subviews[0]._element)
+            try check(alone.subviews[0].superview!, "once more")
+            window.contentView?.addSubview(alone)
+            XCTAssertNotNil(alone._element)
+            try check(alone, "in a window after all")
+        }
+    }
+
     /// The geometry, with a rendering of known pixels: a 4 by 4 point
     /// element, red in its top-left quarter and blue elsewhere.
     func testTheRenderingsPartInTheRectangleFillsTheBitmap() {
