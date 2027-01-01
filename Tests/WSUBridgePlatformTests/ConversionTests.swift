@@ -27,6 +27,15 @@ final class ConversionTests: XCTestCase {
         XCTAssertEqual(lengths.reduce(0, +), runs.map(\.text).joined().utf8.count)
     }
 
+    func testATextRunsBackgroundIsItsColourOrNoneAtAll() {
+        let plain = TextRun("a", font: FontDescription(size: 13), color: .black)
+        XCTAssertEqual(BridgeText.background(plain).alpha, 0, "No background is an alpha of 0.")
+        let marked = TextRun("a", font: FontDescription(size: 13), color: .black,
+                             backgroundColor: PlatformColor(red: 1, green: 0.5, blue: 0, alpha: 0.75))
+        let background = BridgeText.background(marked)
+        XCTAssertEqual([background.red, background.green, background.blue, background.alpha], [1, 0.5, 0, 0.75])
+    }
+
     func testPaints() {
         let arena = CallArena()
         let stops = [GradientStop(color: .black, location: 0), GradientStop(color: .white, location: 1)]
