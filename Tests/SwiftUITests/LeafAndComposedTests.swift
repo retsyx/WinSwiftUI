@@ -107,6 +107,26 @@ final class ComposedViewTests: XCTestCase {
         XCTAssertEqual(host.layoutFrame(ofText: "Value"), layoutRect(199, 140, 50, 20))
     }
 
+    /// The switch or check box of a label of several lines is beside the
+    /// first of them, as it is beside a label of one.
+    func testAToggleIsBesideTheFirstLineOfItsLabel() throws {
+        let long = String(repeating: "a", count: 50)
+        for isSwitch in [true, false] {
+            func rows(_ label: String) throws -> (text: CGRect, control: CGRect) {
+                let toggle = Toggle(label, isOn: .constant(true))
+                let host = layoutViewsHost(isSwitch ? AnyView(toggle.toggleStyle(.switch)) : AnyView(toggle.toggleStyle(.checkbox)),
+                                           width: 300)
+                return (try XCTUnwrap(host.layoutFrame(ofText: label)),
+                        try XCTUnwrap(host.layoutNodes(of: _ControlLeafNode.self).first).frame)
+            }
+            let one = try rows("a"), several = try rows(long)
+            XCTAssertEqual(one.text.height, 20)
+            XCTAssertEqual(one.control.midY, one.text.midY, accuracy: 0.01)
+            XCTAssertGreaterThanOrEqual(several.text.height, 40)
+            XCTAssertEqual(several.control.midY, several.text.minY + 10, accuracy: 0.01)
+        }
+    }
+
     func testDisclosureGroupKeepsItsOwnExpansion() {
         struct Sample: View {
             var title: String

@@ -555,6 +555,14 @@ private func _contextualToggleStyle(_ style: Any, in environment: EnvironmentVal
     return environment._isInGroupedForm ? SwitchToggleStyle() : CheckboxToggleStyle()
 }
 
+extension View {
+    /// Beside a control, a label of several lines has the control at its
+    /// first one.
+    fileprivate func _centredOnItsFirstLine() -> some View {
+        alignmentGuide(VerticalAlignment.center) { ($0.height - ($0[.lastTextBaseline] - $0[.firstTextBaseline])) / 2 }
+    }
+}
+
 /// What a built-in toggle style shows. A check box (macOS's default) has its
 /// label after it; a switch has its label before it, as macOS lays them out.
 /// Clicking the label toggles as clicking the control does. The button style
@@ -563,6 +571,7 @@ private func _contextualToggleStyle(_ style: Any, in environment: EnvironmentVal
 /// pressed toggle button with the accent colour, as it does a prominent
 /// button. In a grouped form's row the label is at the leading edge and the
 /// check box or switch at the trailing edge.
+/// The control is beside the first line of a label that has several.
 @MainActor
 internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration,
                              environment: EnvironmentValues) -> any View {
@@ -579,7 +588,7 @@ internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration
                              label: label)
     case is SwitchToggleStyle:
         return HStack(spacing: _controlLabelSpacing) {
-            if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart() }
+            if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart()._centredOnItsFirstLine() }
             if isRow { Spacer(minLength: 0) }
             _ControlLeaf(kind: .toggle, value: { isOn.wrappedValue ? 1 : 0 },
                          valueChanged: { isOn.wrappedValue = $0 != 0 })
@@ -590,7 +599,7 @@ internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration
                                     valueChanged: { isOn.wrappedValue = $0 != 0 })
         if isRow {
             return HStack(spacing: _controlLabelSpacing) {
-                if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart() }
+                if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart()._centredOnItsFirstLine() }
                 Spacer(minLength: 0)
                 checkBox
             }
@@ -598,7 +607,7 @@ internal func _toggleDisplay(style: Any, configuration: ToggleStyleConfiguration
         }
         return HStack(spacing: _controlLabelSpacing) {
             checkBox
-            if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart() }
+            if showsLabel { _Pressable(action: flip, content: label)._controlLabelPart()._centredOnItsFirstLine() }
         }
         ._controlLabelScope()
     }

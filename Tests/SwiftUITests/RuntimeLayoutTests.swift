@@ -74,6 +74,17 @@ final class RuntimeLayoutTests: XCTestCase {
         XCTAssertEqual(host.frame(ofText: "b"), rect(45, 180, 10, 20))
     }
 
+    /// A text that is too long for the row wraps where the spacer's least
+    /// length begins, not at half the row.
+    func testSpacerGetsWhatALongTextLeaves() {
+        let long = String(repeating: "a", count: 30)
+        let host = show(HStack { Text(long); Spacer() }, width: 200, height: 100)
+        XCTAssertEqual(host.frame(ofText: long), rect(0, 30, 190, 40))
+        let pair = show(HStack { Text(long); Spacer(minLength: 0); Text("bb") }, width: 200, height: 100)
+        XCTAssertEqual(pair.frame(ofText: long), rect(0, 30, 180, 40))
+        XCTAssertEqual(pair.frame(ofText: "bb"), rect(180, 40, 20, 20))
+    }
+
     func testSpacerAddsNoSpacingOfItsOwn() {
         // With default spacing, the only gap around a spacer is the spacer.
         let host = show(HStack { Text("a"); Spacer(); Text("b") }, width: 100, height: 20)
