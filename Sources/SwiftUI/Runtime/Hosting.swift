@@ -253,8 +253,39 @@ internal final class _HostingCore {
         FileHandle.standardError.write(Data((lines.joined(separator: "\n") + "\n").utf8))
     }
 
+    /// The environment around the hosting view, when it is in the view of a
+    /// representable: the content continues the view tree the representable
+    /// is in, as on macOS, and has the representable's environment. Nil for a
+    /// hosting view that is in no SwiftUI content.
+    private func surroundingEnvironment() -> EnvironmentValues? {
+        var ancestor = view
+        while let current = ancestor {
+            if let node = current._maker as? any _RepresentableViewMaker { return node.environment(for: self) }
+            ancestor = current.superview
+        }
+        return nil
+    }
+
+    /// The surrounding environment applied last.
+    private var surroundings: EnvironmentValues?
+
+    /// The environment around the hosting view may have changed: if it has,
+    /// the next pass takes the new one.
+    func surroundingsDidChange(to environment: EnvironmentValues) {
+        guard let surroundings, !host.isSameEnvironment(surroundings, environment) else { return }
+        view?.needsLayout = true
+    }
+
     private func applyEnvironment() {
-        var environment = baseEnvironment
+        let surrounding = surroundingEnvironment()
+        switch (surroundings, surrounding) {
+        case (nil, nil): break
+        case (let old?, let new?) where host.isSameEnvironment(old, new): break
+        default:
+            surroundings = surrounding
+            environmentIsStale = true
+        }
+        var environment = surrounding ?? baseEnvironment
         if let view {
             let isDark = view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             environment.colorScheme = isDark ? .dark : .light
@@ -345,6 +376,14 @@ extension _ViewHost {
 
 // MARK: - Representables
 
+/// The node of a representable, as the hosting views inside its view see it.
+@MainActor
+internal protocol _RepresentableViewMaker: AnyObject {
+    /// The representable's environment for `core`, which is told when it
+    /// changes from now on.
+    func environment(for core: _HostingCore) -> EnvironmentValues
+}
+
 /// A representable seen without its type.
 @MainActor
 internal func _makeRepresentableNode<R: NSViewRepresentable>(_ representable: R) -> _ViewNode {
@@ -353,10 +392,24 @@ internal func _makeRepresentableNode<R: NSViewRepresentable>(_ representable: R)
 
 /// The node of an `NSViewRepresentable`.
 @MainActor
-internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _HostedViewNode {
+internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _HostedViewNode, _RepresentableViewMaker {
     private var representable: R?
     private var coordinator: R.Coordinator?
     private var nsView: R.NSViewType?
+
+    private struct Nested {
+        weak var core: _HostingCore?
+    }
+    /// The hosting views in the view, which take the node's environment.
+    private var nested: [Nested] = []
+
+    func environment(for core: _HostingCore) -> EnvironmentValues {
+        if !nested.contains(where: { $0.core === core }) {
+            nested.removeAll { $0.core == nil }
+            nested.append(Nested(core: core))
+        }
+        return environment
+    }
 
     var hostedView: NSView? { nsView }
 
@@ -373,6 +426,7 @@ internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _Hos
         if nsView == nil {
             let made = representable.makeNSView(context: context)
             nsView = made
+            made._maker = self
             // As in SwiftUI, a representable is measured again when it is
             // updated or when its view says its intrinsic size changed.
             made._intrinsicContentSizeDidChange = { [weak self] in
@@ -385,6 +439,7 @@ internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _Hos
             attachHostedView()
         }
         updateView()
+        for entry in nested { entry.core?.surroundingsDidChange(to: environment) }
         // As in SwiftUI, an updated representable is measured again; if it
         // answers as before, what was laid out from it stands.
         keepsLayout = measuresAsBefore()
@@ -414,6 +469,7 @@ internal final class _RepresentableNode<R: NSViewRepresentable>: _ViewNode, _Hos
     override func willUnmount() {
         detachHostedView()
         nsView?._intrinsicContentSizeDidChange = nil
+        nsView?._maker = nil
         if let nsView, let coordinator { R.dismantleNSView(nsView, coordinator: coordinator) }
         nsView = nil
         coordinator = nil

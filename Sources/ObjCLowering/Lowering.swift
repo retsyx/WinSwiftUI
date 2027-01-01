@@ -121,7 +121,15 @@ public func lowerModule(_ inputs: [SourceInput], options: LoweringOptions = .ini
 
         """
     for call in calls { bootstrap += "    \(call)()\n" }
-    bootstrap += "}()\n"
+    bootstrap += """
+        }()
+
+        /// Lets the runtime find them by the module's name.
+        enum __ObjCLoweredModule: \(options.runtimeModule)._ObjCLoweredModule {
+            static func _register() { _ = \(options.runtimeModule)._objcEnsure(\(options.moduleGlobalName)) }
+        }
+
+        """
 
     var module = LoweredModule(sources: sources, bootstrapSource: bootstrap, diagnostics: diagnostics)
     if options.listsTests { listTests(parsed, in: &module) }

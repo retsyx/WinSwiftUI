@@ -564,6 +564,10 @@ import WSUPlatform
     open var mouseDownCanMoveWindow: Bool { !isOpaque }
     open var canBecomeKeyView: Bool { acceptsFirstResponder && !isHiddenOrHasHiddenAncestor }
 
+    /// What made the view and shows it, when that is no view: SwiftUI's node
+    /// of a representable.
+    public weak var _maker: AnyObject?
+
     weak var _nextKeyView: NSView?
     weak var _previousKeyView: NSView?
 

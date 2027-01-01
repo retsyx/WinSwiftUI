@@ -958,11 +958,13 @@ extension _NSWindowDelegateSlot where Self: NSWindow {
 
     /// The window comes back key, as on a Mac. The platform's restore does
     /// not activate a window, so it is asked for.
-    open func deminiaturize(_ sender: Any?) {
+    open func deminiaturize(_ sender: Any?) { _deminiaturize(activating: true) }
+
+    func _deminiaturize(activating: Bool) {
         guard let platformWindow = _platformWindow, platformWindow.isMinimized else { return }
         platformWindow.restore()
         _platformDidChangeMinimized(platformWindow.isMinimized)
-        guard canBecomeKey, platformWindow.isVisible, !platformWindow.isMinimized else { return }
+        guard activating, canBecomeKey, platformWindow.isVisible, !platformWindow.isMinimized else { return }
         _show(activating: true)
     }
 
