@@ -21,6 +21,7 @@
 extension FileManager {
     /// Foundation's `removeItem(atPath:)`, tried again while Windows refuses for a moment.
     internal func removeItemTryingAgain(atPath path: String) throws {
+        try Self.requireListing(below: path)
         try _wsuRetryingMomentaryRefusals({ try removeItem(atPath: path) }) {
             Self.removalRefusalIsMomentary($0, of: path)
         }
@@ -28,6 +29,7 @@ extension FileManager {
 
     /// Foundation's `removeItem(at:)`, tried again while Windows refuses for a moment.
     internal func removeItemTryingAgain(at url: URL) throws {
+        if url.isFileURL { try Self.requireListing(below: url.path) }
         try _wsuRetryingMomentaryRefusals({ try removeItem(at: url) }) {
             url.isFileURL && Self.removalRefusalIsMomentary($0, of: url.path)
         }
@@ -35,16 +37,74 @@ extension FileManager {
 
     /// Foundation's `moveItem(atPath:toPath:)`, tried again while Windows refuses for a moment.
     internal func moveItemTryingAgain(atPath source: String, toPath destination: String) throws {
-        try _wsuRetryingMomentaryRefusals({ try moveItem(atPath: source, toPath: destination) }) {
-            Self.refusedPath(in: $0) != nil && _wsuRenameIsMomentary(source, to: destination)
-        }
+        if Self.respells(source, as: destination) { return try Self.respell(source, as: destination) }
+        do {
+            try _wsuRetryingMomentaryRefusals({ try moveItem(atPath: source, toPath: destination) }) {
+                Self.refusedPath(in: $0) != nil && _wsuRenameIsMomentary(source, to: destination)
+            }
+        } catch { throw Self.explained(error, movingTo: destination) }
     }
 
     /// Foundation's `moveItem(at:to:)`, tried again while Windows refuses for a moment.
     internal func moveItemTryingAgain(at source: URL, to destination: URL) throws {
-        try _wsuRetryingMomentaryRefusals({ try moveItem(at: source, to: destination) }) {
-            source.isFileURL && destination.isFileURL && Self.refusedPath(in: $0) != nil
-                && _wsuRenameIsMomentary(source.path, to: destination.path)
+        let isLocal = source.isFileURL && destination.isFileURL
+        if isLocal, Self.respells(source.path, as: destination.path) { return try Self.respell(source.path, as: destination.path) }
+        do {
+            try _wsuRetryingMomentaryRefusals({ try moveItem(at: source, to: destination) }) {
+                isLocal && Self.refusedPath(in: $0) != nil && _wsuRenameIsMomentary(source.path, to: destination.path)
+            }
+        } catch { throw isLocal ? Self.explained(error, movingTo: destination.path) : error }
+    }
+
+    // MARK: What Foundation gets wrong besides
+
+    /// Whether a move gives an item in its own folder its own name in other
+    /// capitals. Foundation takes the item itself for one in the way.
+    private static func respells(_ source: String, as destination: String) -> Bool {
+        let from = NSString(string: source), to = NSString(string: destination)
+        return from.lastPathComponent != to.lastPathComponent
+            && from.lastPathComponent.lowercased() == to.lastPathComponent.lowercased()
+            && from.deletingLastPathComponent.lowercased() == to.deletingLastPathComponent.lowercased()
+    }
+
+    /// The rename itself, which replaces nothing: in a folder that tells
+    /// capitals apart another item can have the name.
+    private static func respell(_ source: String, as destination: String) throws {
+        guard renamex_np(source, destination, UInt32(RENAME_EXCL)) != 0 else { return }
+        let failure = failure(WSUDarwin.errno, path: source)
+        throw CocoaError(failure.code, userInfo: failure.userInfo.merging([
+            "NSSourceFilePathErrorKey": source, "NSDestinationFilePath": destination,
+        ]) { current, _ in current })
+    }
+
+    /// Foundation's error for a move, saying what happened: where something
+    /// has the destination's name it says "unknown", over a Win32 error of 0,
+    /// and a Mac says that the file exists.
+    private static func explained(_ error: any Error, movingTo destination: String) -> any Error {
+        var info = WSUDarwin.stat()
+        guard let cocoa = error as? CocoaError, cocoa.code == .fileWriteUnknown, lstat(destination, &info) == 0 else { return error }
+        var userInfo = cocoa.userInfo
+        userInfo[NSUnderlyingErrorKey] = NSError(domain: NSPOSIXErrorDomain, code: Int(WSUDarwin.EEXIST))
+        return CocoaError(.fileWriteFileExists, userInfo: userInfo)
+    }
+
+    /// Throws for a folder at or below `path` that holds something and may
+    /// not be listed, before anything is removed. A Mac stops at such a
+    /// folder; Windows Foundation tries to remove it for ever, because it
+    /// finds nothing in it to remove and cannot remove it as it is not empty.
+    private static func requireListing(below path: String) throws {
+        var info = WSUDarwin.stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return }
+        var pending = [path]
+        while let folder = pending.popLast() {
+            switch FolderEntry.entries(ofFolderAtPath: folder) {
+            case .success(let entries):
+                for entry in entries where entry.isDirectory && !entry.isLink { pending.append(folder + "/" + entry.name) }
+            case .failure(let failure):
+                // An empty one can go all the same. What else is the matter Foundation says.
+                guard failure.isRefusal, rmdir(folder) != 0, lstat(folder, &info) == 0 else { continue }
+                throw Self.failure(WSUDarwin.EACCES, path: folder)
+            }
         }
     }
 
