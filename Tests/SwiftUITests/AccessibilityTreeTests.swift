@@ -93,7 +93,9 @@ final class AccessibilityTreeTests: XCTestCase {
         ])
     }
 
-    /// A control is one element, named by its label, whose value is what it shows.
+    /// A control is one element, named by its label, whose value is what it
+    /// shows. A progress view's label is read as the text it is, as the
+    /// platform reads it.
     func testControls() {
         let shown = show(VStack(spacing: 0) {
             Button("plain") {}.buttonStyle(.plain)
@@ -112,7 +114,7 @@ final class AccessibilityTreeTests: XCTestCase {
         XCTAssertEqual(shown.read, [
             "Button \"plain\"", "Button \"stock\"", "CheckBox \"check\" = 1", "CheckBox.Switch \"switch\" = 0",
             "CheckBox.Toggle \"press\" = 1", "Slider \"size\" = 0.5", "PopUpButton \"menu\" = y",
-            "RadioGroup \"segments\" = x", "ProgressIndicator \"loading\" = 0.25", "MenuButton \"more\"",
+            "RadioGroup \"segments\" = x", "StaticText = loading", "ProgressIndicator = 0.25", "MenuButton \"more\"",
             "TextField \"name\" = lid", "TextField.SecureTextField \"key\" = \u{2022}\u{2022}\u{2022}",
         ])
     }
