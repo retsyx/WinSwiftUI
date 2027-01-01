@@ -1,5 +1,6 @@
 import Foundation
 @testable import WSUAppKit
+import WSUObjectiveC
 import XCTest
 
 /// AppKit's objects as the values of an attributed string's attributes.
@@ -42,6 +43,25 @@ final class AttributeValueTests: XCTestCase {
         XCTAssertEqual(run(at: 6, in: colours), NSRange(location: 6, length: 6))
     }
 
+    /// An app's own class, as the lowering leaves it: without the word, a
+    /// first property that reads as no type stops the process here.
+    private final class Origin: NSObject { private let __objcTypeInformation: UInt64 = _objcTypeInformation
+        let first: Int
+        init(_ first: Int) { self.first = first }
+        override func isEqual(_ object: Any?) -> Bool { (object as? Origin)?.first == first }
+        override var hash: Int { first }
+    }
+
+    /// The same class as it is written: what its first property holds is
+    /// what Core Foundation reads, here no type.
+    private final class Plain: NSObject { let first = 0 }
+
+    func testAnAppsOwnObjectsAreCompared() {
+        let key = NSAttributedString.Key("origin")
+        XCTAssertEqual(run(at: 6, in: appendingThree(key, Origin(0), Origin(1 << 20))), NSRange(location: 6, length: 3))
+        XCTAssertEqual(run(at: 6, in: appendingThree(key, Origin(0), Origin(0))), NSRange(location: 6, length: 6))
+    }
+
     func testNeighbouringRunsWithDifferentCursorsStayApart() {
         onMainActor {
             let cursors = appendingThree(.cursor, NSCursor.arrow, NSCursor.iBeam)
@@ -55,6 +75,8 @@ final class AttributeValueTests: XCTestCase {
         func type(of object: AnyObject) -> UInt64 {
             Unmanaged.passUnretained(object).toOpaque().load(fromByteOffset: 16, as: UInt64.self) >> 8 & 0x3FF
         }
+        XCTAssertEqual(type(of: Plain()), 0)
+        XCTAssertEqual(type(of: Origin(0)), 1)
         XCTAssertEqual(type(of: NSFont.systemFont(ofSize: 12)), 1)
         XCTAssertEqual(type(of: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)), 1)
         onMainActor {

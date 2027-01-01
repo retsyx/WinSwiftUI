@@ -272,6 +272,53 @@ final class ControlTests: XCTestCase {
         }
     }
 
+    /// The field editor undoes typing with the window's undo manager, and
+    /// leaves nothing there when the editing ends.
+    func testTypingInATextFieldIsUndoneWhileItIsEdited() {
+        onMainActor {
+            installHeadlessPlatform()
+            let (window, field, element, recorder, _) = makeField()
+            let undo = window.undoManager!
+            field.selectText(nil)
+            element.userTypes("5")
+            element.userTypes("0")
+            XCTAssertEqual(field.stringValue, "50")
+            XCTAssertTrue(field.currentEditor()?.undoManager === undo)
+            recorder.log = []
+            undo.undo()
+            XCTAssertEqual(field.stringValue, "ab", "the typing is undone in one step")
+            XCTAssertEqual(element.text, "ab")
+            XCTAssertEqual(recorder.log, ["change(ab)"])
+            undo.redo()
+            XCTAssertEqual(field.stringValue, "50")
+
+            // A text the program gives is not what the typing was made in.
+            field.stringValue = "program"
+            XCTAssertFalse(undo.canUndo)
+            XCTAssertFalse(undo.canRedo)
+
+            for leave in [{ _ = element.userPressesKey(VirtualKey.enter, characters: "\r") }, { _ = window.makeFirstResponder(nil) }] {
+                element.userTypes("x")
+                XCTAssertTrue(undo.canUndo)
+                leave()
+                XCTAssertFalse(undo.canUndo)
+            }
+        }
+    }
+
+    func testASecureFieldKeepsNothingForUndo() {
+        onMainActor {
+            installHeadlessPlatform()
+            let window = makeShownWindow()
+            let field = NSSecureTextField(frame: rect(10, 10, 100, 24))
+            window.contentView?.addSubview(field)
+            window.makeFirstResponder(field)
+            (field.headless.children.first { $0 is HeadlessField } as! HeadlessField).userTypes("secret")
+            XCTAssertEqual(field.stringValue, "secret")
+            XCTAssertFalse(window.undoManager!.canUndo)
+        }
+    }
+
     func testTheDelegateTakesCommandsAndRefusesEditing() {
         onMainActor {
             installHeadlessPlatform()
