@@ -257,7 +257,10 @@ extension NSWindow {
         platformWindow.show(activating: activating)
         _syncVisibility()
         _platformDidChangeMinimized(platformWindow.isMinimized)
-        if !wasVisible, _isVisible { _runDisplayPass() }
+        if !wasVisible, _isVisible {
+            _runDisplayPass()
+            _takeInitialFirstResponder()
+        }
     }
 
     /// Brings `isVisible`, the occlusion state and the application's hold on
@@ -456,6 +459,14 @@ extension NSWindow {
     func _commitLayers() {
         _layerBackedViews.removeAll { $0.view == nil || $0.view?.window !== self }
         for entry in _layerBackedViews { entry.view?._syncLayerToElement() }
+    }
+
+    /// The same for the layers of one view and its descendants.
+    func _commitLayers(in ancestor: NSView) {
+        for entry in _layerBackedViews {
+            guard let view = entry.view, view.window === self, view === ancestor || view.isDescendant(of: ancestor) else { continue }
+            view._syncLayerToElement()
+        }
     }
 
     func _registerLayerBackedView(_ view: NSView) {

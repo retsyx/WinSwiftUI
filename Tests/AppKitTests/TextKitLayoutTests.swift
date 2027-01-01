@@ -56,6 +56,44 @@ final class TextKitLayoutTests: XCTestCase {
         }
     }
 
+    /// Text with no text view is laid out on any thread while the main one
+    /// waits for it, and measures what it measures there.
+    func testTextIsLaidOutOnSeveralThreadsWhileTheMainOneWaits() {
+        let table = NSTextTable()
+        table.numberOfColumns = 2
+        let cell = style {
+            $0.textBlocks = [NSTextTableBlock(table: table, startingRow: 0, rowSpan: 1, startingColumn: 0, columnSpan: 1)]
+        }
+        let other = style {
+            $0.textBlocks = [NSTextTableBlock(table: table, startingRow: 0, rowSpan: 1, startingColumn: 1, columnSpan: 1)]
+        }
+        let content = NSMutableAttributedString(attributedString: text("Some words that wrap onto two lines, or three. "))
+        content.append(text("monospaced\n", font: .monospacedSystemFont(ofSize: 11, weight: .regular)))
+        content.append(text("one\n", cell))
+        content.append(text("two\n", other))
+        content.addAttributes([.foregroundColor: NSColor.controlAccentColor, .backgroundColor: NSColor.textBackgroundColor],
+                              range: NSRange(location: 5, length: 5))
+        nonisolated(unsafe) let shared = content
+        @Sendable func size(_ index: Int) -> NSSize {
+            let storage = NSTextStorage(attributedString: shared), manager = NSLayoutManager()
+            let container = NSTextContainer(size: NSSize(width: 100, height: CGFloat.greatestFiniteMagnitude))
+            container.lineFragmentPadding = CGFloat(index)
+            manager.addTextContainer(container)
+            storage.addLayoutManager(manager)
+            container.size.width = 120
+            manager.ensureLayout(for: container)
+            _ = manager.boundingRect(forGlyphRange: NSRange(location: 0, length: 20), in: container)
+            _ = manager.lineFragmentRect(forGlyphAt: 3, effectiveRange: nil)
+            return manager.usedRect(for: container).size
+        }
+        let expected = (0..<8).map(size)
+        nonisolated(unsafe) let sizes = UnsafeMutableBufferPointer<NSSize>.allocate(capacity: 8)
+        defer { sizes.deallocate() }
+        DispatchQueue.concurrentPerform(iterations: 8) { sizes.initializeElement(at: $0, to: size($0)) }
+        XCTAssertEqual(Array(sizes), expected)
+        XCTAssertGreaterThan(expected[0].height, 3 * lineHeight)
+    }
+
     func testARangeOverWrappedLinesIsMeasuredOnEachOfThem() {
         let (storage, manager, container) = lay(text("Some words that wrap onto two lines, or three"), width: 100)
         var lines: [(rect: NSRect, used: NSRect, glyphs: NSRange)] = []

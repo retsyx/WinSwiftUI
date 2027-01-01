@@ -27,7 +27,12 @@ public enum Platform {
         if let installed { return installed }
         let platform: any PlatformServices
         if ProcessInfo.processInfo.environment[environmentVariable] == "headless" {
-            platform = HeadlessPlatform()
+            // An app's tests compare text drawn in the process (TextKit, Core
+            // Graphics) with text the platform lays out, which are the same
+            // text on a Mac: it measures as the bridge does.
+            let headless = HeadlessPlatform()
+            headless.measuresTextWithDirectWrite = true
+            platform = headless
         } else if let makeDefault {
             platform = makeDefault()
         } else {

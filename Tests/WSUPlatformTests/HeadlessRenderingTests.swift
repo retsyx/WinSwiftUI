@@ -125,6 +125,65 @@ final class HeadlessRenderingTests: XCTestCase {
         XCTAssertEqual(pixel(again, 10, 17), [0, 0, 255, 255])
     }
 
+    /// Text in a text element and on a canvas is drawn at its place, in its
+    /// runs' colours, as wide as the platform measures it with DirectWrite.
+    func testText() throws {
+        let f = Fixture()
+        f.platform.measuresTextWithDirectWrite = true
+        let top = f.container(rect(0, 0, 200, 60))
+        let font = FontDescription(size: 20, weight: 700)
+        let runs = [TextRun("HHH", font: font, color: red), TextRun("HHH", font: font, color: blue)]
+        let text = f.platform.makeText() as! HeadlessTextElement
+        text.frame = rect(10, 0, 150, 30)
+        text.setText(runs, options: TextLayoutOptions())
+        top.insertChild(text, at: nil)
+        let canvas = f.platform.makeCanvas() as! HeadlessCanvasElement
+        canvas.frame = rect(0, 30, 200, 30)
+        canvas.draw([.text(runs, options: TextLayoutOptions(alignment: .trailing), in: rect(0, 0, 200, 30))],
+                    size: CGSize(width: 200, height: 30))
+        top.insertChild(canvas, at: nil)
+
+        let bitmap = try XCTUnwrap(top.renderImage(scale: 2)?.pixels)
+        /// The columns with a colour's ink in the upper or lower half, in points.
+        func columns(_ isInk: (PixelColor) -> Bool, rows: Range<Int>) -> ClosedRange<Double>? {
+            let inked = (0..<bitmap.width).filter { x in rows.contains { isInk(PixelColor(bitmap.pixel(x: x, y: $0))) } }
+            guard let first = inked.first, let last = inked.last else { return nil }
+            return Double(first) / 2...Double(last + 1) / 2
+        }
+        func isRed(_ p: PixelColor) -> Bool { p.alpha > 200 && p.red > 200 && p.blue < 60 }
+        func isBlue(_ p: PixelColor) -> Bool { p.alpha > 200 && p.blue > 200 && p.red < 60 }
+        let width = Double(f.platform.measureText(runs, options: TextLayoutOptions(),
+                                                  proposed: CGSize(width: CGFloat.infinity, height: .infinity)).width)
+        for (rows, left) in [(0..<60, 10.0), (60..<120, 200 - width)] {
+            let first = try XCTUnwrap(columns(isRed, rows: rows)), second = try XCTUnwrap(columns(isBlue, rows: rows))
+            XCTAssertGreaterThan(first.lowerBound, left)
+            XCTAssertLessThan(first.lowerBound, left + 4)
+            XCTAssertLessThan(first.upperBound, left + width / 2)
+            XCTAssertGreaterThan(second.lowerBound, left + width / 2)
+            XCTAssertLessThan(second.upperBound, left + width)
+            XCTAssertGreaterThan(second.upperBound, left + width - 4)
+        }
+    }
+
+    private struct PixelColor {
+        var red, green, blue, alpha: Int
+        init(_ p: (blue: UInt8, green: UInt8, red: UInt8, alpha: UInt8)) {
+            (red, green, blue, alpha) = (Int(p.red), Int(p.green), Int(p.blue), Int(p.alpha))
+        }
+    }
+
+    func testAFontsOwnMetricsWhenTextIsMeasuredWithDirectWrite() {
+        let f = Fixture()
+        f.platform.measuresTextWithDirectWrite = true
+        // Consolas: 2048 units to the em, 1884 above and 514 below.
+        let metrics = f.platform.metrics(for: FontDescription(family: "Consolas", size: 20))
+        XCTAssertEqual(metrics.ascent, 20 * 1884 / 2048, accuracy: 0.01)
+        XCTAssertEqual(metrics.descent, 20 * 514 / 2048, accuracy: 0.01)
+        XCTAssertGreaterThan(metrics.capHeight, metrics.xHeight)
+        XCTAssertGreaterThan(metrics.xHeight, 8)
+        XCTAssertEqual(metrics.lineHeight, metrics.ascent + metrics.descent + metrics.leading)
+    }
+
     func testAnElementWithNoAreaHasNoPixels() {
         let f = Fixture()
         let image = f.platform.makeContainer().renderImage(scale: 1)

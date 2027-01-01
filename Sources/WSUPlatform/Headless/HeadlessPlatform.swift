@@ -39,7 +39,8 @@ public final class HeadlessPlatform: PlatformServices {
     /// Text is measured with Core Graphics's text engine, which makes the
     /// bridge's decisions with DirectWrite (WSUCoreGraphics's Text.swift),
     /// instead of `HeadlessTextLayout`'s arithmetic: for tests that compare
-    /// text laid out in-process with the platform's. Off by default.
+    /// text laid out in-process with the platform's. Off by default; on for
+    /// an app's own tests (`Platform.environmentVariable`).
     public var measuresTextWithDirectWrite = false
     /// The title bar height of a titled window, in points.
     public var titleBarHeight: Double = 32
@@ -467,22 +468,13 @@ public final class HeadlessPlatform: PlatformServices {
         return textLayout.baselines(runs, options: options, proposed: proposed)
     }
 
-    /// Runs and options as Core Graphics's text engine takes them.
+    /// Runs and options as Core Graphics's text engine takes them, for
+    /// measuring and for drawing (`HeadlessRendering`).
     static func coreGraphicsText(_ runs: [TextRun], _ options: TextLayoutOptions)
         -> (runs: [CGTextRun], options: CGTextOptions) {
-        let converted = runs.map { run -> CGTextRun in
-            let design: CGTextFont.Design
-            switch run.font.design {
-            case .default: design = .default
-            case .monospaced: design = .monospaced
-            case .rounded: design = .rounded
-            case .serif: design = .serif
-            }
-            let font = CGTextFont(family: run.font.family, size: CGFloat(run.font.size), weight: run.font.weight,
-                                  isItalic: run.font.isItalic, design: design,
-                                  hasMonospacedDigits: run.font.hasMonospacedDigits)
-            return CGTextRun(run.text, font: font, color: CGColor(gray: 0, alpha: 1), isUnderlined: run.isUnderlined,
-                             isStruckThrough: run.isStruckThrough, tracking: CGFloat(run.tracking))
+        let converted = runs.map { run in
+            CGTextRun(run.text, font: coreGraphicsFont(run.font), color: HeadlessRendering.color(run.color),
+                      isUnderlined: run.isUnderlined, isStruckThrough: run.isStruckThrough, tracking: CGFloat(run.tracking))
         }
         let alignment: CGTextOptions.Alignment
         switch options.alignment {
@@ -501,10 +493,29 @@ public final class HeadlessPlatform: PlatformServices {
                                          lineSpacing: CGFloat(options.lineSpacing)))
     }
 
+    private static func coreGraphicsFont(_ font: FontDescription) -> CGTextFont {
+        let design: CGTextFont.Design
+        switch font.design {
+        case .default: design = .default
+        case .monospaced: design = .monospaced
+        case .rounded: design = .rounded
+        case .serif: design = .serif
+        }
+        return CGTextFont(family: font.family, size: CGFloat(font.size), weight: font.weight, isItalic: font.isItalic,
+                          design: design, hasMonospacedDigits: font.hasMonospacedDigits)
+    }
+
     /// From the line height `lineHeightFactor × size`: ascent 3/4 of it,
-    /// descent 1/4, leading 0, cap height 1/2, x-height 3/8.
+    /// descent 1/4, leading 0, cap height 1/2, x-height 3/8. Measuring with
+    /// DirectWrite, the font's own.
     public func metrics(for font: FontDescription) -> FontMetrics {
-        textLayout.metrics(for: font)
+        if measuresTextWithDirectWrite {
+            let metrics = CGContext.textFontMetrics(Self.coreGraphicsFont(font))
+            return FontMetrics(ascent: Double(metrics.ascent), descent: Double(metrics.descent), leading: Double(metrics.leading),
+                               capHeight: Double(metrics.capHeight), xHeight: Double(metrics.xHeight),
+                               lineHeight: Double(metrics.ascent + metrics.descent + metrics.leading))
+        }
+        return textLayout.metrics(for: font)
     }
 
     /// The lines are those of `measureText`: line `i` is at the sum of the

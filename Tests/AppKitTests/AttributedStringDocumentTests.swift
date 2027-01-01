@@ -157,6 +157,73 @@ final class AttributedStringDocumentTests: XCTestCase {
                      "text without a colour has none")
     }
 
+    /// A text table is a table, its cells in rows at their columns, and any
+    /// other text block a box around its paragraphs.
+    func testHTMLOfTablesAndTextBlocks() throws {
+        let table = NSTextTable()
+        table.numberOfColumns = 3
+        table.collapsesBorders = true
+        func cell(_ row: Int, _ column: Int, rows: Int = 1, columns: Int = 1) -> NSTextTableBlock {
+            NSTextTableBlock(table: table, startingRow: row, rowSpan: rows, startingColumn: column, columnSpan: columns)
+        }
+        let quote = NSTextBlock()
+        quote.setWidth(3, type: .absoluteValueType, for: .border, edge: .minX)
+        quote.setBorderColor(NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1), for: .minX)
+        quote.setWidth(8, type: .absoluteValueType, for: .padding, edge: .minX)
+        let styled = cell(0, 1, columns: 2)
+        styled.setWidth(1, type: .absoluteValueType, for: .border)
+        styled.setBorderColor(NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        styled.setContentWidth(50, type: .percentageValueType)
+        styled.backgroundColor = NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)
+        styled.verticalAlignment = .middleAlignment
+        let text = NSMutableAttributedString(string: "")
+        func add(_ string: String, _ blocks: [NSTextBlock]) {
+            let style = NSMutableParagraphStyle()
+            style.textBlocks = blocks
+            text.append(NSAttributedString(string: string, attributes: [.paragraphStyle: style]))
+        }
+        add("Before\n", [])
+        add("a\n", [quote, cell(0, 0, rows: 2)])
+        add("b\nmore\n", [quote, styled])
+        add("c\n", [quote, cell(1, 2)])
+        add("quoted\n", [quote])
+        add("After", [])
+        let html = try XCTUnwrap(String(data: try text.data(from: all(text), documentAttributes: [
+            .documentType: NSAttributedString.DocumentType.html, .excludedElements: ["span"]]), encoding: .utf8))
+        let body = html.components(separatedBy: "<body>\n").last!.components(separatedBy: "</body>").first!
+            .replacingOccurrences(of: " style=\"margin: 0px 0px 0px 0px\"", with: "")
+        XCTAssertEqual(body, """
+        <p>Before</p>
+        <div style="border-style: solid; border-width: 0px 0px 0px 3px; border-color: transparent transparent transparent #0000ff; \
+        padding: 0px 0px 0px 8px">
+        <table cellspacing="0" cellpadding="0" style="border-collapse: collapse">
+        <tbody>
+        <tr>
+        <td valign="top" rowspan="2">
+        <p>a</p>
+        </td>
+        <td valign="middle" colspan="2" style="width: 50%; border-style: solid; border-width: 1px 1px 1px 1px; \
+        border-color: #ff0000 #ff0000 #ff0000 #ff0000; background-color: #00ff00">
+        <p>b</p>
+        <p>more</p>
+        </td>
+        </tr>
+        <tr>
+        <td></td>
+        <td valign="top">
+        <p>c</p>
+        </td>
+        </tr>
+        </tbody>
+        </table>
+        <p>quoted</p>
+        </div>
+        <p>After</p>
+
+        """)
+        XCTAssertNil(html.range(of: #"(?<![-\w])color:"#, options: .regularExpression), "no colour the text doesn't have")
+    }
+
     func testHTMLInOtherEncodingsAndWithoutSomeElements() throws {
         let text = NSAttributedString(string: "Caf\u{E9} \u{2713}")
         let latin = try text.data(from: all(text), documentAttributes: [.documentType: NSAttributedString.DocumentType.html,

@@ -563,6 +563,34 @@ import WSUPlatform
     open func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
     open var mouseDownCanMoveWindow: Bool { !isOpaque }
     open var canBecomeKeyView: Bool { acceptsFirstResponder && !isHiddenOrHasHiddenAncestor }
+
+    /// What made the view and shows it, when that is no view: SwiftUI's node
+    /// of a representable.
+    public weak var _maker: AnyObject?
+
+    weak var _nextKeyView: NSView?
+    weak var _previousKeyView: NSView?
+
+    /// The view that gets the keyboard after this one, where the app linked
+    /// one (Runtime/KeyViews.swift).
+    open var nextKeyView: NSView? {
+        get { _nextKeyView }
+        set {
+            if _nextKeyView?._previousKeyView === self { _nextKeyView?._previousKeyView = nil }
+            _nextKeyView = newValue
+            newValue?._previousKeyView = self
+        }
+    }
+
+    /// The view whose `nextKeyView` this is.
+    open var previousKeyView: NSView? { _previousKeyView?._nextKeyView === self ? _previousKeyView : nil }
+
+    /// The closest view after this one that takes the keyboard now, or nil.
+    open var nextValidKeyView: NSView? { _validKeyView(after: true) }
+
+    /// The closest view before this one that takes the keyboard now, or nil.
+    open var previousValidKeyView: NSView? { _validKeyView(after: false) }
+
     open var needsPanelToBecomeKey: Bool { false }
     open var focusRingType: NSFocusRingType = .default
 
@@ -727,17 +755,20 @@ import WSUPlatform
     // MARK: Layers
 
     /// Setting this to true creates the backing layer at once, as AppKit does.
+    open var wantsLayer: Bool = false {
+        didSet {
+            if wantsLayer, _layer == nil { _makeLayer() }
+        }
+    }
+
     /// AppKit manages a layer it makes: its anchor point is the bounds'
     /// origin, and it is geometry-flipped when the view is flipped, so that
     /// its sublayers are placed in the view's own coordinates.
-    open var wantsLayer: Bool = false {
-        didSet {
-            guard wantsLayer, layer == nil else { return }
-            let backing = makeBackingLayer()
-            backing.anchorPoint = .zero
-            backing.isGeometryFlipped = isFlipped
-            layer = backing
-        }
+    private func _makeLayer() {
+        let backing = makeBackingLayer()
+        backing.anchorPoint = .zero
+        backing.isGeometryFlipped = isFlipped
+        layer = backing
     }
 
     /// The view's layer. Its background, contents, border, corner radius,
@@ -746,12 +777,31 @@ import WSUPlatform
     /// its subviews (Runtime/LayerTree.swift); they are read when layer
     /// changes are committed, at the end of a turn of the loop. A
     /// `CAMetalLayer` is shown by a swap chain.
+    ///
+    /// Every view in a window has a layer, as on macOS since 10.14, whether
+    /// or not it asked for one. One that did not gets it here, when it is
+    /// first asked about; until then the view does without.
     open var layer: CALayer? {
-        didSet {
-            guard layer !== oldValue else { return }
-            _layerDidChange(from: oldValue)
+        get {
+            if _layer == nil, _window != nil, _ownsPlatformElement { _makeLayer() }
+            return _layer
+        }
+        set {
+            let old = _layer
+            guard newValue !== old else { return }
+            old?._renderContents = nil
+            _layer = newValue
+            newValue?._renderContents = { [weak self] context in
+                // Core Animation renders on any thread; a view's layer here
+                // is the view's drawing, which is the main thread's.
+                MainActor.assumeIsolated { self?._renderLayer(in: context) }
+            }
+            _layerDidChange(from: old)
         }
     }
+
+    /// The view's layer, if it has one.
+    private(set) var _layer: CALayer?
 
     open func makeBackingLayer() -> CALayer { CALayer() }
     open var layerContentsRedrawPolicy: LayerContentsRedrawPolicy = .duringViewResize
