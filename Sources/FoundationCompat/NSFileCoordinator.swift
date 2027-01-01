@@ -164,12 +164,13 @@ open class NSFileCoordinator: NSObject {
     /// The URL a reader is given for `url`: the item's own, whose name is
     /// spelled as the disk keeps it where that differs in capitals alone.
     private static func readingURL(_ url: URL, _ options: ReadingOptions) -> URL {
-        let target = options.contains(.resolvesSymbolicLink) ? url.resolvingSymlinksInPath() : url
+        let target = options.contains(.resolvesSymbolicLink) ? url._wsuResolvingSymlinksInPath() : url
         let name = target.lastPathComponent
-        guard target.isFileURL, let kept = FolderEntry.entry(ofItemAtPath: _wsuWindowsPath(target.path))?.name,
+        // The name the disk keeps, as the app has it (NamePaths.swift).
+        guard target.isFileURL, let kept = FolderEntry.entry(ofItemAtPath: _wsuWindowsPath(target._wsuPath)).map({ _wsuMacName($0.name) }),
               kept != name, kept.compare(name, options: .caseInsensitive) == .orderedSame
         else { return target }
-        return target.deletingLastPathComponent().appendingPathComponent(kept, isDirectory: target.hasDirectoryPath)
+        return target.deletingLastPathComponent()._wsuAppendingPathComponent(kept, isDirectory: target.hasDirectoryPath)
     }
 
     /// Reads the item at `url`. `reader` is called once the read may proceed,

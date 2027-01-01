@@ -154,7 +154,7 @@ extension FileManager {
         if copied != nil { try? removeItem(atPath: suppliedNew) }
         copied = nil
         return originalItemURL.hasDirectoryPath == newIsDirectory
-            ? originalItemURL : URL(fileURLWithPath: originalItemURL.path, isDirectory: newIsDirectory)
+            ? originalItemURL : URL(_wsuFileURLWithPath: originalItemURL._wsuPath, isDirectory: newIsDirectory)
     }
 
     // MARK: The ways of replacing
@@ -275,7 +275,7 @@ extension FileManager {
     /// A file URL's path as the file system takes it: Windows' form, with a
     /// Mac's `/tmp` in the user's temporary folder.
     private static func systemPath(_ url: URL) -> String {
-        _wsuWindowsPath(url.path)
+        _wsuWindowsPath(url._wsuPath)
     }
 
     private func removeIfPresent(_ path: String, reporting url: URL) throws {

@@ -112,6 +112,10 @@ extension URLResourceValues {
     /// Not Apple API. The standard overlay pins `allValues` to this.
     public var _wsuAllValues: [URLResourceKey: Any] {
         var all = allValues
+        for key in [URLResourceKey.nameKey, .localizedNameKey] {
+            if let name = all[key] as? String { all[key] = _wsuMacName(name) }
+        }
+        if let parent = all[.parentDirectoryURLKey] as? URL { all[.parentDirectoryURLKey] = _wsuAppURL(parent) }
         guard let facts = _wsuFacts else { return all }
         all[.quarantinePropertiesKey] = facts.quarantine ?? nil
         all[.contentTypeKey] = facts.contentType
@@ -255,7 +259,8 @@ extension FileManager {
     /// Not Apple API. The standard overlay pins `displayName(atPath:)` to this.
     public func _wsuDisplayName(atPath path: String) -> String {
         let path = _wsuFileSystemPath(path)
-        let name = displayName(atPath: path)
+        // The name is the disk's: the app is shown its own (NamePaths.swift).
+        let name = _wsuMacName(displayName(atPath: path))
         var isDirectory: ObjCBool = false
         guard (name as NSString).pathExtension.lowercased() == "app",
               fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else { return name }

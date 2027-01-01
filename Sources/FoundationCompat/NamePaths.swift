@@ -232,6 +232,18 @@ internal final class AppNamesEnumerator: FileManager.DirectoryEnumerator {
     override func skipDescendants() { inner.skipDescendants() }
 }
 
+extension URLResourceValues {
+    // The names the file system answers with, as the app has them. Not Apple
+    // API: the standard overlay pins each member to the one here with `_wsu`
+    // in front.
+
+    /// `name`: the item's name as the disk spells it, with the characters
+    /// the app gave it.
+    public var _wsuName: String? { name.map(_wsuMacName) }
+    public var _wsuLocalizedName: String? { localizedName.map(_wsuMacName) }
+    public var _wsuParentDirectory: URL? { parentDirectory.map(_wsuAppURL) }
+}
+
 extension NSString {
     /// `lastPathComponent`, for a path in a Mac app's form whose last name
     /// holds a `\`.

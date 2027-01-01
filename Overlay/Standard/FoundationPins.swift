@@ -469,6 +469,18 @@ extension URL {
 // and FoundationCompat/FileFacts.swift.
 
 extension URLResourceValues {
+    // The names the file system answers with are the app's own: `3" bracket`
+    // is kept on the disk written otherwise (FoundationCompat/NamePaths.swift).
+
+    /// The item's name, as the disk spells it.
+    var name: String? { _wsuName }
+
+    /// The item's name as it is shown.
+    var localizedName: String? { _wsuLocalizedName }
+
+    /// The folder the item is in.
+    var parentDirectory: URL? { _wsuParentDirectory }
+
     /// Whether the user may execute the file, or search the directory.
     var isExecutable: Bool? { _wsuIsExecutable }
 
