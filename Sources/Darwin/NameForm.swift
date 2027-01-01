@@ -331,7 +331,7 @@ public func _wsuWindowsName(_ name: String) -> String {
 ///
 /// Not Apple API.
 public func _wsuMacName(_ name: String) -> String {
-    let holds = withBytes(of: name) { bytes in (0..<bytes.count).contains { beginsWrittenCharacter(bytes, at: $0) } }
+    let holds = withBytes(of: name) { holdsWrittenCharacter($0) }
     guard holds else { return name }
     var output: [UInt32] = []
     appendMacName(name.unicodeScalars.map(\.value)[...], to: &output)
@@ -372,32 +372,68 @@ private func nameRule(of bytes: UnsafeBufferPointer<UInt8>, ofURL: Bool = false)
     return (.mac, 0)
 }
 
+/// What each byte may mean to a name, for one look per byte: 1, what Windows
+/// forbids anywhere; 2, `/`; 3, `\`; 4, the first byte of a written character
+/// or of the joiner; 0, nothing.
+private let byteKinds: UnsafePointer<UInt8> = {
+    let kinds = UnsafeMutablePointer<UInt8>.allocate(capacity: 256)
+    kinds.initialize(repeating: 0, count: 256)
+    for byte in 0x01...0x1F { kinds[byte] = 1 }
+    for byte in [0x22, 0x2A, 0x3A, 0x3C, 0x3E, 0x3F, 0x7C] { kinds[byte] = 1 }
+    kinds[0x2F] = 2
+    kinds[0x5C] = 3
+    for byte in [0xCA, 0xCB, 0xE0, 0xE2, 0xEA] { kinds[byte] = 4 }
+    return UnsafePointer(kinds)
+}()
+
 /// Whether any name from `start` on is written otherwise than it stands.
 /// One pass over the bytes, which is all a path costs whose names need
 /// nothing.
 private func needsRewriting(_ bytes: UnsafeBufferPointer<UInt8>, from start: Int, rule: NameRule, separates: Bool = true) -> Bool {
-    let count = bytes.count
+    guard let base = bytes.baseAddress else { return false }
+    let count = bytes.count, kinds = byteKinds
+    /// Whether the name that ends before `end` is one Windows would read otherwise.
+    @inline(__always) func endsOddly(_ nameStart: Int, _ end: Int) -> Bool {
+        let length = end - nameStart
+        guard length > 0 else { return false }
+        let last = base[end - 1]
+        if last == space { return true }
+        if last == dot, !(length == 1 || (length == 2 && base[nameStart] == dot)) { return true }
+        return length >= 3 && mayBeDevice(bytes, at: nameStart, length: length)
+    }
     var nameStart = start
     var index = start
-    while index <= count {
-        let byte = index == count ? slash : bytes[index]
-        if index == count || (separates && (byte == slash || (rule == .either && byte == backslash))) {
-            let length = index - nameStart
-            if length > 0 {
-                let last = bytes[index - 1]
-                if last == space { return true }
-                if last == dot, !(length == 1 || (length == 2 && bytes[nameStart] == dot)) { return true }
-                if length >= 3, mayBeDevice(bytes, at: nameStart, length: length) { return true }
-            }
-            nameStart = index + 1
-        } else {
-            switch byte {
-            case 0x01...0x1F, 0x22, 0x2A, 0x3A, 0x3C, 0x3E, 0x3F, 0x7C: return true
-            case 0x5C: if rule == .mac || !separates { return true }
-            case 0xCA, 0xCB, 0xE0, 0xE2, 0xEA: if rule == .mac, beginsWrittenCharacter(bytes, at: index) { return true }
-            default: break
+    while index < count {
+        let kind = kinds[Int(base[index])]
+        if kind != 0 {
+            switch kind {
+            case 1:
+                return true
+            case 2:
+                if separates {
+                    if endsOddly(nameStart, index) { return true }
+                    nameStart = index + 1
+                }
+            case 3:
+                if rule == .mac || !separates { return true }
+                if endsOddly(nameStart, index) { return true }
+                nameStart = index + 1
+            default:
+                if rule == .mac, beginsWrittenCharacter(bytes, at: index) { return true }
             }
         }
+        index += 1
+    }
+    return endsOddly(nameStart, count)
+}
+
+/// Whether any byte from `start` on begins a written character or the joiner.
+private func holdsWrittenCharacter(_ bytes: UnsafeBufferPointer<UInt8>, from start: Int = 0) -> Bool {
+    guard let base = bytes.baseAddress else { return false }
+    let kinds = byteKinds
+    var index = start
+    while index < bytes.count {
+        if kinds[Int(base[index])] == 4, beginsWrittenCharacter(bytes, at: index) { return true }
         index += 1
     }
     return false
@@ -513,7 +549,7 @@ public func _wsuBackslashIsInAName(_ path: String) -> Bool {
 ///
 /// Not Apple API.
 public func _wsuHoldsWrittenNames(_ text: String) -> Bool {
-    withBytes(of: text) { bytes in (0..<bytes.count).contains { beginsWrittenCharacter(bytes, at: $0) } }
+    withBytes(of: text) { holdsWrittenCharacter($0) }
 }
 
 // MARK: Names Windows gave, in a path
@@ -521,7 +557,7 @@ public func _wsuHoldsWrittenNames(_ text: String) -> Bool {
 /// A path Windows gave, separated by `/`, with its names as the Mac app has
 /// them. `from` is where the first name begins.
 internal func macNames(inSlashedPath path: String, from start: Int = 0) -> String {
-    let holds = withBytes(of: path) { bytes in (start..<bytes.count).contains { beginsWrittenCharacter(bytes, at: $0) } }
+    let holds = withBytes(of: path) { holdsWrittenCharacter($0, from: start) }
     guard holds else { return path }
     let units = Array(path.utf8)
     var output: [UInt32] = []
