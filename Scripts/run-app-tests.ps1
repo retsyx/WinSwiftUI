@@ -210,6 +210,20 @@ if ($mappedPython) {
     [IO.File]::WriteAllText((Join-Path $runBin 'python3'), $script, (New-Object Text.UTF8Encoding($false)))
 }
 
+# A Mac's shell finds its tools (sleep, cat) by name, in /bin and /usr/bin.
+# Git's real shell, usr\bin\sh.exe, has them beside it and finds them only
+# through PATH; its wrapper, bin\sh.exe, sets that up, but starts the shell as
+# a second process and keeps the streams the first was given, so that a script
+# that closes its output is not seen to (measured: the output of
+# `exec 1>&- 2>&-; exec sleep 4` ends after 0.8 s through the real shell and
+# after 6 s through the wrapper). So when /bin/sh is mapped to a shell with
+# its tools beside it, that folder goes last on every test's PATH, after the
+# system's own, which it must not stand before (find, sort, tar).
+$shellTools = @($env:WSU_VIRTUAL_EXECUTABLES -split ';' | ForEach-Object {
+    $pair = $_ -split '=', 2
+    if ($pair.Count -eq 2 -and $pair[0].Trim() -eq '/bin/sh' -and $pair[1].Trim()) { Split-Path -Parent $pair[1].Trim() }
+}) | Where-Object { Test-Path (Join-Path $_ 'sleep.exe') } | Select-Object -First 1
+
 # What the recipe's TestSetup provides (see the header).
 $testEnvironment = @{}
 $testLinks = @{}
@@ -328,7 +342,7 @@ function Start-Test($worker, [string]$name, [int]$number) {
     $psi.CreateNoWindow = $true
     $psi.WorkingDirectory = $box
     $environment = @{
-        Path = if ($runBin) { "$runBin;$childPath" } else { $childPath }
+        Path = (@($runBin, $childPath, $shellTools) | Where-Object { $_ }) -join ';'
         TEMP = (Join-Path $box 't'); TMP = (Join-Path $box 't'); TMPDIR = (Join-Path $box 't')
         USERPROFILE = $box; HOME = $box; CFFIXED_USER_HOME = $box
         APPDATA = (Join-Path $box 'AppData\Roaming'); LOCALAPPDATA = (Join-Path $box 'AppData\Local')
