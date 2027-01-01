@@ -626,13 +626,12 @@ open class NSLayoutManager: NSObject {
 
     /// The height of a line of a font, as the text is laid out.
     open func defaultLineHeight(for theFont: NSFont) -> CGFloat {
-        let metrics = CGContext.textLineMetrics(theFont.cgTextFont)
-        return metrics.ascent + metrics.descent
+        _NSTextLayoutBuilder.lineBox(theFont).height
     }
 
     /// The baseline's distance below the top of a line of a font.
     open func defaultBaselineOffset(for theFont: NSFont) -> CGFloat {
-        CGContext.textLineMetrics(theFont.cgTextFont).ascent
+        _NSTextLayoutBuilder.lineBox(theFont).baseline
     }
 
     /// Lines are wrapped, not truncated, so there is never a truncated range.
@@ -836,11 +835,13 @@ open class NSLayoutManager: NSObject {
 
     /// Fills rectangles behind text in a colour, compositing it over what is
     /// there: background colours, text blocks' backgrounds and borders, and
-    /// the selection all come here.
+    /// the selection all come here. They are filled without antialiasing, as
+    /// AppKit fills them: every pixel a rectangle reaches, whole.
     open func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
                                       forCharacterRange charRange: NSRange, color: NSColor) {
+        guard let context = NSGraphicsContext.current else { return }
         color.setFill()
-        for index in 0..<max(0, rectCount) { rectArray[index].fill(using: .sourceOver) }
+        for index in 0..<max(0, rectCount) { context._pixels(covering: rectArray[index]).fill(using: .sourceOver) }
     }
 
     /// Draws the glyphs of a range, with the container's origin at `origin`

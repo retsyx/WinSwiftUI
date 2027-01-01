@@ -172,8 +172,7 @@ final class _NSNonContiguousLayout {
     private func lineHeight(_ font: NSFont) -> CGFloat {
         let key = ObjectIdentifier(font)
         if let known = lineHeights[key] { return known }
-        let metrics = CGContext.textLineMetrics(font.cgTextFont)
-        let height = metrics.ascent + metrics.descent
+        let height = _NSTextLayoutBuilder.lineBox(font).height
         lineHeights[key] = height
         return height
     }

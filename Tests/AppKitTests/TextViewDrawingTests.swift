@@ -272,6 +272,41 @@ final class TextViewDrawingTests: XCTestCase {
         }
     }
 
+    func testAPressTakesTheDragsPostedToItsWindow() throws {
+        try onMainActor {
+            let platform = installHeadlessPlatform()
+            let window = makeShownWindow(), other = makeShownWindow()
+            let view = makeView(text("Alpha beta gamma\nSecond line"), in: window)
+            platform.runPostedWork()
+            let manager = try XCTUnwrap(view.layoutManager)
+            func event(_ type: NSEvent.EventType, at index: Int, in target: NSWindow) throws -> NSEvent {
+                let line = manager.lineFragmentRect(forGlyphAt: index, effectiveRange: nil)
+                let point = NSPoint(x: line.minX + manager.location(forGlyphAt: index).x + 1, y: line.midY)
+                return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: [],
+                                                        timestamp: 0, windowNumber: target.windowNumber, context: nil, eventNumber: 0,
+                                                        clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+            }
+            let elsewhere = try event(.leftMouseUp, at: 0, in: other)
+            window.postEvent(elsewhere, atStart: false)
+            window.postEvent(try event(.leftMouseDragged, at: 9, in: window), atStart: false)
+            window.postEvent(try event(.leftMouseDragged, at: 19, in: window), atStart: false)
+            window.postEvent(try event(.leftMouseUp, at: 19, in: window), atStart: false)
+            let later = try event(.leftMouseDragged, at: 2, in: window)
+            window.postEvent(later, atStart: false)
+            view.mouseDown(with: try event(.leftMouseDown, at: 6, in: window))
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 6, length: 13), "selected before the press returns")
+            let left = NSApplication.shared
+            XCTAssertTrue(left.nextEvent(matching: .any, until: nil, inMode: .default, dequeue: true) === elsewhere, "another window's stay")
+            XCTAssertTrue(left.nextEvent(matching: .any, until: nil, inMode: .default, dequeue: true) === later, "so do those after the release")
+            XCTAssertNil(left.nextEvent(matching: .any, until: nil, inMode: .default, dequeue: true))
+
+            // With none posted, the platform's own drag goes on as before.
+            view.mouseDown(with: try event(.leftMouseDown, at: 2, in: window))
+            view.mouseDragged(with: try event(.leftMouseDragged, at: 4, in: window))
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 2, length: 2))
+        }
+    }
+
     func testLinksAreClickedAndShowTheirCursor() throws {
         try onMainActor {
             let platform = installHeadlessPlatform()
