@@ -31,8 +31,15 @@ import WinSDK
 /// a path in a Mac's shared temporary folder, `/tmp/x`, is the same path in
 /// the user's temporary folder (`_wsuTemporaryFolderPath(forMacPath:)`), and
 /// a path in one of a Mac's applications is in the bundle that stands for it
-/// (`_wsuMacApplicationPath(forMacPath:)`). Nothing else is changed.
+/// (`_wsuMacApplicationPath(forMacPath:)`). A name that holds what Windows
+/// refuses in one is written as Windows takes it (NameForm.swift). Nothing
+/// else is changed.
 public func _wsuWin32Path(_ path: String) -> String {
+    win32Form(windowsNames(in: path)?.path ?? path)
+}
+
+/// `_wsuWin32Path` but for the names, which the caller has seen to.
+private func win32Form(_ path: String) -> String {
     _wsuTemporaryFolderPath(forMacPath: path) ?? _wsuMacApplicationPath(forMacPath: path) ?? _wsuWin32DrivePath(path)
 }
 
@@ -194,17 +201,18 @@ private func startsAPath(after unit: UInt8) -> Bool {
 ///
 /// Not Apple API.
 public func _wsuExtendedPath(_ path: String) -> String {
-    let text = _wsuWin32Path(path)
+    let named = windowsNames(in: path)
+    let text = win32Form(named?.path ?? path)
     guard !text.isEmpty, !text.hasPrefix(#"\\?\"#) else { return text }
-    let source = Array(text.utf16) + [0]
-    var buffer = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 1)
-    var length = Int(GetFullPathNameW(source, DWORD(buffer.count), &buffer, nil))
-    if length >= buffer.count {
-        buffer = [WCHAR](repeating: 0, count: length + 1)
-        length = Int(GetFullPathNameW(source, DWORD(buffer.count), &buffer, nil))
+    // A name was written otherwise than it stands, where Windows would have
+    // read the name itself as another item's: a dot or a space at its end, a
+    // device's name. An item that is there under the very name is the one
+    // named, as below.
+    if named?.reread == true {
+        let itself = win32Form(windowsNames(in: path, asItStands: true)?.path ?? path)
+        if let full = fullPath(itself), let exact = exactPath(itself, unlike: full) { return exact }
     }
-    guard length > 0, length < buffer.count else { return text }
-    let full = String(decoding: buffer[..<length], as: UTF16.self)
+    guard let full = fullPath(text) else { return text }
     if let exact = exactPath(text, unlike: full) { return exact }
     let head = Array(full.utf16.prefix(4))
     let backslash16 = UInt16(backslash), colon16 = UInt16(colon)
@@ -220,6 +228,20 @@ public func _wsuExtendedPath(_ path: String) -> String {
         return #"\\?\"# + full
     }
     return full
+}
+
+/// What `GetFullPathNameW` makes of a path in Win32 form, or nil where it
+/// refuses.
+private func fullPath(_ text: String) -> String? {
+    let source = Array(text.utf16) + [0]
+    var buffer = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 1)
+    var length = Int(GetFullPathNameW(source, DWORD(buffer.count), &buffer, nil))
+    if length >= buffer.count {
+        buffer = [WCHAR](repeating: 0, count: length + 1)
+        length = Int(GetFullPathNameW(source, DWORD(buffer.count), &buffer, nil))
+    }
+    guard length > 0, length < buffer.count else { return nil }
+    return String(decoding: buffer[..<length], as: UTF16.self)
 }
 
 /// The extended-length path of the item that is there under exactly the
@@ -276,30 +298,46 @@ private func exactPath(_ text: String, unlike full: String) -> String? {
     return attributes == INVALID_FILE_ATTRIBUTES ? nil : exact
 }
 
-/// The path in a Mac app's form, if it is an absolute drive or UNC path.
+/// A path Windows gave, in a Mac app's form, if it is an absolute drive or
+/// UNC path: for everything a Win32 call, Windows Foundation or another
+/// program answers with.
 ///
 /// `C:\Users\me` and `C:/Users/me` become `/C:/Users/me`; `/C:\Users\me`
 /// becomes `/C:/Users/me`; `\\server\share\x` becomes `//server/share/x`.
-/// Separators are forward slashes and the drive letter keeps its case.
-/// Anything else is returned as it is: a relative path; `C:` and `C:name`,
-/// which are relative to the drive's current directory; a path in the Mac
-/// form already; a Mac location such as `/usr/bin`; and a device name
-/// (`\\?\...`, `\\.\pipe\...`), which is not a file's path.
+/// Separators are forward slashes and the drive letter keeps its case. The
+/// names are read back as the Mac app has them (NameForm.swift): `a꞉b` is
+/// `a:b`. Anything else is returned as it is: a relative path; `C:` and
+/// `C:name`; a path in the Mac form already, which holds the app's own names;
+/// a Mac location such as `/usr/bin`; and a device name (`\\?\...`,
+/// `\\.\pipe\...`), which is not a file's path.
 public func _wsuMacPath(_ path: String) -> String {
     let head = Array(path.utf8.prefix(4))
     // `C:\...` or `C:/...`.
     if head.count >= 3, isASCIILetter(head[0]), head[1] == colon, isPathSeparator(head[2]) {
-        return "/" + forwardSlashes(path)
+        return macNames(inSlashedPath: "/" + forwardSlashes(path), from: 4)
     }
     // `/C:\...`: the Mac form, with Windows separators after the drive.
-    if head.count >= 4, head[0] == slash, isASCIILetter(head[1]), head[2] == colon, isPathSeparator(head[3]) {
-        return forwardSlashes(path)
+    if head.count >= 4, head[0] == slash, isASCIILetter(head[1]), head[2] == colon, head[3] == backslash {
+        return macNames(inSlashedPath: forwardSlashes(path), from: 4)
     }
     // `\\server\share`, but not a device name.
     if head.count >= 3, head[0] == backslash, head[1] == backslash, head[2] != UInt8(ascii: "?"), head[2] != UInt8(ascii: ".") {
-        return forwardSlashes(path)
+        return macNames(inSlashedPath: forwardSlashes(path), from: 2)
     }
     return path
+}
+
+/// The path of a file URL as Windows Foundation gives it (`C:/Users/me`), in
+/// a Mac app's form (`/C:/Users/me`), with nothing else about it changed: a
+/// URL the app holds has the app's own names, and only `/` separates them,
+/// so a `\` in it is part of a name. A UNC path and everything else is
+/// returned as it is.
+///
+/// Not Apple API.
+public func _wsuMacForm(ofURLPath path: String) -> String {
+    let head = Array(path.utf8.prefix(3))
+    guard head.count >= 2, isASCIILetter(head[0]), head[1] == colon, head.count == 2 || head[2] == slash else { return path }
+    return "/" + path
 }
 
 // MARK: A Mac's shared temporary folder
