@@ -44,10 +44,15 @@
 //    LAD's own replacement for SCNView's projectPoint keeps that origin
 //    (Viewport.swift, `projectPoint(_:)`).
 // 8. Choice: `automaticallyAdjustsZRange` fits the clipping planes to the
-//    world-space boxes of the nodes the camera can see (not hidden, sharing
-//    a category bit with the camera, with geometry), with 1% of the depth
-//    span to spare at each end; a span under 1% of the farthest distance
-//    (a flat scene seen face-on) counts as that much. A perspective
+//    sphere around the world-space boxes of the nodes the camera can see
+//    (not hidden, sharing a category bit with the camera, with geometry),
+//    with 1% of its diameter to spare at each end; a diameter under 1% of
+//    the distance (a single point) counts as that much. Fitted to the boxes'
+//    own depths, the near plane of a wide flat scene seen face-on would lie
+//    close before it and cut off what a shader lifts toward the eye by some
+//    pixels, which an app may do by more than such a scene is deep. Around
+//    the sphere there is as much room as the scene is wide, and the range
+//    does not change as the camera turns about the scene. A perspective
 //    camera's near plane is kept at least a hundred-thousandth of the far
 //    plane's distance, and an orthographic camera's near plane at least 0:
 //    a camera sees nothing behind itself. The camera's own `zNear` and
@@ -244,27 +249,25 @@ struct SceneViewpoint {
     /// nil when it sees nothing in front of it.
     static func fittedDepthRange(scene: SCNScene, camera: SCNCamera.Values,
                                  viewTransform: simd_double4x4) -> (near: Double, far: Double)? {
-        var nearest = Double.infinity, farthest = -Double.infinity
+        var low = SIMD3(repeating: Double.infinity), high = -low
         scene.rootNode._walk(worldTransform: scene.rootNode._state.shown.matrix, skippingHidden: true) { node, world, _ in
             guard node._state.shown.categoryBitMask & camera.categoryBitMask != 0,
                   let box = node._state.shown.geometry?._measuredBounds(asShown: true) else { return }
-            let toView = viewTransform * SceneProjection.double(world)
+            let toWorld = SceneProjection.double(world)
             for corner in SceneProjection.corners(box) {
-                let depth = -SceneProjection.transform(toView, corner).z
-                nearest = min(nearest, depth)
-                farthest = max(farthest, depth)
+                let place = SceneProjection.transform(toWorld, corner)
+                low = simd_min(low, place)
+                high = simd_max(high, place)
             }
         }
-        guard nearest.isFinite, farthest.isFinite else { return nil }
-        // A scene with little or no depth of its own, such as a flat surface
-        // seen face-on, is fitted as if it were 1% of its distance deep: the
-        // planes stay far enough apart for a 32-bit depth buffer to resolve
-        // it, and for what a shader draws just in front of or behind its
-        // surfaces (an outline lifted toward the eye) not to be clipped.
-        let span = max(farthest - nearest, 0.01 * max(abs(nearest), abs(farthest), 1))
-        let margin = 0.01 * span
-        var near = nearest - margin
-        let far = farthest + margin
+        let distance = -SceneProjection.transform(viewTransform, (low + high) / 2).z
+        guard distance.isFinite else { return nil }
+        // A scene of next to no size is fitted as if it were 1% of its
+        // distance across, so that the planes stay far enough apart for a
+        // 32-bit depth buffer to resolve it.
+        let radius = 1.02 * max(simd_length(high - low) / 2, 0.005 * max(abs(distance), 1))
+        var near = distance - radius
+        let far = distance + radius
         if camera.usesOrthographicProjection {
             near = max(near, 0)
             guard far > near else { return nil }
