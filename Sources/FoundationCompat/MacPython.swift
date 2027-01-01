@@ -239,7 +239,8 @@ which it differs from Windows' Python. This makes them as on a Mac:
    relative path's too; so is what os.path's join, normpath, abspath,
    realpath and relpath make of a path in that form, and abspath and realpath
    of a relative one. os.fspath(path) stays Windows' own form, for what is
-   not Python. A folder in that form on sys.path is looked in.
+   not Python. An error about a file names the path as the program gave it.
+   A folder in that form on sys.path is looked in.
 2. Line ends. A file opened in text mode for writing, and standard output and
    error, write "\n" as it is written, where Windows' Python writes "\r\n".
    Reading is as before: universal newlines, as on a Mac.
@@ -358,15 +359,29 @@ def _path(value):
     return value
 
 
+def _name_as_given(error, *given):
+    """Has an error about a path name it as the program did, where it names the path in Windows' form."""
+    for name in ("filename", "filename2"):
+        value = getattr(error, name)
+        for path in given:
+            if isinstance(path, (str, os.PathLike)) and isinstance(value, str) and value == os.fspath(_path(path)):
+                setattr(error, name, path if isinstance(path, str) else mac(value))
+                break
+
+
 def _taking_paths(function, count):
     @functools.wraps(function)
     def call(*args, **kwargs):
-        if args:
-            args = tuple(_path(arg) if index < count else arg for index, arg in enumerate(args))
+        given = [*args[:count], *(kwargs[key] for key in ("path", "src", "dst") if key in kwargs)]
+        args = (*map(_path, args[:count]), *args[count:])
         for key in ("path", "src", "dst"):
             if key in kwargs:
                 kwargs[key] = _path(kwargs[key])
-        return function(*args, **kwargs)
+        try:
+            return function(*args, **kwargs)
+        except OSError as error:
+            _name_as_given(error, *given)
+            raise
     return call
 
 
@@ -555,7 +570,7 @@ def _replace_open(src, dst):
     """Renames a file to the name of one that is open, as rename(2) does; False if that cannot be done."""
     import ctypes
     import _winapi
-    name = os.path.abspath(os.fsdecode(dst)).encode("utf-16-le")
+    name = native(os.path.abspath(os.fsdecode(dst))).encode("utf-16-le")
     information = ctypes.create_string_buffer(20 + len(name) + 2)   # FILE_RENAME_INFO
     # FILE_RENAME_FLAG_REPLACE_IF_EXISTS and FILE_RENAME_FLAG_POSIX_SEMANTICS
     information[:4], information[16:20], information[20:20 + len(name)] = (
@@ -604,7 +619,11 @@ def _install_text():
             newline = ""
         if opener is None and closefd and isinstance(file, (str, bytes, os.PathLike)):
             opener = _open_shared
-        return opened(_path(file), mode, buffering, encoding, errors, newline, closefd, opener)
+        try:
+            return opened(_path(file), mode, buffering, encoding, errors, newline, closefd, opener)
+        except OSError as error:
+            _name_as_given(error, file)
+            raise
 
     builtins.open = io.open = open
     for stream in (sys.stdout, sys.stderr):

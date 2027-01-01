@@ -570,10 +570,14 @@ public func _wsuRebind(
 /// Returns nil with `errno` set: `EBADF`, or `ENOTDIR` if the descriptor
 /// names something else.
 public func _wsuOpenForChangeNotification(descriptor: Int32) -> UnsafeMutableRawPointer? {
-    guard let reference = DescriptorTable.shared.find(descriptor) else { return nil }
+    guard let entry = DescriptorTable.shared.entry(descriptor),
+          let reference = DescriptorTable.shared.find(descriptor) else { return nil }
     guard reference.file.kind == .directory else {
         errno = ENOTDIR
         return nil
+    }
+    if entry.file.unheld != nil {
+        return withExtendedLifetime(reference) { UnheldDirectory.openForChanges(reference.file.handle) }
     }
     return withExtendedLifetime(reference.lender) {
         // No synchronous option: the handle is for overlapped use.

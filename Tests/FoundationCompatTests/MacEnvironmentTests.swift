@@ -478,9 +478,14 @@ final class MacEnvironmentTests: XCTestCase {
             for path, mode in ((one, 'r'), (two, 'x')):
                 try: open(path, mode)
                 except OSError as error: print(type(error).__name__, error.errno, error.filename == str(path))
+            try: os.rename(str(one), 'nowhere')
+            except OSError as error: print(error.filename == str(one), error.filename2)
+            os.chdir(FOLDER); opened = open('two')
+            pathlib.Path('three').write_text('3'); os.rename('three', 'two')
+            print(two.read_text(), opened.read().strip())
             print('do' + 'ne')
             """, until: "done")
-        XCTAssertEqual(text, "1 1 2\nFalse\nb'a\\n'\nFileNotFoundError 2 True\nFileExistsError 17 True\ndone\n")
+        XCTAssertEqual(text, "1 1 2\nFalse\nb'a\\n'\nFileNotFoundError 2 True\nFileExistsError 17 True\nTrue nowhere\n3 a\ndone\n")
     }
 
     func testAMacsPythonSharesItsFileLocksWithTheApp() throws {

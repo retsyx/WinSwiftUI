@@ -128,7 +128,7 @@ On a Mac a folder can be renamed whatever is open inside it; Windows refuses whi
 - The number stays the directory's when it, or a folder above it, is renamed. A number used again for another item carries another sequence number, so it is never taken for that item.
 - Once the directory is removed, `fstat` gives its last known status with no links, and every other call fails with `ENOENT`.
 - `dup` and `F_DUPFD` copy the entry. A `FileHandle` made over the descriptor, and whatever else needs the handle itself, makes the entry hold the directory from then on.
-- A dispatch source has a handle of its own on what it watches until it is cancelled, so a folder above a directory being watched can be renamed only after that.
+- A dispatch source has a handle of its own on what it watches until it is cancelled, opened by path, since Windows gives no change notifications through a handle opened by a number (measured: `ERROR_INVALID_PARAMETER`), so a folder above a directory being watched can be renamed only after that.
 - With `O_SHLOCK` or `O_EXLOCK`, for the root of a volume, and on a volume that opens nothing by number (a file server's), the directory is held as any other.
 
 Every other directory descriptor holds its directory: `openat`, `flock` and a sandbox's launch depend on that.

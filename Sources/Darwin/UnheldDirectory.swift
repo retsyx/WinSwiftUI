@@ -74,6 +74,37 @@ internal struct UnheldDirectory {
         return handle
     }
 
+    /// A new handle on the directory open as `handle`, for overlapped reading
+    /// of its change notifications. Windows refuses those through a handle
+    /// that was opened by a number (`ERROR_INVALID_PARAMETER`), so this one is
+    /// opened by the path the directory has now. Nil with `errno` set.
+    static func openForChanges(_ handle: HANDLE) -> HANDLE? {
+        // Again if it was renamed between the two calls.
+        for _ in 0..<10 {
+            guard let path = PrivateFolder.finalPath(handle, naming: DWORD(VOLUME_NAME_GUID)) else {
+                errno = errorNumber(forWindowsError: GetLastError())
+                return nil
+            }
+            let opened: HANDLE? = path.withCString(encodedAs: UTF16.self) {
+                CreateFileW(
+                    $0, DWORD(FILE_LIST_DIRECTORY), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
+                    DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT) | DWORD(FILE_FLAG_OVERLAPPED), nil)
+            }
+            if let opened, opened != INVALID_HANDLE_VALUE {
+                if let found = FileIdentity(opened), found == FileIdentity(handle) { return opened }
+                CloseHandle(opened)
+                continue
+            }
+            let error = GetLastError()
+            guard error == DWORD(ERROR_FILE_NOT_FOUND) || error == DWORD(ERROR_PATH_NOT_FOUND) else {
+                errno = errorNumber(forWindowsError: error)
+                return nil
+            }
+        }
+        errno = ENOENT
+        return nil
+    }
+
     /// What `fstat` says once the directory is removed: what it was, with no
     /// name left, as of any file that is removed while a descriptor names it.
     var statusOnceRemoved: stat {
