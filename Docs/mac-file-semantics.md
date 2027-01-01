@@ -106,9 +106,9 @@ NTFS renames neither a file over a directory, nor a directory over a file or ove
 
 **What is left if the program or the machine ends between the two renames** decides where an original goes: it may be somebody's only copy of a document, and the new item's folder is usually the system's temporary one (`url(for: .itemReplacementDirectory, ...)` gives `%TEMP%\TemporaryItems\(A Document Being Saved By <program>)`), where nobody looks and Windows' own clean-up removes what is old. In a transaction nothing is left there before the new item is in place, so the original can go there, as a Mac's exchange leaves it, and its own folder shows nothing unfinished (iCloud hides what begins with a dot, and keeps it hidden under its next name). Without one it stays in its own folder. Measured with a process that ended after the first and after the second rename, before the commit: both items as before. Times: 9 ms for the transaction, 4 ms for two plain renames. Microsoft advises against transactions in new code and may remove them; FAT, exFAT, ReFS and network volumes have none; any failure of one falls back on the two renames. `ReplaceFileW` (the second row) is no single step either, so its original is set aside beside itself too. WSUDarwin's `RENAME_SWAP` is still three renames beside the first item (Docs/darwin-descriptors.md).
 
- In a folder that takes no new items nothing is moved and the error is "no permission": Windows would let the original go, by the right to remove the item itself, and then take neither the new item nor the original back. It is the same error for a directory that may not itself be written when the new item comes from another folder: on a Mac a directory goes to another parent only for who may write it (its `..` changes), and Windows asks nothing of it; WSUDarwin's `rename` does not ask either. An original that was set aside and cannot be removed stays under its temporary name; the replacement has succeeded and is reported so.
+In a folder that takes no new items nothing is moved and the error is "no permission": Windows would let the original go, by the right to remove the item itself, and then take neither the new item nor the original back. It is the same error for a directory that may not itself be written when the new item comes from another folder: on a Mac a directory goes to another parent only for who may write it (its `..` changes), and Windows asks nothing of it; WSUDarwin's `rename` does not ask either. An original that was set aside and cannot be removed stays under its temporary name; the replacement has succeeded and is reported so.
 
-LAD's autosave (`ProjectAutosaveStore.writeCopy`, a package by a package) and `ProjectDevelopmentMigrationTests/testAtomicReplacementSupportsLegacyFilesPackagesAndRollback` (a file by a package and back) take the last row.
+LAD's autosave (`ProjectAutosaveStore.writeCopy`, a package by a package) and `ProjectDevelopmentMigrationTests/testAtomicReplacementSupportsLegacyFilesPackagesAndRollback` (a file by a package and back) take the transaction.
 
 ## Extended attributes
 
@@ -274,6 +274,20 @@ Windows Foundation's `moveItem` throws "unknown" (512, over Win32 error 0) whene
 ## The name a coordinated read is given
 
 `NSFileCoordinator` gives a reader the item's name as the disk keeps it, when the URL asked for differs from it in capitals alone: Mac code compares it with a folder's listing to tell a new spelling of a file's own name from another file's. That a Mac does so is inferred from such code and its tests, not measured. A writer is given the URL as asked, which may be the item's next name. Test: `FoundationCompatTests.FoundationCompatTests/testAReaderIsGivenTheNameAsTheDiskKeepsIt`.
+
+## A presented item that changes
+
+A Mac tells a registered `NSFilePresenter` of every change to its item, by any program, coordinated or not: an app that shows a file brings in, or asks about, what another program or a sync client wrote, instead of writing over it. Before, a presenter here heard only of what a coordinator of its own process said it moved, so LAD never saw a design changed outside it.
+
+**Built** (`Sources/FoundationCompat/PresentedItemWatcher.swift`): from `addFilePresenter` on, the folder the item is in is watched with Windows' change notifications (`ReadDirectoryChangesW`), with everything below it when the item is a folder. What comes within 50 ms is told together, on the presenter's queue:
+
+- `presentedItemDidChange()`: a file's contents or attributes, an item replaced by another of its name, one that is gone, and one that is there again.
+- `presentedSubitemDidAppear(at:)`, `presentedSubitemDidChange(at:)`, `presentedSubitem(at:didMoveTo:)`: what is below a folder. Something that came and went within the 50 ms is not told. A presenter of a package that has none of the three hears `presentedItemDidChange()`, as Apple documents.
+- `presentedItemDidMove(to:)`: an item that is no more in its place after 250 ms, and is found by its file number elsewhere on the volume (or, on a volume without such numbers, by its renaming in the folder). It is watched there from then on, or where the presenter then says its item is.
+
+The handle is on the item's folder and never on the item: an open handle on a folder keeps the folders *around* it from being renamed (not itself), so the folder the item's folder is in cannot be renamed while the item is presented. A folder that is not there, or is removed, is looked for every two seconds.
+
+**Different from a Mac:** a presenter hears of what its own coordinator writes too. A presenter whose item changes without a coordinated write (`presentedItemURL`, which a Mac observes) is followed from the next coordinated write in the process, or the next change in the former folder. An item whose *folder* is renamed is not told as moved until something happens in it. Tests: `FoundationCompatTests.PresentedItemTests`.
 
 ## What a failure is called
 

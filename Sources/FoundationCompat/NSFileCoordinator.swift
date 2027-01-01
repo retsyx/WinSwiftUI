@@ -5,7 +5,9 @@
 // such service, so nothing outside this process takes part. Inside the
 // process the semantics are kept: a writer excludes other readers and writers
 // of the same item or of an item above or below it, and the presenters
-// registered here are told when a coordinator moves an item.
+// registered here are told when a coordinator moves an item. What anybody
+// changes without coordination, another program too, they are told by
+// PresentedItemWatcher.swift.
 
 /// Where a method that predates Swift errors reports its failure. Apple's is
 /// an autoreleasing pointer; passing `&error` or nil works the same way.
@@ -29,6 +31,14 @@ public protocol NSFilePresenter: NSObjectProtocol {
     func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void)
     func presentedItemDidMove(to newURL: URL)
     func presentedItemDidChange()
+    /// Something below the presented folder has to go.
+    func accommodatePresentedSubitemDeletion(at url: URL, completionHandler: @escaping @Sendable ((any Error)?) -> Void)
+    /// Something is in the presented folder, or below it, that was not.
+    func presentedSubitemDidAppear(at url: URL)
+    /// Something below the presented folder has another name or place there.
+    func presentedSubitem(at oldURL: URL, didMoveTo newURL: URL)
+    /// Something below the presented folder changed, or is gone.
+    func presentedSubitemDidChange(at url: URL)
     /// The item has another version (`NSFileVersion`).
     func presentedItemDidGain(_ version: NSFileVersion)
     /// A version of the item was removed.
@@ -57,6 +67,23 @@ extension NSFilePresenter {
     public func presentedItemDidMove(to newURL: URL) {}
 
     public func presentedItemDidChange() {}
+
+    public func accommodatePresentedSubitemDeletion(at url: URL, completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
+        completionHandler(nil)
+    }
+
+    // Apple: a presenter of a file package that lacks one of these is told
+    // that the package changed.
+
+    public func presentedSubitemDidAppear(at url: URL) { packageDidChange() }
+
+    public func presentedSubitem(at oldURL: URL, didMoveTo newURL: URL) { packageDidChange() }
+
+    public func presentedSubitemDidChange(at url: URL) { packageDidChange() }
+
+    private func packageDidChange() {
+        if (try? presentedItemURL?._wsuResourceValues(forKeys: [.isPackageKey]))?.isPackage == true { presentedItemDidChange() }
+    }
 
     public func presentedItemDidGain(_ version: NSFileVersion) {}
 
@@ -233,10 +260,12 @@ internal final class FileCoordination: @unchecked Sendable {
             registered.removeAll { $0.presenter == nil || $0.presenter === presenter }
             registered.append(WeakPresenter(presenter: presenter))
         }
+        PresentedItemWatcher.shared.add(presenter)
     }
 
     func remove(_ presenter: any NSFilePresenter) {
         condition.withLock { registered.removeAll { $0.presenter == nil || $0.presenter === presenter } }
+        PresentedItemWatcher.shared.remove(presenter)
     }
 
     func itemMoved(from oldURL: URL, to newURL: URL, except own: (any NSFilePresenter)?) {
@@ -289,6 +318,7 @@ internal final class FileCoordination: @unchecked Sendable {
                 identifiers.forEach { claims[$0] = nil }
                 condition.broadcast()
             }
+            if requests.contains(where: \.writing) { PresentedItemWatcher.shared.followPresenters() }
         }
         body()
     }
