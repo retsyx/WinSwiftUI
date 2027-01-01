@@ -73,8 +73,8 @@ final class ControlInitialiserTests: XCTestCase {
 
             XCTAssertEqual(WatchedImageView(image: image).log, ["image"])
             XCTAssertEqual(WatchedColorWell(style: .minimal).log, ["style minimal"])
-            XCTAssertEqual(WatchedSegments(labels: ["A", "B"], trackingMode: .selectAny, target: nil, action: nil).log,
-                           ["count 2", "0 A", "1 B", "mode selectAny"])
+            XCTAssertEqual(WatchedSegments(labels: ["A", "B"], trackingMode: .selectOne, target: nil, action: nil).log,
+                           ["count 2", "0 A", "1 B", "mode selectOne"])
             XCTAssertEqual(WatchedPopUpButton(title: "A", pullDownMenu: NSMenu(title: "")).log, ["item false", "title A", "menu"])
         }
     }

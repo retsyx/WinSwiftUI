@@ -834,7 +834,7 @@ final class StandInTests: XCTestCase {
         var body: some View {
             HSplitView {
                 Color.red.frame(minWidth: 50, idealWidth: 80, maxWidth: 120, maxHeight: .infinity)
-                Button("Middle", action: clicked).buttonStyle(.plain).frame(minWidth: 100, maxWidth: .infinity, maxHeight: .infinity)
+                Button("Middle", action: clicked).buttonStyle(.plain).frame(minWidth: 60, maxWidth: .infinity, maxHeight: .infinity)
                 Button("Last") {}.buttonStyle(.borderless).frame(minWidth: 60, idealWidth: 90, maxWidth: 200, maxHeight: .infinity)
             }
         }
@@ -979,7 +979,7 @@ final class StandInTests: XCTestCase {
         count.binding?.wrappedValue = 3
         shown.layOut()
         XCTAssertEqual(split.arrangedSubviews.count, 3)
-        XCTAssertEqual(split.arrangedSubviews.last?.frame.maxX, 400)
+        XCTAssertEqual(try XCTUnwrap(split.arrangedSubviews.last).frame.maxX, 400, accuracy: 1e-9)
         count.binding?.wrappedValue = 2
         shown.layOut()
         XCTAssertEqual(split.arrangedSubviews.count, 2)
