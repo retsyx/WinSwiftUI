@@ -115,6 +115,8 @@ let systemDeclarations: [TypeRecord] = [
     declare("public.heif", ["public.heif-standard"], ext: ["heif", "hif"], mime: ["image/heif"], "HEIF image"),
     declare("public.heic", ["public.heif-standard"], ext: ["heic"], mime: ["image/heic"], "HEIF image"),
     declare("org.webmproject.webp", ["public.image"], ext: ["webp"], mime: ["image/webp"], "WebP image"),
+    declare("com.adobe.illustrator.ai-image", ["public.image"], ext: ["ai"], "Adobe Illustrator document"),
+    declare("public.xbitmap-image", ["public.image"], ext: ["xbm"], mime: ["image/x-xbitmap"], "X bitmap image"),
     declare("com.apple.live-photo", []),
 
     // 3D content.

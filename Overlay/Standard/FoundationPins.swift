@@ -565,6 +565,27 @@ extension UserDefaults {
 }
 
 
+// MARK: Numbers and characters
+
+// A string a number formatter does not read to its end is no number, as on
+// a Mac; Windows Foundation gives the number at its start. See
+// FoundationCompat/NumberParsing.swift.
+extension NumberFormatter {
+    func number(from string: String) -> NSNumber? { _wsuNumber(from: string) }
+}
+
+// Unicode's control and format characters (Cc and Cf) and no others; Windows
+// Foundation's set has thousands more in plane 14. See
+// FoundationCompat/CharacterCategories.swift.
+extension CharacterSet {
+    static var controlCharacters: CharacterSet { _wsuControlCharacters }
+}
+
+extension NSCharacterSet {
+    class var controlCharacters: CharacterSet { _wsuControlCharacters }
+}
+
+
 // MARK: XML
 
 // Apple's `XMLParser.parse()` stops at the first fatal error and returns
