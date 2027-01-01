@@ -378,13 +378,13 @@ final class ItemReplacementTests: XCTestCase {
                 try manager.createDirectory(at: new, withIntermediateDirectories: false)
                 try Data("new".utf8).write(to: new.appendingPathComponent("a"))
                 let seen = Mutex<[String]>([])
-                ReplacementSeam.$hasNoTransactions.withValue(hasNoTransactions) {
-                    ReplacementSeam.$betweenRenames.withValue({
+                try ReplacementSeam.$hasNoTransactions.withValue(hasNoTransactions) {
+                    try ReplacementSeam.$betweenRenames.withValue({
                         seen.withLock { $0 = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] }
                         return false
                     }) {
                         XCTAssertThrowsError(try manager._wsuReplaceItemAt(
-                            original, withItemAt: new, backupItemName: backupName, options: .usingNewMetadataOnly)) { XCTAssertTrue($0 is ReplacementSeam.Ended) }
+                            original, withItemAt: new, backupItemName: backupName, options: .usingNewMetadataOnly)) { XCTAssertTrue($0 is ReplacementSeam.Ended, "\($0)") }
                     }
                 }
                 let names = try names()
