@@ -201,6 +201,25 @@ final class StringDrawingBitmapTests: XCTestCase {
         XCTAssertGreaterThan(widest.max() ?? 0, 70, "an underline across most of the line (not the ellipsis)")
     }
 
+    func testAStringsSizeCountsTheWhiteSpaceItEndsIn() throws {
+        try onMainActor {
+            installHeadlessPlatform().measuresTextWithDirectWrite = true
+            func check() {
+                let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12)]
+                func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: attributes).width }
+                let space = width("a b") - width("ab")
+                XCTAssertGreaterThan(space, 2)
+                XCTAssertEqual(width("ab   "), width("ab") + 3 * space, accuracy: 0.1)
+                XCTAssertEqual(width("   "), 3 * space, accuracy: 0.1)
+                XCTAssertEqual(("ab   " as NSString).boundingRect(with: .zero, attributes: attributes).width, width("ab   "))
+            }
+            check()
+            // The same in a context that draws through Core Graphics.
+            let rep = try bitmap(20, 20)
+            drawing(in: try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep))) { check() }
+        }
+    }
+
     func testABackgroundColourIsDrawnBehindItsText() throws {
         let text = NSMutableAttributedString(string: "plain marked", attributes: [
             .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.white,

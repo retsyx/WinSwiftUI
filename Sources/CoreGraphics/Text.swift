@@ -127,14 +127,18 @@ extension CGContext {
     /// truncated), as high as the lines shown. Lines wrap at a finite width;
     /// a finite height shows only the lines that fit whole (always at least
     /// one). Rounded up to 1/256 point, as the bridge's measurement is.
-    package static func measureText(_ runs: [CGTextRun], options: CGTextOptions, proposed: CGSize) -> CGSize {
+    ///
+    /// `countsTrailingWhitespace` counts the white space lines end in too.
+    package static func measureText(_ runs: [CGTextRun], options: CGTextOptions, proposed: CGSize,
+                                    countsTrailingWhitespace: Bool = false) -> CGSize {
         Engine.run {
             let spec = Engine.Spec(runs, options)
             guard !spec.isEmpty else { return .zero }
             let available = Engine.available(proposed, slack: 0)
             var plan = try Engine.decide(spec, available)
             plan.clip = false
-            let size = try Engine.measure(plan.shown ?? spec, plan, width: available.width)
+            let size = try Engine.measure(plan.shown ?? spec, plan, width: available.width,
+                                          countsTrailingWhitespace: countsTrailingWhitespace)
             return CGSize(width: Engine.roundUp(size.width), height: Engine.roundUp(size.height))
         }
     }
@@ -545,13 +549,14 @@ enum Engine {
     }
 
     /// The size of the text laid out as `plan` says at `width`.
-    static func measure(_ spec: Spec, _ plan: Plan, width: CGFloat) throws -> CGSize {
+    static func measure(_ spec: Spec, _ plan: Plan, width: CGFloat, countsTrailingWhitespace: Bool = false) throws -> CGSize {
         let laidOut = try layout(spec, plan, width: width, trims: plan.trim && !plan.clip)
         var widest: CGFloat
         if laidOut.isCut {
-            widest = try lineWidths(laidOut).max() ?? 0
+            widest = try lineWidths(laidOut, countsTrailingWhitespace: countsTrailingWhitespace).max() ?? 0
         } else {
-            widest = CGFloat(try laidOut.layout.metrics().width)
+            let metrics = try laidOut.layout.metrics()
+            widest = CGFloat(countsTrailingWhitespace ? metrics.widthIncludingTrailingWhitespace : metrics.width)
         }
         if width.isFinite {
             // A single line cut short takes the whole width.
@@ -561,12 +566,14 @@ enum Engine {
         return CGSize(width: widest, height: laidOut.height)
     }
 
-    /// The width of each line shown, without its trailing white space.
-    static func lineWidths(_ laidOut: Layout) throws -> [CGFloat] {
+    /// The width of each line shown, without its trailing white space unless
+    /// that counts.
+    static func lineWidths(_ laidOut: Layout, countsTrailingWhitespace: Bool = false) throws -> [CGFloat] {
         var widths: [CGFloat] = []
         var position = 0
         for line in try laidOut.layout.lineMetrics().prefix(laidOut.lines.count) {
-            let visible = Int(line.length) - min(Int(line.length), Int(line.trailingWhitespaceLength))
+            let unseen = countsTrailingWhitespace ? line.newlineLength : line.trailingWhitespaceLength
+            let visible = Int(line.length) - min(Int(line.length), Int(unseen))
             var width: CGFloat = 0
             if visible > 0 {
                 let ranges = try laidOut.layout.hitTest(start: position, length: visible)
@@ -629,10 +636,19 @@ enum Engine {
             let headCount = head ? 0 : (keep + 1) / 2
             let tailCount = head ? keep : keep / 2
             for i in 0..<headCount { add(pieces[i].text, pieces[i].run) }
-            // The ellipsis takes the attributes of the text beside it.
+            // The ellipsis takes the attributes of the text beside it, but
+            // the background of the text it stands for.
             let ellipsisRun = headCount > 0 ? pieces[headCount - 1].run
                 : (tailCount > 0 ? pieces[total - tailCount].run : pieces[0].run)
-            add([0x2026], ellipsisRun)
+            let behind = spec.runs[pieces[head ? total - tailCount - 1 : headCount].run].backgroundColor
+            if behind != spec.runs[ellipsisRun].backgroundColor {
+                lastRun = -1
+                add([0x2026], ellipsisRun)
+                result.runs[result.runs.count - 1].backgroundColor = behind
+                lastRun = -1
+            } else {
+                add([0x2026], ellipsisRun)
+            }
             for i in (total - tailCount)..<total { add(pieces[i].text, pieces[i].run) }
             return result
         }
@@ -732,8 +748,11 @@ enum Engine {
     /// fills it (version 14's T1 to T3, Bridge/INTERFACE-RULINGS.md): on each
     /// line a run is on, as wide as the run is there and as high as the line,
     /// without the line spacing and without the white space the line ends in.
-    /// The ellipsis of a line that is cut has the background of the text
-    /// before it. What touches in one colour is one rectangle, without a seam.
+    /// The ellipsis of a line that is cut has the background of the text it
+    /// stands for, the first character cut: an app's test requires that of a
+    /// line cut just after a run with a background, and for a cut inside one
+    /// nothing was compared with a Mac. What touches in one colour is one
+    /// rectangle, without a seam.
     private static func backgrounds(_ runs: [Spec.Run], _ laidOut: Layout) throws -> [(rect: CGRect, color: CGColor)] {
         guard runs.contains(where: { $0.backgroundColor != nil }) else { return [] }
         let layout = laidOut.layout
@@ -750,12 +769,12 @@ enum Engine {
                     if try layout.isTrimmed(at: middle) { high = middle } else { low = middle + 1 }
                 }
                 end = low
-                var before = 0, reached = runs[0].text.count
-                while before + 1 < runs.count, reached <= max(start, end - 1) {
-                    before += 1
-                    reached += runs[before].text.count
+                var cut = 0, reached = runs[0].text.count
+                while cut + 1 < runs.count, reached <= end {
+                    cut += 1
+                    reached += runs[cut].text.count
                 }
-                if let color = runs[before].backgroundColor {
+                if let color = runs[cut].backgroundColor {
                     let left = CGFloat(try layout.caret(at: max(start, end - 1), trailing: end > start).x)
                     pieces.append((left, left + laidOut.ellipsisWidth, color))
                 }

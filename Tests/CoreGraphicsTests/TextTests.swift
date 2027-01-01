@@ -304,7 +304,7 @@ final class TextTests: XCTestCase {
         XCTAssertGreaterThan(head[0].minX, 90)
         XCTAssertEqual(boxes(.middle, 200).count, 2)
 
-        // The ellipsis of a line that is cut has the background of the text before it.
+        // The ellipsis of a line that is cut has the background of the text it stands for.
         let cut = boxes(.tail, whole[0].maxX + 2)
         XCTAssertEqual(cut.count, 1)
         XCTAssertEqual(cut[0].minX, whole[0].minX, accuracy: 0.1)
@@ -315,10 +315,41 @@ final class TextTests: XCTestCase {
                          in: CGRect(x: 0, y: 0, width: whole[0].maxX + 2, height: 20), flipped: false)
         XCTAssertEqual(pixel(c, Int(ink(letters)!.maxX) - 1, 1), [0, 0, 255, 255], "behind the last dot")
 
+        let word = CGContext.measureText(runs("The quick"), options: CGTextOptions(), proposed: unbounded).width
+        let dots = CGContext.measureText(runs("\u{2026}"), options: CGTextOptions(), proposed: unbounded).width
+        func beside(_ first: (String, CGColor?), _ second: (String, CGColor?), _ truncation: CGTextOptions.Truncation) -> [CGRect] {
+            CGContext.textBackgrounds([first, second].map { CGTextRun($0.0, font: body, color: red, backgroundColor: $0.1) },
+                                      options: CGTextOptions(lineLimit: 1, truncation: truncation),
+                                      size: CGSize(width: word + dots + 2, height: 20)).map(\.rect)
+        }
+        let ends = beside(("The quick", blue), (" brown fox jumps", nil), .tail)
+        XCTAssertEqual(ends.count, 1)
+        XCTAssertEqual(ends[0].maxX, word, accuracy: 0.1, "not behind the ellipsis")
+        let begins = beside(("The quick", nil), (" brown fox jumps", blue), .tail)
+        XCTAssertEqual(begins.count, 1)
+        XCTAssertEqual(begins[0].minX, word, accuracy: 0.1)
+        XCTAssertEqual(begins[0].width, dots, accuracy: 0.1)
+        let after = beside(("jumps over the ", nil), ("The quick", blue), .head)
+        XCTAssertEqual(after.count, 1)
+        XCTAssertEqual(after[0].minX, dots, accuracy: 0.1)
+        XCTAssertEqual(after[0].width, word, accuracy: 0.1)
+
         // Clipped text's backgrounds end at the box.
         let clipped = boxes(.clip, whole[0].midX)
         XCTAssertEqual(clipped.count, 1)
         XCTAssertEqual(clipped[0].maxX, whole[0].midX, accuracy: 0.01)
+    }
+
+    func testWhiteSpaceAtTheEndsOfLinesCountsWhenAsked() {
+        func width(_ text: String, counts: Bool) -> CGFloat {
+            CGContext.measureText(runs(text), options: CGTextOptions(), proposed: unbounded, countsTrailingWhitespace: counts).width
+        }
+        let space = width("a b", counts: false) - width("ab", counts: false)
+        XCTAssertGreaterThan(space, 2)
+        XCTAssertEqual(width("ab  ", counts: false), width("ab", counts: false))
+        XCTAssertEqual(width("ab  ", counts: true), width("ab", counts: false) + 2 * space, accuracy: 0.1)
+        XCTAssertEqual(width("ab  \na", counts: true), width("ab", counts: false) + 2 * space, accuracy: 0.1)
+        XCTAssertEqual(width("a b", counts: true), width("a b", counts: false))
     }
 
     func testDecorationsLineSpacingAndMixedSizes() {

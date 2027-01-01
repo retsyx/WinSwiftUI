@@ -137,6 +137,12 @@ private func compareBackgrounds(_ h: Harness) {
         var sizes: [Double] = [13]
     }
     let quick = ["The quick ", "brown fox jumps", " over the lazy ", "dog"]
+    // Just enough for two words and the ellipsis beside them.
+    let words = ["The quick", "\u{2026}"].map {
+        h.platform.measureText([TextRun($0, font: FontDescription(size: 13), color: .black)], options: TextLayoutOptions(),
+                               proposed: CGSize(width: CGFloat.infinity, height: .infinity)).width
+    }
+    let room = Double((words[0] + words[1]).rounded(.up)) + 1
     let cases: [Case] = [
         Case(name: "on one line", texts: quick, width: 300),
         Case(name: "wrapped, line spacing 6", texts: quick, options: TextLayoutOptions(lineSpacing: 6), width: 90),
@@ -145,6 +151,12 @@ private func compareBackgrounds(_ h: Harness) {
         Case(name: "two sizes", texts: ["small ", "LARGE and", " small ", "again"], width: 110, sizes: [11, 20]),
         Case(name: "cut in a marked run", texts: quick, options: TextLayoutOptions(lineLimit: 1, truncation: .tail), width: 120),
         Case(name: "cut after a marked run", texts: quick, options: TextLayoutOptions(lineLimit: 1, truncation: .tail), width: 200),
+        Case(name: "cut where a marked run ends", texts: ["", "The quick", " brown fox"],
+             options: TextLayoutOptions(lineLimit: 1, truncation: .tail), width: room),
+        Case(name: "cut where a marked run begins", texts: ["The quick", " brown fox"],
+             options: TextLayoutOptions(lineLimit: 1, truncation: .tail), width: room),
+        Case(name: "cut at the head where a marked run begins", texts: ["jumps over the ", "The quick"],
+             options: TextLayoutOptions(lineLimit: 1, truncation: .head), width: room),
         Case(name: "cut at the head", texts: quick, options: TextLayoutOptions(lineLimit: 1, truncation: .head), width: 120),
         Case(name: "cut in the middle", texts: quick, options: TextLayoutOptions(lineLimit: 1, truncation: .middle), width: 120),
         Case(name: "clipped", texts: quick, options: TextLayoutOptions(lineLimit: 1, truncation: .clip), width: 100),
