@@ -44,7 +44,10 @@
 // of a string or in an inverted one; of a range that crosses planes (U+FFF0
 // to U+1000F) in nearly any set; and any change to a set made of such a
 // range. The union here with `CharacterSet(charactersIn:)` of the same
-// characters is right in each of those cases.
+// characters is right in each of those cases. And a set made of a string
+// that has characters of the basic plane and of another: the others lose
+// their plane ("a" with U+1D173 holds U+0061 and U+D173). A string of
+// either kind alone is right, and so is the union here of the two.
 
 import Foundation
 

@@ -85,7 +85,7 @@ final class FoundationReadingPinsTests: XCTestCase {
         XCTAssertEqual(set.symmetricDifference(musical), CharacterSet(charactersIn: "abc"))
         set.subtract(CharacterSet(charactersIn: "\u{E0020}"..."\u{E007F}"))
         XCTAssertTrue(set.contains(mark) && set.contains("a"))
-        set.formSymmetricDifference(CharacterSet(charactersIn: "a\u{1D173}\u{1F600}"))
+        set.formSymmetricDifference(CharacterSet(charactersIn: "a").union(CharacterSet(charactersIn: "\u{1D173}\u{1F600}")))
         XCTAssertFalse(set.contains(mark) || set.contains("a"))
         XCTAssertTrue(set.contains("\u{1F600}") && set.contains("\u{1D174}") && set.contains("b"))
         set.formIntersection(musical)
