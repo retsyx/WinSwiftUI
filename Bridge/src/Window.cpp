@@ -1610,6 +1610,36 @@ extern "C" WSU_API bool wsu_window_is_maximized(WSUWindow handle)
     });
 }
 
+extern "C" WSU_API void wsu_window_request_attention(WSUWindow handle, WSUAttention attention)
+{
+    WSU_UI_THREAD();
+    auto window = checked(handle, __func__);
+    if (!window || window->closed) return;
+    if (attention != WSUAttentionNone && attention != WSUAttentionInformational && attention != WSUAttentionCritical)
+    {
+        set_error(E_INVALIDARG, "wsu_window_request_attention: not a kind of attention");
+        return;
+    }
+    guarded_void(__func__, [&] {
+        // The foreground window has the user's attention; flashing it would
+        // only draw its title bar as an inactive one's.
+        if (attention != WSUAttentionNone && GetForegroundWindow() == window->hwnd) return;
+        FLASHWINFO flash{sizeof(FLASHWINFO), window->hwnd, FLASHW_STOP, 0, 0};
+        if (attention == WSUAttentionInformational)
+        {
+            flash.dwFlags = FLASHW_ALL;
+            flash.uCount = 3;
+        }
+        else if (attention == WSUAttentionCritical)
+        {
+            // Windows stops it when the window comes to the foreground.
+            flash.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+            flash.uCount = UINT_MAX;
+        }
+        FlashWindowEx(&flash);
+    });
+}
+
 extern "C" WSU_API void wsu_window_set_full_screen(WSUWindow handle, bool full_screen)
 {
     WSU_UI_THREAD();

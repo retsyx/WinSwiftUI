@@ -1,7 +1,7 @@
 // WSUBridge.h: the interface between the Swift shim modules and the native
 // Windows bridge (a C++/WinRT DLL hosting WinUI 3 and Direct3D 11).
 //
-// Status: version 12. Version 0 was written from the findings of spike 3.1
+// Status: version 13. Version 0 was written from the findings of spike 3.1
 // (Docs/winui-bridge-spike.md) and implemented in part by work package 3.3.
 // Version 1 rules on the questions that implementation raised
 // (Bridge/INTERFACE-NOTES.md; the rulings are in Bridge/INTERFACE-RULINGS.md)
@@ -95,6 +95,11 @@
 // on the documents of its own schemes, the only ones it then loads
 // (`WSUWebViewOptions.page_scripts_enabled`, `WSUWebErrorScriptsNotStopped`).
 //
+// Version 13 adds a window's asking for the user's attention
+// (Bridge/INTERFACE-RULINGS.md, "Version 13"): `WSUAttention` and
+// `wsu_window_request_attention`, which flashes the window's taskbar button
+// as `NSApp.requestUserAttention(_:)` bounces the Dock icon.
+//
 // Versions. The bridge is not a public interface: the DLL and the shim that
 // loads it are built from this one header and shipped together. So there is
 // no compatibility between versions, in either direction. Every change to
@@ -157,7 +162,7 @@ extern "C" {
 // MARK: Basic types
 
 /// The version of this header. See "Versions" above for when it changes.
-#define WSU_BRIDGE_VERSION 12
+#define WSU_BRIDGE_VERSION 13
 
 typedef int32_t WSUStatus;
 
@@ -558,6 +563,31 @@ WSU_API bool wsu_window_is_visible(WSUWindow window);
 WSU_API bool wsu_window_is_active(WSUWindow window);
 WSU_API bool wsu_window_is_minimized(WSUWindow window);
 WSU_API bool wsu_window_is_maximized(WSUWindow window);
+/// Since version 13. How a window asks for the attention of a user who
+/// works in another program.
+typedef enum WSUAttention {
+    /// Nothing is asked: what was asked before is taken back.
+    WSUAttentionNone = 0,
+    /// The window's taskbar button and title bar flash a few times, and the
+    /// button then stays lit.
+    WSUAttentionInformational = 1,
+    /// They flash until the window is the foreground window.
+    WSUAttentionCritical = 2,
+} WSUAttention;
+/// Since version 13. Asks for the user's attention with a window, as
+/// `NSApp.requestUserAttention(_:)` bounces the app's Dock icon: Windows
+/// flashes the window's taskbar button and title bar (`FlashWindowEx`),
+/// three times for `WSUAttentionInformational`, after which the button stays
+/// lit, and until the window is the foreground window for
+/// `WSUAttentionCritical`. `WSUAttentionNone` stops the flashing and puts the
+/// button out. Windows ends either by itself when the window comes to the
+/// foreground, and a window that is the foreground window shows nothing.
+/// Asking again starts again. A minimized window's button flashes as a
+/// visible one's does; a hidden window has none, and shows nothing.
+///
+/// It activates nothing and moves no focus, with `WSU_BACKGROUND` or
+/// without.
+WSU_API void wsu_window_request_attention(WSUWindow window, WSUAttention attention);
 /// Puts the window in full screen (true) or takes
 /// it out (false), as `NSWindow.toggleFullScreen(_:)` does: Windows has no
 /// full-screen space, so a window in full screen covers the whole of the

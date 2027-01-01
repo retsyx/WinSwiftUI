@@ -1930,6 +1930,8 @@ Task scenario_transparency();
 Task scenario_pointer_hiding();
 // FilePromiseTests.cpp: file promises in drags the app starts.
 Task scenario_file_promises();
+// AttentionTests.cpp: a window's asking for the user's attention.
+Task scenario_attention();
 } // namespace bridge_tests
 
 namespace {
@@ -2007,6 +2009,7 @@ const Scenario scenarios[] = {
     {"slider-size", scenario_slider_size},
     {"transparency", scenario_transparency},
     {"pointer-hiding", scenario_pointer_hiding},
+    {"attention", scenario_attention},
     {"errors", scenario_errors},
 };
 
