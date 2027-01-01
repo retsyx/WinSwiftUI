@@ -269,6 +269,20 @@ final class DrawingTests: XCTestCase {
             XCTAssertEqual(runs.first?.color, PlatformColor(red: 0, green: 1, blue: 0))
             XCTAssertEqual(runs.first?.font.size, 10)
 
+            // A background colour goes with its characters.
+            let drawing = view.drawing
+            view.drawing = { _ in
+                let text = NSMutableAttributedString(string: "ab", attributes: [.font: NSFont.systemFont(ofSize: 10)])
+                text.addAttribute(.backgroundColor, value: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), range: NSRange(location: 1, length: 1))
+                text.draw(at: NSPoint(x: 5, y: 7))
+            }
+            view.needsDisplay = true
+            platform.runPostedWork()
+            guard case .text(let marked, _, _)? = view.headlessCanvas?.commands.first else { return XCTFail("expected text") }
+            XCTAssertEqual(marked.map(\.text), ["a", "b"])
+            XCTAssertEqual(marked.map(\.backgroundColor), [nil, PlatformColor(red: 1, green: 0, blue: 0)])
+            view.drawing = drawing
+
             // In an unflipped view the text's box is turned the right way up:
             // mirrored about its own midline, 7 + 19 = 26.
             view.flipped = false

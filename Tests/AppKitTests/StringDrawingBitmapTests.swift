@@ -4,7 +4,7 @@ import XCTest
 // AppKit's string drawing into a bitmap: drawn by Core Graphics's text engine
 // where a Mac puts it, in flipped and unflipped contexts, and measured by the
 // same engine while such a context is current. None of these needs a
-// platform.
+// platform but the sizes measured with no such context.
 
 final class StringDrawingBitmapTests: XCTestCase {
     private let unbounded = CGSize(width: CGFloat.infinity, height: CGFloat.infinity)
@@ -199,6 +199,46 @@ final class StringDrawingBitmapTests: XCTestCase {
         // ink: most of the line's width.
         let widest = (Int(line.midY)..<Int(line.maxY)).map { y in (0..<200).filter { alpha(centred, $0, y) > 40 }.count }
         XCTAssertGreaterThan(widest.max() ?? 0, 70, "an underline across most of the line (not the ellipsis)")
+    }
+
+    func testAStringsSizeCountsTheWhiteSpaceItEndsIn() throws {
+        try onMainActor {
+            installHeadlessPlatform().measuresTextWithDirectWrite = true
+            func check() {
+                let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12)]
+                func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: attributes).width }
+                let space = width("a b") - width("ab")
+                XCTAssertGreaterThan(space, 2)
+                XCTAssertEqual(width("ab   "), width("ab") + 3 * space, accuracy: 0.1)
+                XCTAssertEqual(width("   "), 3 * space, accuracy: 0.1)
+                XCTAssertEqual(("ab   " as NSString).boundingRect(with: .zero, attributes: attributes).width, width("ab   "))
+            }
+            check()
+            // The same in a context that draws through Core Graphics.
+            let rep = try bitmap(20, 20)
+            drawing(in: try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep))) { check() }
+        }
+    }
+
+    func testABackgroundColourIsDrawnBehindItsText() throws {
+        let text = NSMutableAttributedString(string: "plain marked", attributes: [
+            .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.white,
+        ])
+        let marked = NSRange(location: 6, length: 6)
+        text.addAttribute(.backgroundColor, value: NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1), range: marked)
+        let rep = try bitmap(120, 40)
+        var start: CGFloat = 0, size = NSSize.zero
+        drawing(in: try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep))) {
+            size = text.size()
+            start = size.width - text.attributedSubstring(from: marked).size().width
+            text.draw(at: NSPoint(x: 10, y: 10))
+        }
+        let row = 40 - 10 - Int(size.height) + 1
+        for x in Int(10 + start) + 2..<Int(10 + size.width) - 1 {
+            XCTAssertEqual(try XCTUnwrap(rep.colorAt(x: x, y: row)).blueComponent, 1, accuracy: 0.01, "column \(x)")
+        }
+        XCTAssertEqual(alpha(rep, Int(10 + start) - 3, row), 0)
+        XCTAssertEqual(alpha(rep, Int(10 + size.width) + 2, row), 0)
     }
 
     func testALabelCentredUnderATransformAsLADsOrientationCubeDrawsIt() throws {

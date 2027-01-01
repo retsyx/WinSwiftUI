@@ -192,6 +192,13 @@ extension COMPointer where Interface == D2D.RenderTarget {
         return try comCreateRaw("ID2D1RenderTarget::CreateLayer") { comMethod(raw, 13, Method.self)(raw, nil, $0) }
     }
 
+    /// ID2D1RenderTarget::FillRectangle, slot 17.
+    package func fill(_ rect: D2D.RectF, brush: COMPointer<D2D.SolidColorBrush>) {
+        typealias Method = @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer) -> Void
+        var rect = rect
+        comMethod(raw, 17, Method.self)(raw, &rect, brush.raw)
+    }
+
     /// ID2D1RenderTarget::DrawGeometry, slot 22.
     package func draw(_ geometry: COMPointer<D2D.PathGeometry>, brush: COMPointer<D2D.SolidColorBrush>, width: Float,
                       style: COMPointer<D2D.StrokeStyle>?) {

@@ -291,9 +291,18 @@ TextSpec truncate_text(TextSpec const &spec, TextLayout layout, double width, WS
         if (mode == WSUTruncationHead) tail = keep;
         else { head = (keep + 1) / 2; tail = keep / 2; }
         for (size_t i = 0; i < head; ++i) add(pieces[i].text, pieces[i].run);
-        // The ellipsis takes the attributes of the text beside it.
+        // The ellipsis takes the attributes of the text beside it, but the background of the text it stands for
+        // (ruling T3): the character cut that was next to the text before it, or to the text after it at the head.
         const size_t ellipsis_run = head > 0 ? pieces[head - 1].run : (tail > 0 ? pieces[total - tail].run : pieces[0].run);
-        add(L"\x2026", ellipsis_run);
+        const WSUColor behind = spec.runs[pieces[mode == WSUTruncationHead ? total - tail - 1 : head].run].background;
+        if (std::memcmp(&behind, &spec.runs[ellipsis_run].background, sizeof behind) != 0)
+        {
+            last_run = SIZE_MAX;
+            add(L"\x2026", ellipsis_run);
+            result.runs.back().background = behind;
+            last_run = SIZE_MAX;
+        }
+        else add(L"\x2026", ellipsis_run);
         for (size_t i = total - tail; i < total; ++i) add(pieces[i].text, pieces[i].run);
         return result;
     };

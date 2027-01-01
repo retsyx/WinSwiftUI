@@ -102,12 +102,31 @@ public struct LocalizedStringKey: Equatable, ExpressibleByStringInterpolation, S
         }
     }
 
-    /// The key with its arguments substituted, without a localization lookup.
-    /// Text, image and date arguments are drawn by the text renderer; here
-    /// they contribute their plain content, or nothing.
+    /// A stretch of what the key shows. An interpolated text or attributed
+    /// string keeps its own attributes.
+    internal enum Piece {
+        case string(String)
+        case text(Text)
+        case attributed(AttributedString)
+    }
+
+    /// The characters the key shows. Text contributes its plain content;
+    /// images and dates, nothing.
     internal var _unlocalizedString: String {
+        _pieces.map { piece in
+            switch piece {
+            case .string(let string): return string
+            case .text(let text): return text._plainString
+            case .attributed(let attributed): return String(attributed.characters)
+            }
+        }.joined()
+    }
+
+    /// The key with its arguments substituted, without a localization lookup.
+    internal var _pieces: [Piece] {
         // A key with no interpolation is plain text, not a format string.
-        guard !_arguments.isEmpty else { return _key }
+        guard !_arguments.isEmpty else { return [.string(_key)] }
+        var pieces: [Piece] = []
         var result = ""
         var arguments = _arguments[...]
         var index = _key.startIndex
@@ -130,22 +149,23 @@ public struct LocalizedStringKey: Equatable, ExpressibleByStringInterpolation, S
             if _key[end] == "%" {
                 result.append("%")
             } else if let argument = arguments.popFirst() {
-                result += LocalizedStringKey.format(argument, specifier: String(_key[index...end]))
+                func add(_ piece: Piece) {
+                    if !result.isEmpty { pieces.append(.string(result)) }
+                    result = ""
+                    pieces.append(piece)
+                }
+                switch argument {
+                case .string(let string), .formatted(let string): result += string
+                case .number(let number): result += String(format: String(_key[index...end]), number.value)
+                case .text(let text): add(.text(text))
+                case .attributed(let attributed): add(.attributed(attributed))
+                case .image, .date: break
+                }
             }
             index = _key.index(after: end)
         }
-        return result
-    }
-
-    private static func format(_ argument: Argument, specifier: String) -> String {
-        switch argument {
-        case .string(let string): return string
-        case .formatted(let string): return string
-        case .number(let number): return String(format: specifier, number.value)
-        case .text(let text): return text._plainString
-        case .attributed(let attributed): return String(attributed.characters)
-        case .image, .date: return ""
-        }
+        if !result.isEmpty || pieces.isEmpty { pieces.append(.string(result)) }
+        return pieces
     }
 }
 

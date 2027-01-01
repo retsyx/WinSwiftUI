@@ -548,7 +548,9 @@ static bool place_lines(TextDrawing &drawing, std::vector<DWRITE_LINE_METRICS> c
 /// run's characters are across; how high a line is and where its top is,
 /// is the text element's (place_lines, plan_text), which the layout's own
 /// lines are not always. `ellipsis` is the width of the sign a cut line ends
-/// in: it has the background of the text before it.
+/// in: it has the background of the text it stands for, the first character
+/// cut. That is what an app's test requires of a line cut just after a run
+/// with a background; for a cut inside one nothing was compared with a Mac.
 static void place_backgrounds(TextDrawing &drawing, size_t count, double ellipsis)
 {
     auto const &runs = drawing.plan.shown.runs;
@@ -638,15 +640,15 @@ static void place_backgrounds(TextDrawing &drawing, size_t count, double ellipsi
         }
         if (cut && ellipsis > 0)
         {
-            // The sign follows the last character shown, and is as the text before it.
-            const size_t beside = run_at(end > start ? end - 1 : end);
-            if (runs[beside].background.alpha > 0)
+            // The sign follows the last character shown, and stands for what is cut from `end` on.
+            const size_t cut_run = run_at(end);
+            if (runs[cut_run].background.alpha > 0)
             {
                 FLOAT x = 0, y = 0;
                 DWRITE_HIT_TEST_METRICS at{};
                 if (end > start) check_hresult(layout->HitTestTextPosition(end - 1, TRUE, &x, &y, &at));
                 else check_hresult(layout->HitTestTextPosition(end, FALSE, &x, &y, &at));
-                pieces.push_back({x, x + ellipsis, runs[beside].background});
+                pieces.push_back({x, x + ellipsis, runs[cut_run].background});
             }
         }
         std::sort(pieces.begin(), pieces.end(), [](Piece const &a, Piece const &b) { return a.left < b.left; });
