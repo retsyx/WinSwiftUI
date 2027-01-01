@@ -656,6 +656,8 @@ Task scenario_canvas_text()
     WSUTextLayoutOptions clipped = plain;
     clipped.line_limit = 1;
     clipped.truncation = WSUTruncationClip;
+    WSUTextLayoutOptions one_line = plain;
+    one_line.line_limit = 1;
     const std::vector<WSUTextRun> marked_middle = {run_for("The quick brown ", font), marked("fox jumps over", font),
                                                    run_for(" the lazy dog and keeps on running far away", font)};
     const std::vector<Case> cases = {
@@ -669,6 +671,10 @@ Task scenario_canvas_text()
          {marked("small words that wrap ", font), run_for("LARGE", large), marked(" then small again to the end", font)}, plain,
          {10, 10, 0, 0}, {150, INFINITY}},
         {"a background cut by an ellipsis", paragraph, {marked(paragraph, font)}, two_lines, {10, 10, 0, 0}, {150, INFINITY}},
+        {"a background, one line cut at its tail", paragraph, {marked(paragraph, font)}, one_line, {10, 10, 160, 0}, {160, INFINITY}},
+        {"a background before the cut of one line", paragraph,
+         {marked("The quick ", font), run_for("brown fox jumps over the lazy dog and keeps on running far away", font)}, one_line,
+         {10, 10, 160, 0}, {160, INFINITY}},
         {"a background, head truncation", paragraph, {marked(paragraph, font)}, head, {10, 10, 160, 0}, {160, INFINITY}},
         {"a background, clipped at the frame", paragraph, {marked(paragraph, font)}, clipped, {10, 10, 160, 0}, {160, INFINITY}},
         {"a background, centred", hello, {marked(hello, font)}, centred, {10, 10, 190, 30}, {}},
