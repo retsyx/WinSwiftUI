@@ -448,6 +448,22 @@ LAD draws on a canvas in a page whose scripts it does not allow, and its picture
 | S1 by policy | `WSUWebViewOptions.page_scripts_enabled` | `WebPageOptions.allowsPageScripts` | Scripting stays on. The view adds `Content-Security-Policy: script-src 'none'` to every document it answers for of its own schemes: the page's script elements, event handler attributes and `javascript:` URLs do not run, and protocol functions, timers and canvases do. Revises W7. |
 | S2 only its own documents | `WSUWebErrorScriptsNotStopped` | `WebNavigationFailure.Reason.scriptsNotStopped` | The view cannot add the policy to a document it does not answer for, so with page scripts off it loads none: a navigation of the page to another scheme ends with this error once the delegate has allowed it, and a frame's is not started. What a document of the view's makes itself has its policy: `about:blank`, and in a frame `data:` and `blob:`. |
 
+# Version 13: a window asks for the user's attention
+
+AppKit's `NSApp.requestUserAttention(_:)` and `cancelUserAttentionRequest(_:)`, which LAD calls when an agent waits for the user's permission while the user works in another app. A Mac bounces the app's Dock icon; Windows has a taskbar button for each window, and flashes it.
+
+| Item | Header | Swift | Rule in brief |
+| --- | --- | --- | --- |
+| A1 informational | `wsu_window_request_attention` with `WSUAttentionInformational` | `PlatformWindow.requestAttention(.informational)` | `FlashWindowEx` with `FLASHW_ALL`, three times: the taskbar button and the title bar flash, and the button stays lit until the window is the foreground window. A Mac's icon bounces for a second and its request stands until the app is active. |
+| A2 critical | `WSUAttentionCritical` | `.critical` | `FLASHW_ALL` with `FLASHW_TIMERNOFG`: they flash until the window is the foreground window. |
+| A3 none | `WSUAttentionNone` | `nil` | `FLASHW_STOP`: the flashing stops and the button is put out. |
+| A4 in front | | | A window that is the foreground window shows nothing when asked, and Windows ends what a window shows when it comes to the foreground. Nothing is activated, and no focus moves. |
+
+- **AppKit.** A request made while the app is active is not made, and its number is zero. Otherwise each request has a number of its own; the most urgent one that stands is what one window shows, the main window if the app has one, else the key window, else the frontmost one that is visible or minimized, and that window shows it until no request stands. The app's becoming active ends every request, as on a Mac, whichever of its windows came forward.
+- **One window, not all.** The taskbar groups an app's windows under one button by default, which flashes when any of them does; with the buttons apart, the window the user last worked in is the one to go back to.
+- **Headless.** A window records what it is asked and what it shows (`attention`, `attentionRequests`), and shows nothing once it is active.
+- **Tests.** `attention` in the bridge's tests flashes a window of its own that is not in front and counts what the shell reports of that window alone (`HSHELL_FLASH`, through a hidden shell hook window of the test's); AppKitTests check the requests on the headless platform.
+
 ## Not in this revision
 
 - **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it. *Superseded by the second amendment above (3.19), which adds full screen through WinUI's full-screen presenter.*

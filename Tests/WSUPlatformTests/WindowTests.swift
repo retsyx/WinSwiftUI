@@ -18,6 +18,37 @@ final class WindowTests: XCTestCase {
         return (window, delegate)
     }
 
+    func testAWindowAsksForAttentionUntilItIsTakenBackOrTheWindowIsInFront() {
+        let platform = HeadlessPlatform()
+        let log = EventLog()
+        let (asking, _) = window(platform, "asking", log), (other, _) = window(platform, "other", log)
+        asking.show(activating: false)
+        other.show(activating: true)
+        log.clear()
+
+        asking.requestAttention(.informational)
+        XCTAssertEqual(asking.attention, .informational)
+        XCTAssertTrue(asking.describe().contains("asks-attention"), asking.describe())
+        asking.requestAttention(.critical)
+        XCTAssertEqual(asking.attention, .critical)
+        XCTAssertTrue(asking.describe().contains("asks-attention-critical"), asking.describe())
+        asking.requestAttention(nil)
+        XCTAssertNil(asking.attention)
+        XCTAssertEqual(asking.attentionRequests, [.informational, .critical, nil], "every request is recorded")
+        XCTAssertTrue(log.entries.isEmpty, "asking activates nothing and tells no delegate: \(log.entries)")
+        XCTAssertTrue(other.isActive)
+
+        // Its coming to the front ends what it asked, and in front it shows nothing.
+        asking.requestAttention(.critical)
+        asking.userActivates()
+        XCTAssertNil(asking.attention)
+        asking.requestAttention(.informational)
+        XCTAssertNil(asking.attention, "the active window has the user's attention")
+        XCTAssertEqual(asking.attentionRequests.count, 6)
+        XCTAssertNil(other.attention)
+        XCTAssertTrue(other.attentionRequests.isEmpty)
+    }
+
     func testTheDelegateIsHeldWeakly() {
         let platform = HeadlessPlatform()
         let window = platform.makeHeadlessWindow()
