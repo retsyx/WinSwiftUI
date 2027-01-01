@@ -1245,21 +1245,97 @@ final class SandboxTests: XCTestCase {
         }
     }
 
-    func testAProfileThatCannotBeHonouredStartsNothing() {
+    /// A launch through `sandbox-exec` with a profile that is refused: what
+    /// it wrote on its standard error, having ended with the status of a
+    /// `sandbox-exec` that could not apply its sandbox.
+    private func unapplied(_ arguments: [String], file: StaticString = #filePath, line: UInt = #line) throws -> String {
+        let process = FoundationCompat.Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = arguments
+        process.currentDirectoryURL = writable
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        let errors = Pipe()
+        process.standardError = errors
+        try process.run()
+        let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationReason, .exit, file: file, line: line)
+        XCTAssertEqual(process.terminationStatus, 71, text, file: file, line: line)
+        XCTAssertTrue(text.hasSuffix("sandbox-exec: sandbox_apply: Operation not permitted\n"), text, file: file, line: line)
+        return text
+    }
+
+    func testAProfileThatCannotBeHonouredStartsNothing() throws {
         let marker = path(writable, "ran.txt")
         let operations = ["--write=\(marker)"]
-        var message = refusal(sandboxArguments(operations, profile: "(version 1)\n(allow default)"))
-        XCTAssertTrue(message.contains("(allow default)") && message.contains("Nothing was started"), message)
-        message = refusal(sandboxArguments(operations, profile: profile + "\n(allow process-fork)"))
+        var message = try unapplied(sandboxArguments(operations, profile: "(version 1)\n(allow default)"))
+        XCTAssertTrue(message.contains("(allow default)"), message)
+        message = try unapplied(sandboxArguments(operations, profile: profile + "\n(allow process-fork)"))
         XCTAssertTrue(message.contains("process-fork"), message)
-        message = refusal(sandboxArguments(operations, profile: profile + "\n(allow file-read* (subpath"))
+        message = try unapplied(sandboxArguments(operations, profile: profile + "\n(allow file-read* (subpath"))
         XCTAssertTrue(message.contains("not closed"), message)
         message = refusal(["-f", path(outside, "missing.sb"), probe.path] + operations)
-        XCTAssertTrue(message.contains("missing.sb"), message)
+        XCTAssertTrue(message.contains("missing.sb") && message.contains("Nothing was started"), message)
         // A program the profile does not name.
         message = refusal(sandboxArguments(operations, command: "/usr/bin/tar"))
         XCTAssertTrue(message.contains("process-exec"), message)
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "something ran")
+    }
+
+    /// What a Mac app does to learn whether it can start a sandbox: it runs
+    /// `sandbox-exec` with a profile of its own and a command that does
+    /// nothing, and reads the status. A Mac's `sandbox-exec` that cannot apply
+    /// its sandbox writes one line and ends with 71.
+    func testARefusedProfileEndsAsASandboxExecThatCouldNotApplyIt() throws {
+        let marker = path(writable, "ran.txt")
+        let allowing = "(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"\(writable.path)\"))"
+        func launch(_ configure: (FoundationCompat.Process) -> Void) throws -> FoundationCompat.Process {
+            let process = FoundationCompat.Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+            process.arguments = ["-p", allowing, probe.path, "--write=\(marker)"]
+            process.currentDirectoryURL = writable
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            configure(process)
+            try process.run()
+            return process
+        }
+        let expected = "sandbox-exec: sandbox profile: (allow default) is refused; the profile must deny by default\n"
+            + "sandbox-exec: sandbox_apply: Operation not permitted\n"
+
+        // With nowhere to write, as an app that only wants the status asks.
+        let ended = DispatchSemaphore(value: 0)
+        let quiet = try launch {
+            $0.standardError = FileHandle.nullDevice
+            $0.terminationHandler = { _ in ended.signal() }
+        }
+        XCTAssertNotEqual(quiet.processIdentifier, 0, "a process of its own stands for sandbox-exec")
+        quiet.waitUntilExit()
+        XCTAssertEqual(ended.wait(timeout: .now() + 30), .success, "the termination handler ran")
+        XCTAssertFalse(quiet.isRunning)
+        XCTAssertEqual(quiet.terminationReason, .exit)
+        XCTAssertEqual(quiet.terminationStatus, 71)
+
+        // A pipe gets the refused rule and the line a Mac's writes, and then ends.
+        let errors = Pipe()
+        let piped = try launch { $0.standardError = errors }
+        XCTAssertEqual(String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), expected)
+        piped.waitUntilExit()
+        XCTAssertEqual(piped.terminationStatus, 71)
+
+        // A file gets it where the handle stands, after what was there.
+        let log = writable.appendingPathComponent("errors.log")
+        try Data("before\n".utf8).write(to: log)
+        let handle = try FileHandle(forWritingTo: log)
+        try handle.seekToEnd()
+        let filed = try launch { $0.standardError = handle }
+        filed.waitUntilExit()
+        try handle.close()
+        XCTAssertEqual(filed.terminationStatus, 71)
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "before\n" + expected)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "the command ran")
     }
 
     func testADirectoryWhoseListCannotBeChangedFailsTheLaunch() throws {
