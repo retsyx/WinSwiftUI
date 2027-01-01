@@ -700,6 +700,106 @@ final class MacEnvironmentTests: XCTestCase {
         XCTAssertEqual(text, "kill is a function\nkill is a function\n-9 ''\ndone\n")
     }
 
+    func testTheMappedShellReadsTheAppsPathsInAScript() throws {
+        let text = "cat '/C:/Users/me/x' http://h/C:/y\n"
+        func given(_ arguments: [String], _ contents: String? = text) -> [String] {
+            MacShell.arguments(arguments) { $0.hasSuffix("script") ? contents : nil }
+        }
+        XCTAssertEqual(given(["C:/a/script", "-x", "b"]), ["-c", MacShell.script, "C:/a/script", "-x", "b"])
+        XCTAssertEqual(given(["-eu", "+f", "script"]), ["-eu", "+f", "-c", MacShell.script, "script"])
+        for arguments in [["-c", "script"], ["-o", "pipefail", "script"], ["-s", "script"], ["--", "script"], ["-", "script"], ["other"], ["-e"], []] {
+            XCTAssertEqual(given(arguments), arguments)
+        }
+        XCTAssertEqual(given(["script"], "cat 'C:/x' http://h/C:/y a/C:/x\n"), ["script"], "nothing in it to change")
+
+        guard let shell = installedShell() else { throw XCTSkip("Git's sh is not installed on this machine") }
+        let macFolder = "/" + folder.path
+        XCTAssertTrue(_wsuIsMacDrivePath(macFolder))
+        let script = folder.appendingPathComponent("scenario.sh")
+        // As an app writes one: a path in quotes, in JSON with its slashes escaped, and in a word that is no path.
+        try Data("""
+            #!/bin/sh
+            n=$(cat '\(macFolder)/calls' 2>/dev/null || echo 0); echo $((n+1)) > '\(macFolder)/calls'
+            echo "$n $#:$1 ${0##*/}"
+            cat <<'EOF'
+            {"path":"\(macFolder.replacingOccurrences(of: "/", with: #"\/"#))","url":"http://h/C:/x \\1"}
+            EOF
+            exit 3
+            a syntax ( error that is never read
+
+            """.utf8).write(to: script)
+        try FileManager.default._wsuSetAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        func expected(_ count: Int) -> String {
+            "\(count) 2:one two scenario.sh\n" + #"{"path":""# + folder.path.replacingOccurrences(of: "/", with: #"\/"#) + #"","url":"http://h/C:/x \1"}"# + "\n"
+        }
+        try withEnvironment("WSU_VIRTUAL_EXECUTABLES", "/bin/sh=\(shell)") {
+            for (count, name) in ["/bin/sh", script.path, "/bin/sh in its folder"].enumerated() {
+                let process = FoundationCompat.Process(), output = Pipe()
+                process.executableURL = URL(fileURLWithPath: count == 1 ? script.path : "/bin/sh")
+                process.arguments = [[macFolder + "/scenario.sh"], [], ["scenario.sh"]][count] + ["one two", "b"]
+                if count == 2 { process.currentDirectoryURL = folder }
+                process.standardInput = FileHandle.nullDevice
+                process.standardOutput = output
+                process.standardError = output
+                try process.run()
+                let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                process.waitUntilExit()
+                XCTAssertEqual(text, expected(count), name)
+                XCTAssertEqual(process.terminationStatus, 3, name)
+            }
+        }
+        // And one that a Mac's Python starts, which gives it a path in its environment too.
+        let started = try runFixture(#"""
+            import os, pathlib, subprocess
+            script = pathlib.Path('\#(macFolder)/scenario.sh')
+            print(subprocess.run(['/bin/sh', str(script), 'one two', 'b'], capture_output=True, text=True).stdout, end='')
+            test = subprocess.run(['/bin/sh', '-c', 'test -f "$script" && echo found'], env=dict(os.environ, script=str(script)),
+                                  capture_output=True, text=True)
+            print(test.stdout, end='')
+            print('do' + 'ne')
+            """#, until: "done")
+        XCTAssertEqual(started, expected(3) + "found\ndone\n")
+    }
+
+    func testAMacsPythonWritesItsPathsAsTheAppDoes() throws {
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("sub"), withIntermediateDirectories: false)
+        try Data("N = 3\n".utf8).write(to: folder.appendingPathComponent("sub/wsu_helper.py"))
+        let text = try runFixture(#"""
+            import os, pathlib, runpy, sys
+            FOLDER = '/\#(folder.path)'
+            os.chdir(FOLDER)
+            root = pathlib.Path.cwd()
+            def check(name, *values):
+                print(name, *(value if value is not True else 'yes' for value in values))
+            check('folder', os.getcwd() == FOLDER, str(root) == FOLDER, f'{root}' == FOLDER, root == pathlib.Path(os.fspath(root)))
+            helper = root / 'sub' / 'wsu_helper.py'
+            check('path', str(helper) == FOLDER + '/sub/wsu_helper.py', helper.as_posix() == str(helper), helper.as_uri() == 'file://' + str(helper),
+                  os.fspath(helper)[1:3] == ':\\', pathlib.Path(str(helper)) == helper, helper.match('sub/*.py'), helper.resolve() == helper)
+            check('relative', str(helper.relative_to(root)), str(pathlib.PurePath('a', 'b')))
+            check('found', [str(path.relative_to(root)) for path in root.rglob('*.py')])
+            check('os.path', os.path.join(FOLDER, 'sub', 'x'.upper()) == FOLDER + '/sub/X', os.path.normpath(FOLDER + '/a/../b') == FOLDER + '/b',
+                  os.path.abspath('q') == FOLDER + '/q', os.path.abspath(FOLDER + '/./q') == FOLDER + '/q', os.path.realpath('sub') == FOLDER + '/sub',
+                  os.path.relpath(FOLDER + '/sub/x', FOLDER), os.path.relpath('sub/x', 'sub'), os.path.commonpath([FOLDER + '/a', FOLDER + '/b']) == FOLDER)
+            # A path in Windows' form is answered in Windows' form.
+            check('windows', os.path.join('C:\\a', 'b'), os.path.abspath('C:\\a\\..\\b'), os.path.relpath('C:\\a\\b', 'C:\\a'))
+            sys.path.insert(0, str(helper.parent))
+            import wsu_helper
+            check('import', wsu_helper.N, runpy.run_path(str(helper))['N'])
+            print('do' + 'ne')
+            """#, until: "done")
+        XCTAssertEqual(text, """
+            folder yes yes yes yes
+            path yes yes yes yes yes yes yes
+            relative sub/wsu_helper.py a/b
+            found ['sub/wsu_helper.py']
+            os.path yes yes yes yes yes sub/x x yes
+            windows C:\\a\\b C:\\b b
+            import 3 3
+            done
+
+            """)
+    }
+
     func testAMappedPythonIsAMacsPython() throws {
         guard let python = installedPython() else { throw XCTSkip("no Python is installed on this machine") }
         // A folder of the fixture's own, so that what it lists is its own.
@@ -724,7 +824,7 @@ final class MacEnvironmentTests: XCTestCase {
             with open(FOLDER + '/text.txt') as f: back = f.read()
             print(json.dumps({'absolute': pathlib.Path(FOLDER).is_absolute(), 'exists': os.path.exists(FOLDER + '/path.txt'),
                               'listed': sorted(os.listdir(FOLDER)), 'stat': os.stat('/private/tmp/\(tmpName)').st_size,
-                              'read': back, 'cwd': os.getcwd().startswith('C:') or os.getcwd()[1] == ':'}))
+                              'read': back, 'separator': os.sep}))
             child = subprocess.run(['/usr/bin/wsu-test-tool', '-c', 'import sys; print("|".join(sys.argv[1:]))',
                                     '\(macFolder)/x', '--out=/tmp/z', 'a/tmp/b'], capture_output=True, text=True)
             print(child.stdout.strip())
@@ -758,7 +858,7 @@ final class MacEnvironmentTests: XCTestCase {
             XCTAssertEqual(report["listed"] as? [String], ["fixture", "path.txt", "text.txt", "user-site.txt"])
             XCTAssertEqual(report["stat"] as? Int, 4)
             XCTAssertEqual(report["read"] as? String, "a\nb\n")
-            XCTAssertEqual(report["cwd"] as? Bool, true, "nothing else changes: os.getcwd() is Windows'")
+            XCTAssertEqual(report["separator"] as? String, "\\", "nothing else changes: os.sep is Windows'")
             let tmpFolder = _wsuMacTemporaryFolder(forText: true)
             XCTAssertEqual(lines.count > 1 ? lines[1] : "", "\(work.path)/x|--out=\(tmpFolder)/z|a/tmp/b",
                            "a mapped program, given Windows' form")
