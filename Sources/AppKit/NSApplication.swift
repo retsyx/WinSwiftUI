@@ -98,6 +98,8 @@ import WSUUniformTypeIdentifiers
         _shared = application
         NSApp = application
         application._installAppleEventHandler()
+        // So that no other thread has to wait for the main one to look.
+        if Platform.isAvailable { _SystemLook.refresh() }
         return application
     }
 
@@ -815,9 +817,9 @@ open class NSWorkspace: NSObject {
         try _open([], withApplicationAt: applicationURL, configuration: configuration).get()
     }
 
-    open var accessibilityDisplayShouldReduceMotion: Bool { _onMain { Platform.current.appearance.reducesMotion } }
+    open var accessibilityDisplayShouldReduceMotion: Bool { _SystemLook.current.reducesMotion }
     open var accessibilityDisplayShouldReduceTransparency: Bool { unimplemented() }
-    open var accessibilityDisplayShouldIncreaseContrast: Bool { _onMain { Platform.current.appearance.isHighContrast } }
+    open var accessibilityDisplayShouldIncreaseContrast: Bool { _SystemLook.current.isHighContrast }
     open var accessibilityDisplayShouldDifferentiateWithoutColor: Bool { unimplemented() }
     /// Whether a screen reader runs: Narrator, or another that tells Windows
     /// that it does (Runtime/ScreenReader.swift).

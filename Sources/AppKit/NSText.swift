@@ -1058,20 +1058,26 @@ extension NSTextDelegate {
         didSet { if isSelectable != oldValue { _pushEditorState() } }
     }
 
+    /// Setting the font, or the colour, sets that of all the text and leaves
+    /// the text's other attributes as they are.
     open override var font: NSFont? {
         didSet {
-            guard font !== oldValue else { return }
-            _restyleStorage()
-            _pushEditorState()
+            _setForAllText(.font, _shownFont)
+            if font !== oldValue { _pushEditorState() }
         }
     }
 
     open override var textColor: NSColor? {
         didSet {
-            guard textColor !== oldValue else { return }
-            _restyleStorage()
-            _pushEditorState()
+            _setForAllText(.foregroundColor, textColor)
+            if textColor !== oldValue { _pushEditorState() }
         }
+    }
+
+    private func _setForAllText(_ key: NSAttributedString.Key, _ value: Any?) {
+        guard _storage.length > 0 else { return }
+        let all = NSRange(location: 0, length: _storage.length)
+        if let value { _storage.addAttribute(key, value: value, range: all) } else { _storage.removeAttribute(key, range: all) }
     }
 
     /// The editor's colour is the one the view's appearance gives it.
@@ -1079,7 +1085,7 @@ extension NSTextDelegate {
         _pushEditorState()
     }
 
-    /// The text storage holds the text in the view's one font and colour.
+    /// Text put in through the view is held in the view's one font and colour.
     func _restyleStorage() {
         guard _storage.length > 0 else { return }
         var attributes: [NSAttributedString.Key: Any] = [.font: _shownFont]

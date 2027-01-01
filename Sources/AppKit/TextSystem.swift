@@ -555,12 +555,16 @@ open class NSStringDrawingContext: NSObject {
 // Graphics's text engine instead (`_cgText`, Images/BitmapGraphicsContext.swift),
 // which answers as the platform's text elements do; a string's size is that
 // engine's while such a context is current, since that is where it will be
-// drawn.
+// drawn, and on any thread but the main one, which the platform's text
+// measurement would have to wait for.
 
 extension NSAttributedString {
+    /// Whether Core Graphics's text engine measures, not the platform.
+    private var _isMeasuredByCoreGraphics: Bool { NSGraphicsContext._drawingCG != nil || !Thread.isMainThread }
+
     /// The size the string takes when drawn without a width to wrap in.
     public func size() -> NSSize {
-        if NSGraphicsContext._drawingCG != nil {
+        if _isMeasuredByCoreGraphics {
             let text = _cgText
             return CGContext.measureText(text.runs, options: text.options, proposed: _NSTextLayout.unconstrained)
         }
@@ -637,7 +641,7 @@ extension NSAttributedString {
     /// origin is zero. Without it the origin is relative to the first
     /// line's baseline, so for one line `minY` is the descent, negated.
     public func boundingRect(with size: NSSize, options: NSStringDrawingOptions = [], context: NSStringDrawingContext? = nil) -> NSRect {
-        let bounds = NSGraphicsContext._drawingCG != nil
+        let bounds = _isMeasuredByCoreGraphics
             ? _cgBoundingRect(_cgText, with: size, options: options)
             : _boundingRect(_NSTextLayout(self), with: size, options: options)
         context?.totalBounds = bounds

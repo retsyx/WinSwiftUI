@@ -13,6 +13,7 @@ final class PrivateTypeLoweringTests: XCTestCase {
     }
 
     private let header = "import WSUObjectiveC\n#sourceLocation(file: \"/src/File.swift\", line: 1)\n"
+    private let word = "private let __objcTypeInformation: UInt64 = WSUObjectiveC._objcTypeInformation; "
     private let token = "private let __objcToken: WSUObjectiveC._ObjCToken? = WSUObjectiveC._objcEnsure("
 
     func testAClassPrivateInAnotherTypeRegistersFromItsOwnBody() {
@@ -32,7 +33,7 @@ final class PrivateTypeLoweringTests: XCTestCase {
         // brace is back on its line, at its column.
         XCTAssertEqual(text, header + """
             final class Monitor {
-                private final class Presenter: NSObject, NSWindowDelegate { \(token)__objcLoweredModule, Presenter.self, Presenter.__objcLowered_Monitor_Presenter);
+                private final class Presenter: NSObject, NSWindowDelegate { \(word)\(token)__objcLoweredModule, Presenter.self, Presenter.__objcLowered_Monitor_Presenter);
             #sourceLocation()
                 private nonisolated static func __objcLowered_Monitor_Presenter() {
                     WSUObjectiveC._objcRegisterKnownClass(Self.self)
@@ -62,7 +63,7 @@ final class PrivateTypeLoweringTests: XCTestCase {
         let lines = text.components(separatedBy: "\n")
         let brace = source.range(of: "NSObject {")!.upperBound
         let head = String(source[..<brace])
-        XCTAssertEqual(lines[2], head + " \(token)__objcLoweredModule, Button.self, Button.__objcLowered_Space_Button);")
+        XCTAssertEqual(lines[2], head + " \(word)\(token)__objcLoweredModule, Button.self, Button.__objcLowered_Space_Button);")
         XCTAssertEqual(lines[3], "#sourceLocation()")
         XCTAssertEqual(lines[4], "    private nonisolated static func __objcLowered_Space_Button() {")
         XCTAssertEqual(lines[5], "        WSUObjectiveC._objcRegisterMethod(Self.self, \"press\") { o, a in o.press() }")
@@ -88,7 +89,7 @@ final class PrivateTypeLoweringTests: XCTestCase {
             """)
         XCTAssertTrue(module.diagnostics.isEmpty, "\(module.diagnostics)")
         XCTAssertTrue(text.contains("""
-                    private final class Inner: NSObject { \(token)__objcLoweredModule, Inner.self, Inner.__objcLowered_Outer_Middle_Inner);
+                    private final class Inner: NSObject { \(word)\(token)__objcLoweredModule, Inner.self, Inner.__objcLowered_Outer_Middle_Inner);
             #sourceLocation()
                 private nonisolated static func __objcLowered_Outer_Middle_Inner() {
                     WSUObjectiveC._objcRegisterMethod(Self.self, "go") { o, a in o.go() }
@@ -98,7 +99,7 @@ final class PrivateTypeLoweringTests: XCTestCase {
             """), text)
         // A class that is not private itself, inside a type that is.
         XCTAssertTrue(text.contains("""
-                    final class Open: NSObject { \(token)__objcLoweredModule, Open.self, Open.__objcLowered_Outer_Middle_Open);
+                    final class Open: NSObject { \(word)\(token)__objcLoweredModule, Open.self, Open.__objcLowered_Outer_Middle_Open);
             #sourceLocation()
                 private nonisolated static func __objcLowered_Outer_Middle_Open() {
                     WSUObjectiveC._objcRegisterMethod(Self.self, "went") { o, a in o.went() }
@@ -150,7 +151,7 @@ final class PrivateTypeLoweringTests: XCTestCase {
             #sourceLocation(file: "/src/File.swift", line:
             """
         XCTAssertEqual(text.components(separatedBy: method).count, 3, text)
-        XCTAssertEqual(text.components(separatedBy: "{ \(token)__objcLoweredModule, Button.self, Button.__objcLowered_Space_Button);\n").count, 3, text)
+        XCTAssertEqual(text.components(separatedBy: "{ \(word)\(token)__objcLoweredModule, Button.self, Button.__objcLowered_Space_Button);\n").count, 3, text)
         XCTAssertFalse(text.contains("extension Space.Button"), text)
     }
 
