@@ -186,6 +186,8 @@ struct _NSTextLayoutBuilder {
         var row: Int
         var rowTop: CGFloat
         var lastRow: Int
+        /// The top edge of each row's cells: its first cell's.
+        var tops: [Int: CGFloat] = [:]
         /// The bottom of the cells that end in each row.
         var bottoms: [Int: CGFloat] = [:]
         /// Cells whose row has not ended: their frame, last row, and the
@@ -322,7 +324,17 @@ struct _NSTextLayoutBuilder {
             run.lastRow = max(run.lastRow, cell.startingRow + max(1, cell.rowSpan) - 1)
             start.y = run.rowTop
         }
-        let content = block.rectForLayout(at: start, in: enclosing, textContainer: container, characterRange: range)
+        var content = block.rectForLayout(at: start, in: enclosing, textContainer: container, characterRange: range)
+        if let cell = block as? NSTextTableBlock, let run = tables[depth] {
+            // Wherever a subclass puts a row's first cell, the others line up with it.
+            let top = cell.boundsRect(forContentRect: NSRect(x: content.minX, y: content.minY, width: content.width, height: 0),
+                                      in: enclosing, textContainer: container, characterRange: range).minY
+            if let first = run.tops[cell.startingRow] {
+                content.origin.y += first - top
+            } else {
+                run.tops[cell.startingRow] = top
+            }
+        }
         y = content.minY
         result.blocks.append(_NSLaidOutText.Block(block: block, range: range, layoutRect: content, boundsRect: content,
                                                   depth: depth))

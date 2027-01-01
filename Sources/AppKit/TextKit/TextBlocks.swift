@@ -237,8 +237,10 @@ open class NSTextTable: NSTextBlock {
 
     /// The rectangle a cell's text is laid out in, when its row starts at
     /// `startingPoint.y`: its columns' part of the table's width, inside the
-    /// cell's margins, borders and padding (half its borders when they
-    /// collapse). `rect` is the rectangle the table is laid out in.
+    /// cell's margins, borders and padding. Of borders that collapse a cell
+    /// has half, and above the first row the other half is left too, so that
+    /// the table's top border is below what is above the table. `rect` is the
+    /// rectangle the table is laid out in.
     open func rect(for block: NSTextTableBlock, layoutAt startingPoint: NSPoint, in rect: NSRect,
                    textContainer: NSTextContainer, characterRange charRange: NSRange) -> NSRect {
         let table = rectForLayout(at: NSPoint(x: rect.minX, y: startingPoint.y), in: rect, textContainer: textContainer,
@@ -253,7 +255,7 @@ open class NSTextTable: NSTextBlock {
         let right = block._inset(.maxX, of: table.width, borderShare: share)
         let x = table.minX + widths[..<first].reduce(0, +)
         let width = widths[first..<last].reduce(0, +)
-        let y = startingPoint.y + block._inset(.minY, of: table.width, borderShare: share)
+        let y = startingPoint.y + block._inset(.minY, of: table.width, borderShare: block.startingRow == 0 ? 1 : share)
         return NSRect(x: x + left, y: y, width: max(0, width - left - right), height: max(0, rect.maxY - y))
     }
 
