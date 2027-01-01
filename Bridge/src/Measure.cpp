@@ -109,12 +109,18 @@ WSUSize measure_twin(ControlState &twin, WSUSize proposed)
         break;
     }
     case WSUElementToggle:
-        // The template keeps room between the switch and its title also when
-        // there is none; then the control is as wide as its switch.
+    case WSUElementCheckBox:
+    case WSUElementRadioButton: {
+        // The templates keep room between the switch, box or circle and its
+        // title also when there is none; then the control is as wide as that.
         if (!twin.title.empty()) break;
-        if (auto track = find_named_descendant(twin.view, L"OuterBorder").try_as<mux::UIElement>())
-            result.width = track.DesiredSize().Width;
+        const wchar_t *part = twin.kind == WSUElementToggle     ? L"OuterBorder"
+                              : twin.kind == WSUElementCheckBox ? L"NormalRectangle"
+                                                                : L"OuterEllipse";
+        if (auto indicator = find_named_descendant(twin.view, part).try_as<mux::UIElement>())
+            result.width = indicator.DesiredSize().Width;
         break;
+    }
     // Controls that fill their width take the width proposed, as their
     // templates stretch to it; an editor takes the height too.
     case WSUElementTextEditor:

@@ -298,6 +298,14 @@ Task scenario_controls()
     WSUSize never = wsu_control_measure(untitled, {INFINITY, INFINITY});
     check(never.width == 40, "and one that never had a title has no words of WinUI's (%.1f)", never.width);
     wsu_element_remove_from_parent(untitled);
+    for (WSUElementKind kind : {WSUElementCheckBox, WSUElementRadioButton})
+    {
+        WSUElement box = make(root, kind, {10, 460, 40, 40});
+        WSUSize box_size = wsu_control_measure(box, {INFINITY, INFINITY});
+        check(box_size.width == 20, "nor does %s keep room for a title it has not (%.1f)",
+              kind == WSUElementCheckBox ? "a check box" : "a radio button", box_size.width);
+        wsu_element_remove_from_parent(box);
+    }
     wsu_control_set_title(toggle, "Wi-Fi");
 
     // An image beside the title widens a button; prominence changes its look.
