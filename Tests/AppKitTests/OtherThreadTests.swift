@@ -129,6 +129,30 @@ final class OtherThreadTests: XCTestCase {
         XCTAssertTrue(isDrawn)
     }
 
+    /// An image the platform made, such as a file's icon, is read on any
+    /// thread: its pixels, and when it has none what it encodes to.
+    func testAnImageThePlatformMadeIsReadAnywhere() throws {
+        let platform = onMainActorPlatform()
+        let size = NSSize(width: 3, height: 2)
+        let pixels = Data((0..<6).flatMap { _ in [0, 0, 255, 255] as [UInt8] })
+        nonisolated(unsafe) var images: [NSImage] = []
+        try onMainActor {
+            let drawn = try XCTUnwrap(platform.makeImage(pixels: pixels, width: 3, height: 2, bytesPerRow: 12,
+                                                         format: .bgra8Premultiplied, scale: 1))
+            let encoded = try XCTUnwrap(platform.makeImage(encoded: XCTUnwrap(drawn.encoded(as: "public.png", quality: 1))))
+            images = [NSImage(_platformImage: drawn), NSImage(_platformImage: encoded)]
+        }
+        for image in images {
+            let red = try elsewhere { () -> [CGFloat] in
+                guard let tiff = image.tiffRepresentation, let read = NSBitmapImageRep(data: tiff), read.size == size,
+                      let whole = image.cgImage(forProposedRect: nil, context: nil, hints: nil), whole.width == 3,
+                      let pixel = read.colorAt(x: 1, y: 1) else { return [] }
+                return [pixel.redComponent, pixel.greenComponent, pixel.blueComponent, pixel.alphaComponent]
+            }
+            XCTAssertEqual(red, [1, 0, 0, 1])
+        }
+    }
+
     func testDataThatIsNoPictureIsNone() throws {
         onMainActor { installHeadlessPlatform() }
         XCTAssertTrue(try elsewhere { NSImage(data: Data("no picture".utf8)) == nil && NSBitmapImageRep(data: Data("no".utf8)) == nil })

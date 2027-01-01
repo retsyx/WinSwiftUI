@@ -103,7 +103,7 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
     /// An image the platform made: a decoded file, a file's icon. Also for
     /// the SwiftUI runtime.
     public init(_platformImage image: any PlatformImage) {
-        _size = _onMain { image.size }
+        _size = image.size
         _platformSource = image
         super.init()
     }
@@ -268,13 +268,9 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
     }
 
     /// The pixels of an image the platform made, when it has them or can
-    /// give them as a PNG.
+    /// give them as a PNG. On any thread, and none waits for another.
     static func _cgImage(of platform: any PlatformImage) -> CGImage? {
-        let (bitmap, png) = _onMain { () -> (PlatformBitmap?, Data?) in
-            let pixels = platform.pixels
-            return (pixels, pixels == nil ? platform.encoded(as: "public.png", quality: 1) : nil)
-        }
-        if let bitmap, let space = CGColorSpace(name: CGColorSpace.sRGB) {
+        if let bitmap = platform.pixels, let space = CGColorSpace(name: CGColorSpace.sRGB) {
             // Premultiplied B, G, R, A, as the platform keeps pixels.
             let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
             return CGImage(width: bitmap.width, height: bitmap.height, bitsPerComponent: 8, bitsPerPixel: 32,
@@ -282,7 +278,7 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
                            provider: CGDataProvider(bytes: bitmap.data), decode: nil, shouldInterpolate: true,
                            intent: .defaultIntent)
         }
-        return png.flatMap { _NSImageCoding.decode($0, allImages: false)?.first?.image }
+        return platform.encoded(as: "public.png", quality: 1).flatMap { _NSImageCoding.decode($0, allImages: false)?.first?.image }
     }
 
     /// The image as TIFF: every bitmap representation a page. An image
@@ -303,7 +299,7 @@ open class NSImage: NSObject, NSCopying, @unchecked Sendable {
             bitmap.size = size
             return bitmap.tiffRepresentation
         }
-        return _onMain { platform.encoded(as: "public.tiff", quality: 1) }
+        return platform.encoded(as: "public.tiff", quality: 1)
     }
 
     /// The image the platform made, when it is the picture: the image has
