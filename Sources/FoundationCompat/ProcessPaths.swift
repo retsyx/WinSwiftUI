@@ -19,13 +19,14 @@
 ///
 /// Not Apple API.
 public func _wsuWindowsPath(_ path: String) -> String {
-    let path = _wsuWin32Path(path)
     let units = Array(path.utf8)
     guard units.count >= 2, units[0] == UInt8(ascii: "/"), isDriveLetter(units[1]),
           units.count == 2 || units[2] == UInt8(ascii: "/")
-    else { return path }
+    else { return _wsuWin32Path(path) }
+    // The first component is the drive, and no name: the rest goes the way
+    // of a path in a Mac app's form, names and all.
     let letter = String(UnicodeScalar(units[1])).uppercased()
-    return letter + ":/" + String(decoding: units.dropFirst(3), as: UTF8.self)
+    return _wsuWin32Path("/" + letter + ":/" + String(decoding: units.dropFirst(3), as: UTF8.self))
 }
 
 /// The path in POSIX drive form: `C:\Users\me` becomes `/c/Users/me`. A path
