@@ -392,9 +392,10 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         bool same_document = false;
     };
     std::unordered_map<uint64_t, Pending> pending;
-    /// The tokens of loads the shim has allowed, which are not asked about
-    /// again when the engine tells of their navigation.
-    std::unordered_set<uint64_t> approved;
+    /// The loads the shim has allowed, by their tokens, each with its
+    /// address: a navigation to that address is not asked about again when
+    /// the engine tells of it.
+    std::unordered_map<uint64_t, std::wstring> approved;
     std::unordered_map<uint64_t, uint64_t> navigation_tokens;
     std::unordered_set<uint64_t> refused;
     std::unordered_set<uint64_t> committed;
@@ -1031,9 +1032,16 @@ struct WebCore : std::enable_shared_from_this<WebCore>
                     stopped.insert(identifier);
                     return decide_document(document, Decision{identifier, true, false});
                 }
-                // The shim's own load, which it allowed already, and the blank page the view starts with.
-                if (approved.erase(token) > 0 || identifier == first_blank)
-                    return navigation_decided(arguments, identifier, true, document, true);
+                // The blank page the view starts with, and the shim's own load, which it allowed already. The
+                // engine says nothing of who began a navigation: it is taken for that load only if it goes where
+                // the shim allowed, and is asked about otherwise.
+                bool allowed_already = identifier == first_blank;
+                if (auto load = approved.find(token); load != approved.end())
+                {
+                    allowed_already = begun.blank || same_address(load->second, document);
+                    approved.erase(load);
+                }
+                if (allowed_already) return navigation_decided(arguments, identifier, true, document, true);
             }
         }
         bool allow = true;
@@ -1120,7 +1128,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             view->Navigate(asked.url.c_str());
             return;
         }
-        approved.insert(asked.token);
+        approved[asked.token] = asked.url;
         begin(asked.url, asked.token);
     }
 
@@ -1162,6 +1170,16 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     static std::wstring document_of(std::wstring_view url)
     {
         return std::wstring(url.substr(0, url.find(L'#')));
+    }
+
+    /// Whether two addresses name one document, as the shim wrote one and
+    /// the engine the other: a host's address may have gained its slash.
+    static bool same_address(std::wstring_view one, std::wstring_view other)
+    {
+        std::wstring a = document_of(one), b = document_of(other);
+        if (!a.empty() && a.back() == L'/') a.pop_back();
+        if (!b.empty() && b.back() == L'/') b.pop_back();
+        return _wcsicmp(a.c_str(), b.c_str()) == 0;
     }
 
     template <typename Predicate> void forget_decisions(Predicate &&gone)
@@ -1420,7 +1438,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     {
         if (!callbacks.navigation_starting)
         {
-            approved.insert(token);
+            approved[token] = url;
             return begin(url, token);
         }
         const uint64_t decision = next_identifier++;

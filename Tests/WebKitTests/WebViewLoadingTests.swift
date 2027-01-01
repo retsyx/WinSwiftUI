@@ -149,18 +149,20 @@ final class WebViewLoadingTests: XCTestCase {
         XCTAssertEqual(text as? String, "two")
     }
 
-    /// A blank page has no request that could wait, so the view itself
-    /// waits for the delegate: what the delegate asks of the page meanwhile
-    /// fails at once, where it would wait for the view for good.
-    func testADelegateThatAsksThePageAboutABlankPageIsToldAtOnceThatItCannot() async throws {
+    /// A navigation the page begins is held by the engine until the delegate
+    /// answers, and the engine answers nothing about the page meanwhile: what
+    /// the delegate asks of the page then fails after a moment, where it
+    /// would wait for the delegate's own answer for good.
+    func testADelegateThatAsksThePageAboutThePagesOwnNavigationIsToldThatItCannot() async throws {
         site.page("page", "<!DOCTYPE html><body>one</body>")
+        site.page("other", "<!DOCTYPE html><body>two</body>")
         let webView = site.makeWebView()
         try await site.load(webView, "page")
         var scriptFailure: (any Error)?
         var snapshotFailed = false
         var asked = false
         site.decides = { [weak webView] action, decide in
-            guard action.request.url?.scheme == "about", let webView else { return decide(.allow) }
+            guard action.request.url == TestSite.url("other"), let webView else { return decide(.allow) }
             webView.callAsyncJavaScript("return 1", in: nil, in: .defaultClient) { result in
                 asked = true
                 if case .failure(let error) = result { scriptFailure = error }
@@ -170,10 +172,15 @@ final class WebViewLoadingTests: XCTestCase {
                 }
             }
         }
-        try await site.load(webView, url: URL(string: "about:blank")!, timeout: 15)
+        let before = site.outcomes.count
+        webView.callAsyncJavaScript("location.href = 'other'; return 1", in: nil, in: .defaultClient) { _ in }
+        let moved = await WebKitTesting.wait(15) { self.site.outcomes.count > before }
+        XCTAssertTrue(moved, "The navigation goes on once the delegate has its answers: \(site.events)")
         XCTAssertTrue(asked)
         XCTAssertTrue(scriptFailure is WKError, "\(String(describing: scriptFailure))")
         XCTAssertTrue(snapshotFailed)
+        let text = try await webView.run("return document.body.textContent")
+        XCTAssertEqual(text as? String, "two")
     }
 
     /// Loading the page that is shown at another of its parts moves within
