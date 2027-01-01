@@ -195,9 +195,9 @@ std::vector<HANDLE> assign_process_tree(HANDLE job, DWORD browser_id, uint64_t b
     return refused;
 }
 
-/// Gives every thread that is left of these processes, which were ended and
-/// which the caller holds open, the highest priority for the processor and
-/// an ordinary one for the disk.
+/// Gives every thread of these processes, which the caller holds open and
+/// is ending, `priority` for the processor and an ordinary priority for the
+/// disk.
 ///
 /// A process that was ended is gone once its last thread has closed its
 /// handles and given back its memory, and that is whichever thread the
@@ -208,13 +208,17 @@ std::vector<HANDLE> assign_process_tree(HANDLE job, DWORD browser_id, uint64_t b
 /// that is busy with other programs each of that thread's steps then waits
 /// its turn. The browser process was measured to stay 37 and 75 seconds after
 /// it was ended, its last thread waiting without using a processor, and a
-/// fraction of a second with this (note 177). The threads do nothing with
-/// their priority but go: none of their code runs again, and a process that
-/// was ended starts no more of them.
+/// fraction of a second with this (note 177).
+///
+/// Before the processes are ended the threads get an ordinary priority:
+/// given only afterwards, the browser still took two to three seconds. Once
+/// they are ended, those that are left get the highest, the ones the browser
+/// started in between among them: none of their code runs again, a process
+/// that was ended starts no more of them, and they do nothing with it but go.
 ///
 /// Windows has no documented call for another thread's disk priority; the
 /// native one is looked up in `ntdll.dll`, which every process has loaded.
-void hasten_ended_threads(const std::unordered_set<DWORD> &processes)
+void hasten_threads(const std::unordered_set<DWORD> &processes, int priority)
 {
     using SetInformationThread = LONG(NTAPI *)(HANDLE, int, void *, ULONG);
     static const auto set_information = reinterpret_cast<SetInformationThread>(
@@ -237,7 +241,7 @@ void hasten_ended_threads(const std::unordered_set<DWORD> &processes)
             // The processes' identifiers are not, while the caller holds the processes open.
             if (processes.count(GetProcessIdOfThread(thread)))
             {
-                SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL);
+                SetThreadPriority(thread, priority);
                 if (set_information) set_information(thread, thread_io_priority, &normal, sizeof normal);
             }
             CloseHandle(thread);
@@ -442,15 +446,26 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         return all;
     }
 
-    /// Gives the browser's processes a high priority, before they go or are
-    /// ended. Any thread; once.
+    /// The identifiers of `held_processes`. Under `mutex`.
+    std::unordered_set<DWORD> held_identifiers() const
+    {
+        std::unordered_set<DWORD> identifiers;
+        for (const HANDLE process : held_processes())
+            if (const DWORD identifier = GetProcessId(process)) identifiers.insert(identifier);
+        return identifiers;
+    }
+
+    /// Readies the browser's processes to go or to be ended. Any thread;
+    /// once.
     ///
     /// Windows ends a process at once in that none of its code runs again,
     /// but the process is there, and holds its files, until a last thread of
     /// its own has closed its handles and given back its memory. The
     /// browser runs its processes at a low priority when nothing of theirs
-    /// is on screen, and on a busy machine that thread then waits for a
-    /// processor: a minute and more was measured (note 177).
+    /// is on screen, and some of its threads at the lowest there is, for the
+    /// processor and for the disk: on a busy machine that last thread then
+    /// waits, a minute and more was measured (note 177). So each process is
+    /// given a high priority and each of its threads an ordinary one.
     ///
     /// `locking` is false only as the program ends, when no other thread is
     /// left to lock against and one that is gone may have held the lock.
@@ -468,12 +483,12 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
             SetProcessInformation(process, ProcessPowerThrottling, &throttling, sizeof throttling);
         }
+        hasten_threads(held_identifiers(), THREAD_PRIORITY_NORMAL);
         // Only now: a program that ends while this runs does it again as it ends.
         processes_hastened = true;
     }
 
-    /// Ends the browser's processes now, and gives the threads they have
-    /// left what they need to go at once. Any thread; once.
+    /// Ends the browser's processes now. Any thread; once.
     void end_processes(bool locking = true)
     {
         hasten_processes(locking);
@@ -483,13 +498,8 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         // Those the browser started since are waited for as well.
         open_members();
         if (job) TerminateJobObject(job, 0);
-        std::unordered_set<DWORD> identifiers;
-        for (const HANDLE process : held_processes())
-        {
-            TerminateProcess(process, 0);
-            if (const DWORD identifier = GetProcessId(process)) identifiers.insert(identifier);
-        }
-        hasten_ended_threads(identifiers);
+        for (const HANDLE process : held_processes()) TerminateProcess(process, 0);
+        hasten_threads(held_identifiers(), THREAD_PRIORITY_TIME_CRITICAL);
         browser_process_id = 0;
         processes_ended = true;
     }
@@ -1218,7 +1228,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         waiting.clear();
         requests.clear();
         undecided.clear();
-        // Before the view is closed, which makes the browser begin to go by itself: the priority is for that too.
+        // Before the view is closed, which makes the browser begin to go by itself: the priorities are for that too.
         hasten_processes();
         if (controller) controller->Close();
         view.Reset();
