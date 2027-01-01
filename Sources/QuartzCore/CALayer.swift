@@ -243,7 +243,16 @@ open class CALayer: NSObject {
         superlayer = nil
     }
 
-    /// Draws the layer and its sublayers into a context. A layer does not
-    /// draw itself here: the platform shows a view's layer.
-    open func render(in ctx: CGContext) { unimplemented() }
+    /// Draws the layer and its sublayers into a context, in the layer's
+    /// coordinates. A layer does not draw itself here: the platform shows a
+    /// view's layer, and renders what it shows. No other layer can be drawn.
+    open func render(in ctx: CGContext) {
+        guard let _renderContents else {
+            unimplemented("CALayer.render(in:) of a layer that is not a view's")
+        }
+        _renderContents(ctx)
+    }
+
+    /// Draws what shows the layer, which AppKit sets for a view's layer.
+    package var _renderContents: ((CGContext) -> Void)?
 }

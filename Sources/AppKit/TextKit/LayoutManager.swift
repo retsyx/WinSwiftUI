@@ -89,7 +89,7 @@ open class NSLayoutManager: NSObject {
     /// wide as can be.
     func _layoutWidth(of container: NSTextContainer) -> CGFloat {
         var width = container.size.width
-        if container.widthTracksTextView, let tracked: CGFloat = _onMain({
+        if container.widthTracksTextView, container._textView != nil, let tracked: CGFloat = _onMain({
             container.textView.map { $0.bounds.width - 2 * $0.textContainerInset.width }
         }) {
             width = tracked
@@ -375,7 +375,8 @@ open class NSLayoutManager: NSObject {
     /// The editor that lays out a container's text, when its text view
     /// shows one.
     private func _editor(of container: NSTextContainer) -> (any PlatformField)? {
-        _onMain {
+        guard container._textView != nil else { return nil }
+        return _onMain {
             guard let textView = container.textView, textView.textContainer === container else { return nil }
             return textView._ownEditor
         }
@@ -388,7 +389,7 @@ open class NSLayoutManager: NSObject {
     /// wide as the text's longest line with the padding at each end.
     open func usedRect(for container: NSTextContainer) -> NSRect {
         guard container === _textContainers.first, let storage = _textStorage else { return .zero }
-        let hasEditor: Bool = _onMain {
+        let hasEditor: Bool = container._textView != nil && _onMain {
             guard let textView = container.textView, textView.textContainer === container else { return false }
             return textView._editorField != nil
         }
@@ -886,6 +887,9 @@ open class NSLayoutManager: NSObject {
 
     private func _drawingStyle() -> _DrawingStyle {
         let drawing = _drawingTextView
+        guard drawing != nil || _textContainers.first?._textView != nil else {
+            return _DrawingStyle(link: NSTextView._defaultDrawnLinkAttributes)
+        }
         return _onMain {
             let view = drawing ?? firstTextView
             var style = _DrawingStyle(link: view?.linkTextAttributes ?? NSTextView._defaultLinkTextAttributes)

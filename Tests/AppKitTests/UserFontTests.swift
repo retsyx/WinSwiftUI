@@ -24,6 +24,18 @@ final class FontFactsTests: XCTestCase {
         return layout.boundingRect(forGlyphRange: NSRange(location: 0, length: (text as NSString).length), in: container).width
     }
 
+    func testTextStylesHaveTheMacsSizes() {
+        let sizes: [(NSFont.TextStyle, CGFloat)] = [
+            (.largeTitle, 26), (.title1, 22), (.title2, 17), (.title3, 15), (.headline, 13), (.body, 13),
+            (.callout, 12), (.subheadline, 11), (.footnote, 10), (.caption1, 10), (.caption2, 10),
+        ]
+        for (style, size) in sizes {
+            XCTAssertEqual(NSFont.preferredFont(forTextStyle: style).pointSize, size, style.rawValue)
+        }
+        XCTAssertEqual(NSFont.preferredFont(forTextStyle: .body).fontName, NSFont.systemFont(ofSize: 13).fontName)
+        XCTAssertEqual(NSFont.preferredFont(forTextStyle: .headline, options: [:]).fontName, NSFont.boldSystemFont(ofSize: 13).fontName)
+    }
+
     func testAFixedPitchFontsMaximumAdvancementIsAColumn() {
         onMainActor { installHeadlessPlatform() }
         for font in [NSFont.monospacedSystemFont(ofSize: 11, weight: .regular), .monospacedSystemFont(ofSize: 24, weight: .bold),
@@ -49,6 +61,13 @@ final class FontFactsTests: XCTestCase {
         let double = NSFont.systemFont(ofSize: 40)
         XCTAssertEqual(double.underlinePosition, 2 * font.underlinePosition, accuracy: 1e-9)
         XCTAssertEqual(double.boundingRectForFont.width, 2 * box.width, accuracy: 1e-9)
+    }
+
+    func testEqualFontsAreDescribedAlike() {
+        let font = NSFont.boldSystemFont(ofSize: 12.5)
+        XCTAssertEqual(font.description, "\"\(font.fontName) 12.50 pt.\"")
+        XCTAssertEqual("\(NSFont.boldSystemFont(ofSize: 12.5))", "\(font)")
+        XCTAssertNotEqual(NSFont.systemFont(ofSize: 12.5).description, font.description)
     }
 
     func testFontNames() {

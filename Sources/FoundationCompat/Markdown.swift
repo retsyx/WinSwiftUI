@@ -220,12 +220,20 @@ private struct MarkdownConverter {
         case CMARK_NODE_LINK:
             let outer = link
             link = url(cmark_node_get_url(node)) ?? outer
-            visitChildren(of: node)
+            // A link around nothing but an image is that image, linked.
+            if let image = cmark_node_first_child(node), cmark_node_next(image) == nil,
+               cmark_node_get_type(image) == CMARK_NODE_IMAGE {
+                visit(image)
+            } else {
+                appendJoinedText(of: node)
+            }
             link = outer
         case CMARK_NODE_IMAGE:
             let outer = imageURL
             imageURL = url(cmark_node_get_url(node)) ?? outer
-            visitChildren(of: node)
+            // An image without a description is the character that stands
+            // for an attachment.
+            if !appendJoinedText(of: node) { append("\u{FFFC}", at: nil) }
             imageURL = outer
         case CMARK_NODE_ATTRIBUTE:
             // `^[text](attributes)`. Without extended attributes the text
@@ -241,6 +249,35 @@ private struct MarkdownConverter {
             default: visitChildren(of: node)
             }
         }
+    }
+
+    /// Appends the text of a link or an image as one run: what is in it shows
+    /// its text alone, without its own styles, and its lines are joined. The
+    /// run's position reaches from the first piece of text to the last.
+    /// Returns whether there is any.
+    @discardableResult
+    private mutating func appendJoinedText(of node: Node) -> Bool {
+        var text = "", pieces: [Node] = []
+        func gather(_ parent: Node) {
+            var child = cmark_node_first_child(parent)
+            while let current = child {
+                switch cmark_node_get_type(current) {
+                case CMARK_NODE_TEXT, CMARK_NODE_CODE, CMARK_NODE_HTML_INLINE:
+                    text += Self.string(cmark_node_get_literal(current))
+                    pieces.append(current)
+                default: gather(current)
+                }
+                child = cmark_node_next(current)
+            }
+        }
+        gather(node)
+        guard let first = pieces.first, let last = pieces.last, !text.isEmpty else { return false }
+        var place = position(of: first)
+        if first != last, let start = place, let end = position(of: last) {
+            place = .init(startLine: start.startLine, startColumn: start.startColumn, endLine: end.endLine, endColumn: end.endColumn)
+        }
+        append(text, position: place)
+        return true
     }
 
     private mutating func visitList(_ list: Node) {
@@ -305,6 +342,11 @@ private struct MarkdownConverter {
     /// Appends text with the attributes of where it is. A node cmark gives
     /// no position (one it made up, such as a break) gives the text none.
     private mutating func append(_ text: String, style: InlinePresentationIntent = [], at node: Node?) {
+        append(text, style: style, position: node.flatMap { position(of: $0) })
+    }
+
+    private mutating func append(_ text: String, style: InlinePresentationIntent = [],
+                                 position: AttributedString.MarkdownSourcePosition?) {
         guard !text.isEmpty else { return }
         var attributes = AttributeContainer()
         if !blocks.isEmpty {
@@ -315,7 +357,7 @@ private struct MarkdownConverter {
         if let link { attributes.link = link }
         if let imageURL { attributes.imageURL = imageURL }
         if let languageCode = options.languageCode { attributes.languageIdentifier = languageCode }
-        if options.appliesSourcePositionAttributes, let node, let position = position(of: node) {
+        if options.appliesSourcePositionAttributes, let position {
             attributes.markdownSourcePosition = position
         }
         result.append(AttributedString(text, attributes: attributes))

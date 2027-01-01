@@ -145,8 +145,24 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
         monospacedSystemFont(ofSize: fontSize > 0 ? fontSize : 11, weight: .regular)
     }
 
+    /// The system font of a text style, in the size and weight macOS gives
+    /// the style (Human Interface Guidelines, Typography). There are no
+    /// options to give on macOS; a style it does not know is body text.
     open class func preferredFont(forTextStyle style: TextStyle, options: [TextStyleOptionKey: Any] = [:]) -> NSFont {
-        unimplemented()
+        let size: CGFloat, weight: Weight
+        switch style {
+        case .largeTitle: (size, weight) = (26, .regular)
+        case .title1: (size, weight) = (22, .regular)
+        case .title2: (size, weight) = (17, .regular)
+        case .title3: (size, weight) = (15, .regular)
+        case .headline: (size, weight) = (13, .bold)
+        case .callout: (size, weight) = (12, .regular)
+        case .subheadline: (size, weight) = (11, .regular)
+        case .footnote, .caption1: (size, weight) = (10, .regular)
+        case .caption2: (size, weight) = (10, .medium)
+        default: (size, weight) = (13, .regular)
+        }
+        return NSFont(face: .system, size: size, weight: weight)
     }
 
     // MARK: Inspecting a font
@@ -220,6 +236,12 @@ open class NSFont: NSObject, NSCopying, @unchecked Sendable {
     // MARK: Comparing
 
     open func copy(with zone: NSZone? = nil) -> Any { self }
+
+    /// The font's name and size, as AppKit describes a font: equal fonts are
+    /// described alike, whichever object each is.
+    open override var description: String {
+        "\"\(fontName) \(String(format: "%.2f", Double(pointSize))) pt.\""
+    }
 
     open override func isEqual(_ object: Any?) -> Bool {
         guard let other = object as? NSFont else { return false }

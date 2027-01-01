@@ -548,16 +548,28 @@ package enum ImageEncoder {
         guard let frameResult else { throw COMError(result: HResult.pointer, call: "IWICBitmapEncoder::CreateNewFrame") }
         let frame = COMPointer<IWICBitmapFrameEncode>(owning: UnsafeMutableRawPointer(frameResult))
         let bag = bagResult.map { COMPointer<IPropertyBag2>(owning: UnsafeMutableRawPointer($0)) }
-        if let bag, format.lossy, let quality = item.quality {
-            var name = wideString("ImageQuality")
+        func set(_ option: String, _ change: (inout VARIANT) -> Void) throws {
+            guard let bag else { return }
+            var name = wideString(option)
             try name.withUnsafeMutableBufferPointer { name in
                 var option = PROPBAG2()
                 option.pstrName = name.baseAddress
                 var value = VARIANT()
-                value.vt = VARTYPE(VT_R4.rawValue)
-                value.fltVal = Float(min(1, max(0, quality)))
-                try comCheck(bag.pointer.pointee.lpVtbl.pointee.Write(bag.pointer, 1, &option, &value),
-                             "IPropertyBag2::Write(ImageQuality)")
+                change(&value)
+                try comCheck(bag.pointer.pointee.lpVtbl.pointee.Write(bag.pointer, 1, &option, &value), "IPropertyBag2::Write")
+            }
+        }
+        if format.lossy, let quality = item.quality {
+            try set("ImageQuality") {
+                $0.vt = VARTYPE(VT_R4.rawValue)
+                $0.fltVal = Float(min(1, max(0, quality)))
+            }
+        }
+        if sameGUID(format.container, GUID_ContainerFormatTiff) {
+            // Uncompressed, as Image I/O writes TIFF unless told otherwise.
+            try set("TiffCompressionMethod") {
+                $0.vt = VARTYPE(VT_UI1.rawValue)
+                $0.bVal = UInt8(WICTiffCompressionNone.rawValue)
             }
         }
         let methods = frame.pointer.pointee.lpVtbl.pointee

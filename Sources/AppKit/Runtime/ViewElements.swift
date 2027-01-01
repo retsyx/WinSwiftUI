@@ -14,7 +14,9 @@ import WSUPlatform
 //   5. the hosted element, when a host (SwiftUI) gave the view one;
 //   6. the subviews' elements, in the subviews' order.
 //
-// Elements are made when a view enters a window and released when it leaves.
+// Elements are made when a view enters a window and released when it leaves;
+// a view in no window has them only while it is rendered into a bitmap
+// (`_withElementsInNoWindow`).
 // Everything a view pushes to its element goes through the `_sync…` methods
 // here, each of which reads the view's current state, so they can be called
 // at any time and in any order.
@@ -25,8 +27,14 @@ extension NSView {
     /// Gives the view and its descendants their elements, parents first.
     /// The view's superview must have its element already.
     func _attachSubtreeToPlatform() {
-        guard _element == nil, let window = _window, _ownsPlatformElement,
-              let parent = _superview, parent._element != nil else { return }
+        guard _window != nil, let parent = _superview, parent._element != nil else { return }
+        _makeSubtreeElements()
+    }
+
+    /// Gives the view and its descendants their elements: in the superview's,
+    /// if it has one.
+    private func _makeSubtreeElements() {
+        guard _element == nil, _ownsPlatformElement else { return }
         let element = Platform.current.makeContainer()
         _element = element
         _syncElementFrame()
@@ -35,16 +43,30 @@ extension NSView {
         element.tooltip = toolTip
         _syncDropTarget()
         _syncContextMenu()
-        if layer != nil { _attachLayer() }
+        if _layer != nil { _attachLayer() }
         _syncHostedElement()
         _elementDidAttach()
-        parent._insertElement(ofSubview: self)
+        _superview?._insertElement(ofSubview: self)
         _needsDisplay = true
         _trackingAreasNeedUpdate = true
-        window._cursorRectsAreValid = false
-        window.viewsNeedDisplay = true
-        for view in _subviews { view._attachSubtreeToPlatform() }
+        _window?._cursorRectsAreValid = false
+        _window?.viewsNeedDisplay = true
+        for view in _subviews { view._makeSubtreeElements() }
         _platformElementDidChange?()
+    }
+
+    /// Calls `body` with the view and its descendants, which are in no
+    /// window, having elements, for the platform to render. They are taken
+    /// back afterwards: a view that enters a window later starts as ever.
+    func _withElementsInNoWindow(_ body: () -> Void) {
+        guard _window == nil, _element == nil else { return body() }
+        _makeSubtreeElements()
+        // At the element's own origin, whatever it is in.
+        _element?.frame = CGRect(origin: .zero, size: _frame.size)
+        // A host places the elements of the views it shows when it lays out.
+        layoutSubtreeIfNeeded()
+        body()
+        _detachSubtreeFromPlatform()
     }
 
     /// Releases the elements of the view and its descendants, children first.
@@ -174,7 +196,7 @@ extension NSView {
 
     /// The view's frame or bounds changed.
     func _geometryDidChange() {
-        if let layer, layer.bounds.size != _bounds.size {
+        if let layer = _layer, layer.bounds.size != _bounds.size {
             // AppKit keeps a backing layer the size of its view.
             layer.bounds = CGRect(origin: layer.bounds.origin, size: _bounds.size)
         }
@@ -209,8 +231,8 @@ extension NSView {
     /// own hidden state and opacity combine with the view's.
     func _syncElementAppearance() {
         guard let element = _element, !(self is _NSWindowFrameView) else { return }
-        let hidden = isHidden || (layer?.isHidden ?? false)
-        let opacity = Double(alphaValue) * Double(layer?.opacity ?? 1)
+        let hidden = isHidden || (_layer?.isHidden ?? false)
+        let opacity = Double(alphaValue) * Double(_layer?.opacity ?? 1)
         if element.isHidden != hidden { element.isHidden = hidden }
         if element.opacity != opacity { element.opacity = opacity }
     }
@@ -258,12 +280,12 @@ extension NSView {
         _layerElements = nil
         _committedLayerState = nil
         _layerDecoration = []
-        if let layer {
+        if let layer = _layer {
             layer.bounds = CGRect(origin: layer.bounds.origin, size: _bounds.size)
             if let window = _window { layer.contentsScale = window.backingScaleFactor }
         }
         guard let element = _element else { return }
-        if layer != nil {
+        if _layer != nil {
             _attachLayer()
         } else {
             element.clip = nil
@@ -282,10 +304,12 @@ extension NSView {
     /// window the layer renders into textures of its own, so an app's render
     /// loop need not know whether its view is on screen.
     private func _attachLayer() {
-        guard let element = _element, let layer, let window = _window else { return }
-        window._registerLayerBackedView(self)
-        layer.contentsScale = window.backingScaleFactor
-        if let metalLayer = layer as? CAMetalLayer {
+        guard let element = _element, let layer = _layer else { return }
+        if let window = _window {
+            window._registerLayerBackedView(self)
+            layer.contentsScale = window.backingScaleFactor
+        }
+        if let metalLayer = layer as? CAMetalLayer, _window != nil {
             let swapChain = Platform.current.makeSwapChain()
             swapChain.frame = CGRect(origin: .zero, size: _frame.size)
             element.insertChild(swapChain, at: _swapChainIndex)
@@ -315,7 +339,7 @@ extension NSView {
     /// element's clip. The sublayers go to the sublayer host
     /// (Runtime/LayerTree.swift).
     func _syncLayerToElement() {
-        guard let element = _element, let layer else { return }
+        guard let element = _element, let layer = _layer else { return }
         let state = _NSLayerState(layer, size: _frame.size, reach: _window?.frame.size ?? .zero)
         let previous = _committedLayerState
         guard state != previous else { return }
@@ -374,7 +398,7 @@ extension NSView {
     /// the path. The subviews cast none of it.
     private func _syncLayerShadow(canvasCommands commands: [DrawCommand], extent: CGRect) {
         guard let element = _element, let elements = _layerElements else { return }
-        guard let layer, !(self is _NSWindowFrameView), let state = _committedLayerState else {
+        guard let layer = _layer, !(self is _NSWindowFrameView), let state = _committedLayerState else {
             elements.removeShadow()
             return
         }
@@ -571,10 +595,15 @@ extension NSView {
     /// (`cacheDisplay(in:to:)`). The next display pass draws each around
     /// what is visible of it again.
     func _drawPartsShowing(_ rect: NSRect) {
-        guard let window = _window else { return }
-        for entry in window._partlyDrawnViews {
-            guard let view = entry.view, view._window === window, let part = view._canvasPart, view._element != nil,
-                  !view.isHiddenOrHasHiddenAncestor, view === self || view.isDescendant(of: self) else { continue }
+        var views: [NSView] = []
+        if let window = _window {
+            views = window._partlyDrawnViews.compactMap(\.view).filter { $0 === self || $0.isDescendant(of: self) }
+        } else {
+            _subtree { views.append($0) }
+        }
+        for view in views {
+            guard view._window === _window, let part = view._canvasPart, view._element != nil,
+                  !view.isHiddenOrHasHiddenAncestor else { continue }
             let space = view._elementSpace
             let wanted = _NSGeometry.elementRect(of: view.convert(rect, from: self), in: space)
                 .intersection(CGRect(origin: .zero, size: space.elementSize))
@@ -610,7 +639,7 @@ extension NSView {
     func _backingPropertiesDidChangeInSubtree() {
         let scale = _window?.backingScaleFactor ?? 1
         _subtree { view in
-            view.layer?.contentsScale = scale
+            view._layer?.contentsScale = scale
             view.viewDidChangeBackingProperties()
             view.needsDisplay = true
         }

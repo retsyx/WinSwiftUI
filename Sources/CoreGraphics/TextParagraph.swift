@@ -260,6 +260,18 @@ extension CGContext {
             return (metrics.ascent * face.size, metrics.descent * face.size)
         }
     }
+
+    /// The font's own metrics, from its tables, in points.
+    package static func textFontMetrics(_ font: CGTextFont)
+        -> (ascent: CGFloat, descent: CGFloat, leading: CGFloat, capHeight: CGFloat, xHeight: CGFloat) {
+        Engine.run {
+            let face = try Engine.face(font)
+            let design = try Engine.systemFont(face).metrics()
+            let scale = face.size / CGFloat(max(1, design.designUnitsPerEm))
+            return (CGFloat(design.ascent) * scale, CGFloat(design.descent) * scale, CGFloat(design.lineGap) * scale,
+                    CGFloat(design.capHeight) * scale, CGFloat(design.xHeight) * scale)
+        }
+    }
 }
 
 extension CGContext {

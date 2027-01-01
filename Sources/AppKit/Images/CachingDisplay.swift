@@ -9,9 +9,10 @@ import WSUPlatform
 // rendered by the platform into an image (`PlatformElement.renderImage`).
 // Drawing it again through `draw(_:)` would leave out everything the platform
 // draws itself, which is most of a window. The rendering has the platform's
-// limits: no swap-chain content, stock controls perhaps simplified. Only the
-// views of an alert's window, which the platform's dialog shows in their
-// place, are drawn by themselves, over it (Panels/AlertViews.swift).
+// limits: no swap-chain content, stock controls perhaps simplified. A view in
+// no window has no element, and is given one for the time of the rendering.
+// Only the views of an alert's window, which the platform's dialog shows in
+// their place, are drawn by themselves, over it (Panels/AlertViews.swift).
 
 extension NSView {
     /// What `bitmapImageRepForCachingDisplay(in:)` does: a cleared bitmap of
@@ -33,9 +34,17 @@ extension NSView {
     /// cleared first, so where the view draws nothing it is transparent.
     func _cacheDisplay(in rect: NSRect, to bitmap: NSBitmapImageRep) {
         guard rect.width > 0, rect.height > 0, bitmap.pixelsWide > 0, bitmap.pixelsHigh > 0 else { return }
+        _withElementsInNoWindow { _cacheElement(in: rect, to: bitmap) }
+    }
+
+    private func _cacheElement(in rect: NSRect, to bitmap: NSBitmapImageRep) {
         guard let element = _element else {
-            unimplemented("NSView.cacheDisplay of a view in no window: the platform renders what a window shows")
+            unimplemented("NSView.cacheDisplay of a view without an element of its own")
         }
+        // What hasn't been drawn yet, as in a window that was never on
+        // screen, is drawn for this.
+        _displayIfNeededInSubtree()
+        _window?._commitLayers(in: self)
         // A view too large to draw whole shows only a part: the one asked for.
         _drawPartsShowing(rect)
         // The rectangle in the element's coordinates, from its top-left.
@@ -51,6 +60,25 @@ extension NSView {
         let rendered = element.renderImage(scale: Double(scale))
         NSView._draw(rendered.flatMap(NSImage._cgImage(of:)), ofElementSized: element.frame.size, area: area, into: bitmap)
         _drawViewsWithoutElements(in: rect, into: bitmap)
+    }
+
+    /// What `render(in:)` of the view's layer does: what the view's element
+    /// shows now, as it was last drawn, in the layer's coordinates. A view
+    /// that is in no window shows nothing.
+    func _renderLayer(in context: CGContext) {
+        guard let element = _element, let layer = _layer else { return }
+        let size = element.frame.size, t = context.ctm
+        let scale = abs(t.a * t.d - t.b * t.c).squareRoot()
+        guard size.width > 0, size.height > 0, scale > 0,
+              let image = element.renderImage(scale: Double(scale)).flatMap(NSImage._cgImage(of:)) else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: layer.bounds.minX, y: layer.bounds.minY)
+        if layer.isGeometryFlipped {
+            context.translateBy(x: 0, y: size.height)
+            context.scaleBy(x: 1, y: -1)
+        }
+        context.draw(image, in: CGRect(origin: .zero, size: size))
     }
 
     /// Clears the bitmap and draws into it the part `area` (from the top

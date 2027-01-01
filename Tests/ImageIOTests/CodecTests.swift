@@ -70,6 +70,13 @@ final class CodecTests: XCTestCase {
         XCTAssertEqual(decoded.pixels(in: .rgba), original.pixels(in: .rgba))
     }
 
+    /// Image I/O compresses a TIFF only when asked to.
+    func testATIFFIsNotCompressed() throws {
+        let plain = image(width: 200, height: 100, rgba: [UInt8](repeating: 255, count: 200 * 100 * 4))
+        let tiff = try encode([plain], as: "public.tiff")
+        XCTAssertGreaterThanOrEqual(tiff.count, 200 * 100 * 4)
+    }
+
     func testBMPRoundTripOfAnOpaqueImage() throws {
         let original = image(width: 3, height: 2, rgba: [
             255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,

@@ -21,7 +21,31 @@ private final class Isolated {
     func bump(_ amount: Int) { hits += amount }
 }
 
+/// As the lowering declares for a module; this one registers `Unmade`.
+enum __ObjCLoweredModule: _ObjCLoweredModule {
+    static func _register() {
+        _objcRegisterMethod(Unmade.self, "wait") { o, _ in o.wait() }
+        _objcRegisterClassMethod(Unmade.self, "count") { c, _ in c.count() }
+    }
+}
+
+private class Unmade {
+    func wait() {}
+    class func count() -> Int { 3 }
+}
+
+private final class UnmadeToo: Unmade {}
+
 final class RuntimeTests: XCTestCase {
+    /// A class answers for its methods before an instance of it, or anything
+    /// else of its module, has run the module's registrations.
+    func testAClassAnswersBeforeAnyInstanceIsMade() {
+        XCTAssertFalse(_objcInstancesRespond(UnmadeToo.self, to: "other"))
+        XCTAssertTrue(_objcInstancesRespond(UnmadeToo.self, to: "wait"))
+        XCTAssertTrue(_objcInstancesRespond(Unmade.self, to: "wait"))
+        XCTAssertEqual(_objcSendClass(UnmadeToo.self, "count").value as? Int, 3)
+    }
+
     override class func setUp() {
         _objcRegisterMethod(Base.self, "ping") { o, _ in o.ping() }
         _objcRegisterMethod(Base.self, "take:") { o, a in o.take(a[0]) }

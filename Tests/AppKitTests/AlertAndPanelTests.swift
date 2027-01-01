@@ -613,6 +613,37 @@ final class AlertAndPanelTests: XCTestCase {
 
     // MARK: Sheets
 
+    /// A minimized window comes back for its sheet, which could not be seen
+    /// otherwise; in front only if the application is active.
+    func testASheetBringsItsMinimizedWindowBack() {
+        onMainActor {
+            installHeadlessPlatform()
+            let window = makeShownWindow()
+            func sheet() -> NSWindow {
+                NSWindow(contentRect: rect(0, 0, 200, 100), styleMask: [.titled], backing: .buffered, defer: false)
+            }
+            let first = sheet(), second = sheet()
+            window.miniaturize(nil)
+            XCTAssertFalse(NSApplication.shared.isActive)
+            window.beginSheet(first)
+            XCTAssertFalse(window.isMiniaturized)
+            XCTAssertTrue(window.isVisible)
+            XCTAssertTrue(first.isVisible)
+            XCTAssertFalse(window.isKeyWindow)
+            window.endSheet(first)
+
+            let other = makeShownWindow()
+            XCTAssertTrue(other.isKeyWindow)
+            NSApplication.shared._setActive(true)
+            window.miniaturize(nil)
+            window.beginSheet(second)
+            XCTAssertFalse(window.isMiniaturized)
+            XCTAssertTrue(window.isKeyWindow)
+            window.endSheet(second)
+            withExtendedLifetime(other) {}
+        }
+    }
+
     func testAWindowAsASheetOfAnother() {
         onMainActor {
             let platform = setUpPlatform()

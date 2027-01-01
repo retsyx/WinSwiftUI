@@ -5,14 +5,17 @@ import WSUCoreGraphics
 /// bitmap (`HeadlessElement.renderImage`), with the Core Graphics shim, which
 /// draws in software and needs no window.
 ///
+/// Text is drawn as the bridge shows it, whether or not the platform measures
+/// it that way (`HeadlessPlatform.measuresTextWithDirectWrite`).
+///
 /// What an element holds is drawn as the bridge's own rendering
 /// (`wsu_element_render_image`) draws it, so far as it goes: frames,
 /// transforms, opacity and clips; background colours; shapes' fills and
 /// strokes; images, stretched to the element and tinted when they are
-/// templates; a canvas's commands, except text; a scroll element's content at
-/// its offset, cut at the viewport. Not drawn: text, stock controls,
-/// shadows, materials, swap-chain content, and images without pixels
-/// (symbols, file icons, snapshots, encoded formats other than PNG and JPEG).
+/// templates; text; a canvas's commands; a scroll element's content at its
+/// offset, cut at the viewport. Not drawn: stock controls, shadows,
+/// materials, swap-chain content, and images without pixels (symbols, file
+/// icons, snapshots, encoded formats other than PNG and JPEG).
 /// A gradient is drawn in the colour halfway along it.
 @MainActor
 enum HeadlessRendering {
@@ -67,6 +70,8 @@ enum HeadlessRendering {
             if let shown = image.image {
                 drawImage(shown, in: image.bounds, interpolation: image.interpolation, tint: image.tint, in: context)
             }
+        case let text as HeadlessTextElement:
+            drawText(text.runs, options: text.options, in: text.bounds, context: context)
         case let canvas as HeadlessCanvasElement:
             context.saveGState()
             replay(canvas.commands, in: context, opacity: opacity)
@@ -109,8 +114,8 @@ enum HeadlessRendering {
                 strokePath(shape, with: paint, style: style, in: context)
             case .image(let image, let rect, let interpolation, let tint):
                 drawImage(image, in: rect, interpolation: interpolation, tint: tint, in: context)
-            case .text:
-                break
+            case .text(let runs, let options, let rect):
+                drawText(runs, options: options, in: rect, context: context)
             }
         }
         // Whatever the commands left saved is not the element's to keep.
@@ -166,6 +171,12 @@ enum HeadlessRendering {
                                  blue: mix(before.color.blue, after.color.blue), alpha: mix(before.color.alpha, after.color.alpha))
         }
         return last.color
+    }
+
+    /// Text laid out in a box, as a text element of its size shows it.
+    private static func drawText(_ runs: [TextRun], options: TextLayoutOptions, in rect: CGRect, context: CGContext) {
+        let text = HeadlessPlatform.coreGraphicsText(runs, options)
+        context.drawText(text.runs, options: text.options, in: rect, flipped: true)
     }
 
     // MARK: Images
@@ -237,7 +248,7 @@ enum HeadlessRendering {
         CGAffineTransform(a: CGFloat(t.a), b: CGFloat(t.b), c: CGFloat(t.c), d: CGFloat(t.d), tx: CGFloat(t.tx), ty: CGFloat(t.ty))
     }
 
-    private static func color(_ c: PlatformColor) -> CGColor {
+    static func color(_ c: PlatformColor) -> CGColor {
         CGColor(srgbRed: CGFloat(c.red), green: CGFloat(c.green), blue: CGFloat(c.blue), alpha: CGFloat(c.alpha))
     }
 

@@ -102,7 +102,14 @@ void remove_stale_folders()
             running = creation_time(process) == created && GetExitCodeProcess(process, &code) && code == STILL_ACTIVE;
             CloseHandle(process);
         }
-        else running = GetLastError() == ERROR_ACCESS_DENIED;
+        else if (GetLastError() == ERROR_ACCESS_DENIED)
+        {
+            // A process of that number that cannot be looked at: the folder is in use if a browser holds its lock file.
+            const HANDLE lock = CreateFileW((temporary + entry.cFileName + L"\\EBWebView\\lockfile").c_str(), GENERIC_READ, 0, nullptr,
+                                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            running = lock == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION;
+            if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+        }
         if (!running) remove_tree(temporary + entry.cFileName);
     } while (FindNextFileW(search, &entry));
     FindClose(search);
@@ -166,8 +173,10 @@ std::vector<HANDLE> assign_process_tree(HANDLE job, DWORD browser_id, uint64_t b
         for (auto const &process : processes)
         {
             if (!family.count(process.th32ParentProcessID) || family.count(process.th32ProcessID)) continue;
-            const HANDLE child = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
-                                             process.th32ProcessID);
+            HANDLE child = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION |
+                                       PROCESS_SET_INFORMATION | SYNCHRONIZE, FALSE, process.th32ProcessID);
+            // One that gives fewer rights can still be ended, once it is known to be the browser's.
+            if (!child) child = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, process.th32ProcessID);
             if (!child) continue;
             // An identifier is used again once its process has ended: a child is younger than its parent.
             if (creation_time(child) >= browser_created)
@@ -184,6 +193,61 @@ std::vector<HANDLE> assign_process_tree(HANDLE job, DWORD browser_id, uint64_t b
         }
     }
     return refused;
+}
+
+/// Gives every thread of these processes, which the caller holds open and
+/// is ending, `priority` for the processor and an ordinary priority for the
+/// disk.
+///
+/// A process that was ended is gone once its last thread has closed its
+/// handles and given back its memory, and that is whichever thread the
+/// scheduler takes last: one of the lowest priority. The browser keeps
+/// threads for background work, and its drawing process some dozens at the
+/// idle priority, which no priority of the process raises; Windows gives a
+/// background thread the lowest priority for the disk too, and on a disk
+/// that is busy with other programs each of that thread's steps then waits
+/// its turn. The browser process was measured to stay 37 and 75 seconds after
+/// it was ended, its last thread waiting without using a processor, and a
+/// fraction of a second with this (note 178).
+///
+/// Before the processes are ended the threads get an ordinary priority:
+/// given only afterwards, the browser still took two to three seconds. Once
+/// they are ended, those that are left get the highest, the ones the browser
+/// started in between among them: none of their code runs again, a process
+/// that was ended starts no more of them, and they do nothing with it but go.
+///
+/// Windows has no documented call for another thread's disk priority; the
+/// native one is looked up in `ntdll.dll`, which every process has loaded.
+void hasten_threads(const std::unordered_set<DWORD> &processes, int priority)
+{
+    using SetInformationThread = LONG(NTAPI *)(HANDLE, int, void *, ULONG);
+    static const auto set_information = reinterpret_cast<SetInformationThread>(
+        reinterpret_cast<void *>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetInformationThread")));
+    // THREADINFOCLASS's ThreadIoPriority, and IO_PRIORITY_HINT's IoPriorityNormal.
+    constexpr int thread_io_priority = 22;
+    ULONG normal = 2;
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 entry{};
+    entry.dwSize = sizeof entry;
+    if (Thread32First(snapshot, &entry))
+    {
+        do
+        {
+            if (!processes.count(entry.th32OwnerProcessID)) continue;
+            const HANDLE thread = OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ThreadID);
+            if (!thread) continue;
+            // A thread's identifier is used again once the thread has ended: this one is asked whose it is.
+            // The processes' identifiers are not, while the caller holds the processes open.
+            if (processes.count(GetProcessIdOfThread(thread)))
+            {
+                SetThreadPriority(thread, priority);
+                if (set_information) set_information(thread, thread_io_priority, &normal, sizeof normal);
+            }
+            CloseHandle(thread);
+        } while (Thread32Next(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
 }
 
 WSUWebError web_error(COREWEBVIEW2_WEB_ERROR_STATUS status)
@@ -231,6 +295,7 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         if (job) CloseHandle(job);
         if (browser) CloseHandle(browser);
         for (const HANDLE process : others) CloseHandle(process);
+        for (const HANDLE process : ending) CloseHandle(process);
     }
 
     // Set before the thread starts.
@@ -255,6 +320,10 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     HANDLE browser = nullptr;
     /// The browser's processes that are not in the job.
     std::vector<HANDLE> others;
+    /// Once the processes are about to be ended: those of the job that were
+    /// open to the bridge then, to be waited for.
+    std::vector<HANDLE> ending;
+    bool processes_hastened = false;
     bool processes_ended = false;
     std::wstring data_folder;
 
@@ -333,31 +402,138 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         SetEvent(decided);
     }
 
-    /// Ends the browser's processes now. Any thread; once.
-    void end_processes()
+    /// Opens the processes of the job that are not open yet, into `ending`.
+    /// Under `mutex`.
+    ///
+    /// The job lists its processes by their identifiers, and an identifier
+    /// is used again once its process has ended: each process that was
+    /// opened is asked whether it is in the job, and one that is not is
+    /// another program's, which is let be.
+    void open_members()
     {
-        HANDLE process = nullptr;
+        if (!job) return;
+        std::vector<BYTE> buffer(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + 255 * sizeof(ULONG_PTR));
+        auto list = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST *>(buffer.data());
+        if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, list, static_cast<DWORD>(buffer.size()), nullptr) &&
+            GetLastError() != ERROR_MORE_DATA)
+            return;
+        // A process that is open keeps its identifier.
+        std::unordered_set<DWORD> open;
+        for (const HANDLE process : ending) open.insert(GetProcessId(process));
+        for (DWORD index = 0; index < list->NumberOfProcessIdsInList; index++)
         {
-            std::lock_guard lock(mutex);
-            if (processes_ended) return;
-            processes_ended = true;
-            if (job) TerminateJobObject(job, 0);
-            process = browser;
-            if (process) TerminateProcess(process, 0);
-            for (const HANDLE other : others) TerminateProcess(other, 0);
+            const auto identifier = static_cast<DWORD>(list->ProcessIdList[index]);
+            if (open.count(identifier)) continue;
+            HANDLE member = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
+                                        FALSE, identifier);
+            // One that gives fewer rights can still be ended and waited for.
+            if (!member) member = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, identifier);
+            if (!member) continue;
+            BOOL inside = FALSE;
+            if (IsProcessInJob(member, job, &inside) && inside) ending.push_back(member);
+            else CloseHandle(member);
         }
+    }
+
+    /// Every process of the browser that the bridge holds open: those of
+    /// the job, each known to be in it, and the browser and its processes
+    /// outside the job, open since the view began. Under `mutex`.
+    std::vector<HANDLE> held_processes() const
+    {
+        std::vector<HANDLE> all = ending;
+        all.insert(all.end(), others.begin(), others.end());
+        if (browser) all.push_back(browser);
+        return all;
+    }
+
+    /// The identifiers of `held_processes`. Under `mutex`.
+    std::unordered_set<DWORD> held_identifiers() const
+    {
+        std::unordered_set<DWORD> identifiers;
+        for (const HANDLE process : held_processes())
+            if (const DWORD identifier = GetProcessId(process)) identifiers.insert(identifier);
+        return identifiers;
+    }
+
+    /// Readies the browser's processes to go or to be ended. Any thread;
+    /// once.
+    ///
+    /// Windows ends a process at once in that none of its code runs again,
+    /// but the process is there, and holds its files, until a last thread of
+    /// its own has closed its handles and given back its memory. The
+    /// browser runs its processes at a low priority when nothing of theirs
+    /// is on screen, and some of its threads at the lowest there is, for the
+    /// processor and for the disk: on a busy machine that last thread then
+    /// waits, a minute and more was measured (note 178). So each process is
+    /// given a high priority and each of its threads an ordinary one.
+    ///
+    /// `locking` is false only as the program ends, when no other thread is
+    /// left to lock against and one that is gone may have held the lock.
+    void hasten_processes(bool locking = true)
+    {
+        std::unique_lock lock(mutex, std::defer_lock);
+        if (locking) lock.lock();
+        if (processes_hastened) return;
+        open_members();
+        for (const HANDLE process : held_processes())
+        {
+            SetPriorityClass(process, HIGH_PRIORITY_CLASS);
+            PROCESS_POWER_THROTTLING_STATE throttling{};
+            throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+            throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+            SetProcessInformation(process, ProcessPowerThrottling, &throttling, sizeof throttling);
+        }
+        hasten_threads(held_identifiers(), THREAD_PRIORITY_NORMAL);
+        // Only now: a program that ends while this runs does it again as it ends.
+        processes_hastened = true;
+    }
+
+    /// Ends the browser's processes now. Any thread; once.
+    void end_processes(bool locking = true)
+    {
+        hasten_processes(locking);
+        std::unique_lock lock(mutex, std::defer_lock);
+        if (locking) lock.lock();
+        if (processes_ended) return;
+        // Those the browser started since are waited for as well.
+        open_members();
+        if (job) TerminateJobObject(job, 0);
+        for (const HANDLE process : held_processes()) TerminateProcess(process, 0);
+        hasten_threads(held_identifiers(), THREAD_PRIORITY_TIME_CRITICAL);
         browser_process_id = 0;
-        // Its files can be removed once it is gone.
-        if (process) WaitForSingleObject(process, 5000);
+        processes_ended = true;
+    }
+
+    /// Waits until the processes that were ended are gone, at most
+    /// `milliseconds`: their files can be removed then. Any thread.
+    bool wait_for_end(DWORD milliseconds, bool locking = true)
+    {
+        std::vector<HANDLE> all;
+        {
+            std::unique_lock lock(mutex, std::defer_lock);
+            if (locking) lock.lock();
+            all = ending;
+            all.insert(all.end(), others.begin(), others.end());
+            if (browser) all.push_back(browser);
+        }
+        // One after another: the same process may be open twice, which a wait for all of them at once refuses.
+        const ULONGLONG deadline = GetTickCount64() + milliseconds;
+        for (const HANDLE process : all)
+        {
+            const ULONGLONG now = GetTickCount64();
+            if (WaitForSingleObject(process, now < deadline ? static_cast<DWORD>(deadline - now) : 0) != WAIT_OBJECT_0) return false;
+        }
+        return true;
     }
 
     /// Removes the view's data folder, trying for up to `seconds`: a
     /// process that has just ended may keep a file a moment longer.
-    bool remove_data(int seconds)
+    bool remove_data(int seconds, bool locking = true)
     {
         std::wstring folder;
         {
-            std::lock_guard lock(mutex);
+            std::unique_lock lock(mutex, std::defer_lock);
+            if (locking) lock.lock();
             folder = data_folder;
         }
         if (folder.empty()) return true;
@@ -509,8 +685,8 @@ struct WebCore : std::enable_shared_from_this<WebCore>
     {
         UINT32 identifier = 0;
         if (FAILED(view->get_BrowserProcessId(&identifier)) || !identifier) return;
-        const HANDLE process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
-                                           FALSE, identifier);
+        const HANDLE process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION |
+                                           PROCESS_SET_INFORMATION | SYNCHRONIZE, FALSE, identifier);
         if (!process) return;
         const HANDLE made = CreateJobObjectW(nullptr, nullptr);
         std::vector<HANDLE> outside;
@@ -1052,6 +1228,8 @@ struct WebCore : std::enable_shared_from_this<WebCore>
         waiting.clear();
         requests.clear();
         undecided.clear();
+        // Before the view is closed, which makes the browser begin to go by itself: the priorities are for that too.
+        hasten_processes();
         if (controller) controller->Close();
         view.Reset();
         controller.Reset();
@@ -1063,6 +1241,11 @@ struct WebCore : std::enable_shared_from_this<WebCore>
             std::swap(window, hwnd);
         }
         if (window) DestroyWindow(window);
+        // As long as the processes take, five minutes at most. Nothing waits for this thread, which is the view's
+        // own: the shim has let the view go and hears only `closed`, on which it frees what the callbacks used, and
+        // a program that ends meanwhile does not wait for it either (`ViewsAtExit`). What the wait holds is this
+        // thread and the handles of processes that no longer run.
+        wait_for_end(300000);
         remove_data(10);
         if (callbacks.closed) callbacks.closed(callbacks.context);
     }
@@ -1070,6 +1253,37 @@ struct WebCore : std::enable_shared_from_this<WebCore>
 
 std::mutex g_views_mutex;
 std::vector<std::weak_ptr<WebCore>> g_views;
+
+/// Ends every view that is left and removes its data, waiting five
+/// seconds at most for the processes to be gone, which on a quiet machine
+/// takes a fraction of one: a folder left after that goes with the next
+/// program's first view.
+void end_all_views(bool locking) noexcept
+{
+    std::vector<std::shared_ptr<WebCore>> views;
+    {
+        std::unique_lock lock(g_views_mutex, std::defer_lock);
+        if (locking) lock.lock();
+        for (auto const &weak : g_views)
+            if (auto core = weak.lock()) views.push_back(std::move(core));
+    }
+    for (auto const &core : views) core->end_processes(locking);
+    const ULONGLONG deadline = GetTickCount64() + 5000;
+    for (auto const &core : views)
+    {
+        const ULONGLONG now = GetTickCount64();
+        if (core->wait_for_end(now < deadline ? static_cast<DWORD>(deadline - now) : 0, locking)) core->remove_data(1, locking);
+    }
+}
+
+/// A program that ends with a view open, or with one whose thread has not
+/// finished ending it, leaves no data behind either: this is destroyed as
+/// the bridge is unloaded with the program, when every other thread is
+/// gone. A program that is ended from outside does not get here.
+struct ViewsAtExit
+{
+    ~ViewsAtExit() { end_all_views(false); }
+} g_views_at_exit;
 
 LRESULT CALLBACK window_procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
@@ -1160,14 +1374,7 @@ struct WebView : Object
 
 void web_views_end_all() noexcept
 {
-    std::vector<std::shared_ptr<WebCore>> views;
-    {
-        std::lock_guard lock(g_views_mutex);
-        for (auto const &weak : g_views)
-            if (auto core = weak.lock()) views.push_back(std::move(core));
-    }
-    for (auto const &core : views) core->end_processes();
-    for (auto const &core : views) core->remove_data(1);
+    end_all_views(true);
 }
 
 } // namespace wsu

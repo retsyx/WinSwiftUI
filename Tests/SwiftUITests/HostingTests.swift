@@ -54,6 +54,38 @@ private final class Capture<Value> {
     var binding: Binding<Value>?
 }
 
+/// A representable whose view holds a hosting view of its own, as a split
+/// view made in AppKit does.
+private struct Nesting<Content: View>: NSViewRepresentable {
+    let content: Content
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero), pane = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        let hosting = NSHostingView(rootView: content)
+        hosting.frame = pane.bounds
+        pane.addSubview(hosting)
+        view.addSubview(pane)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+@MainActor private final class Counter {
+    var bodies = 0
+}
+
+private struct LocaleText: View {
+    @Environment(\.locale) private var locale
+    @Environment(\.isEnabled) private var isEnabled
+    let counter: Counter
+
+    var body: some View {
+        let _ = counter.bodies += 1
+        Text("\(locale.identifier) \(isEnabled ? "on" : "off")")
+    }
+}
+
 @Observable
 private final class SplitModel {
     var fraction = 0.75
@@ -113,6 +145,43 @@ final class HostingTests: XCTestCase {
     }
 
     // MARK: SwiftUI in a window
+
+    /// A hosting view inside a representable's view continues the view tree
+    /// around the representable: its content has that environment, and hears
+    /// of its changes, but not of an update that leaves it as it was.
+    func testAHostingViewInsideARepresentablesViewHasItsEnvironment() throws {
+        struct Root: View {
+            @State var identifier = "de_DE"
+            @State var isOff = false
+            @State var unread = 0
+            let counter: Counter
+            let capture: (Binding<String>, Binding<Bool>, Binding<Int>) -> Void
+            var body: some View {
+                let _ = capture($identifier, $isOff, $unread)
+                VStack {
+                    Text("\(unread)")
+                    Nesting(content: LocaleText(counter: counter)).disabled(isOff).tint(Color(red: 0.5, green: 0.2, blue: 0.9))
+                }.environment(\.locale, Locale(identifier: identifier))
+            }
+        }
+        _ = install()
+        let counter = Counter()
+        var bindings: (Binding<String>, Binding<Bool>, Binding<Int>)?
+        let (window, hosting, _) = host(Root(counter: counter) { bindings = ($0, $1, $2) })
+        func shown(_ string: String) -> Bool {
+            hosting.layoutSubtreeIfNeeded()
+            return (window._platformWindow as! HeadlessWindow).firstElement { ($0 as? HeadlessTextElement)?.string == string } != nil
+        }
+        XCTAssertTrue(shown("de_DE on"))
+        bindings?.0.wrappedValue = "fr_FR"
+        XCTAssertTrue(shown("fr_FR on"))
+        bindings?.1.wrappedValue = true
+        XCTAssertTrue(shown("fr_FR off"))
+        let bodies = counter.bodies
+        bindings?.2.wrappedValue = 7
+        XCTAssertTrue(shown("7"))
+        XCTAssertEqual(counter.bodies, bodies, "nothing new for the nested content")
+    }
 
     func testAHostingViewShowsItsContentInTheWindow() throws {
         _ = install()
