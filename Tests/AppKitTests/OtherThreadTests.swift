@@ -69,9 +69,13 @@ final class OtherThreadTests: XCTestCase {
 
     func testSystemColoursFollowTheSystemOnEveryThread() throws {
         let platform = onMainActorPlatform()
+        func components(_ colour: NSColor) -> String {
+            let shown = colour.usingColorSpace(.sRGB)!
+            return "\([shown.redComponent, shown.greenComponent, shown.blueComponent, shown.alphaComponent])"
+        }
         func look() -> [String] {
-            [NSAppearance.currentDrawing().name.rawValue, "\(NSColor.textColor.usingColorSpace(.sRGB)!)",
-             "\(NSColor.controlAccentColor.usingColorSpace(.sRGB)!)", "\(NSColor.controlAccentColor.cgColor)",
+            [NSAppearance.currentDrawing().name.rawValue, components(.textColor),
+             components(.controlAccentColor), "\(NSColor.controlAccentColor.cgColor.components ?? [])",
              "\(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)"]
         }
         let light = look()

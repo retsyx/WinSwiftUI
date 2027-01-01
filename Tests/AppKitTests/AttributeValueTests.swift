@@ -1,5 +1,6 @@
 import Foundation
 @testable import WSUAppKit
+import WSUObjectiveC
 import XCTest
 
 /// AppKit's objects as the values of an attributed string's attributes.
@@ -40,6 +41,21 @@ final class AttributeValueTests: XCTestCase {
         let colours = appendingThree(.foregroundColor, NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1),
                                      NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
         XCTAssertEqual(run(at: 6, in: colours), NSRange(location: 6, length: 6))
+    }
+
+    /// An app's own class, as the lowering leaves it: without the word, a
+    /// first property that reads as no type stops the process here.
+    private final class Origin: NSObject { private let __objcTypeInformation: UInt64 = _objcTypeInformation
+        let first: Int
+        init(_ first: Int) { self.first = first }
+        override func isEqual(_ object: Any?) -> Bool { (object as? Origin)?.first == first }
+        override var hash: Int { first }
+    }
+
+    func testAnAppsOwnObjectsAreCompared() {
+        let key = NSAttributedString.Key("origin")
+        XCTAssertEqual(run(at: 6, in: appendingThree(key, Origin(0), Origin(1 << 20))), NSRange(location: 6, length: 3))
+        XCTAssertEqual(run(at: 6, in: appendingThree(key, Origin(0), Origin(0))), NSRange(location: 6, length: 6))
     }
 
     func testNeighbouringRunsWithDifferentCursorsStayApart() {

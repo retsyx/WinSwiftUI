@@ -423,6 +423,7 @@ private final class LoweringPass: SyntaxVisitor {
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
         lower(superclassOf: node)
+        giveTypeInformation(to: node)
         context.push(.init(typeName: node.name.text, isClass: true,
                            exposesAllMembers: Exposure.has("objcMembers", in: node.attributes),
                            isGeneric: node.genericParameterClause != nil, isPrivate: isPrivate(node.modifiers)))
@@ -877,6 +878,25 @@ private final class LoweringPass: SyntaxVisitor {
         for (name, stand) in ObjCNaming.shimSuperclasses where namesFoundationClass(text, name) {
             replace(superclass, with: stand)
         }
+    }
+
+    /// `class Mine: NSObject` gains Core Foundation's type word as its first
+    /// stored property (`_objcTypeInformation`), so that its instances can be
+    /// the values of an attributed string's attributes whatever its own first
+    /// property holds. A subclass has the word from its superclass. The
+    /// insertion comes before the class's token, which is made last, and so
+    /// stays first in the body.
+    ///
+    /// A class that says it is `Codable` is left as it is: the compiler may
+    /// write its coding from its stored properties, and the word would be
+    /// one of them.
+    private func giveTypeInformation(to node: ClassDeclSyntax) {
+        guard let inherited = node.inheritanceClause?.inheritedTypes.map(\.type.trimmedDescription),
+              let superclass = inherited.first, ObjCNaming.rootObjectNames.contains(superclass),
+              index.types["NSObject"]?.isClassDeclaredHere != true,
+              !inherited.contains(where: { ["Codable", "Encodable", "Decodable"].contains($0) }) else { return }
+        insert(" private let __objcTypeInformation: UInt64 = \(runtime)._objcTypeInformation;",
+               at: node.memberBlock.leftBrace.endPositionBeforeTrailingTrivia.utf8Offset)
     }
 
     /// `UserDefaults()`, or `UserDefaults.init()`, is the standard store on

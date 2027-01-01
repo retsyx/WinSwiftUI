@@ -645,14 +645,14 @@ final class StandInTests: XCTestCase {
             let used = show(Bar(title: title, hasIdentity: hasIdentity)), new = show(Bar(title: fresh, hasIdentity: hasIdentity))
             used.layOut()
             new.layOut()
-            let before = used.frame(of: try used.standIn("Ask each time")).width
+            let before = used.frame(of: try XCTUnwrap(used.standIns.first as? NSPopUpButton)).width
             title.text = "Always deny"
             for _ in 0..<3 {
                 used.layOut()
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
             }
-            let after = used.frame(of: try used.standIn("Always deny"))
-            XCTAssertEqual(after, new.frame(of: try new.standIn("Always deny")), "\(hasIdentity)")
+            let after = used.frame(of: try XCTUnwrap(used.standIns.first as? NSPopUpButton))
+            XCTAssertEqual(after, new.frame(of: try XCTUnwrap(new.standIns.first as? NSPopUpButton)), "\(hasIdentity)")
             XCTAssertLessThan(after.width, before, "\(hasIdentity)")
         }
     }

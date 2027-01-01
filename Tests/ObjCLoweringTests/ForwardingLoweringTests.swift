@@ -81,7 +81,7 @@ final class ForwardingLoweringTests: XCTestCase {
         XCTAssertTrue(text.contains(": WSUObjectiveC._ObjCRootObject(self).forwardingTarget(for: aSelector)"), text)
         XCTAssertTrue(text.contains(#"_objcRegisterMethod(Wrapper.self, "respondsToSelector:") { o, a in o.responds(to: a[0] as Selector?) }"#), text)
         XCTAssertTrue(text.contains(#"_objcRegisterMethod(Wrapper.self, "forwardingTargetForSelector:") { o, a in o.forwardingTarget(for: a[0] as Selector?) }"#), text)
-        XCTAssertTrue(text.contains("final class Wrapper: NSObject, NSWindowDelegate { private let __objcToken:"), text)
+        XCTAssertTrue(text.contains("final class Wrapper: NSObject, NSWindowDelegate { private let __objcTypeInformation: UInt64 = WSUObjectiveC._objcTypeInformation; private let __objcToken:"), text)
     }
 
     func testAnOverrideBelowTheModulesOwnDeclarationKeepsOverride() {
@@ -145,7 +145,7 @@ final class ForwardingLoweringTests: XCTestCase {
         XCTAssertFalse(a.contains("windowDidResize:extra:"), a)
         XCTAssertFalse(a.contains("o.unrelated"), a)
         XCTAssertFalse(a.contains("NotADelegate.self"), a)
-        XCTAssertTrue(a.contains("private final class Recording: NSObject, NSWindowDelegate { private let __objcToken:"), a)
+        XCTAssertTrue(a.contains("private final class Recording: NSObject, NSWindowDelegate { private let __objcTypeInformation: UInt64 = WSUObjectiveC._objcTypeInformation; private let __objcToken:"), a)
         XCTAssertTrue(a.contains("WSUObjectiveC._objcRegisterKnownClass(Recording.self)"), a)
         let b = module.sources[1].text
         XCTAssertTrue(b.contains(#"_objcRegisterMethod(Later.self, "controlTextDidChange:")"#), b)
