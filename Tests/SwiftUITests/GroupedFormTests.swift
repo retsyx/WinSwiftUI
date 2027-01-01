@@ -164,6 +164,32 @@ final class GroupedFormTests: XCTestCase {
         XCTAssertEqual(box.height, 34 + (second + 14) + (third + 14), "the box holds its rows and their insets")
     }
 
+    /// A button that is a row by itself is at the trailing edge, where the
+    /// form has its controls, also in a disclosure group. One among other
+    /// views is where they put it, and one in the plain style is its label.
+    func testAButtonThatIsARowIsAtTheTrailingEdge() throws {
+        let shown = show(Form {
+            Section {
+                Button("Alone") {}.disabled(true)
+                HStack {
+                    Button("Among") {}
+                    Text("x")
+                }
+                Button("Plain") {}.buttonStyle(.plain)
+                DisclosureGroup("More", isExpanded: .constant(true)) { Button("Inside") {} }
+            }
+        }
+        .formStyle(.grouped))
+        let box = try XCTUnwrap(shown.frames(of: _GroupedFormBoxNode.self).first)
+        var buttons: [String: CGRect] = [:]
+        shown.host.root.walk { if let button = $0 as? _ButtonNode<Text> { buttons[_textTitle(of: button)] = button.layoutBounds } }
+        XCTAssertEqual(buttons["Alone"]?.maxX, box.maxX - 10)
+        XCTAssertEqual(buttons["Inside"]?.maxX, box.maxX - 10)
+        XCTAssertEqual(buttons["Among"]?.minX, box.minX + 10)
+        XCTAssertEqual(buttons["Plain"]?.minX, box.minX + 10)
+        XCTAssertEqual(try XCTUnwrap(shown.frame(ofText: "More")).minX, box.minX + 10 + 11.5)
+    }
+
     /// In a grouped form a drop-down is as wide as the option it shows
     /// needs, and changes with it; elsewhere it is as wide as its widest.
     func testADropDownIsAsWideAsTheOptionItShows() throws {

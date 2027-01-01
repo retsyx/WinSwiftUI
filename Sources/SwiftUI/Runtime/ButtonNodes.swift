@@ -100,8 +100,12 @@ internal final class _ButtonNode<Label: View>: _ForwardingNode, _KeyShortcutTarg
                 role: button._role, label: PrimitiveButtonStyleConfiguration.Label(_content: button._label),
                 _action: trigger)
             let made = evaluator.body(of: primitive, for: self) { _primitiveButtonBody(primitive, configuration) }
-            // An app's own primitive style handles the pointer itself.
-            body = made is any _BuiltInStyleBodyMarker ? made : _Pressable(action: nil, content: made)
+            if made is any _BuiltInStyleBodyMarker {
+                body = environment._isGroupedFormRow && !(primitive is PlainButtonStyle) ? Self.trailingFormRow(made) : made
+            } else {
+                // An app's own primitive style handles the pointer itself.
+                body = _Pressable(action: nil, content: made)
+            }
         } else if let styled = style as? any ButtonStyle {
             let configuration = ButtonStyleConfiguration(
                 role: button._role, label: ButtonStyleConfiguration.Label(_content: button._label), isPressed: isPressed)
@@ -111,6 +115,12 @@ internal final class _ButtonNode<Label: View>: _ForwardingNode, _KeyShortcutTarg
             preconditionFailure("WinSwiftUI: \(Swift.type(of: style)) is not a button style")
         }
         child = reconcile(child, with: body, environment: environment)
+    }
+
+    /// A stock button that is a row of a grouped form is where the form has
+    /// its controls: at the trailing edge (see GroupedForm.swift).
+    private static func trailingFormRow<Body: View>(_ body: Body) -> any View {
+        body.layoutValue(key: _IsTrailingFormRow.self, value: true)
     }
 
     override var debugName: String { "Button" }

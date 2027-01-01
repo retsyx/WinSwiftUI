@@ -7,7 +7,8 @@ import WSUPlatform
 // trailing aligned controls within visually grouped sections". So a grouped
 // form is a scroll view of its sections; each section is its header, a box of
 // its rows, and its footer; and a control in a row puts its label at the
-// row's leading edge and itself at the trailing edge.
+// row's leading edge and itself at the trailing edge. A button, which is
+// nothing but the control, is at the trailing edge when it is a row by itself.
 //
 // How the box looks (its corners, fill and insets, a separator between rows,
 // the header's font) is the platform's style and is not documented: the
@@ -86,16 +87,24 @@ internal final class _FormRowBoundaries {
     }
 }
 
+/// Set by a control that is at the trailing edge when it is a row itself.
+internal struct _IsTrailingFormRow: LayoutValueKey {
+    static var defaultValue: Bool { false }
+}
+
 /// A box's rows: each item of the content a row, the full width of the box
-/// within the row insets, one under another.
+/// within the row insets, one under another. Without `boundaries` it lays out
+/// the rows that one row of the box is made of, a disclosure group's: as far
+/// apart as the others, and with no insets around them.
 internal struct _GroupedFormRowsLayout: Layout {
-    let boundaries: _FormRowBoundaries
+    let boundaries: _FormRowBoundaries?
 
     private var insets: EdgeInsets { _GroupedFormMetrics.rowInsets }
+    private var outerInsets: EdgeInsets { boundaries == nil ? EdgeInsets() : insets }
 
     private func rowWidth(in width: CGFloat?) -> CGFloat? {
         guard let width, width.isFinite else { return nil }
-        return max(width - insets.leading - insets.trailing, 0)
+        return max(width - outerInsets.leading - outerInsets.trailing, 0)
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -107,29 +116,34 @@ internal struct _GroupedFormRowsLayout: Layout {
             width = max(width, size.width)
             height += size.height + insets.top + insets.bottom
         }
+        if boundaries == nil { height = max(height - insets.top - insets.bottom, 0) }
         if let proposed = proposal.width, proposed.isFinite { return CGSize(width: proposed, height: height) }
-        return CGSize(width: width + insets.leading + insets.trailing, height: height)
+        return CGSize(width: width + outerInsets.leading + outerInsets.trailing, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let inner = rowWidth(in: bounds.width) ?? 0
-        var y = bounds.minY
+        var y = bounds.minY - insets.top + outerInsets.top
         var offsets: [CGFloat] = []
         for (index, subview) in subviews.enumerated() {
             if index > 0 { offsets.append(y - bounds.minY) }
             let size = subview.sizeThatFits(ProposedViewSize(width: inner, height: nil))
-            subview.place(at: CGPoint(x: bounds.minX + insets.leading, y: y + insets.top), anchor: .topLeading,
+            let isTrailing = subview[_IsTrailingFormRow.self]
+            subview.place(at: CGPoint(x: isTrailing ? bounds.maxX - outerInsets.trailing : bounds.minX + outerInsets.leading,
+                                      y: y + insets.top),
+                          anchor: isTrailing ? .topTrailing : .topLeading,
                           proposal: ProposedViewSize(width: inner, height: size.height))
             y += size.height + insets.top + insets.bottom
         }
-        boundaries.record(offsets, for: bounds.size)
+        boundaries?.record(offsets, for: bounds.size)
     }
 }
 
-/// The rows of a box, laid out by `_GroupedFormRowsLayout`.
+/// The rows of a box, or of a disclosure group in one, laid out by
+/// `_GroupedFormRowsLayout`.
 internal struct _GroupedFormRows<Content: View>: View, _PrimitiveView {
     typealias Body = Never
-    var boundaries: _FormRowBoundaries
+    var boundaries: _FormRowBoundaries?
     var content: Content
 
     @MainActor func _makeNode() -> _ViewNode {
