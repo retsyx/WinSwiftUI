@@ -311,7 +311,7 @@ final class NameFormTests: DarwinTestCase {
 
         // The walk gives the app's own names, joined to the app's own path.
         var found: [String] = []
-        var roots: [UnsafeMutablePointer<CChar>?] = [strdup(macPath("3\" rack")), nil]
+        var roots: [UnsafeMutablePointer<CChar>?] = [_strdup(macPath("3\" rack")), nil]
         defer { free(roots[0]) }
         let tree = try XCTUnwrap(fts_open(&roots, FTS_PHYSICAL | FTS_NOCHDIR, nil))
         while let entry = fts_read(tree) {
