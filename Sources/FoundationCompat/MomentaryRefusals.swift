@@ -93,8 +93,8 @@ extension FileManager {
     /// folder; Windows Foundation tries to remove it for ever, because it
     /// finds nothing in it to remove and cannot remove it as it is not empty.
     private static func requireListing(below path: String) throws {
+        guard FolderEntry.isFolder(path) else { return }
         var info = WSUDarwin.stat()
-        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return }
         var pending = [path]
         while let folder = pending.popLast() {
             switch FolderEntry.entries(ofFolderAtPath: folder) {

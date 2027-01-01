@@ -164,17 +164,22 @@ extension FileManager {
         rememberMode(mode, ofItemAtPath: path)
     }
 
-    /// Foundation's `setAttributes(_:ofItemAtPath:)`, and the dates of an item
-    /// it may not open: it asks for the right to read the item, which a Mac
-    /// does not ask of an owner who sets a date.
+    /// Foundation's `setAttributes(_:ofItemAtPath:)`, with the dates set here
+    /// where it fails: it leaves a creation date alone and says nothing, and
+    /// it opens the item for reading, which a Mac does not ask of an owner who
+    /// sets a date.
     private func setAttributesWithoutMode(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
+        let created = (attributes[.creationDate] as? Date).map(Self.ticks), modified = (attributes[.modificationDate] as? Date).map(Self.ticks)
         do { try setAttributes(attributes, ofItemAtPath: path) } catch {
-            let modified = attributes[.modificationDate] as? Date, created = attributes[.creationDate] as? Date
             guard let code = (error as? CocoaError)?.code, code == .fileReadNoPermission || code == .fileWriteNoPermission,
-                  modified != nil || created != nil, Self.setTimes(ofItemAtPath: path, created: created.map(Self.ticks), modified: modified.map(Self.ticks))
+                  modified != nil, Self.setTimes(ofItemAtPath: path, created: created, modified: modified)
             else { throw error }
             let rest = attributes.filter { $0.key != .modificationDate && $0.key != .creationDate }
             if !rest.isEmpty { try setAttributes(rest, ofItemAtPath: path) }
+            return
+        }
+        if created != nil, !Self.setTimes(ofItemAtPath: path, created: created, modified: nil) {
+            throw Self.failure(WSUDarwin.EACCES, path: path)
         }
     }
 

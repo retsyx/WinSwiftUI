@@ -82,6 +82,14 @@ internal struct FolderEntry {
         return FolderEntry(data)
     }
 
+    /// Whether the item at `path` is a folder, and not a link to one. It asks
+    /// for nothing else, so it is quick for an item that may not be read too.
+    static func isFolder(_ path: String) -> Bool {
+        let attributes = _wsuExtendedPath(path).withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        return attributes != INVALID_FILE_ATTRIBUTES && attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
+            && attributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) == 0
+    }
+
     private static func find(_ pattern: String, into data: inout WIN32_FIND_DATAW) -> HANDLE? {
         let search = pattern.withCString(encodedAs: UTF16.self) {
             FindFirstFileExW($0, FindExInfoBasic, &data, FindExSearchNameMatch, nil, DWORD(FIND_FIRST_EX_LARGE_FETCH))
