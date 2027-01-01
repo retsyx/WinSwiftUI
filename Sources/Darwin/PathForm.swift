@@ -39,7 +39,7 @@ public func _wsuWin32Path(_ path: String) -> String {
 }
 
 /// `_wsuWin32Path` but for the names, which the caller has seen to.
-private func win32Form(_ path: String) -> String {
+internal func win32Form(_ path: String) -> String {
     _wsuTemporaryFolderPath(forMacPath: path) ?? _wsuMacApplicationPath(forMacPath: path) ?? _wsuWin32DrivePath(path)
 }
 

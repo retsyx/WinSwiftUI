@@ -330,7 +330,7 @@ public func _wsuMacName(_ name: String) -> String {
 
 /// Which rule a path's names are read by, and where its first name begins;
 /// nil for a path in one of Windows' own forms, whose names are Windows'.
-private func nameRule(of bytes: UnsafeBufferPointer<UInt8>) -> (rule: NameRule, start: Int)? {
+private func nameRule(of bytes: UnsafeBufferPointer<UInt8>, ofURL: Bool = false) -> (rule: NameRule, start: Int)? {
     let count = bytes.count
     guard count > 0 else { return nil }
     let first = bytes[0]
@@ -341,7 +341,8 @@ private func nameRule(of bytes: UnsafeBufferPointer<UInt8>) -> (rule: NameRule, 
         // spelling; `X:name` is a name, which Windows would read against the
         // drive's current directory, and nobody means that.
         if count == 2 || bytes[2] == backslash { return nil }
-        return bytes[2] == slash ? (.either, 3) : (.mac, 0)
+        // The path of a URL the app holds has the app's names and no others.
+        return bytes[2] == slash ? (ofURL ? .mac : .either, 3) : (.mac, 0)
     }
     if first == slash {
         // `/X:` and `/X:\...` are the drive, in Windows' own form after it.
@@ -411,9 +412,12 @@ private func mayBeDevice(_ bytes: UnsafeBufferPointer<UInt8>, at index: Int, len
 ///
 /// The result is in one of Windows' own forms: `X:/...` for `/X:/...`,
 /// backslashes for any other absolute path, and `.\...` for a relative one.
-internal func windowsNames(in path: String, asItStands: Bool = false) -> (path: String, reread: Bool)? {
+///
+/// With `ofURL` the path is a file URL's as Windows Foundation gives it,
+/// `X:/...`, whose names are the app's: only `/` separates them.
+internal func windowsNames(in path: String, asItStands: Bool = false, ofURL: Bool = false) -> (path: String, reread: Bool)? {
     let found: (rule: NameRule, start: Int)? = withBytes(of: path) { bytes in
-        guard let found = nameRule(of: bytes), needsRewriting(bytes, from: found.start, rule: found.rule) else { return nil }
+        guard let found = nameRule(of: bytes, ofURL: ofURL), needsRewriting(bytes, from: found.start, rule: found.rule) else { return nil }
         return found
     }
     guard let found else { return nil }
@@ -423,13 +427,14 @@ internal func windowsNames(in path: String, asItStands: Bool = false) -> (path: 
     // What comes before the first name.
     let windowsSeparator: UInt32 = 0x5C
     var separator: UInt32 = 0x2F
-    switch (found.rule, found.start) {
-    case (.either, _):
-        for unit in units[..<found.start] { output.append(UInt32(unit)) }
-    case (.mac, 4):
+    switch found.start {
+    case 3:
+        // `X:/`.
+        for unit in units[..<3] { output.append(UInt32(unit)) }
+    case 4:
         // `/X:/`: the drive, without its slash.
         output.append(UInt32(units[1])); output.append(0x3A); output.append(0x2F)
-    case (.mac, 1):
+    case 1:
         output.append(windowsSeparator)
         separator = windowsSeparator
     default:
@@ -466,6 +471,37 @@ internal func windowsNames(in path: String, asItStands: Bool = false) -> (path: 
 /// Not Apple API.
 public func _wsuWindowsNames(inPath path: String) -> String {
     windowsNames(in: path)?.path ?? path
+}
+
+/// The path of a file URL the app holds, as Windows Foundation gives it
+/// (`C:/Users/me/a:b`), with its names as Windows takes them, or nil when
+/// they are so already: nearly always, at the cost of one pass over the
+/// path. Only `/` separates in a URL's path, so a `\` is part of a name.
+///
+/// Not Apple API.
+public func _wsuWindowsNames(inURLPath path: String) -> String? {
+    windowsNames(in: path, ofURL: true)?.path
+}
+
+/// Whether a `\` in a path is part of a name: the path holds one, and is in
+/// a Mac app's form or relative. In `X:\...`, `X:/...` and the other forms
+/// Windows gives, a `\` separates.
+///
+/// Not Apple API.
+public func _wsuBackslashIsInAName(_ path: String) -> Bool {
+    withBytes(of: path) { bytes in
+        guard bytes.contains(backslash), let found = nameRule(of: bytes) else { return false }
+        return found.rule == .mac
+    }
+}
+
+/// Whether a text holds any of the characters a name is written with in
+/// place of those Windows forbids, or the joiner: whether reading its names
+/// back could change it.
+///
+/// Not Apple API.
+public func _wsuHoldsWrittenNames(_ text: String) -> Bool {
+    withBytes(of: text) { bytes in (0..<bytes.count).contains { beginsWrittenCharacter(bytes, at: $0) } }
 }
 
 // MARK: Names Windows gave, in a path

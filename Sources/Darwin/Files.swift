@@ -453,7 +453,7 @@ internal struct Location {
             // Win32 finds the directory, by the extended-length form so that
             // a long path is found too, and the last component is resolved
             // below it.
-            guard let (parent, name) = splitLastComponent(_wsuExtendedPath(text)) else {
+            guard let (parent, name) = splitLastComponent(extendedPath(path)) else {
                 errno = EINVAL
                 return nil
             }
@@ -476,7 +476,7 @@ internal struct Location {
             errno = ENOTDIR
             return nil
         }
-        guard let components = relativeComponents(text) else {
+        guard let components = relativeComponents(of: path, below: reference.file.handle) else {
             errno = ENOTSUP
             return nil
         }
@@ -573,7 +573,7 @@ private func openFile(_ directory: Int32, _ path: UnsafePointer<CChar>, _ oflag:
     var created = false
     let opened: Int32
     if directory == AT_FDCWD || isAbsolute(text) {
-        let extended = _wsuExtendedPath(text)
+        let extended = extendedPath(path)
         opened = CreationSecurity.with(mode: mode, creates: creates) { security in
             var inheritance = SECURITY_ATTRIBUTES(
                 nLength: DWORD(MemoryLayout<SECURITY_ATTRIBUTES>.size), lpSecurityDescriptor: security, bInheritHandle: false)
@@ -595,7 +595,7 @@ private func openFile(_ directory: Int32, _ path: UnsafePointer<CChar>, _ oflag:
     } else {
         guard let reference = DescriptorTable.shared.find(directory) else { return -1 }
         guard reference.file.kind == .directory else { return fail(ENOTDIR) }
-        guard let components = relativeComponents(text) else { return fail(ENOTSUP) }
+        guard let components = relativeComponents(of: path, below: reference.file.handle) else { return fail(ENOTSUP) }
         opened = withExtendedLifetime(reference) {
             CreationSecurity.with(mode: mode, creates: creates) { security in
                 let disposition = exclusive ? FILE_CREATE : creates ? FILE_OPEN_IF : FILE_OPEN

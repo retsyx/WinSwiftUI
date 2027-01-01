@@ -48,19 +48,62 @@ public func _wsuWindowsFormStrings(in value: Any) -> Any {
     }
 }
 
-/// A JSON value with every string in it that is, as a whole, an absolute
-/// drive or UNC path in a Windows form (`C:\x`, `C:/x`, `\\server\share`) in
-/// a Mac app's form (`_wsuMacPath`). For what another program sends an app
+/// A JSON value with every string in it that is, as a whole, a path in a
+/// Windows form, in a Mac app's form: an absolute drive or UNC path (`C:\x`,
+/// `C:/x`, `\\server\share`; `_wsuMacPath`), and a relative path that
+/// Windows separates with `\` (`Sources\LAD\x.swift` is
+/// `Sources/LAD/x.swift`; `_wsuMacNames(inRelativePath:)`). The names are
+/// read back as a Mac app has them. For what another program sends an app
 /// back. Text that merely contains a path is kept.
+///
+/// A relative path is told from other text with a `\` by its look alone,
+/// since nothing else says what a string is: it has no `\` at its start or
+/// its end and no two together, and between them are names Windows takes:
+/// none of `" * ? < > | :`, no control character, no `/`, and no space or
+/// dot at a name's end (`.` and `..` are names here). A regular expression, a
+/// quoted text and a sentence fail that; `domain\user` passes, and is read
+/// as a path.
 ///
 /// Not Apple API.
 public func _wsuMacFormPaths(in value: Any) -> Any {
     switch value {
-    case let text as String: return _wsuMacPath(text)
+    case let text as String:
+        let path = _wsuMacPath(text)
+        return path == text && isRelativeWindowsPath(text) ? _wsuMacNames(inRelativePath: text) : path
     case let dictionary as [String: Any]: return dictionary.mapValues(_wsuMacFormPaths(in:))
     case let array as [Any]: return array.map(_wsuMacFormPaths(in:))
     default: return value
     }
+}
+
+/// Whether a text is, as a whole, a relative path that Windows separates
+/// with `\`, by the look described at `_wsuMacFormPaths`.
+private func isRelativeWindowsPath(_ text: String) -> Bool {
+    let units = text.utf8
+    guard units.count <= 1024, units.contains(UInt8(ascii: "\\")) else { return false }
+    var length = 0
+    var last: UInt8 = 0, first: UInt8 = 0
+    func endsAName() -> Bool {
+        guard length > 0 else { return false }
+        if last == UInt8(ascii: " ") { return false }
+        if last == UInt8(ascii: "."), !(length == 1 || (length == 2 && first == UInt8(ascii: "."))) { return false }
+        return true
+    }
+    for unit in units {
+        switch unit {
+        case UInt8(ascii: "\\"):
+            guard endsAName() else { return false }
+            length = 0
+        case 0..<0x20, UInt8(ascii: "\""), UInt8(ascii: "*"), UInt8(ascii: "?"), UInt8(ascii: "<"), UInt8(ascii: ">"),
+             UInt8(ascii: "|"), UInt8(ascii: ":"), UInt8(ascii: "/"):
+            return false
+        default:
+            if length == 0 { first = unit }
+            last = unit
+            length += 1
+        }
+    }
+    return endsAName()
 }
 
 // `JSONSerialization._wsuData(withJSONObject:options:)` and
@@ -73,11 +116,13 @@ public func _wsuMacFormPaths(in value: Any) -> Any {
 
 extension URL {
     /// `path`, in a Mac app's form for a file URL with an absolute drive or
-    /// UNC path, and as Foundation gives it otherwise.
+    /// UNC path, and as Foundation gives it otherwise. The names are the
+    /// URL's own: only the form changes (`_wsuMacForm(ofURLPath:)`), so a `\`
+    /// in a name stays one.
     ///
     /// Not Apple API. The standard overlay pins `path` to this.
     public var _wsuPath: String {
-        isFileURL ? _wsuMacPath(path) : path
+        isFileURL ? _wsuMacForm(ofURLPath: path) : path
     }
 
     /// `relativePath`, in a Mac app's form where it is an absolute drive or
@@ -85,7 +130,7 @@ extension URL {
     ///
     /// Not Apple API. The standard overlay pins `relativePath` to this.
     public var _wsuRelativePath: String {
-        isFileURL ? _wsuMacPath(relativePath) : relativePath
+        isFileURL ? _wsuMacForm(ofURLPath: relativePath) : relativePath
     }
 
     /// Whether the URL names a drive (`C:/`) and nothing in it. Windows
@@ -97,18 +142,27 @@ extension URL {
         return components.count == 2 && components[1].utf8.count == 2 && components[1].hasSuffix(":")
     }
 
-    /// `standardizedFileURL`, for a drive too.
+    /// `standardizedFileURL`, for a drive too, and for a name that holds a
+    /// `\`, which Windows Foundation's makes a separator where its
+    /// `standardized` keeps it (NamePaths.swift).
     ///
     /// Not Apple API. The standard overlay pins `standardizedFileURL` to this.
     public var _wsuStandardizedFileURL: URL {
-        _isDrive ? absoluteURL : standardizedFileURL
+        if _isDrive { return absoluteURL }
+        guard isFileURL, path.utf8.contains(UInt8(ascii: "\\")) else { return standardizedFileURL }
+        return standardized
     }
 
-    /// `resolvingSymlinksInPath()`, for a drive too.
+    /// `resolvingSymlinksInPath()`, for a drive too. The names go to the file
+    /// system as Windows takes them and what it resolves comes back with the
+    /// app's (`_wsuAppURL`); a path in a Mac's `/tmp` keeps its spelling, as
+    /// before.
     ///
     /// Not Apple API. The standard overlay pins `resolvingSymlinksInPath()` to this.
     public func _wsuResolvingSymlinksInPath() -> URL {
-        _isDrive ? absoluteURL : resolvingSymlinksInPath()
+        if _isDrive { return absoluteURL }
+        guard isFileURL, let named = _wsuWindowsNames(inURLPath: path) else { return _wsuAppURL(resolvingSymlinksInPath()) }
+        return _wsuAppURL(URL(fileURLWithPath: named, isDirectory: hasDirectoryPath).resolvingSymlinksInPath())
     }
 }
 
@@ -129,11 +183,15 @@ extension FileManager {
     }
 
     /// `destinationOfSymbolicLink(atPath:)`: an absolute destination in a Mac
-    /// app's form, a relative one as the link holds it.
+    /// app's form, a relative one as the link holds it, with the names of
+    /// either as the app has them.
     ///
     /// Not Apple API. The standard overlay pins `destinationOfSymbolicLink(atPath:)` to this.
     public func _wsuDestinationOfSymbolicLink(atPath path: String) throws -> String {
-        _wsuMacPath(try destinationOfSymbolicLink(atPath: _wsuWindowsPath(path)))
+        let destination = try destinationOfSymbolicLink(atPath: _wsuWindowsPath(path))
+        let absolute = _wsuMacPath(destination)
+        guard absolute == destination, _wsuHoldsWrittenNames(destination) else { return absolute }
+        return _wsuMacNames(inRelativePath: destination)
     }
 }
 
@@ -226,31 +284,60 @@ extension NSString {
 
     /// `standardizingPath`, in a Mac app's form for an absolute path.
     public var _wsuStandardizingPath: String {
-        _wsuMacPath((_wsuWin32DrivePath(self as String) as NSString).standardizingPath)
+        let path = self as String
+        guard let named = namesForFoundation(path) else {
+            return _wsuMacPath((_wsuWin32DrivePath(path) as NSString).standardizingPath)
+        }
+        return appPath((named as NSString).standardizingPath)
     }
 
     /// `resolvingSymlinksInPath`, in a Mac app's form for an absolute path.
     public var _wsuResolvingSymlinksInPath: String {
-        _wsuMacPath((_wsuWin32DrivePath(self as String) as NSString).resolvingSymlinksInPath)
+        let path = self as String
+        guard let named = namesForFoundation(path) else {
+            return _wsuMacPath((_wsuWin32DrivePath(path) as NSString).resolvingSymlinksInPath)
+        }
+        return appPath((named as NSString).resolvingSymlinksInPath)
     }
 
     /// `expandingTildeInPath`: a leading `~` becomes the current user's home
     /// directory as `NSHomeDirectory()` gives it, and `~name` that user's, in
     /// a Mac app's form (the current user's by name too: the home
     /// `CFFIXED_USER_HOME` fixes, when it is set). Any other path is
-    /// returned as it is.
+    /// returned as it is. What follows the `~` is the app's, and is kept.
     public var _wsuExpandingTildeInPath: String {
         let path = self as String
         guard path.hasPrefix("~") else { return path }
         let rest = path.dropFirst()
         if rest.isEmpty || rest.first == "/" || rest.first == "\\" {
-            return _wsuMacPath(_wsuNSHomeDirectory() + rest)
+            return _wsuNSHomeDirectory() + rest
         }
         let name = rest.prefix { $0 != "/" && $0 != "\\" }
         if let fixed = fixedHomeDirectory(forUser: String(name)) {
-            return _wsuMacPath(fixed + rest.dropFirst(name.count))
+            return _wsuMacPath(fixed) + rest.dropFirst(name.count)
         }
-        let expanded = (path as NSString).expandingTildeInPath
-        return expanded == path ? path : _wsuMacPath(expanded)
+        let user = "~" + name
+        let home = (user as NSString).expandingTildeInPath
+        return home == user ? path : _wsuMacPath(home) + rest.dropFirst(name.count)
     }
+}
+
+/// A path the app gave, with its names as Windows takes them, for a member of
+/// Windows Foundation that works on the path's text or resolves it, or nil
+/// where the names need nothing. A path in a Mac's `/tmp` keeps its spelling.
+private func namesForFoundation(_ path: String) -> String? {
+    let named = _wsuWindowsNames(inPath: path)
+    return named == path ? nil : named
+}
+
+/// What Windows Foundation made of such a path, as the app has it: in a Mac
+/// app's form, separated by `/`, with the app's names.
+private func appPath(_ path: String) -> String {
+    let absolute = _wsuMacPath(path)
+    guard absolute == path else { return absolute }
+    // No drive and no share: a Mac location, or a relative path.
+    var units = Array(path.utf8)
+    for index in units.indices where units[index] == UInt8(ascii: "\\") { units[index] = UInt8(ascii: "/") }
+    if units.count >= 2, units[0] == UInt8(ascii: "."), units[1] == UInt8(ascii: "/") { units.removeFirst(2) }
+    return _wsuMacNames(inRelativePath: String(decoding: units, as: UTF8.self))
 }

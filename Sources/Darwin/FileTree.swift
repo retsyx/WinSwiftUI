@@ -361,7 +361,8 @@ fileprivate final class FileTreeWalk {
             let name = withUnsafeBytes(of: &data.cFileName) { buffer -> String in
                 String(decoding: buffer.bindMemory(to: UInt16.self).prefix(while: { $0 != 0 }), as: UTF16.self)
             }
-            if name != ".", name != ".." { names.append(name) }
+            // As the app has the name: the walk joins it to the app's own path.
+            if name != ".", name != ".." { names.append(_wsuMacName(name)) }
         } while FindNextFileW(search, &data)
         let code = GetLastError()
         return code == DWORD(ERROR_NO_MORE_FILES) ? .success(names) : .failure(errorNumber(forWindowsError: code))

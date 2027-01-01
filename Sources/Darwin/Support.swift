@@ -122,6 +122,28 @@ internal func relativeComponents(_ path: String) -> [Substring]? {
     return components
 }
 
+/// The components of a path relative to the open directory `directory`, as
+/// the caller wrote it: `relativeComponents` of the path in the form Win32
+/// takes. Where one of its names was written otherwise than it stands because
+/// Windows would have read the name itself as another item's (a dot or a
+/// space at its end, a device's name: NameForm.swift), and an item is there
+/// under the very names, those are the components, as `_wsuExtendedPath`
+/// has it for a whole path.
+internal func relativeComponents(of path: UnsafePointer<CChar>, below directory: HANDLE) -> [Substring]? {
+    let written = String(cString: path)
+    let named = windowsNames(in: written)
+    guard let components = relativeComponents(win32Form(named?.path ?? written)) else { return nil }
+    guard named?.reread == true,
+          let itself = relativeComponents(win32Form(windowsNames(in: written, asItStands: true)?.path ?? written)),
+          !itself.isEmpty, itself != components else { return components }
+    guard case .success(let found) = Native.open(
+        relativeTo: directory, name: itself.joined(separator: "\\"), access: DWORD(FILE_READ_ATTRIBUTES), disposition: FILE_OPEN,
+        options: FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT, exactAccess: true)
+    else { return components }
+    CloseHandle(found.handle)
+    return itself
+}
+
 /// A path split into the directory that holds its last component and that
 /// component's name. Returns nil for a path with no last component, such as
 /// a drive's root, or one that ends in `.` or `..`.
