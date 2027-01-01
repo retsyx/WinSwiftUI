@@ -684,9 +684,10 @@ internal final class _ViewHost {
     func setRoot(_ view: any View) {
         rootView = view
         updateRound += 1
+        let wasTakingRoot = isTakingRoot
         isTakingRoot = true
         rootNode.apply(view, environment: environment)
-        isTakingRoot = false
+        isTakingRoot = wasTakingRoot
         schedule()
     }
 

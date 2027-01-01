@@ -68,7 +68,7 @@ A window's host owns the root node and a set of dirty nodes. A change schedules 
 
 - A composite node installs its state storage into the fresh view value, evaluates `body`, and reconciles its child with the result.
 - State wrappers hold a reference box (already so in the declarations). A view value is rebuilt on every update with fresh boxes; the node points each box at the storage it already owns. Wrappers are found by reflecting over the view value's stored properties, in declaration order.
-- `body` runs inside `withObservationTracking`, so reading an `@Observable` model subscribes the node. `ObservableObject` wrappers subscribe to `objectWillChange`. A state box's `didChange` marks its node dirty.
+- `body` runs inside `withObservationTracking`, so reading an `@Observable` model subscribes the node. The next evaluation ends that subscription (`Runtime/ObservedReading.swift`): Observation itself ends one only when something it read changes, so a node updated often would leave one behind each time. `ObservableObject` wrappers subscribe to `objectWillChange`. A state box's `didChange` marks its node dirty.
 - Reconciling compares types. Same type at the same position: the child is updated with the new value. Different type: the child is replaced, and the old one disappears (running `onDisappear`, cancelling tasks).
 - `ForEach` reconciles by identifier, keeping nodes for identifiers that persist. `id(_:)` replaces the node when its value changes.
 - A node whose view value is rebuilt by its parent is updated again: bodies under it are evaluated again, as the runtime does not prove a child unchanged. Its layout is kept when the value leaves it as it was (below).
