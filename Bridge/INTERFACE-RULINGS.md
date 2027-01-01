@@ -464,6 +464,22 @@ AppKit's `NSApp.requestUserAttention(_:)` and `cancelUserAttentionRequest(_:)`, 
 - **Headless.** A window records what it is asked and what it shows (`attention`, `attentionRequests`), and shows nothing once it is active.
 - **Tests.** `attention` in the bridge's tests flashes a window of its own that is not in front and counts what the shell reports of that window alone (`HSHELL_FLASH`, through a hidden shell hook window of the test's); AppKitTests check the requests on the headless platform.
 
+# Version 14: a text run's background; an image's contents on any thread
+
+SwiftUI's `Text` of an attributed string with a `backgroundColor`, which LAD marks found titles with; and an image's size, pixels and encoded forms, which an app reads on its workers while its main thread may be waiting for those workers. What a text block's own highlighter was measured to do is in note 179.
+
+| Item | Header | Swift | Rule in brief |
+| --- | --- | --- | --- |
+| T1 a background | `WSUTextRun.background`, an alpha of 0 for none | `TextRun.backgroundColor`, nil for none | On each line the run is on, a rectangle as wide as the run is there and as high as the line, the tallest of the line's fonts, without the line spacing; under the text of every run. No measurement changes. |
+| T2 how wide | | | The run's characters with their tracking; not the white space a line ends in, which takes no room in the text's width either. Rectangles of one colour that touch are one, so that no seam shows between two runs. |
+| T3 cut text | | | The ellipsis of a line that is cut has the background of the text before it; with head or middle truncation that of the text beside it, as it has its other attributes. Clipped text's backgrounds end at the frame, as the text does. |
+| T4 where | `wsu_text_set`, `wsu_canvas_draw_text`, `wsu_element_render_image` | `PlatformTextElement.setText`, `DrawCommand.text` | A canvas fills the rectangles before it draws the text. A text element has them as rectangles under its text block, placed by the DirectWrite layout a canvas draws the same text with (`place_backgrounds`): the block's highlighter fills more than T1 and T2 say. |
+| I1 an image's contents | `wsu_image_size`, `wsu_image_read_pixels`, `wsu_image_encode`, unchanged | `PlatformImage.size`, `pixels`, `encoded(as:quality:)`, now `nonisolated`; the protocol is `Sendable` | Read on any thread, and the reading never waits for the main thread. |
+
+- **Nonisolated, not a copy.** The bridge keeps an image's pixels unchanged from the moment it is made, and its three reading functions were any thread's already: they touch no object of WinUI's, and the encoder joins the process's multithreaded apartment. So the Swift object asks the bridge on whichever thread wants to know. A copy of the pixels handed over when an image is made would double every image's memory for readers that mostly never come. Whether an image is a template changes, and stays the main actor's, as making an image does.
+- **Headless.** A `HeadlessImage`'s contents are constants. A run's background is kept with the run; the headless text drawn by Core Graphics does not show it until `CGTextRun` has the attribute.
+- **Tests.** `canvas-text` in the bridge's tests: with backgrounds, the text element's ink, the canvas's and the synchronous render's agree, and a background by itself, the text in its colour, is where T1 to T3 say, in the element and on the canvas. The platform's scenarios: `text`, a background is behind its run and changes no measurement; `images`, a worker reads an image's size, pixels and encoding while the main thread waits for it.
+
 ## Not in this revision
 
 - **Full screen.** Windows has no full-screen space; an app's full screen is a borderless window over its monitor, which the shim can make from what exists, and LAD does not use it. *Superseded by the second amendment above (3.19), which adds full screen through WinUI's full-screen presenter.*
