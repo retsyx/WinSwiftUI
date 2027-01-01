@@ -247,20 +247,33 @@ final class WebViewProcessTests: XCTestCase {
         try? FileManager.default.removeItem(at: first)
     }
 
-    /// A web view that is let go while its browser starts ends that browser
-    /// all the same, and leaves no data: at once, and at several moments of
-    /// the first second, in which the browser's processes come one by one.
-    func testAWebViewLetGoWhileItStartsLeavesNoBrowserAndNoData() async throws {
+    /// A web view that is let go while its engine starts has begun a
+    /// browser already: that is ended with the view, as a ready view's is,
+    /// and not left to go by itself, which takes it seconds; and the view's
+    /// data is removed.
+    func testAWebViewLetGoWhileItStartsEndsTheBrowserItHadBegun() async throws {
         let before = dataFolders()
-        for milliseconds in [0, 40, 80, 120, 160, 200, 250, 300, 400, 500, 650, 800] {
-            let webView = site.makeWebView()
-            try await Task.sleep(for: .milliseconds(milliseconds))
-            _ = webView
+        var webView: WKWebView? = site.makeWebView()
+        // The browser process is there some time before the view is ready: the view is let go in between.
+        var browser: UInt32?
+        let came = await WebKitTesting.wait(30) {
+            browser = ProcessFamily.browsersStartedByThisProgram().first
+            return browser != nil
         }
+        XCTAssertTrue(came, "The view's browser process comes.")
+        let family = ProcessFamily(browser: try XCTUnwrap(browser))
+        let wasReady = (webView?._page?.processIdentifier ?? 0) != 0
+        let start = ContinuousClock.now
+        webView = nil
+        try XCTSkipIf(wasReady, "The view was ready before it could be let go: nothing of its start was seen.")
+        let ended = await WebKitTesting.wait(30) { family.unended.isEmpty }
+        let taken = ContinuousClock.now - start
+        XCTAssertTrue(ended, "The browser that had begun is ended.")
+        XCTAssertLessThan(taken, .seconds(3), "It is ended with the view, not left to go by itself: \(taken)")
         let removed = await WebKitTesting.wait(60) { self.dataFolders().filter { !before.contains($0) }.isEmpty }
-        XCTAssertTrue(removed, "The data of web views that were let go at once is removed: \(dataFolders())")
+        XCTAssertTrue(removed, "The view's data is removed: \(dataFolders())")
         let browsers = try ProcessFamily.browsersOfThisProgram()
-        XCTAssertEqual(browsers, [], "And no browser of theirs is left.")
+        XCTAssertEqual(browsers, [], "And no browser of its is left.")
     }
 
     /// The first web view of a program removes what programs that are gone
